@@ -1,3 +1,4 @@
+import { getLocale, t as translate } from "../lib/i18n";
 import { useConversationSource } from "../lib/conversation-source";
 import { MarkdownImage } from "./MarkdownImage";
 import { ToolIconButton } from "./Tooltip";
@@ -27,14 +28,16 @@ function RemotePreviewProgress({ received, total }: PreviewProgress) {
   const units = total >= 1024 * 1024 ? 1024 * 1024 : 1024;
   const unit = units === 1024 ? "KiB" : "MiB";
   const format = (value: number) =>
-    (value / units).toLocaleString(undefined, {
+    (value / units).toLocaleString(getLocale(), {
       maximumFractionDigits: 1,
     });
   return (
     <div className="tool-empty remote-preview-progress">
-      <p role="status">正在从远程电脑加载文件…</p>
+      <p role="status">
+        {translate("正在从远程电脑加载文件…", "Loading files from remote computer...")}
+      </p>
       <progress
-        aria-label="远程文件加载进度"
+        aria-label={translate("远程文件加载进度", "Remote file loading progress")}
         max={total || 1}
         value={total ? received : undefined}
       />
@@ -59,12 +62,21 @@ function VideoPreview({
   if (failed)
     return (
       <ErrorState
-        error="当前系统无法播放这个视频文件。"
-        title="视频暂时无法预览"
+        error={translate(
+          "当前系统无法播放这个视频文件。",
+          "This system cannot play this video file.",
+        )}
+        title={translate("视频暂时无法预览", "Video cannot be previewed for the moment")}
         description={
           errorCode === 4
-            ? "当前 WebView 不支持这个文件的编码（WebM 常见为 VP9/Opus）。可以使用系统应用打开，或导出为 MP4（H.264）后预览。"
-            : "可以使用系统应用打开，或将视频导出为 MP4（H.264）后预览。"
+            ? translate(
+                "当前 WebView 不支持这个文件的编码（WebM 常见为 VP9/Opus）。可以使用系统应用打开，或导出为 MP4（H.264）后预览。",
+                "The current WebView code for this file is not supported (WebM usually VP9/Opus). You can open it with a system application or export it to MP4(H.264) preview.",
+              )
+            : translate(
+                "可以使用系统应用打开，或将视频导出为 MP4（H.264）后预览。",
+                "You can open the system application or export the video to a preview after MP4(H.264).",
+              )
         }
       >
         <UiButton
@@ -74,7 +86,7 @@ function VideoPreview({
             setFailed(false);
           }}
         >
-          重新加载
+          {translate("重新加载", "Reload")}
         </UiButton>
         {openInSystem && (
           <UiButton
@@ -83,7 +95,7 @@ function VideoPreview({
               void openInSystem().catch((reason) => useHub.getState().notify(errorText(reason)))
             }
           >
-            使用系统应用打开
+            {translate("使用系统应用打开", "Open using system application")}
           </UiButton>
         )}
       </ErrorState>
@@ -219,7 +231,7 @@ function PDFPreview({
       const text = document.createElement("div");
       text.className = "pdf-text-layer";
       canvas.setAttribute("aria-hidden", "true");
-      sheet.setAttribute("aria-label", `PDF 第 ${page} 页`);
+      sheet.setAttribute("aria-label", translate("PDF 第 {0} 页", "PDF page {0}", page));
       sheet.append(canvas, text);
       host.current.replaceChildren(sheet);
       task = source.render({ canvas, viewport, transform: [scale, 0, 0, scale, 0, 0] });
@@ -254,14 +266,14 @@ function PDFPreview({
   }, [ready, page]);
   if (error)
     return (
-      <ErrorState error={error} title="无法预览 PDF">
+      <ErrorState error={error} title={translate("无法预览 PDF", "Unable to preview PDF")}>
         {openInSystem && (
           <UiButton
             onClick={() =>
               void openInSystem().catch((reason) => useHub.getState().notify(errorText(reason)))
             }
           >
-            使用系统应用打开
+            {translate("使用系统应用打开", "Open using system application")}
           </UiButton>
         )}
       </ErrorState>
@@ -270,25 +282,25 @@ function PDFPreview({
     <div className="pdf-preview">
       <div className="preview-pagination">
         <UiButton disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-          上一页
+          {translate("上一页", "Previous Page")}
         </UiButton>
         <span>
           {page} / {count || "…"}
         </span>
         <UiButton disabled={page >= count} onClick={() => setPage((p) => p + 1)}>
-          下一页
+          {translate("下一页", "Next Page")}
         </UiButton>
       </div>
       {!count && (
         <div className="tool-empty" role="status">
-          正在加载 PDF…
+          {translate("正在加载 PDF…", "Loading PDF...")}
         </div>
       )}
       <div className="pdf-page" ref={host} />
     </div>
   );
 }
-const previewContextMenuScript = `<style>
+const previewContextMenuScript = () => `<style>
   ::selection { background: #e5e5e5; color: #242424; }
   ::highlight(lumo-file-reference) { background: #e5e5e5; color: #242424; }
 </style><script>
@@ -430,8 +442,8 @@ const previewContextMenuScript = `<style>
     heading.textContent = lumoPickerSelection.selector;
     heading.style.cssText = "font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:8px;";
     lumoPickerInput = document.createElement("textarea");
-    lumoPickerInput.placeholder = "描述你希望如何修改这个元素…";
-    lumoPickerInput.setAttribute("aria-label", "节点标注内容");
+    lumoPickerInput.placeholder = ${JSON.stringify(translate("描述你希望如何修改这个元素…", "Describe how this element should change…"))};
+    lumoPickerInput.setAttribute("aria-label", ${JSON.stringify(translate("节点标注内容", "Element annotation"))});
     lumoPickerInput.maxLength = 4000;
     lumoPickerInput.style.cssText = "width:100%;resize:vertical;min-height:68px;max-height:180px;padding:8px;background:#f6f6f8;color:inherit;border:1px solid #dedee4;border-radius:7px;font:inherit;outline:none;";
     const actions = document.createElement("div");
@@ -444,14 +456,14 @@ const previewContextMenuScript = `<style>
       item.onclick = handler;
       actions.append(item);
     };
-    button("取消", lumoPickerCancel);
-    button("重新选择", () => {
+    button(${JSON.stringify(translate("取消", "Cancel"))}, lumoPickerCancel);
+    button(${JSON.stringify(translate("重新选择", "Select again"))}, () => {
       lumoPickerCard?.remove();
       lumoPickerCard = lumoPickerSelection = null;
       lumoPickerInput = null;
       lumoPickerPosition();
     });
-    button("添加到会话", lumoPickerSubmit, true);
+    button(${JSON.stringify(translate("添加到会话", "Add to session"))}, lumoPickerSubmit, true);
     lumoPickerInput.addEventListener("keydown", event => {
       if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
@@ -520,7 +532,7 @@ function HTMLPreview({
   }, [source?.call, path, content, resolveResources, artifactMessageId]);
   const localSite = desktop && (!!source || !!cwd || /^(?:[a-z]:[\\/]|\/)/i.test(path));
   const document = remoteHtml ?? content;
-  const html = fileReferenceEnabled ? document + previewContextMenuScript : document;
+  const html = fileReferenceEnabled ? document + previewContextMenuScript() : document;
   const [preview, setPreview] = useState<{ url: string; id: string }>(),
     [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -592,7 +604,12 @@ function HTMLPreview({
     setError("");
     const timeout = setTimeout(() => {
       active = false;
-      setError("网页预览启动超时，请检查项目依赖后重试。也可以切换到代码继续查看。");
+      setError(
+        translate(
+          "网页预览启动超时，请检查项目依赖后重试。也可以切换到代码继续查看。",
+          "The web preview timed out. Check project dependencies and try again, or switch to the code view.",
+        ),
+      );
     }, 20000);
     void call<{ url: string; id: string }>("open_html_preview", {
       cwd,
@@ -601,7 +618,13 @@ function HTMLPreview({
       portable: !!source,
     })
       .then((value) => {
-        if (!value?.id || !value?.url) throw Error("预览服务没有返回有效地址，请重试。");
+        if (!value?.id || !value?.url)
+          throw Error(
+            translate(
+              "预览服务没有返回有效地址，请重试。",
+              "The preview service has not returned to its valid address. Please try again.",
+            ),
+          );
         clearTimeout(timeout);
         id = value.id;
         if (active) setPreview(value);
@@ -617,25 +640,34 @@ function HTMLPreview({
       if (id) void call("close_html_preview", { id }).catch(() => {});
     };
   }, [cwd, path, html, localSite, attempt, remoteHtml]);
-  if (remoteError) return <ErrorState error={remoteError} title="无法加载网页预览" />;
+  if (remoteError)
+    return (
+      <ErrorState
+        error={remoteError}
+        title={translate("无法加载网页预览", "Could not load page preview")}
+      />
+    );
   if (source && remoteHtml === undefined)
     return (
       <div className="tool-empty" role="status">
-        正在加载网页预览…
+        {translate("正在加载网页预览…", "Loading page previews...")}
       </div>
     );
   if (error)
     return (
-      <ErrorState error={error} title="无法加载网页预览">
+      <ErrorState
+        error={error}
+        title={translate("无法加载网页预览", "Could not load page preview")}
+      >
         <UiButton className="secondary" onClick={() => setAttempt((value) => value + 1)}>
-          重新加载预览
+          {translate("重新加载预览", "Reload Preview")}
         </UiButton>
       </ErrorState>
     );
   if (localSite && !preview)
     return (
       <div className="tool-empty" role="status">
-        正在加载网页预览…
+        {translate("正在加载网页预览…", "Loading page previews...")}
       </div>
     );
   return (
@@ -644,8 +676,16 @@ function HTMLPreview({
         <div className="artifact-html-actions">
           <ToolIconButton
             className={"icon-button" + (pickerActive ? " selected" : "")}
-            tooltip={pickerActive ? "取消选择网页节点" : "选择网页节点并添加到会话"}
-            aria-label={pickerActive ? "取消选择网页节点" : "选择网页节点并添加到会话"}
+            tooltip={
+              pickerActive
+                ? translate("取消选择网页节点", "Unselect Web Node")
+                : translate("选择网页节点并添加到会话", "Select web node and add to session")
+            }
+            aria-label={
+              pickerActive
+                ? translate("取消选择网页节点", "Unselect Web Node")
+                : translate("选择网页节点并添加到会话", "Select web node and add to session")
+            }
             aria-pressed={pickerActive}
             onClick={() => {
               const next = !pickerActive;
@@ -654,9 +694,16 @@ function HTMLPreview({
             }}
           >
             <MousePointer2 size={14} aria-hidden="true" />
-            <span>选择网页节点</span>
+            <span>{translate("选择网页节点", "Select Web Node")}</span>
           </ToolIconButton>
-          {pickerActive && <span>点击页面中的元素，再添加到会话</span>}
+          {pickerActive && (
+            <span>
+              {translate(
+                "点击页面中的元素，再添加到会话",
+                "Click on the elements in the page and add them to the session",
+              )}
+            </span>
+          )}
         </div>
       )}
       <iframe
@@ -710,7 +757,7 @@ export function ArtifactPreview({
   const suppliedAsset = !!readAsset;
   const readRemote = useCallback(
     (transfer: PreviewTransfer) => {
-      if (!source) throw Error("文件来源已失效");
+      if (!source) throw Error(translate("文件来源已失效", "File source expired"));
       return source.readPreview(path, transfer, artifactMessageId);
     },
     [source?.readPreview, path, artifactMessageId],
@@ -795,12 +842,12 @@ export function ArtifactPreview({
     return (
       <ErrorState
         error={remotePreview ? "" : error}
-        title="无法预览此文件"
+        title={translate("无法预览此文件", "Unable to preview this file")}
         description={remotePreview ? error : undefined}
       >
         {remotePreview && (
           <UiButton className="secondary" onClick={retry}>
-            重新加载
+            {translate("重新加载", "Reload")}
           </UiButton>
         )}
         {localFile && !assetData && desktop && (
@@ -811,7 +858,7 @@ export function ArtifactPreview({
               )
             }
           >
-            使用系统应用打开
+            {translate("使用系统应用打开", "Open using system application")}
           </UiButton>
         )}
       </ErrorState>
@@ -867,7 +914,10 @@ export function ArtifactPreview({
   if (kind === "unsupported")
     return (
       <div className="tool-empty">
-        此格式暂不支持内嵌预览。文档、演示文稿和表格可以分别另存为 .docx、.pptx 和 .xlsx 后查看。
+        {translate(
+          "此格式暂不支持内嵌预览。文档、演示文稿和表格可以分别另存为 .docx、.pptx 和 .xlsx 后查看。",
+          "This format does not support an embedded preview. Documents, presentations and tables can be saved as.docx,.pptx and.xx.",
+        )}
         {localFile && desktop && (
           <UiButton
             onClick={() =>
@@ -876,7 +926,7 @@ export function ArtifactPreview({
               )
             }
           >
-            使用系统应用打开
+            {translate("使用系统应用打开", "Open using system application")}
           </UiButton>
         )}
       </div>
@@ -904,7 +954,13 @@ export function ArtifactPreview({
   const tableData = delimited ? (spreadsheetText ?? data) : data;
   if ((delimited || kind === "xlsx") && tableData !== undefined)
     return (
-      <Suspense fallback={<div className="tool-empty">正在加载表格查看器…</div>}>
+      <Suspense
+        fallback={
+          <div className="tool-empty">
+            {translate("正在加载表格查看器…", "Loading table viewer...")}
+          </div>
+        }
+      >
         <SpreadsheetPreview
           data={tableData}
           delimiter={kind === "tsv" ? "\t" : kind === "csv" ? "," : undefined}
@@ -915,7 +971,7 @@ export function ArtifactPreview({
   if (!data && !url)
     return (
       <div className="tool-empty" role="status">
-        正在加载文件预览…
+        {translate("正在加载文件预览…", "Loading file preview...")}
       </div>
     );
   if (kind === "pdf")

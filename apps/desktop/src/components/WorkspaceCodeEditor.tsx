@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import "monaco-editor/esm/nls.messages.zh-cn.js";
 import { editor, languages, KeyCode, KeyMod } from "monaco-editor/esm/vs/editor/editor.api.js";
@@ -106,7 +107,9 @@ export function WorkspaceCode({
       overflowWidgetsDomNode: document.body,
       readOnly: !editable,
       contextmenu: !referenceMenu,
-      ariaLabel: diff ? "文件差异" : "文件代码",
+      ariaLabel: diff
+        ? translate("文件差异", "Document differences")
+        : translate("文件代码", "File code"),
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       fontFamily: "SFMono-Regular, Menlo, Monaco, Consolas, monospace",

@@ -1,3 +1,4 @@
+import { getLocale, t as translate } from "../lib/i18n";
 import {
   useEffect,
   useId,
@@ -57,45 +58,97 @@ type TimelineEntry =
         | { kind: "review"; review: TaskInboxReview }
       ));
 
-const dateFormat = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric",
-  month: "long",
-  day: "numeric",
-});
-const timeFormat = new Intl.DateTimeFormat("zh-CN", {
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hour12: false,
-});
+const dateFormat = () =>
+  new Intl.DateTimeFormat(getLocale(), {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  });
+const timeFormat = () =>
+  new Intl.DateTimeFormat(getLocale(), {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
 const runLabels: Record<string, string> = {
-  accepted: "执行排队",
-  queued: "执行排队",
-  running: "正在执行",
-  succeeded: "本轮执行完成",
-  completed: "本轮执行完成",
-  failed: "执行失败",
-  error: "执行失败",
-  interrupted: "执行中断",
-  cancelled: "执行已停止",
-  skipped: "执行已跳过",
+  get accepted() {
+    return translate("执行排队", "Queue for execution");
+  },
+  get queued() {
+    return translate("执行排队", "Queue for execution");
+  },
+  get running() {
+    return translate("正在执行", "Running");
+  },
+  get succeeded() {
+    return translate("本轮执行完成", "This round is complete.");
+  },
+  get completed() {
+    return translate("本轮执行完成", "This round is complete.");
+  },
+  get failed() {
+    return translate("执行失败", "Implementation Failed");
+  },
+  get error() {
+    return translate("执行失败", "Implementation Failed");
+  },
+  get interrupted() {
+    return translate("执行中断", "Run interrupted");
+  },
+  get cancelled() {
+    return translate("执行已停止", "Implementation stopped");
+  },
+  get skipped() {
+    return translate("执行已跳过", "Execute Skipped");
+  },
 };
 const fieldLabels: Record<string, string> = {
-  title: "任务名称",
-  instruction: "任务说明",
-  note: "补充要求",
-  projects: "执行项目",
-  executor: "执行器",
-  model: "模型",
-  reasoning: "思考深度",
-  permissions: "操作权限",
-  directory: "执行位置",
-  parameters: "任务参数",
-  attachments: "附件与引用",
-  role: "负责角色",
-  queue: "任务队列",
-  rules: "任务规则",
-  resources: "关联资源",
+  get title() {
+    return translate("任务名称", "Task Name");
+  },
+  get instruction() {
+    return translate("任务说明", "Task instructions");
+  },
+  get note() {
+    return translate("补充要求", "Additional requirements");
+  },
+  get projects() {
+    return translate("执行项目", "Schedule execution for projects");
+  },
+  get executor() {
+    return translate("执行器", "Agent");
+  },
+  get model() {
+    return translate("模型", "Model");
+  },
+  get reasoning() {
+    return translate("思考深度", "Thinking depth.");
+  },
+  get permissions() {
+    return translate("操作权限", "Operation Permissions");
+  },
+  get directory() {
+    return translate("执行位置", "Execute Location");
+  },
+  get parameters() {
+    return translate("任务参数", "Task parameters");
+  },
+  get attachments() {
+    return translate("附件与引用", "Annexes and references");
+  },
+  get role() {
+    return translate("负责角色", "Responsible roles");
+  },
+  get queue() {
+    return translate("任务队列", "Task Queue");
+  },
+  get rules() {
+    return translate("任务规则", "Mandate rules");
+  },
+  get resources() {
+    return translate("关联资源", "Associated resources");
+  },
 };
 
 function Details({
@@ -136,7 +189,8 @@ function SourceSessionButton({ sessionId }: { sessionId: string }) {
         }
       }}
     >
-      打开来源会话 <ArrowUpRight size={12} aria-hidden="true" />
+      {translate("打开来源会话 ", "Open Source Session ")}
+      <ArrowUpRight size={12} aria-hidden="true" />
     </Button>
   );
 }
@@ -174,16 +228,16 @@ function TimelineRow({
     replyButton.current?.focus({ preventScroll: true });
   };
   const children = replies.get(entry.id);
-  const replyLabel = depth ? "回复" : "评论";
-  let title = "任务记录";
+  const replyLabel = depth ? translate("回复", "Reply") : translate("评论", "Comments");
+  let title = translate("任务记录", "Task record");
   let Icon = History;
   let body: ReactNode;
   let detail: ReactNode;
   switch (entry.kind) {
     case "origin": {
-      title = "任务创建";
+      title = translate("任务创建", "Task Creation");
       Icon = FileText;
-      const source = taskSourceLabel(item.source.kind);
+      const source = taskSourceLabel(item.source.kind, translate);
       const originalNote = item.original?.note?.trim();
       body = (
         <>
@@ -195,28 +249,32 @@ function TimelineRow({
               {item.source.sessionId && <SourceSessionButton sessionId={item.source.sessionId} />}
               {onOpenExecution && (
                 <Button className="secondary" type="button" onClick={onOpenExecution}>
-                  查看执行会话 <ArrowUpRight size={12} aria-hidden="true" />
+                  {translate("查看执行会话 ", "View executable session ")}
+                  <ArrowUpRight size={12} aria-hidden="true" />
                 </Button>
               )}
             </div>
           )}
-          <Details label="原始提案" defaultOpen>
+          <Details label={translate("原始提案", "Original proposal")} defaultOpen>
             {item.original && item.original.title !== item.title && (
               <strong>{item.original.title}</strong>
             )}
             <MessageMarkdown text={item.original?.instruction ?? item.instruction} />
             {originalNote && (
               <>
-                <h4>补充要求</h4>
+                <h4>{translate("补充要求", "Additional requirements")}</h4>
                 <MessageMarkdown text={taskInboxNoteText(originalNote)} />
               </>
             )}
           </Details>
           {(evidence || item.source.eventId) && (
-            <Details label="发现依据">
+            <Details label={translate("发现依据", "Found Grounds")}>
               {evidence && <MessageMarkdown text={evidence} />}
               {item.source.eventId && (
-                <p className="task-timeline-secondary">事件标识 {item.source.eventId}</p>
+                <p className="task-timeline-secondary">
+                  {translate("事件标识 ", "Event ID ")}
+                  {item.source.eventId}
+                </p>
               )}
             </Details>
           )}
@@ -225,11 +283,11 @@ function TimelineRow({
       break;
     }
     case "sourceUpdate":
-      title = "来源变更";
+      title = translate("来源变更", "Source change");
       Icon = FileText;
       body =
         entry.text.length > 420 ? (
-          <Details label="查看变更内容">
+          <Details label={translate("查看变更内容", "View Changes")}>
             <MessageMarkdown text={entry.text} />
           </Details>
         ) : (
@@ -237,7 +295,7 @@ function TimelineRow({
         );
       break;
     case "change": {
-      title = "任务信息已更新";
+      title = translate("任务信息已更新", "Mission information updated");
       Icon = Pencil;
       const compared = entry.fields.filter(
         (field) => field.before !== undefined && field.after !== undefined,
@@ -248,14 +306,14 @@ function TimelineRow({
             {entry.fields.map(({ field }) => fieldLabels[field] || field).join("、")}
           </p>
           {compared.length > 0 && (
-            <Details label="查看修改内容">
+            <Details label={translate("查看修改内容", "View Changes")}>
               {compared.map(({ field, before, after }) => (
                 <div className="task-timeline-diff" key={field}>
                   <strong>{fieldLabels[field] || field}</strong>
                   <dl>
-                    <dt>修改前</dt>
+                    <dt>{translate("修改前", "Before modifying")}</dt>
                     <dd>{taskInboxNoteText(before || "") || "—"}</dd>
-                    <dt>修改后</dt>
+                    <dt>{translate("修改后", "Modifyed")}</dt>
                     <dd>{taskInboxNoteText(after || "") || "—"}</dd>
                   </dl>
                 </div>
@@ -267,26 +325,35 @@ function TimelineRow({
       break;
     }
     case "stage":
-      title = entry.to === "clarify" ? "标记为待澄清" : "确认待执行";
+      title =
+        entry.to === "clarify"
+          ? translate("标记为待澄清", "Mark as to clarify")
+          : translate("确认待执行", "Confirm to execute");
       if (entry.note) body = <MessageMarkdown text={entry.note} />;
       break;
     case "archive":
-      title = entry.archived ? "任务已归档" : "已恢复归档任务";
+      title = entry.archived
+        ? translate("任务已归档", "Task Archived")
+        : translate("已恢复归档任务", "Archived task resumed");
       break;
     case "session":
-      title = "已关联执行会话";
+      title = translate("已关联执行会话", "Associated with Executing Session");
       Icon = Link2;
       break;
     case "run":
-      title = runLabels[entry.status] || "执行记录";
+      title = runLabels[entry.status] || translate("执行记录", "Execute records");
       if (entry.id === `run/${item.runId}` && item.executionWaiting)
-        title = item.executionWaiting === "question" ? "等待回答" : "等待授权";
+        title =
+          item.executionWaiting === "question"
+            ? translate("等待回答", "Waiting for an answer.")
+            : translate("等待授权", "Awaiting approval");
       Icon = Play;
       body = (
         <>
           {!!entry.finishedAt && (
             <p className="task-timeline-secondary">
-              结束于 {dateFormat.format(entry.finishedAt)} {timeFormat.format(entry.finishedAt)}
+              {translate("结束于 ", "End at ")}
+              {dateFormat().format(entry.finishedAt)} {timeFormat().format(entry.finishedAt)}
             </p>
           )}
           {entry.error && <p className="task-timeline-run-error">{entry.error}</p>}
@@ -294,17 +361,26 @@ function TimelineRow({
       );
       break;
     case "review":
-      title = { accept: "验收通过", rework: "退回修改", record: "登记交付" }[entry.review.verdict];
+      title = {
+        accept: translate("验收通过", "Receiving and inspection through"),
+        rework: translate("退回修改", "Back to Modified"),
+        record: translate("登记交付", "Registration for delivery"),
+      }[entry.review.verdict];
       Icon = Check;
       if (entry.review.note) body = <MessageMarkdown text={entry.review.note} />;
       break;
     case "recordedProgress":
-      title = "登记外部执行进度";
+      title = translate(
+        "登记外部执行进度",
+        "Progress in the implementation of external registration",
+      );
       Icon = Play;
       body = <MessageMarkdown text={entry.text} />;
       break;
     case "note":
-      title = entry.parentId ? "评论" : "人工记录";
+      title = entry.parentId
+        ? translate("评论", "Comments")
+        : translate("人工记录", "Manual records");
       Icon = Pencil;
       body = <TaskTimelineNoteContent item={item} entry={entry} />;
       detail = (
@@ -312,17 +388,17 @@ function TimelineRow({
           {entry.editedAt && (
             <span
               className="task-timeline-edited"
-              title={`${dateFormat.format(entry.editedAt)} ${timeFormat.format(entry.editedAt)}`}
+              title={`${dateFormat().format(entry.editedAt)} ${timeFormat().format(entry.editedAt)}`}
             >
-              已编辑
+              {translate("已编辑", "Edited")}
             </span>
           )}
           {canEdit && (
             <Button
               type="button"
               className="icon-button"
-              aria-label="编辑记录"
-              title="编辑记录"
+              aria-label={translate("编辑记录", "Edit Records")}
+              title={translate("编辑记录", "Edit Records")}
               onClick={() => onEdit(entry)}
             >
               <Pencil size={13} aria-hidden="true" />
@@ -347,8 +423,8 @@ function TimelineRow({
         <div className="task-timeline-entry-head">
           {!depth && <strong>{title}</strong>}
           <time dateTime={new Date(entry.at).toISOString()}>
-            {(depth > 0 || entry.kind === "origin") && `${dateFormat.format(entry.at)} `}
-            {timeFormat.format(entry.at)}
+            {(depth > 0 || entry.kind === "origin") && `${dateFormat().format(entry.at)} `}
+            {timeFormat().format(entry.at)}
           </time>
           {detail}
           {rich && (
@@ -391,7 +467,7 @@ function TimelineRow({
           <ol
             className="task-timeline-thread"
             data-flat={depth >= 2 || undefined}
-            aria-label={depth ? "回复" : "评论"}
+            aria-label={depth ? translate("回复", "Reply") : translate("评论", "Comments")}
           >
             {children.map((note) => (
               <TimelineRow
@@ -583,7 +659,7 @@ export function TaskInboxTimeline({
   );
   const days = new Map<string, TimelineEntry[]>();
   for (const entry of entries) {
-    const date = dateFormat.format(entry.at);
+    const date = dateFormat().format(entry.at);
     const group = days.get(date);
     if (group) group.push(entry);
     else days.set(date, [entry]);
@@ -613,31 +689,40 @@ export function TaskInboxTimeline({
     />
   );
   return (
-    <section className="task-timeline" aria-label="任务时间线">
+    <section className="task-timeline" aria-label={translate("任务时间线", "Task timeline")}>
       <div className="task-timeline-scroll" ref={scroll}>
-        <ol className="task-timeline-origin" aria-label="任务初始化">
+        <ol
+          className="task-timeline-origin"
+          aria-label={translate("任务初始化", "Task Initialization")}
+        >
           {row({ id: "origin", at: item.createdAt, kind: "origin" })}
         </ol>
         {!online && (
           <p className="task-timeline-feedback" role="status">
-            执行电脑暂未连接，已加载的记录仍可查看。
+            {translate(
+              "执行电脑暂未连接，已加载的记录仍可查看。",
+              "Computer execution is not connected yet and the loaded records are still accessible.",
+            )}
           </p>
         )}
         {online && !supported && (
           <p className="task-timeline-feedback">
-            更新执行电脑的 Lumo 后可查看完整时间线并补充记录。
+            {translate(
+              "更新执行电脑的 Lumo 后可查看完整时间线并补充记录。",
+              "The full time line can be reviewed and the records supplemented by Lumo, which is an executive computer.",
+            )}
           </p>
         )}
         {reading && !page && (
           <p className="task-timeline-feedback" role="status">
-            正在读取任务记录…
+            {translate("正在读取任务记录…", "Reading task log...")}
           </p>
         )}
         {error && (
           <div className="task-timeline-feedback" role="alert">
             {error}{" "}
             <Button className="secondary" disabled={!online || reading} onClick={() => void read()}>
-              重试
+              {translate("重试", "Try again")}
             </Button>
           </div>
         )}
@@ -648,7 +733,7 @@ export function TaskInboxTimeline({
             loading={reading}
             onClick={() => void read(true)}
           >
-            加载更早记录
+            {translate("加载更早记录", "Load earlier records")}
           </Button>
         )}
         {[...days].map(([date, rows]) => (
@@ -669,17 +754,19 @@ export function TaskInboxTimeline({
             disabled={!canEdit}
             onClick={() => setRecordExpanded(true)}
           >
-            <Plus size={14} aria-hidden="true" /> 补充记录
+            <Plus size={14} aria-hidden="true" />
+            {translate(" 补充记录", " Supplementary records")}
           </Button>
           <div id={recordPanelId} hidden={!recordExpanded}>
             {catalogError && (
               <div className="task-timeline-feedback" role="status">
-                引用加载失败。{catalogError}{" "}
+                {translate("引用加载失败。", "Could not load the reference.")}
+                {catalogError}{" "}
                 <Button
                   className="secondary"
                   onClick={() => setCatalogAttempt((attempt) => attempt + 1)}
                 >
-                  重试引用
+                  {translate("重试引用", "Retry reference")}
                 </Button>
               </div>
             )}

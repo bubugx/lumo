@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton, MessageFeedback } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import {} from "lucide-react";
@@ -43,12 +44,20 @@ export function CheckpointSeedRecovery({
     }
   };
   return (
-    <section className="checkpoint-restore checkpoint-seed-recovery" aria-label="中断任务处理">
+    <section
+      className="checkpoint-restore checkpoint-seed-recovery"
+      aria-label={translate("中断任务处理", "Interrupt task processing")}
+    >
       <div className="checkpoint-restore-heading">
-        <strong>首次任务送达情况不确定</strong>
+        <strong>
+          {translate("首次任务送达情况不确定", "Indeterminate arrival of initial assignment")}
+        </strong>
       </div>
       <p>
-        恢复会话的首次任务可能已发送，但没有收到确认。系统不会自动重发。请先核对文件、后台进程及外部操作的实际结果。
+        {translate(
+          "恢复会话的首次任务可能已发送，但没有收到确认。系统不会自动重发。请先核对文件、后台进程及外部操作的实际结果。",
+          "The first task to restore the session may have been sent, but no confirmation has been received. The system will not be automatically reissued.",
+        )}
       </p>
       {error && <MessageFeedback>{error}</MessageFeedback>}
       <ul className="checkpoint-restore-records">
@@ -56,10 +65,13 @@ export function CheckpointSeedRecovery({
           <li key={record.id}>
             <strong>
               {useHub.getState().sessions.find((s) => s.id === record.sessionId)?.name ||
-                "恢复会话已移除"}
+                translate("恢复会话已移除", "Restore Session Removed")}
             </strong>
             <p>
-              可保留现场并稍后继续检查；也可停止使用这条原生上下文，下一条手动发送的任务将使用新的上下文。历史记录和当前文件会保留。
+              {translate(
+                "可保留现场并稍后继续检查；也可停止使用这条原生上下文，下一条手动发送的任务将使用新的上下文。历史记录和当前文件会保留。",
+                "You can keep the site and continue to inspect it at a later stage; you can also stop using this original context, and the next manual task will use a new context.",
+              )}
             </p>
             <div className="checkpoint-restore-actions">
               <UiButton
@@ -68,24 +80,27 @@ export function CheckpointSeedRecovery({
                 disabled={!!busy}
                 onClick={() => setConfirm(record.id)}
               >
-                停止使用此原生上下文
+                {translate("停止使用此原生上下文", "Stop using the original context")}
               </UiButton>
             </div>
             {confirm === record.id && (
               <div
                 className="checkpoint-restore-confirm"
                 role="alertdialog"
-                aria-label="确认停止使用原生上下文"
+                aria-label={translate("确认停止使用原生上下文", "Confirm de-use of native context")}
               >
                 <p>
-                  此操作不重新发送任务，也不会撤销已经发生的修改或外部操作。确认已核对实际结果后，停止使用这条原生上下文；后续任务需由你手动发送。
+                  {translate(
+                    "此操作不重新发送任务，也不会撤销已经发生的修改或外部操作。确认已核对实际结果后，停止使用这条原生上下文；后续任务需由你手动发送。",
+                    "This operation does not retransmit the task, nor will it undo any changes that have occurred or external operations. When you confirm that the actual results have been verified, stop using this original context; follow-up tasks need to be sent manually.",
+                  )}
                 </p>
                 <div>
                   <UiButton className="checkpoint-check" onClick={() => setConfirm(undefined)}>
-                    保留现场
+                    {translate("保留现场", "Keep the site.")}
                   </UiButton>
                   <UiButton className="checkpoint-check" onClick={() => void detach(record)}>
-                    已核对，停止使用
+                    {translate("已核对，停止使用", "Checked, deactivated")}
                   </UiButton>
                 </div>
               </div>

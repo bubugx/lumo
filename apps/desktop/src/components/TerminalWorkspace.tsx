@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button } from "@lumo/ui";
 import { ChevronDown, Columns2, List, Plus, Rows2, Terminal, Trash2, X } from "lucide-react";
 import { useRef, useState } from "react";
@@ -12,7 +13,7 @@ export function TerminalWorkspace({
   sessionId,
   terminalId,
   visible,
-  heading = "交互终端",
+  heading = translate("交互终端", "Interactive Terminal"),
   onCollapse,
 }: {
   cwd: string;
@@ -23,7 +24,7 @@ export function TerminalWorkspace({
   onCollapse?: () => void;
 }) {
   const [shells, setShells] = useState<Shell[]>([
-    { id: terminalId, group: terminalId, title: "终端 1" },
+    { id: terminalId, group: terminalId, title: translate("终端 1", "Terminal 1") },
   ]);
   const [active, setActive] = useState(terminalId);
   const [directions, setDirections] = useState<Record<string, "row" | "column">>({});
@@ -34,7 +35,7 @@ export function TerminalWorkspace({
   const add = (direction?: "row" | "column") => {
     const id = crypto.randomUUID();
     const nextGroup = direction && group ? group : id;
-    const title = `终端 ${++serial.current}`;
+    const title = translate("终端 {0}", "Terminal {0}", ++serial.current);
     setShells((items) => [...items, { id, group: nextGroup, title }]);
     if (direction) setDirections((items) => ({ ...items, [nextGroup]: direction }));
     setActive(id);
@@ -49,23 +50,31 @@ export function TerminalWorkspace({
     <div className="terminal-manager">
       <header className="terminal-manager-toolbar">
         <span>{heading}</span>
-        <div role="toolbar" aria-label="终端管理">
-          <ToolIconButton className="icon-button" tooltip="新建终端" onClick={() => add()}>
+        <div role="toolbar" aria-label={translate("终端管理", "Terminal management")}>
+          <ToolIconButton
+            className="icon-button"
+            tooltip={translate("新建终端", "New Terminal")}
+            onClick={() => add()}
+          >
             <Plus size={15} />
           </ToolIconButton>
-          <ToolIconButton className="icon-button" tooltip="左右分栏终端" onClick={() => add("row")}>
+          <ToolIconButton
+            className="icon-button"
+            tooltip={translate("左右分栏终端", "Left and Right Column Terminal")}
+            onClick={() => add("row")}
+          >
             <Columns2 size={15} />
           </ToolIconButton>
           <ToolIconButton
             className="icon-button"
-            tooltip="上下分栏终端"
+            tooltip={translate("上下分栏终端", "Up and Down Column Terminal")}
             onClick={() => add("column")}
           >
             <Rows2 size={15} />
           </ToolIconButton>
           <ToolIconButton
             className="icon-button"
-            tooltip="终端会话列表"
+            tooltip={translate("终端会话列表", "Terminal Session List")}
             aria-pressed={showList}
             disabled={shells.length < 2}
             onClick={() => setShowList((value) => !value)}
@@ -74,7 +83,7 @@ export function TerminalWorkspace({
           </ToolIconButton>
           <ToolIconButton
             className="icon-button"
-            tooltip="关闭当前终端"
+            tooltip={translate("关闭当前终端", "Close Current Terminal")}
             disabled={!active}
             onClick={() => close(active)}
           >
@@ -83,7 +92,7 @@ export function TerminalWorkspace({
           {onCollapse && (
             <ToolIconButton
               className="icon-button"
-              tooltip="收起项目终端"
+              tooltip={translate("收起项目终端", "Close the project terminal")}
               tooltipSide="top"
               onClick={onCollapse}
             >
@@ -109,7 +118,7 @@ export function TerminalWorkspace({
                   <span>{shell.title}</span>
                   <ToolIconButton
                     className="icon-button"
-                    tooltip={`关闭${shell.title}`}
+                    tooltip={translate("关闭{0}", "Close {0}", shell.title)}
                     onClick={() => close(shell.id)}
                   >
                     <X size={13} />
@@ -136,13 +145,16 @@ export function TerminalWorkspace({
           {!shells.length && (
             <div className="terminal-manager-empty">
               <Terminal size={22} />
-              <span>没有打开的终端</span>
-              <Button onClick={() => add()}>新建终端</Button>
+              <span>{translate("没有打开的终端", "No terminal opened")}</span>
+              <Button onClick={() => add()}>{translate("新建终端", "New Terminal")}</Button>
             </div>
           )}
         </div>
         {showList && shells.length > 1 && (
-          <aside className="terminal-session-list" aria-label="终端会话列表">
+          <aside
+            className="terminal-session-list"
+            aria-label={translate("终端会话列表", "Terminal Session List")}
+          >
             {shells.map((shell) => (
               <div
                 key={shell.id}
@@ -151,7 +163,7 @@ export function TerminalWorkspace({
               >
                 <Button
                   aria-pressed={shell.id === active}
-                  aria-label={`切换到${shell.title}`}
+                  aria-label={translate("切换到{0}", "Switch to {0}", shell.title)}
                   onClick={() => setActive(shell.id)}
                 >
                   <Terminal size={13} />
@@ -162,7 +174,7 @@ export function TerminalWorkspace({
                 </Button>
                 <ToolIconButton
                   className="icon-button"
-                  tooltip={`关闭${shell.title}`}
+                  tooltip={translate("关闭{0}", "Close {0}", shell.title)}
                   onClick={() => close(shell.id)}
                 >
                   <X size={12} />

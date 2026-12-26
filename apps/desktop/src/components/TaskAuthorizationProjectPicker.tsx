@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button, Input } from "@lumo/ui";
 import { Check, Search, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
@@ -42,8 +43,12 @@ export function TaskAuthorizationProjectPicker({
   if (!projects.length) {
     return (
       <div className="task-authorization-project-picker">
-        <span className="task-authorization-project-label">允许提交到哪些项目</span>
-        <p className="form-hint">请先添加可用项目。</p>
+        <span className="task-authorization-project-label">
+          {translate("允许提交到哪些项目", "Which items are allowed to be submitted")}
+        </span>
+        <p className="form-hint">
+          {translate("请先添加可用项目。", "Please add the available items first.")}
+        </p>
       </div>
     );
   }
@@ -51,7 +56,7 @@ export function TaskAuthorizationProjectPicker({
   return (
     <div className="task-authorization-project-picker">
       <label className="task-authorization-project-label" htmlFor={id}>
-        允许提交到哪些项目
+        {translate("允许提交到哪些项目", "Which items are allowed to be submitted")}
       </label>
       <div
         className="task-authorization-project-control"
@@ -79,7 +84,7 @@ export function TaskAuthorizationProjectPicker({
                 <Button
                   type="button"
                   className="icon-button"
-                  aria-label={`移除项目：${name}`}
+                  aria-label={translate("移除项目：{0}", "Remove Item: {0}", name)}
                   disabled={disabled}
                   onClick={() => {
                     input.current?.focus();
@@ -104,7 +109,7 @@ export function TaskAuthorizationProjectPicker({
             spellCheck={false}
             disabled={disabled}
             value={query}
-            placeholder="搜索项目名称或 ID"
+            placeholder={translate("搜索项目名称或 ID", "Search for item name or ID")}
             onClick={() => setOpen(true)}
             onChange={(event) => {
               setQuery(event.target.value);
@@ -129,7 +134,12 @@ export function TaskAuthorizationProjectPicker({
         </div>
         {expanded && (
           <div className="task-authorization-project-menu" tabIndex={-1}>
-            <div id={listId} role="listbox" aria-label="可授权的项目" aria-multiselectable="true">
+            <div
+              id={listId}
+              role="listbox"
+              aria-label={translate("可授权的项目", "Authorized projects")}
+              aria-multiselectable="true"
+            >
               {matches.map((project, index) => {
                 const checked = selectedIds.includes(project.id);
                 return (
@@ -154,7 +164,9 @@ export function TaskAuthorizationProjectPicker({
                 );
               })}
             </div>
-            {!matches.length && <p role="status">没有匹配的项目</p>}
+            {!matches.length && (
+              <p role="status">{translate("没有匹配的项目", "No matching items")}</p>
+            )}
           </div>
         )}
       </div>

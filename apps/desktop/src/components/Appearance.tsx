@@ -1,27 +1,56 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { Monitor, Moon, Palette, Sun, Check } from "lucide-react";
 import { defaultTheme, useTheme, type ThemeMode, type ThemeBase } from "../lib/theme";
 import { Select } from "./Select";
 const modes = [
-  { id: "light", label: "亮色", icon: Sun },
-  { id: "dark", label: "暗色", icon: Moon },
-  { id: "system", label: "跟随系统", icon: Monitor },
-  { id: "custom", label: "自定义", icon: Palette },
+  {
+    id: "light",
+    get label() {
+      return translate("亮色", "Light");
+    },
+    icon: Sun,
+  },
+  {
+    id: "dark",
+    get label() {
+      return translate("暗色", "Dark");
+    },
+    icon: Moon,
+  },
+  {
+    id: "system",
+    get label() {
+      return translate("跟随系统", "Follow system");
+    },
+    icon: Monitor,
+  },
+  {
+    id: "custom",
+    get label() {
+      return translate("自定义", "Custom");
+    },
+    icon: Palette,
+  },
 ] as const;
-const colors = [
-  ["鸢尾紫", "#7769b2"],
-  ["湖水蓝", "#347fa0"],
-  ["苔绿", "#4f826c"],
-  ["玫瑰", "#b25f7c"],
-  ["琥珀", "#b78236"],
-  ["石墨", "#637084"],
+const colors = () => [
+  [translate("鸢尾紫", "Iris"), "#7769b2"],
+  [translate("湖水蓝", "Lake blue"), "#347fa0"],
+  [translate("苔绿", "Moss green"), "#4f826c"],
+  [translate("玫瑰", "Rose"), "#b25f7c"],
+  [translate("琥珀", "Amber"), "#b78236"],
+  [translate("石墨", "Graphite"), "#637084"],
 ];
 export function Appearance() {
   const { settings, set } = useTheme();
   return (
     <section className="setting-section appearance-settings">
-      <h2>外观</h2>
-      <div className="theme-options" role="radiogroup" aria-label="应用主题">
+      <h2>{translate("外观", "Appearance")}</h2>
+      <div
+        className="theme-options"
+        role="radiogroup"
+        aria-label={translate("应用主题", "App theme")}
+      >
         {modes.map(({ id, label, icon: Icon }) => (
           <UiButton
             type="button"
@@ -51,31 +80,31 @@ export function Appearance() {
         <div className="custom-theme-options">
           <div className="setting-row">
             <div>
-              <strong>基础外观</strong>
+              <strong>{translate("基础外观", "Base appearance")}</strong>
             </div>
             <Select
-              label="自定义主题基础外观"
+              label={translate("自定义主题基础外观", "Custom theme appearance")}
               value={settings.base}
               options={[
-                { value: "light", label: "亮色" },
-                { value: "dark", label: "暗色" },
-                { value: "system", label: "跟随系统" },
+                { value: "light", label: translate("亮色", "Light") },
+                { value: "dark", label: translate("暗色", "Dark") },
+                { value: "system", label: translate("跟随系统", "Follow system") },
               ]}
               onValueChange={(base) => set({ base: base as ThemeBase })}
             />
           </div>
           <div className="setting-row">
             <div>
-              <strong>主题色</strong>
+              <strong>{translate("主题色", "Accent color")}</strong>
             </div>
             <div className="accent-swatches">
-              {colors.map(([label, color]) => (
+              {colors().map(([label, color]) => (
                 <UiButton
                   key={color}
                   type="button"
                   className="accent-swatch"
                   title={label}
-                  aria-label={`${label}主题色`}
+                  aria-label={translate("{0}主题色", "{0} accent color", label)}
                   aria-pressed={settings.accent === color}
                   style={{ background: color }}
                   onClick={() => set({ accent: color })}
@@ -83,11 +112,14 @@ export function Appearance() {
                   {settings.accent === color && <Check size={13} />}
                 </UiButton>
               ))}
-              <label className="custom-color" title="选择任意主题色">
+              <label
+                className="custom-color"
+                title={translate("选择任意主题色", "Choose an accent color")}
+              >
                 <Palette size={15} />
                 <UiInput
                   type="color"
-                  aria-label="自定义主题色"
+                  aria-label={translate("自定义主题色", "Custom accent color")}
                   value={settings.accent}
                   onChange={(e) => set({ accent: e.target.value })}
                 />
@@ -99,7 +131,7 @@ export function Appearance() {
             className="text-button"
             onClick={() => set({ accent: defaultTheme.accent, base: defaultTheme.base })}
           >
-            重置自定义配色
+            {translate("重置自定义配色", "Reset custom colors")}
           </UiButton>
         </div>
       )}

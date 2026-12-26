@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Button } from "@lumo/ui";
@@ -176,7 +177,15 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
           dismissed: true,
         });
       } catch (error) {
-        useHub.getState().notify(`暂时无法保存引导进度：${errorText(error)}`);
+        useHub
+          .getState()
+          .notify(
+            translate(
+              "暂时无法保存引导进度：{0}",
+              "Could not save setup progress: {0}",
+              errorText(error),
+            ),
+          );
       } finally {
         onClose();
       }
@@ -185,7 +194,13 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
     act(async () => {
       if (!canStartLaunch(status)) {
         if (status.state === "login" && !supportsInstances(agent)) {
-          throw Error(`${status.reason} 完成官方登录后，点击「重新检测连接」。`);
+          throw Error(
+            translate(
+              "{0} 完成官方登录后，点击「重新检测连接」。",
+              "After signing in to {0}, select Check connection again.",
+              status.reason,
+            ),
+          );
         }
         if (
           choice.providerInstanceId &&
@@ -211,7 +226,8 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
       });
       rememberAgentSelection(choice);
       const session = useHub.getState().newSession("single", "", { selection: choice });
-      if (!session) throw Error("无法创建会话，请重试。");
+      if (!session)
+        throw Error(translate("无法创建会话，请重试。", "Could not create a session. Try again."));
       await useHub.getState().save();
       onClose();
     });
@@ -243,7 +259,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
               <Sparkles size={19} /> Lumo
             </span>
             <Button className="text-button" disabled={busy} onClick={skip}>
-              暂时跳过
+              {translate("暂时跳过", "Skip for now")}
             </Button>
           </header>
           <main className="setup-body">
@@ -251,7 +267,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
               <div className="setup-companion">
                 <img src="/mascot/lumo.png" alt="" width="200" height="200" />
               </div>
-              <Dialog.Title>开始使用 Lumo</Dialog.Title>
+              <Dialog.Title>{translate("开始使用 Lumo", "Get started with Lumo")}</Dialog.Title>
               <div className="setup-entry-list">
                 <Button
                   className="secondary setup-entry"
@@ -261,7 +277,9 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
                 >
                   <BookOpen size={20} aria-hidden="true" />
                   <span>
-                    <strong id="setup-tour-title">了解 Lumo 的功能</strong>
+                    <strong id="setup-tour-title">
+                      {translate("了解 Lumo 的功能", "Explore Lumo")}
+                    </strong>
                   </span>
                   <ArrowRight size={18} aria-hidden="true" />
                 </Button>
@@ -274,28 +292,43 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
                 >
                   <Download size={20} aria-hidden="true" />
                   <span>
-                    <strong id="setup-import-title">从其他 Agent 导入</strong>
-                    <small id="setup-import-description">MCP · Skills · 规则 · 历史会话</small>
+                    <strong id="setup-import-title">
+                      {translate("从其他 Agent 导入", "Import from another agent")}
+                    </strong>
+                    <small id="setup-import-description">
+                      {translate(
+                        "MCP · Skills · 规则 · 历史会话",
+                        "MCP · Skills · Rules · Session history",
+                      )}
+                    </small>
                   </span>
                   <ArrowRight size={18} aria-hidden="true" />
                 </Button>
               </div>
             </div>
-            <section className="setup-panel" aria-label="连接 Agent">
+            <section
+              className="setup-panel"
+              aria-label={translate("连接 Agent", "Connect an agent")}
+            >
               <div className="setup-panel-header">
-                <h2>连接 Agent</h2>
+                <h2>{translate("连接 Agent", "Connect an agent")}</h2>
                 <Button
                   className="icon-button"
                   disabled={busy}
                   onClick={() => act(refresh)}
-                  aria-label="重新检测连接"
-                  title="重新检测连接"
+                  aria-label={translate("重新检测连接", "Check connection again")}
+                  title={translate("重新检测连接", "Check connection again")}
                 >
                   <RefreshCw size={15} className={busy ? "spin" : ""} />
                 </Button>
               </div>
               {!loaded || (busy && !choice.agentId) ? (
-                <p role="status">正在检测这台电脑上的工具与配置……</p>
+                <p role="status">
+                  {translate(
+                    "正在检测这台电脑上的工具与配置……",
+                    "Checking tools and settings on this computer…",
+                  )}
+                </p>
               ) : (
                 <SetupConnection
                   agent={agent}
@@ -333,7 +366,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
                     )
                   }
                 >
-                  重新开始设置
+                  {translate("重新开始设置", "Restart setup")}
                 </Button>
               )}
               <Button
@@ -343,12 +376,12 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
                 onClick={proceed}
               >
                 {canStartLaunch(status)
-                  ? "进入工作台"
+                  ? translate("进入工作台", "Open workspace")
                   : status.state === "install"
-                    ? "安装并连接"
+                    ? translate("安装并连接", "Install and connect")
                     : status.state === "login"
-                      ? "连接账号"
-                      : "完成连接配置"}
+                      ? translate("连接账号", "Connect account")
+                      : translate("完成连接配置", "Finish connection setup")}
                 <ArrowRight size={16} />
               </Button>
             </section>

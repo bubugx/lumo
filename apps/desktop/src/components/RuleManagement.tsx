@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Button, Empty } from "@lumo/ui";
@@ -19,10 +20,10 @@ type RuleEntry = { resource: Resource; scope: ResourceScope };
 const unassignedProject = "__unassigned__";
 const scopeName = (scope: ResourceScope) =>
   scope.kind === "global"
-    ? "全局规则"
+    ? translate("全局规则", "Global rules")
     : scope.workspace
-      ? `项目规则 · ${scope.workspace.name}`
-      : "未关联项目";
+      ? translate("项目规则 · {0}", "Project rules {0}", scope.workspace.name)
+      : translate("未关联项目", "Unconnected Items");
 
 export function RuleManagement({ target }: { target?: SettingsTarget }) {
   const s = useHub(
@@ -109,10 +110,17 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
     if (!editor) return;
     const { resource, scope } = editor;
     if (resource) {
-      if (!scope.root) throw Error("请先将规则所在目录添加为项目，再编辑规则");
+      if (!scope.root)
+        throw Error(
+          translate(
+            "请先将规则所在目录添加为项目，再编辑规则",
+            "Please add the directory of the rules to the item first and edit the rule",
+          ),
+        );
       await call("write_workspace_file", { cwd: scope.root, path: resource.path, content });
     } else {
-      if (scope.kind === "project" && !scope.root) throw Error("请选择所属项目");
+      if (scope.kind === "project" && !scope.root)
+        throw Error(translate("请选择所属项目", "Select the items to belong to"));
       await call("create_resource", {
         kind: "rule",
         name,
@@ -133,9 +141,11 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
     let imported = 0;
     try {
       const selected = await open({
-        title: `导入${scopeName(destination)}`,
+        title: translate("导入{0}", "Import {0}", scopeName(destination)),
         multiple: true,
-        filters: [{ name: "Markdown 文档", extensions: ["md", "txt"] }],
+        filters: [
+          { name: translate("Markdown 文档", "Markdown Document"), extensions: ["md", "txt"] },
+        ],
       });
       const paths = selected ? (Array.isArray(selected) ? selected : [selected]) : [];
       for (const path of [...new Set(paths)]) {
@@ -163,7 +173,17 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
       }
       if (imported || failures.length)
         s.notify(
-          [imported ? `已导入 ${imported} 项到${scopeName(destination)}` : "", ...failures]
+          [
+            imported
+              ? translate(
+                  "已导入 {0} 项到{1}",
+                  "Imported {0} entry to {1}",
+                  imported,
+                  scopeName(destination),
+                )
+              : "",
+            ...failures,
+          ]
             .filter(Boolean)
             .join("\n"),
         );
@@ -182,12 +202,17 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
     <>
       <div className="settings-heading">
         <div>
-          <h1>规则</h1>
-          <p>全局规则适用于所有会话，项目规则仅在关联项目中加载。</p>
+          <h1>{translate("规则", "Rules")}</h1>
+          <p>
+            {translate(
+              "全局规则适用于所有会话，项目规则仅在关联项目中加载。",
+              "The global rules apply to all sessions, and the project rules are only included in related items.",
+            )}
+          </p>
         </div>
         <RefreshButton
           className="secondary"
-          title="刷新规则"
+          title={translate("刷新规则", "Refresh Rules")}
           loading={scanning}
           disabled={view === "project" && !workspace}
           onRefresh={() => s.scan(cwd || undefined)}
@@ -199,7 +224,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
           onClick={() => void importFiles()}
         >
           <Download size={14} />
-          导入
+          {translate("导入", "Import")}
         </Button>
         <Button
           className="primary"
@@ -207,10 +232,14 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
           onClick={() => setEditor({ scope })}
         >
           <Plus size={15} />
-          添加
+          {translate("添加", "Add")}
         </Button>
       </div>
-      <div className="plugin-view-tabs rule-scope-tabs" role="tablist" aria-label="规则范围">
+      <div
+        className="plugin-view-tabs rule-scope-tabs"
+        role="tablist"
+        aria-label={translate("规则范围", "Scope of the rules")}
+      >
         {(["global", "project"] as const).map((value) => (
           <Button
             key={value}
@@ -235,7 +264,9 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
               document.getElementById(`${tabsId}-${next}`)?.focus();
             }}
           >
-            {value === "global" ? "全局规则" : "项目规则"}
+            {value === "global"
+              ? translate("全局规则", "Global rules")
+              : translate("项目规则", "Project rules")}
           </Button>
         ))}
       </div>
@@ -251,7 +282,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
           <div className="rule-project-scope">
             {!!selectedProject && (
               <Select
-                label="所属项目"
+                label={translate("所属项目", "Items to which")}
                 value={selectedProject}
                 onValueChange={(id) => {
                   setProjectId(id);
@@ -267,8 +298,11 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
                     ? [
                         {
                           value: unassignedProject,
-                          label: "未关联项目",
-                          description: "目录尚未添加为项目",
+                          label: translate("未关联项目", "Unconnected Items"),
+                          description: translate(
+                            "目录尚未添加为项目",
+                            "Directory not added as item",
+                          ),
                         },
                       ]
                     : []),
@@ -281,9 +315,16 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
           <ManagementSearch
             value={query}
             onChange={setQuery}
-            label={view === "global" ? "搜索全局规则" : "搜索项目规则"}
+            label={
+              view === "global"
+                ? translate("搜索全局规则", "Search for global rules")
+                : translate("搜索项目规则", "Search project rules")
+            }
           />
-          <span className="management-result-count">{visible.length} 项</span>
+          <span className="management-result-count">
+            {visible.length}
+            {translate(" 项", " Item")}
+          </span>
         </div>
         <div className="resource-list">
           {visible.map(({ resource, scope }) => (
@@ -300,7 +341,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
                 </div>
                 <Button
                   className={`toggle ${resource.enabled ? "on" : ""}`}
-                  aria-label={`${resource.enabled ? "停用" : "启用"} ${resource.name}`}
+                  aria-label={`${resource.enabled ? translate("停用", "Disable") : translate("启用", "Enable")} ${resource.name}`}
                   aria-pressed={resource.enabled}
                   onClick={() => {
                     const latest = useHub.getState();
@@ -315,19 +356,19 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
                 </Button>
                 <Button
                   className="secondary"
-                  aria-label={`编辑 ${resource.name}`}
+                  aria-label={translate("编辑 {0}", "Edit {0}", resource.name)}
                   disabled={!scope.root}
                   onClick={() => setEditor({ resource, scope })}
                 >
-                  编辑
+                  {translate("编辑", "Edit")}
                 </Button>
                 <Button
                   className="secondary"
-                  aria-label={`移除 ${resource.name}`}
+                  aria-label={translate("移除 {0}", "Remove {0}", resource.name)}
                   disabled={!!busy || !scope.root}
                   onClick={() => setRemoving({ resource, scope })}
                 >
-                  移除
+                  {translate("移除", "Remove")}
                 </Button>
               </article>
             </section>
@@ -339,14 +380,14 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
             size="compact"
             title={
               scanning
-                ? "正在读取规则…"
+                ? translate("正在读取规则…", "Reading Rule...")
                 : query
-                  ? "没有匹配的规则"
+                  ? translate("没有匹配的规则", "There are no matching rules.")
                   : view === "global"
-                    ? "还没有全局规则"
+                    ? translate("还没有全局规则", "There are no global rules.")
                     : !selectedProject
-                      ? "还没有项目"
-                      : "该项目还没有规则"
+                      ? translate("还没有项目", "There's no project.")
+                      : translate("该项目还没有规则", "There are no rules on this project.")
             }
           >
             {!scanning && (query || canCreate) && (
@@ -354,7 +395,11 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
                 className="secondary"
                 onClick={() => (query ? setQuery("") : setEditor({ scope }))}
               >
-                {query ? "清除搜索" : view === "global" ? "添加全局规则" : "添加项目规则"}
+                {query
+                  ? translate("清除搜索", "Clear Search")
+                  : view === "global"
+                    ? translate("添加全局规则", "Add global rules")
+                    : translate("添加项目规则", "Add Item Rule")}
               </Button>
             )}
           </Empty>
@@ -362,7 +407,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
       </section>
       {editor && (
         <Modal
-          title={`${editor.resource ? "编辑" : "添加"}${editor.scope.kind === "global" ? "全局规则" : "项目规则"}`}
+          title={`${editor.resource ? translate("编辑", "Edit") : translate("添加", "Add")}${editor.scope.kind === "global" ? translate("全局规则", "Global rules") : translate("项目规则", "Project rules")}`}
           onClose={() => setEditor(null)}
         >
           <ResourceForm
@@ -373,21 +418,25 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
           >
             <div className="rule-form-scope">
               <strong>{scopeName(editor.scope)}</strong>
-              <span>{editor.scope.root || "适用于所有会话"}</span>
+              <span>{editor.scope.root || translate("适用于所有会话", "All Sessions")}</span>
             </div>
           </ResourceForm>
         </Modal>
       )}
       {removing && (
         <Modal
-          title={`移除 ${removing.resource.name}`}
+          title={translate("移除 {0}", "Remove {0}", removing.resource.name)}
           onClose={() => {
             if (busy !== "remove") setRemoving(null);
           }}
         >
           <p>
-            从{scopeName(removing.scope)}中移除此规则。完整文件会移至所在空间的 .lumo
-            回收目录，可手动恢复。
+            {translate("从", "From ")}
+            {scopeName(removing.scope)}
+            {translate(
+              "中移除此规则。完整文件会移至所在空间的 .lumo 回收目录，可手动恢复。",
+              ". The complete file will be moved to the.lumo recovery directory of the space in which it is located and can be restored manually.",
+            )}
           </p>
           <p className="rule-remove-path">{removing.resource.path}</p>
           <div className="modal-actions">
@@ -396,7 +445,7 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
               disabled={busy === "remove"}
               onClick={() => setRemoving(null)}
             >
-              取消
+              {translate("取消", "Cancel")}
             </Button>
             <Button
               className="primary"
@@ -422,7 +471,9 @@ export function RuleManagement({ target }: { target?: SettingsTarget }) {
                   .finally(() => setBusy(""));
               }}
             >
-              {busy === "remove" ? "正在移除…" : "确认移除"}
+              {busy === "remove"
+                ? translate("正在移除…", "Removing...")
+                : translate("确认移除", "Confirm Remove")}
             </Button>
           </div>
         </Modal>

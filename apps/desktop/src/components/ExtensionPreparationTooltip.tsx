@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Check } from "lucide-react";
 import {
   extensionPreparationMessage,
@@ -19,18 +20,18 @@ export function ExtensionPreparationTooltip({ state }: { state?: ExtensionEditor
   return (
     <div className="extension-preparation-tooltip">
       <div className="extension-preparation-tooltip-heading">
-        <strong>正在准备编辑器扩展</strong>
+        <strong>{translate("正在准备编辑器扩展", "Preparing editor extension")}</strong>
         {percent !== undefined && <span>{percent}%</span>}
       </div>
       <p>{extensionPreparationMessage(state?.stage, download)}</p>
       {downloading && (
         <progress
-          aria-label="编辑器环境下载进度"
+          aria-label={translate("编辑器环境下载进度", "Download progress in editor environment")}
           max={download.total || undefined}
           value={download.total ? download.bytes : undefined}
         />
       )}
-      <ol aria-label="编辑器扩展准备步骤">
+      <ol aria-label={translate("编辑器扩展准备步骤", "Editor Extension Preparation Step")}>
         {extensionPreparationStages.map((item, index) => (
           <li
             key={item.id}
@@ -40,11 +41,21 @@ export function ExtensionPreparationTooltip({ state }: { state?: ExtensionEditor
               {index < step ? <Check size={12} /> : index + 1}
             </span>
             <span>{item.label}</span>
-            <span>{index < step ? "已完成" : index === step ? "进行中" : "等待"}</span>
+            <span>
+              {index < step
+                ? translate("已完成", "Done")
+                : index === step
+                  ? translate("进行中", "In progress")
+                  : translate("等待", "Waiting")}
+            </span>
           </li>
         ))}
       </ol>
-      <span className="extension-preparation-tooltip-time">已用时 {state?.elapsed ?? 0} 秒</span>
+      <span className="extension-preparation-tooltip-time">
+        {translate("已用时 ", "Used ")}
+        {state?.elapsed ?? 0}
+        {translate(" 秒", " sec")}
+      </span>
     </div>
   );
 }

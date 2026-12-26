@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { LumoTasks } from "./LumoTasks";
 import { useLumoWork } from "../lib/lumo-work";
 import { watchLumoWork } from "../lib/lumo-work-host";
@@ -58,7 +59,12 @@ function createArtifact(kind: string) {
         "i",
       ).test(r.name),
   );
-  const text = `请${resource ? `使用 @${resource.name} ` : ""}创建一个${kind}，先和我确认具体内容与要求。`;
+  const text = translate(
+    "请{0}创建一个{1}，先和我确认具体内容与要求。",
+    "Please {0}create a {1}. Confirm the content and requirements with me first.",
+    resource ? translate("使用 @{0} ", "use @{0} to ", resource.name) : "",
+    kind,
+  );
   window.dispatchEvent(
     new CustomEvent("lumo:compose", {
       detail: {
@@ -169,33 +175,41 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
       className="execution-float"
       hidden={!visible}
       inert={inert}
-      aria-label="会话执行概览"
+      aria-label={translate("会话执行概览", "Overview of session execution")}
     >
       {concierge && session ? (
         <LumoTasks sessionId={session.id} variant="panel" />
       ) : (
         <>
           {session && !session.archivedAt && (
-            <section aria-label="关联任务">
+            <section aria-label={translate("关联任务", "Associated tasks")}>
               <header>
-                <span>关联任务</span>
+                <span>{translate("关联任务", "Associated tasks")}</span>
               </header>
               <ConversationTask session={session} />
             </section>
           )}
           <section>
             <header>
-              <span>输出内容</span>
+              <span>{translate("输出内容", "Output Contents")}</span>
               {visible && (
                 <Menu
-                  label="创建文件或站点"
+                  label={translate("创建文件或站点", "Create File or Site")}
                   trigger={
-                    <UiButton className="icon-button" aria-label="创建文件或站点">
+                    <UiButton
+                      className="icon-button"
+                      aria-label={translate("创建文件或站点", "Create File or Site")}
+                    >
                       <Plus size={15} />
                     </UiButton>
                   }
-                  items={["文档", "表格", "演示文稿", "网站"].map((kind) => ({
-                    label: `创建${kind}`,
+                  items={[
+                    translate("文档", "Document"),
+                    translate("表格", "Spreadsheet"),
+                    translate("演示文稿", "Presentation"),
+                    translate("网站", "Website"),
+                  ].map((kind) => ({
+                    label: translate("创建{0}", "Create {0}", kind),
                     onSelect: () => createArtifact(kind),
                   }))}
                 />
@@ -222,7 +236,7 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
             ) : (
               <UiButton className="execution-empty-action" onClick={() => createArtifact("文档")}>
                 <FilePlus2 size={14} />
-                创建文件或站点
+                {translate("创建文件或站点", "Create File or Site")}
               </UiButton>
             )}
             {outputFiles.length > 3 && (
@@ -230,7 +244,9 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
                 className="execution-see-all"
                 onClick={() => openArtifact(outputFiles.at(-1)!.path, true)}
               >
-                查看全部 {outputFiles.length} 个变更
+                {translate("查看全部 ", "View All ")}
+                {outputFiles.length}
+                {translate(" 个变更", " Change")}
               </UiButton>
             )}
           </section>
@@ -240,7 +256,7 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
       )}
       <section>
         <header>
-          <span>后台进程</span>
+          <span>{translate("后台进程", "Backstage process")}</span>
           {!!processes.length && <small>{processes.length}</small>}
         </header>
         {processes.slice(0, 2).map((process) => (
@@ -252,19 +268,23 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
           >
             <Terminal size={14} />
             <span>{process.title}</span>
-            <i className="process-running" aria-label="运行中" />
+            <i className="process-running" aria-label={translate("运行中", "Running")} />
           </UiButton>
         ))}
         {!processes.length && (
-          <p className="execution-empty">{terminalError ? "无法读取本机进程" : "暂无后台进程"}</p>
+          <p className="execution-empty">
+            {terminalError
+              ? translate("无法读取本机进程", "Could not initialise Bonobo")
+              : translate("暂无后台进程", "No backstage process for the moment")}
+          </p>
         )}
       </section>
       <section>
         <header>
-          <span>来源</span>
+          <span>{translate("来源", "Source")}</span>
           <UiButton
             className="icon-button"
-            aria-label="添加来源"
+            aria-label={translate("添加来源", "Add Source")}
             onClick={() => window.dispatchEvent(new Event("lumo:add-source"))}
           >
             <Plus size={15} />
@@ -287,12 +307,18 @@ export function ActivityFloat({ inert = false }: { inert?: boolean }) {
             <span>{source.name}</span>
           </UiButton>
         ))}
-        {!overview.sources.length && <p className="execution-empty">本会话发送的图片和文件</p>}
+        {!overview.sources.length && (
+          <p className="execution-empty">
+            {translate("本会话发送的图片和文件", "Pictures and files sent by this session")}
+          </p>
+        )}
         {!!overview.sources.length && (
           <UiButton className="execution-see-all" onClick={() => openSources(session!.id)}>
             <ListTree size={13} />
-            查看全部
-            {overview.sources.length > 2 ? ` ${overview.sources.length} 项` : ""}
+            {translate("查看全部", "View All ")}
+            {overview.sources.length > 2
+              ? translate(" {0} 项", " {0} entry", overview.sources.length)
+              : ""}
           </UiButton>
         )}
       </section>
@@ -312,10 +338,17 @@ export function ChangesSummary({ sessionId }: { sessionId?: string }) {
     <UiButton
       className="composer-changes-summary"
       onClick={() => openArtifact(outputFiles.at(-1)!.path, true, session.id)}
-      aria-label={`查看 ${outputFiles.length} 个文件的变更`}
+      aria-label={translate(
+        "查看 {0} 个文件的变更",
+        "View changes in {0} files",
+        outputFiles.length,
+      )}
     >
       <File size={13} />
-      <span>{outputFiles.length} 个文件已更改</span>
+      <span>
+        {outputFiles.length}
+        {translate(" 个文件已更改", " File Changed")}
+      </span>
       {overview.hasLineCounts && (
         <>
           <b className="lines-added">+{overview.additions}</b>

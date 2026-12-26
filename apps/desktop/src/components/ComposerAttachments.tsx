@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import {
   useCallback,
   useEffect,
@@ -66,11 +67,15 @@ export function useComposerAttachments(
                 await call<Attachment>("import_attachment_path", { path: input, sessionId }),
               );
           } else {
-            if (input.size > 20 * 1024 * 1024) throw new Error("单个附件不能超过 20 MB");
+            if (input.size > 20 * 1024 * 1024)
+              throw new Error(
+                translate("单个附件不能超过 20 MB", "Individual attachments may not exceed 20 MB"),
+              );
             const data = await new Promise<string>((resolve, reject) => {
               const reader = new FileReader();
               reader.onload = () => resolve(String(reader.result).split(",")[1]);
-              reader.onerror = () => reject(new Error("无法读取文件"));
+              reader.onerror = () =>
+                reject(new Error(translate("无法读取文件", "Could not read file")));
               reader.readAsDataURL(input);
             });
             loaded.push(
@@ -80,7 +85,12 @@ export function useComposerAttachments(
         }
         if (!alive.current) return;
         if (currentSession.current !== sessionId) {
-          notify("已切换会话，请在目标会话重新添加文件");
+          notify(
+            translate(
+              "已切换会话，请在目标会话重新添加文件",
+              "Toggled session. Please add a new file to the target session",
+            ),
+          );
           return;
         }
         for (const path of directories) {
@@ -92,7 +102,12 @@ export function useComposerAttachments(
             merged.length > 12 ||
             merged.reduce((total, attachment) => total + attachment.size, 0) > 50 * 1024 * 1024
           ) {
-            notify("每次最多 12 个附件，总大小不能超过 50 MB");
+            notify(
+              translate(
+                "每次最多 12 个附件，总大小不能超过 50 MB",
+                "Up to 12 attachments at each time, not more than 50 MB",
+              ),
+            );
             return previous;
           }
           return merged;
@@ -107,7 +122,11 @@ export function useComposerAttachments(
 
   const pickFiles = async () => {
     try {
-      const paths = await open({ title: "添加文件或图片", multiple: true, directory: false });
+      const paths = await open({
+        title: translate("添加文件或图片", "Add files or images"),
+        multiple: true,
+        directory: false,
+      });
       if (paths) addAttachments(Array.isArray(paths) ? paths : [paths]);
     } catch (error) {
       notify(errorText(error));
@@ -148,7 +167,7 @@ export function ComposerAttachments({
             <button
               type="button"
               className="composer-image-trigger"
-              aria-label={`预览 ${attachment.name}`}
+              aria-label={translate("预览 {0}", "Preview {0}", attachment.name)}
             >
               <img src={attachment.preview} alt="" />
             </button>

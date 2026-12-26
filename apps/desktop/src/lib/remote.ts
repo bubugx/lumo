@@ -136,9 +136,16 @@ export type RemoteConfig = {
   trusted?: boolean;
   revokePending?: boolean;
   scope?: RemoteScope;
+  peerName?: string;
 };
 
-export function createRemote(channel: string) {
+export const isMobileRemoteChannel = (channel: string) =>
+  channel === "mobile" || channel.startsWith("mobile:");
+
+export function createRemote(
+  channel: string,
+  lifecycle?: { save: () => Promise<void>; remove: () => Promise<void> },
+) {
   type RemoteSnapshot = { sessions: Array<{ id: string }>; [key: string]: unknown };
   const media = new RemoteMedia();
   type SearchHit = { kind: "session" | "schedule"; id: string };
@@ -156,6 +163,7 @@ export function createRemote(channel: string) {
     approved: boolean;
     pending: boolean;
     sharing: boolean;
+    suspended: boolean;
     error: string;
   }>(() => ({
     status: "disconnected",
@@ -163,6 +171,7 @@ export function createRemote(channel: string) {
     approved: false,
     pending: false,
     sharing: false,
+    suspended: false,
     error: "",
   }));
   const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
@@ -249,7 +258,24 @@ export function createRemote(channel: string) {
     );
   }
   async function rememberRemote(config: RemoteConfig) {
-    await credentials({ ...config, expires: 0 }, false);
+    await withCredentials(async () => {
+      await lifecycle?.save();
+      await call("remote_credentials", {
+        value: { ...config, expires: 0 },
+        clear: false,
+        channel,
+      });
+    });
+  }
+  async function savePeerName(room: string, name: string, onlyIfMissing = false) {
+    await withCredentials(async () => {
+      const { config } = useRemote.getState();
+      if (config?.room !== room || !config.trusted || config.revokePending) return;
+      if (onlyIfMissing && config.peerName) return;
+      const named = { ...config, peerName: name };
+      await call("remote_credentials", { value: named, clear: false, channel });
+      if (useRemote.getState().config === config) useRemote.setState({ config: named });
+    });
   }
   async function remoteStart(config: RemoteConfig) {
     if (config.revokePending) throw Error("解除配对尚未完成，请联网重试");
@@ -277,6 +303,7 @@ export function createRemote(channel: string) {
       status: "connecting",
       approved: false,
       sharing: false,
+      suspended: false,
       pending: false,
       error: "",
     });
@@ -359,6 +386,7 @@ export function createRemote(channel: string) {
             expires: 0,
             trusted: false,
             revokePending: true,
+            ...(config.peerName ? { peerName: config.peerName } : {}),
           }
         : null;
     useRemote.setState({ config: pending ?? undefined });
@@ -389,9 +417,11 @@ export function createRemote(channel: string) {
       failure ??= e;
     }
     if (failure) throw new Error(`已停止本次连接，解除配对未完成：${errorText(failure)}`);
+    if (epoch === peerEpoch) await lifecycle?.remove();
   }
   async function remoteSuspend() {
     clearConnection();
+    useRemote.setState({ suspended: true });
     await call("remote_disconnect", { channel });
   }
   async function setDesktopPermission(enabled: boolean) {
@@ -910,7 +940,7 @@ export function createRemote(channel: string) {
           "task_global_automation_v1",
           "task_timeline_v1",
           "task_timeline_rich_v1",
-          ...(channel === "mobile" && allowsDesktopControl(pairedScope())
+          ...(isMobileRemoteChannel(channel) && allowsDesktopControl(pairedScope())
             ? [pairingDelegationCapability, assistedScreenPermissionCapability]
             : []),
         ],
@@ -953,6 +983,7 @@ export function createRemote(channel: string) {
         ...config,
         trusted: true,
         expires: 0,
+        ...(useRemote.getState().peer ? { peerName: useRemote.getState().peer } : {}),
         ...(!config.trusted ? { scope: "collaboration" } : {}),
       };
       if (!config.trusted) await openRemoteAccessForPairing();
@@ -1385,7 +1416,7 @@ export function createRemote(channel: string) {
     }
     if (request.method?.startsWith("pairing_")) {
       const config = useRemote.getState().config;
-      if (channel !== "mobile") throw Error("只有手机可以协助其他电脑配对");
+      if (!isMobileRemoteChannel(channel)) throw Error("只有手机可以协助其他电脑配对");
       const epoch = peerEpoch;
       const assertPhone = () => {
         const current = useRemote.getState();
@@ -1403,7 +1434,7 @@ export function createRemote(channel: string) {
       };
       assertPhone();
       const { pairingDelegation } = await import("./pairing-delegation-runtime");
-      return pairingDelegation.dispatch(request.method, args, assertPhone);
+      return pairingDelegation.dispatch(request.method, args, assertPhone, channel);
     }
     if (request.method === "desktop_ping") return { ok: true };
     if (request.method?.startsWith("lumo_")) {
@@ -2569,6 +2600,7 @@ export function createRemote(channel: string) {
     const unlistenRelay = await listen<{
       type: string;
       payload?: Packet;
+      channel?: string;
       connectionId?: string;
       receivedAt?: number;
       reason?: string;
@@ -2576,6 +2608,7 @@ export function createRemote(channel: string) {
       permanent?: boolean;
     }>("remote-relay", async (event) => {
       const message = event.payload;
+      if (message.channel && message.channel !== channel) return;
       if (message.connectionId && message.connectionId !== connectionId) return;
       if (stopped) return;
       if (typeof message.receivedAt === "number" && Number.isFinite(message.receivedAt)) {
@@ -2645,12 +2678,18 @@ export function createRemote(channel: string) {
             Array.isArray(request.capabilities) && request.capabilities.includes("snapshot_ack"),
           );
           const trusted = config.trusted === true;
+          const peer = String(request.name || (isMobileRemoteChannel(channel) ? "手机" : "电脑"))
+            .trim()
+            .slice(0, 80);
           useRemote.setState({
-            peer: String(request.name || "移动设备").slice(0, 50),
+            peer,
             pending: !trusted,
             approved: trusted,
           });
           if (trusted) {
+            if (!config.peerName && peer) {
+              void savePeerName(config.room, peer, true).catch(() => {});
+            }
             await send(consent(true));
             if (requestEpoch === peerEpoch) broadcast.schedule();
           }
@@ -2786,7 +2825,12 @@ export function createRemote(channel: string) {
       useRemote.setState({ config: saved });
       return;
     }
-    await remoteStart(saved);
+    try {
+      await remoteStart(saved);
+    } catch (error) {
+      if (epoch === peerEpoch && saved.trusted) useRemote.setState({ config: saved });
+      throw error;
+    }
   }
   async function loadSavedPairing() {
     const saved = await credentials(null, false);
@@ -2796,6 +2840,7 @@ export function createRemote(channel: string) {
   }
 
   return {
+    channel,
     useRemote,
     rememberRemote,
     remoteStart,
@@ -2811,6 +2856,7 @@ export function createRemote(channel: string) {
     newRemoteKey,
     restoreRemote,
     loadSavedPairing,
+    savePeerName,
   };
 }
 export const desktopRemote = createRemote("desktop");
@@ -2833,6 +2879,7 @@ export function initRemote() {
     const results = await Promise.allSettled([
       desktopRemote.restoreRemote(true),
       mobileRemote.restoreRemote(true),
+      import("./remote-pairings").then(({ loadRemotePairings }) => loadRemotePairings()),
       import("./pairing-delegation-runtime").then(({ pairingDelegation }) =>
         pairingDelegation.resume(),
       ),

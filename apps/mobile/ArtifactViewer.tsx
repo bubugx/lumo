@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import React, { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -114,12 +115,13 @@ export function ArtifactScope({
     files: (Artifact & { messageId: string; time: number })[];
   }[] = [];
   let round = 0;
-  let title = "Agent 交付";
+  let title = localize("Agent 交付", "Agent deliverable");
   const runs = new Map<string, { round: number; title: string }>();
   for (const row of session?.messages || [message]) {
     if (row.role === "user") {
       round++;
-      title = row.text.replace(/\s+/g, " ").slice(0, 80) || "本轮需求";
+      title =
+        row.text.replace(/\s+/g, " ").slice(0, 80) || localize("本轮需求", "Request for this turn");
     }
     if (row.role !== "assistant") continue;
     if (row.runId && !runs.has(row.runId))
@@ -147,7 +149,11 @@ export function ArtifactScope({
       ),
     )
   )
-    orderedGroups.unshift({ round: 0, title: "当前文件", files: [selected] });
+    orderedGroups.unshift({
+      round: 0,
+      title: localize("当前文件", "Current file"),
+      files: [selected],
+    });
   const allFiles = orderedGroups.flatMap((g) => g.files);
   const selectedIndex = allFiles.findIndex(
     (f) => f.path === selected?.path && f.messageId === selected.messageId,
@@ -216,7 +222,12 @@ export function ArtifactScope({
     if (!selected) return;
     setBusy(true);
     if (!connection.state.snapshot.capabilities?.includes("message_artifacts")) {
-      setError("请先将电脑端 Lumo 更新到支持产物查看的版本");
+      setError(
+        localize(
+          "请先将电脑端 Lumo 更新到支持产物查看的版本",
+          "Update Lumo on your computer to view artifacts.",
+        ),
+      );
       setBusy(false);
       return;
     }
@@ -293,8 +304,11 @@ export function ArtifactScope({
           page = await request(position);
           if (stamp !== generation.current) return;
           if (page.revision !== revision || page.bytes !== bytes)
-            throw Error("文件已更新，请重新打开预览");
-          if (page.nextOffset !== null && page.nextOffset <= position) throw Error("文件读取中断");
+            throw Error(
+              localize("文件已更新，请重新打开预览", "The file has changed. Reopen the preview."),
+            );
+          if (page.nextOffset !== null && page.nextOffset <= position)
+            throw Error(localize("文件读取中断", "File reading was interrupted"));
           add(page.data);
         }
       }
@@ -376,9 +390,12 @@ export function ArtifactScope({
               format: paged && (!html || plain) ? "binary" : undefined,
             });
             if (position === 0) revision = page.revision;
-            if (revision !== page.revision) throw Error("文件已更新，请重新下载");
+            if (revision !== page.revision)
+              throw Error(
+                localize("文件已更新，请重新下载", "The file has changed. Download it again."),
+              );
             if (page.nextOffset !== null && page.nextOffset <= position)
-              throw Error("文件读取中断");
+              throw Error(localize("文件读取中断", "File reading was interrupted"));
             write(page.data);
             position = page.nextOffset;
           }
@@ -391,7 +408,7 @@ export function ArtifactScope({
         const Sharing = await import("expo-sharing");
         if (await Sharing.isAvailableAsync())
           await Sharing.shareAsync(file.uri, { mimeType: fileType });
-        else throw Error("当前设备不支持打开文件");
+        else throw Error(localize("当前设备不支持打开文件", "This device cannot open the file"));
       } else {
         const url = URL.createObjectURL(new Blob(parts, { type: fileType }));
         const link = document.createElement("a");
@@ -410,13 +427,18 @@ export function ArtifactScope({
     <ArtifactContext.Provider value={open}>
       {children}
       {!!message.artifacts?.length && (
-        <View style={{ marginTop: 12, gap: 8 }} accessibilityLabel="交付产物">
-          <Text style={s.muted}>交付产物 · {message.artifacts.length}</Text>
+        <View
+          style={{ marginTop: 12, gap: 8 }}
+          accessibilityLabel={localize("交付产物", "Deliverables")}
+        >
+          <Text style={s.muted}>
+            {localize("交付产物 ·", "Deliverables ·")} {message.artifacts.length}
+          </Text>
           {message.artifacts.map((file) => (
             <Pressable
               key={file.path}
               accessibilityRole="button"
-              accessibilityLabel={`查看产物 ${file.name}`}
+              accessibilityLabel={localize("查看产物 {1}", "View artifact {1}", file.name)}
               onPress={() => open(file.path)}
               style={s.card}
             >
@@ -447,7 +469,7 @@ export function ArtifactScope({
               </Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="下载产物"
+                accessibilityLabel={localize("下载产物", "Download artifact")}
                 disabled={!displayReady || downloadBusy}
                 onPress={() => void save()}
                 style={s.action}
@@ -456,7 +478,7 @@ export function ArtifactScope({
               </Pressable>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="刷新产物预览"
+                accessibilityLabel={localize("刷新产物预览", "Refresh artifact preview")}
                 disabled={busy || downloadBusy}
                 style={s.action}
                 onPress={() => {
@@ -472,7 +494,7 @@ export function ArtifactScope({
               </Pressable>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="关闭产物预览"
+                accessibilityLabel={localize("关闭产物预览", "Close artifact preview")}
                 onPress={closePreview}
                 style={s.action}
               >
@@ -480,9 +502,9 @@ export function ArtifactScope({
               </Pressable>
             </View>
             <FilePreviewNavigation
-              title="会话产物"
-              listLabel="查看全部会话产物"
-              fileLabel="产物"
+              title={localize("会话产物", "Conversation artifacts")}
+              listLabel={localize("查看全部会话产物", "View all conversation artifacts")}
+              fileLabel={localize("产物", "Artifacts")}
               icon="documents-outline"
               index={selectedIndex}
               count={allFiles.length}
@@ -495,11 +517,14 @@ export function ArtifactScope({
                 style={{ flex: 1 }}
                 contentContainerStyle={{ padding: 16, gap: 14 }}
                 keyboardShouldPersistTaps="handled"
-                accessibilityLabel="按对话轮次分组的产物"
+                accessibilityLabel={localize(
+                  "按对话轮次分组的产物",
+                  "Artifacts grouped by conversation turn",
+                )}
               >
                 <TextInput
-                  accessibilityLabel="搜索会话产物"
-                  placeholder="搜索产物或本轮需求…"
+                  accessibilityLabel={localize("搜索会话产物", "Search conversation artifacts")}
+                  placeholder={localize("搜索产物或本轮需求…", "Search artifacts or requests…")}
                   placeholderTextColor={colors.muted}
                   value={search}
                   onChangeText={setSearch}
@@ -527,8 +552,8 @@ export function ArtifactScope({
                   .map((group) => (
                     <View key={group.round} style={{ gap: 8 }}>
                       <Text style={s.text}>
-                        {group.round ? `第 ${group.round} 轮` : group.title} · {group.files.length}{" "}
-                        个产物
+                        {group.round ? localize("第 {1} 轮", "Turn {1}", group.round) : group.title}{" "}
+                        · {group.files.length} {localize("个产物", "artifacts")}
                       </Text>
                       <Text numberOfLines={1} ellipsizeMode="tail" style={s.muted}>
                         {group.title}
@@ -537,7 +562,11 @@ export function ArtifactScope({
                         <Pressable
                           key={`${file.messageId}:${file.path}`}
                           accessibilityRole="button"
-                          accessibilityLabel={`切换产物 ${file.name}`}
+                          accessibilityLabel={localize(
+                            "切换产物 {1}",
+                            "Switch to artifact {1}",
+                            file.name,
+                          )}
                           accessibilityState={{
                             selected:
                               selected.path === file.path && selected.messageId === file.messageId,
@@ -572,13 +601,18 @@ export function ArtifactScope({
                       .toLocaleLowerCase()
                       .includes(search.toLocaleLowerCase()),
                   ),
-                ) && <Text style={s.muted}>没有匹配的产物</Text>}
+                ) && (
+                  <Text style={s.muted}>{localize("没有匹配的产物", "No matching artifacts")}</Text>
+                )}
               </ScrollView>
             ) : (
               <>
                 <View testID="mobile-artifact-content" style={{ flex: 1 }}>
                   {busy && (
-                    <ActivityIndicator accessibilityLabel="加载产物" color={colors.accent} />
+                    <ActivityIndicator
+                      accessibilityLabel={localize("加载产物", "Load artifact")}
+                      color={colors.accent}
+                    />
                   )}
                   {!!error && <Text style={[s.text, { padding: 16 }]}>{error}</Text>}
                   {displayReady && (
@@ -592,7 +626,10 @@ export function ArtifactScope({
                     />
                   )}
                   {downloadBusy && (
-                    <ActivityIndicator accessibilityLabel="下载产物" color={colors.secondary} />
+                    <ActivityIndicator
+                      accessibilityLabel={localize("下载产物", "Download artifact")}
+                      color={colors.secondary}
+                    />
                   )}
                 </View>
                 {displayReady && (offset > 0 || nextOffset !== null) && (
@@ -603,7 +640,7 @@ export function ArtifactScope({
                         style={s.action}
                         onPress={() => setOffset(0)}
                       >
-                        <Text style={s.text}>回到开头</Text>
+                        <Text style={s.text}>{localize("回到开头", "Back to start")}</Text>
                       </Pressable>
                     )}
                     {nextOffset !== null && (
@@ -612,7 +649,7 @@ export function ArtifactScope({
                         style={s.action}
                         onPress={() => setOffset(nextOffset)}
                       >
-                        <Text style={s.text}>下一段</Text>
+                        <Text style={s.text}>{localize("下一段", "Next section")}</Text>
                       </Pressable>
                     )}
                   </View>
@@ -744,7 +781,12 @@ function ArtifactBody({
       }}
     >
       <Ionicons name="document-outline" size={40} color={colors.muted} />
-      <Text style={s.text}>使用右上角下载，在设备上的应用中查看此文件。</Text>
+      <Text style={s.text}>
+        {localize(
+          "使用右上角下载，在设备上的应用中查看此文件。",
+          "Download this file from the top-right corner to open it in an app on your device.",
+        )}
+      </Text>
     </View>
   );
 }

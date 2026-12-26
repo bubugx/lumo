@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { useEffect, useState } from "react";
 import { Modal, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { Snapshot } from "./connection";
@@ -48,16 +49,21 @@ export function TaskModelSettings({
   const selected = taskModelValue(value);
   const model = selectedReasoningModel(catalog, selected);
   const modelName = value.profileId
-    ? catalog?.profiles.find((profile) => profile.id === value.profileId)?.name || "自定义模型"
+    ? catalog?.profiles.find((profile) => profile.id === value.profileId)?.name ||
+      localize("自定义模型", "Custom model")
     : value.nativeModel
       ? model?.name || value.nativeModel
-      : "跟随 CLI 默认";
+      : localize("跟随 CLI 默认", "Use CLI default");
   const button = (kind: "model" | "effort", label: string, name: string) => (
     <View style={s.field}>
       <Text style={s.label}>{label}</Text>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={kind === "model" ? "选择模型" : "思考深度"}
+        accessibilityLabel={
+          kind === "model"
+            ? localize("选择模型", "Choose a model")
+            : localize("思考深度", "Reasoning effort")
+        }
         disabled={disabled || !value.agentId}
         onPress={() => setPicker(kind)}
         style={s.picker}
@@ -72,20 +78,31 @@ export function TaskModelSettings({
   return (
     <View style={s.root}>
       <View style={s.columns}>
-        {button("model", "模型", modelName)}
+        {button("model", localize("模型", "Model"), modelName)}
         {!cursorModelVariants &&
           (!!model?.supportedReasoningEfforts?.length || !!value.reasoningEffort) &&
           button(
             "effort",
-            "思考深度",
+            localize("思考深度", "Reasoning effort"),
             value.reasoningEffort
               ? reasoningEffortLabel(value.reasoningEffort, model?.supportedReasoningEfforts)
-              : "自动",
+              : localize("自动", "Automatic"),
           )}
       </View>
-      {loading && <Text style={s.hint}>正在读取模型列表…</Text>}
-      {!customModels && <Text style={s.hint}>当前 Agent 使用自身模型，可在上方切换。</Text>}
-      {!!error && <Text style={s.hint}>{error} 打开模型选择可刷新。</Text>}
+      {loading && <Text style={s.hint}>{localize("正在读取模型列表…", "Loading models…")}</Text>}
+      {!customModels && (
+        <Text style={s.hint}>
+          {localize(
+            "当前 Agent 使用自身模型，可在上方切换。",
+            "This Agent uses its own model. You can switch it above.",
+          )}
+        </Text>
+      )}
+      {!!error && (
+        <Text style={s.hint}>
+          {error} {localize("打开模型选择可刷新。", "Open model selection to refresh.")}
+        </Text>
+      )}
       <Modal
         visible={!!picker}
         transparent
@@ -96,11 +113,15 @@ export function TaskModelSettings({
           <Pressable
             style={StyleSheet.absoluteFill}
             accessibilityRole="button"
-            accessibilityLabel="关闭模型选择"
+            accessibilityLabel={localize("关闭模型选择", "Close model selection")}
             onPress={() => setPicker(undefined)}
           />
           <View accessibilityViewIsModal style={s.sheet}>
-            <Text style={s.sheetTitle}>{picker === "effort" ? "思考深度" : "选择模型"}</Text>
+            <Text style={s.sheetTitle}>
+              {picker === "effort"
+                ? localize("思考深度", "Reasoning effort")
+                : localize("选择模型", "Choose a model")}
+            </Text>
             <ScrollView>
               <ModelOptions
                 kind={picker || "model"}
@@ -124,11 +145,11 @@ export function TaskModelSettings({
             </ScrollView>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="完成模型选择"
+              accessibilityLabel={localize("完成模型选择", "Confirm model selection")}
               onPress={() => setPicker(undefined)}
               style={s.close}
             >
-              <Text style={s.label}>完成</Text>
+              <Text style={s.label}>{localize("完成", "Done")}</Text>
             </Pressable>
           </View>
         </View>

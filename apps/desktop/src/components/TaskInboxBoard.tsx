@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button, Checkbox, Empty } from "@lumo/ui";
 import {
@@ -36,17 +37,27 @@ export { inboxStages, type InboxBoardStage } from "../lib/task-board-columns";
 type BoardDropTarget =
   { stage: InboxBoardStage; before?: string } | { stage: "delete"; before?: never };
 const emptyColumn: Record<InboxBoardStage, string> = {
-  clarify: "暂无待澄清任务",
-  ready: "暂无待执行任务",
-  running: "暂无执行中的任务",
-  review: "暂无待审核交付",
-  done: "暂无已完成任务",
+  get clarify() {
+    return translate("暂无待澄清任务", "No pending clarifications");
+  },
+  get ready() {
+    return translate("暂无待执行任务", "No pending tasks");
+  },
+  get running() {
+    return translate("暂无执行中的任务", "No running tasks");
+  },
+  get review() {
+    return translate("暂无待审核交付", "No pending approvals");
+  },
+  get done() {
+    return translate("暂无已完成任务", "No completed tasks");
+  },
 };
 export function inboxStage(item: TaskInboxItem): InboxBoardStage {
   return taskInboxStage(item);
 }
 export function inboxStageName(item: TaskInboxItem) {
-  return taskInboxStatus(item);
+  return taskInboxStatus(item, translate);
 }
 export function canMoveInboxTask(item: TaskInboxItem, target: InboxBoardStage) {
   // Returning a delivery for rework requires a note in the execution conversation.
@@ -61,11 +72,19 @@ export function taskQueueMenuItems(
   disabled: boolean,
 ) {
   return [
-    ...(currentId ? [{ label: "移出队列", disabled, onSelect: () => onChange() }] : []),
+    ...(currentId
+      ? [
+          {
+            label: translate("移出队列", "TaskInboxBoard remove from queue"),
+            disabled,
+            onSelect: () => onChange(),
+          },
+        ]
+      : []),
     ...columns
       .filter((column) => column.id !== currentId)
       .map((column) => ({
-        label: `移入${column.name}`,
+        label: translate("移入{0}", "TaskInboxBoard move into {0}", column.name),
         disabled,
         onSelect: () => onChange(column.id),
       })),
@@ -126,7 +145,7 @@ function followsGlobalScheduler(item: TaskInboxItem, stage: InboxBoardStage) {
     management?.workspaceCleanupRequested ||
     (management?.workspace && management.workspace.status !== "ready") ||
     ["error", "interrupted", "cancelled"].includes(item.executionStatus || "") ||
-    taskInboxMissing(item)
+    taskInboxMissing(item, translate)
   )
     return false;
   if (item.state === "pending") return stage === "ready" && !item.sessionId && !item.runId;
@@ -158,7 +177,9 @@ function TaskCardContent({
     automationEnabled && ownsWorkflow && !isReadOnly?.(item) && followsGlobalScheduler(item, stage);
   return (
     <>
-      <span className="inbox-task-title">{item.title || "未命名任务"}</span>
+      <span className="inbox-task-title">
+        {item.title || translate("未命名任务", "Untitled task")}
+      </span>
       <span className="inbox-task-context">
         <Folder size={11} />
         {taskInboxWorkspaceIds(item).map(projectName).join("、") || projectName("")}
@@ -171,10 +192,12 @@ function TaskCardContent({
         <span
           className={`inbox-status-badge${item.executionWaiting ? " is-waiting" : ""}${["error", "interrupted"].includes(item.executionStatus || "") ? " is-error" : ""}`}
         >
-          {moving ? "正在移动" : inboxStageName(item)}
+          {moving ? translate("正在移动", "TaskInboxBoard moving") : inboxStageName(item)}
         </span>
         {showAutomation && (
-          <span className="inbox-status-badge inbox-task-automation-badge">全局调度</span>
+          <span className="inbox-status-badge inbox-task-automation-badge">
+            {translate("全局调度", "Global schedule")}
+          </span>
         )}
       </span>
       {queue?.name && (
@@ -435,8 +458,15 @@ export function TaskInboxBoard(props: BoardProps) {
                         <Button
                           type="button"
                           className="icon-button inbox-column-handle"
-                          aria-label={`拖动${stage.label}列调整顺序`}
-                          title="拖动调整列顺序，或使用左右方向键移动"
+                          aria-label={translate(
+                            "拖动{0}列调整顺序",
+                            "Drag {0} column to adjust order",
+                            stage.label,
+                          )}
+                          title={translate(
+                            "拖动调整列顺序，或使用左右方向键移动",
+                            "Drag to reorder columns or use left/right arrow keys to move.",
+                          )}
                           aria-keyshortcuts="ArrowLeft ArrowRight"
                           disabled={props.busy || props.visibleStages.length === 1}
                           onPointerDown={(event) => columnDrag.onPointerDown(event, stage.id)}
@@ -453,28 +483,32 @@ export function TaskInboxBoard(props: BoardProps) {
                         <span className="inbox-column-spacer" />
                         <TaskExecutionRoles
                           items={items}
-                          label={`${stage.label}的执行角色`}
+                          label={translate("{0}的执行角色", "Execution roles for {0}", stage.label)}
                           onTask={props.onOpen}
                         />
                         <Button
                           className="icon-button"
-                          aria-label={`在${stage.label}新建任务`}
+                          aria-label={translate(
+                            "在{0}新建任务",
+                            "Create a new task in {0}",
+                            stage.label,
+                          )}
                           disabled={props.busy}
                           onClick={() => props.onCreate(stage.id)}
                         >
                           <Plus size={15} />
                         </Button>
                         <Menu
-                          label={`${stage.label}列操作`}
+                          label={translate("{0}列操作", "Column operations for {0}", stage.label)}
                           trigger={<MoreHorizontal size={16} />}
                           items={[
                             {
-                              label: "新建任务",
+                              label: translate("新建任务", "New task"),
                               onSelect: () => props.onCreate(stage.id),
                               disabled: props.busy,
                             },
                             {
-                              label: "选择本列任务",
+                              label: translate("选择本列任务", "Select tasks in this column"),
                               onSelect: () =>
                                 props.onSelectColumn(
                                   items.filter((item) => !props.isReadOnly?.(item)),
@@ -483,12 +517,15 @@ export function TaskInboxBoard(props: BoardProps) {
                                 !items.some((item) => !props.isReadOnly?.(item)) || props.busy,
                             },
                             {
-                              label: "折叠此列",
+                              label: translate("折叠此列", "TaskInboxBoard collapse this column"),
                               onSelect: () => collapseColumn(stage.id),
                               disabled: props.visibleStages.length === 1,
                             },
                             ...([-1, 1] as const).map((offset) => ({
-                              label: offset === -1 ? "向左移动此列" : "向右移动此列",
+                              label:
+                                offset === -1
+                                  ? translate("向左移动此列", "Move this column to the left")
+                                  : translate("向右移动此列", "Move this column to the right"),
                               disabled:
                                 props.busy ||
                                 !props.visibleStages[
@@ -503,7 +540,10 @@ export function TaskInboxBoard(props: BoardProps) {
                                 ),
                             })),
                             {
-                              label: "永久删除本列任务",
+                              label: translate(
+                                "永久删除本列任务",
+                                "Permanently delete tasks in this column",
+                              ),
                               onSelect: () =>
                                 props.onDelete(items.filter((item) => !props.isReadOnly?.(item))),
                               disabled:
@@ -516,7 +556,7 @@ export function TaskInboxBoard(props: BoardProps) {
                       <div
                         className="inbox-column-items"
                         role="list"
-                        aria-label={`${stage.label}任务`}
+                        aria-label={translate("{0}任务", "{0} Tasks", stage.label)}
                       >
                         {items.map((item) => {
                           const readOnly = !!props.isReadOnly?.(item);
@@ -567,7 +607,11 @@ export function TaskInboxBoard(props: BoardProps) {
                             >
                               {props.selecting && (
                                 <Checkbox
-                                  aria-label={`选择任务：${item.title}`}
+                                  aria-label={translate(
+                                    "选择任务：{0}",
+                                    "Select a task: {0}",
+                                    item.title,
+                                  )}
                                   checked={props.checked.includes(item.id)}
                                   disabled={props.busy || readOnly}
                                   onChange={() => props.onCheck(item.id)}
@@ -575,7 +619,11 @@ export function TaskInboxBoard(props: BoardProps) {
                               )}
                               <Button
                                 className="inbox-task-open"
-                                aria-label={`查看任务：${item.title}`}
+                                aria-label={translate(
+                                  "查看任务：{0}",
+                                  "View Task: {0}",
+                                  item.title,
+                                )}
                                 onClick={() =>
                                   props.selecting && !readOnly
                                     ? props.onCheck(item.id)
@@ -592,16 +640,23 @@ export function TaskInboxBoard(props: BoardProps) {
                                 <div className="inbox-task-actions">
                                   <TaskExecutionRoles
                                     items={[item]}
-                                    label="任务执行角色"
+                                    label={translate("任务执行角色", "Task execution roles")}
                                     onTask={props.onOpen}
                                   />
                                   <Menu
-                                    label={`管理任务：${item.title}`}
+                                    label={translate(
+                                      "管理任务：{0}",
+                                      "Manage tasks: {0}",
+                                      item.title,
+                                    )}
                                     items={
                                       readOnly
                                         ? [
                                             {
-                                              label: "打开原会话",
+                                              label: translate(
+                                                "打开原会话",
+                                                "Open original session",
+                                              ),
                                               onSelect: () => props.onOpen(item),
                                             },
                                           ]
@@ -611,18 +666,24 @@ export function TaskInboxBoard(props: BoardProps) {
                                                 stage.id === "review" &&
                                                 item.executionLinked &&
                                                 !item.recordedStage
-                                                  ? "查看执行会话"
-                                                  : "查看任务",
+                                                  ? translate("查看执行会话", "View task sessions")
+                                                  : translate("查看任务", "View tasks"),
                                               onSelect: () => props.onOpen(item),
                                             },
                                             {
-                                              label: "置于本列顶部",
+                                              label: translate(
+                                                "置于本列顶部",
+                                                "Move tasks to the right",
+                                              ),
                                               disabled: props.busy || stageIndex === 0,
                                               onSelect: () =>
                                                 props.onMove(item, stage.id, items[0]?.id),
                                             },
                                             {
-                                              label: "向上移动",
+                                              label: translate(
+                                                "向上移动",
+                                                "TaskInboxBoard move up",
+                                              ),
                                               disabled: props.busy || stageIndex === 0,
                                               onSelect: () =>
                                                 props.onMove(
@@ -632,7 +693,10 @@ export function TaskInboxBoard(props: BoardProps) {
                                                 ),
                                             },
                                             {
-                                              label: "向下移动",
+                                              label: translate(
+                                                "向下移动",
+                                                "TaskInboxBoard move down",
+                                              ),
                                               disabled:
                                                 props.busy || stageIndex === items.length - 1,
                                               onSelect: () =>
@@ -656,12 +720,16 @@ export function TaskInboxBoard(props: BoardProps) {
                                             ...inboxStages
                                               .filter((target) => target.id !== stage.id)
                                               .map((target) => ({
-                                                label: `移至${target.label}`,
+                                                label: translate(
+                                                  "移至{0}",
+                                                  "TaskInboxBoard move to {0}",
+                                                  target.label,
+                                                ),
                                                 disabled: props.busy || !canMove(item, target.id),
                                                 onSelect: () => props.onMove(item, target.id),
                                               })),
                                             {
-                                              label: "永久删除",
+                                              label: translate("永久删除", "Delete permanently"),
                                               danger: true,
                                               disabled: props.busy,
                                               onSelect: () => props.onDelete([item]),
@@ -677,23 +745,38 @@ export function TaskInboxBoard(props: BoardProps) {
                         {!items.length &&
                           (dragged ? (
                             <div className="inbox-column-empty is-drop-zone">
-                              <p>{invalid ? "当前任务不能移入此列" : "松开以移入此列"}</p>
+                              <p>
+                                {invalid
+                                  ? translate(
+                                      "当前任务不能移入此列",
+                                      "The current task cannot be moved to this column",
+                                    )
+                                  : translate("松开以移入此列", "Loose to move into this column")}
+                              </p>
                             </div>
                           ) : (
                             <Empty
                               size="compact"
                               className="inbox-column-empty"
                               image={<EmptyIcon size={28} strokeWidth={1.5} />}
-                              title={props.filtered ? "没有匹配的任务" : emptyColumn[stage.id]}
+                              title={
+                                props.filtered
+                                  ? translate("没有匹配的任务", "No matching tasks")
+                                  : emptyColumn[stage.id]
+                              }
                             >
                               {props.filtered && (
                                 <Button
                                   className="secondary inbox-empty-action"
                                   disabled={props.busy}
-                                  aria-label={`清除${stage.label}列筛选`}
+                                  aria-label={translate(
+                                    "清除{0}列筛选",
+                                    "Clear {0} Column Filter",
+                                    stage.label,
+                                  )}
                                   onClick={props.onResetFilters}
                                 >
-                                  清除筛选
+                                  {translate("清除筛选", "Clear Filter")}
                                 </Button>
                               )}
                             </Empty>
@@ -728,17 +811,24 @@ export function TaskInboxBoard(props: BoardProps) {
           </div>
         </div>
         {!!collapsedStages.length && (
-          <aside className="inbox-collapsed-columns" aria-label="已折叠列">
+          <aside
+            className="inbox-collapsed-columns"
+            aria-label={translate("已折叠列", "Collapse this column")}
+          >
             <Button
               type="button"
               className="inbox-collapsed-heading"
-              aria-label={collapsedOpen ? "收起已折叠列" : "展开已折叠列"}
+              aria-label={
+                collapsedOpen
+                  ? translate("收起已折叠列", "Collapse Collapse")
+                  : translate("展开已折叠列", "Expanding Collapse Bar")
+              }
               aria-expanded={collapsedOpen}
               aria-controls={collapsedId}
               onClick={() => setCollapsedOpen(!collapsedOpen)}
             >
               {collapsedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              <span>已折叠列</span>
+              <span>{translate("已折叠列", "Collapse this column")}</span>
               <small>{collapsedStages.length}</small>
             </Button>
             <div
@@ -757,7 +847,7 @@ export function TaskInboxBoard(props: BoardProps) {
                   aria-disabled={dragged && !draggingValid(stage.id) ? true : undefined}
                 >
                   <Popover
-                    label={`${stage.label}任务预览`}
+                    label={translate("{0}任务预览", "{0} Job Preview", stage.label)}
                     className="inbox-collapsed-popover"
                     side="left"
                     open={previewStage === stage.id && collapsedOpen}
@@ -767,14 +857,16 @@ export function TaskInboxBoard(props: BoardProps) {
                         type="button"
                         className="inbox-collapsed-open"
                         data-collapsed-open=""
-                        aria-label={`查看${stage.label}列任务`}
-                        title="查看本列任务"
+                        aria-label={translate("查看{0}列任务", "View {0} tasks", stage.label)}
+                        title={translate("查看本列任务", "View this column task")}
                       >
                         <span className={`inbox-stage-icon ${stage.id}`}>
                           <StageIcon stage={stage.id} />
                         </span>
                         <span>{stage.label}</span>
-                        <small aria-label="任务数量">{itemsForStage(stage.id).length}</small>
+                        <small aria-label={translate("任务数量", "TaskInboxBoard tasks count")}>
+                          {itemsForStage(stage.id).length}
+                        </small>
                       </Button>
                     }
                   >
@@ -787,23 +879,23 @@ export function TaskInboxBoard(props: BoardProps) {
                       <Button
                         type="button"
                         className="secondary inbox-collapsed-expand"
-                        aria-label={`展开${stage.label}列`}
+                        aria-label={translate("展开{0}列", "Expand {0} Column", stage.label)}
                         onClick={() => expandColumn(stage.id)}
                       >
-                        展开此列
+                        {translate("展开此列", "Expand this column")}
                       </Button>
                     </header>
                     <div
                       className="inbox-collapsed-tasks"
                       role="list"
-                      aria-label={`${stage.label}任务`}
+                      aria-label={translate("{0}任务", "{0} Tasks", stage.label)}
                     >
                       {itemsForStage(stage.id).map((item) => (
                         <div role="listitem" key={item.id}>
                           <Button
                             type="button"
                             className="inbox-collapsed-task"
-                            aria-label={`查看任务：${item.title}`}
+                            aria-label={translate("查看任务：{0}", "View Task: {0}", item.title)}
                             onClick={() => {
                               setPreviewStage(undefined);
                               props.onOpen(item);
@@ -821,15 +913,24 @@ export function TaskInboxBoard(props: BoardProps) {
                         <Empty
                           size="compact"
                           image={props.filtered ? <Search size={25} /> : <Inbox size={25} />}
-                          title={props.filtered ? "没有匹配的任务" : emptyColumn[stage.id]}
+                          title={
+                            props.filtered
+                              ? translate("没有匹配的任务", "No matching tasks")
+                              : emptyColumn[stage.id]
+                          }
                         />
                       )}
                     </div>
                   </Popover>
                   <Menu
-                    label={`${stage.label}折叠列操作`}
+                    label={translate("{0}折叠列操作", "{0} Collapse", stage.label)}
                     trigger={<MoreHorizontal size={16} />}
-                    items={[{ label: "展开此列", onSelect: () => expandColumn(stage.id) }]}
+                    items={[
+                      {
+                        label: translate("展开此列", "Expand this column"),
+                        onSelect: () => expandColumn(stage.id),
+                      },
+                    ]}
                   />
                 </div>
               ))}
@@ -855,7 +956,11 @@ export function TaskInboxBoard(props: BoardProps) {
           aria-atomic="true"
         >
           <Trash2 size={16} strokeWidth={1.7} aria-hidden="true" />
-          <span>{drop?.stage === "delete" ? "松开以删除" : "拖到此处删除"}</span>
+          <span>
+            {drop?.stage === "delete"
+              ? translate("松开以删除", "TaskInboxBoard release to delete")
+              : translate("拖到此处删除", "Drag to Delete")}
+          </span>
         </div>
       )}
     </>

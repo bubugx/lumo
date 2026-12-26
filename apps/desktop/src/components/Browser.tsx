@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { ToolIconButton } from "./Tooltip";
 import { PagedFilePreview } from "./PagedFilePreview";
 import { VisualAnnotation } from "@lumo/ui/visual-annotation";
@@ -207,7 +208,10 @@ export function Browser({
         const title =
           data.title ||
           (displayUrl.startsWith("file:")
-            ? decodeURIComponent(new URL(displayUrl).pathname.split("/").pop() || "本地文件")
+            ? decodeURIComponent(
+                new URL(displayUrl).pathname.split("/").pop() ||
+                  translate("本地文件", "Local File"),
+              )
             : new URL(data.url).host);
         const dock = useToolDock.getState();
         const existing = dock.tabs.find((item) => item.id === tab.id);
@@ -398,7 +402,8 @@ export function Browser({
       let target = requested;
       let file: { path: string; content: string; paged?: boolean } | null = null;
       if (target.startsWith("file:")) {
-        if (!desktop) throw Error("本地文件请在客户端中打开");
+        if (!desktop)
+          throw Error(translate("本地文件请在客户端中打开", "Local files can be opened in client"));
         const fileUrl = new URL(target);
         let path = decodeURIComponent(fileUrl.pathname);
         if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
@@ -448,7 +453,9 @@ export function Browser({
       useToolDock.getState().patch(tab.id, {
         url: requested,
         title: requested.startsWith("file:")
-          ? decodeURIComponent(new URL(requested).pathname.split("/").pop() || "本地文件")
+          ? decodeURIComponent(
+              new URL(requested).pathname.split("/").pop() || translate("本地文件", "Local File"),
+            )
           : new URL(target).host,
       });
       setPicking(false);
@@ -460,7 +467,9 @@ export function Browser({
       const entry = {
         url: requested,
         title: requested.startsWith("file:")
-          ? decodeURIComponent(new URL(requested).pathname.split("/").pop() || "本地文件")
+          ? decodeURIComponent(
+              new URL(requested).pathname.split("/").pop() || translate("本地文件", "Local File"),
+            )
           : new URL(target).host,
         visitedAt: Date.now(),
       };
@@ -555,7 +564,13 @@ export function Browser({
       if (picking) await call("browser_action", { action: "pick", tabId });
       const source = await call<string | null>("browser_snapshot", { tabId });
       if (generation !== annotationGeneration.current) return;
-      if (!source) throw Error("无法截取当前网页，请稍后重试");
+      if (!source)
+        throw Error(
+          translate(
+            "无法截取当前网页，请稍后重试",
+            "Could not capture the page. Try again shortly.",
+          ),
+        );
       await setNativeLayout(hiddenBounds, false, mirror);
       if (generation === annotationGeneration.current)
         setAnnotation({ source, sessionId: activeSession });
@@ -579,7 +594,7 @@ export function Browser({
           <ToolIconButton
             tooltipSide="top"
             className="icon-button"
-            tooltip="后退"
+            tooltip={translate("后退", "Back")}
             disabled={!current}
             onClick={() => void action("back")}
           >
@@ -588,14 +603,14 @@ export function Browser({
           <ToolIconButton
             tooltipSide="top"
             className="icon-button"
-            tooltip="前进"
+            tooltip={translate("前进", "Forward")}
             disabled={!current}
             onClick={() => void action("forward")}
           >
             <ArrowRight size={15} />
           </ToolIconButton>
           <RefreshButton
-            title="刷新网页"
+            title={translate("刷新网页", "Refresh Web Page")}
             tooltipSide="top"
             disabled={!current}
             loading={loading}
@@ -609,8 +624,15 @@ export function Browser({
         <ToolIconButton
           tooltipSide="top"
           className={`icon-button browser-pick ${picking ? "selected" : ""}`}
-          tooltip={desktop ? "选择并标注节点" : "节点选择请在桌面应用中使用"}
-          aria-label="选择并标注节点"
+          tooltip={
+            desktop
+              ? translate("选择并标注节点", "Select and label nodes")
+              : translate(
+                  "节点选择请在桌面应用中使用",
+                  "Node selection please use in desktop application",
+                )
+          }
+          aria-label={translate("选择并标注节点", "Select and label nodes")}
           aria-pressed={picking}
           disabled={!desktop || !current || !!localFile || !!annotation || capturing}
           onClick={() => void action("pick")}
@@ -621,8 +643,15 @@ export function Browser({
           loading={capturing}
           tooltipSide="top"
           className={`icon-button browser-pick ${annotation ? "selected" : ""}`}
-          tooltip={captureSupported ? "圈画网页并提问" : "网页圈画目前支持 macOS 桌面端"}
-          aria-label="圈画网页并提问"
+          tooltip={
+            captureSupported
+              ? translate("圈画网页并提问", "Question and paint web pages.")
+              : translate(
+                  "网页圈画目前支持 macOS 桌面端",
+                  "Web circle painting currently supports macos desktop end",
+                )
+          }
+          aria-label={translate("圈画网页并提问", "Question and paint web pages.")}
           aria-pressed={!!annotation}
           disabled={
             !captureSupported || !current || !!localFile || loading || capturing || !activeSession
@@ -632,10 +661,13 @@ export function Browser({
           <Pencil size={15} />
         </ToolIconButton>
         <UiInput
-          aria-label="浏览器地址"
+          aria-label={translate("浏览器地址", "Browser Address")}
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          placeholder="输入网址或本地文件路径"
+          placeholder={translate(
+            "输入网址或本地文件路径",
+            "Enter the path to the address or local file",
+          )}
           autoCapitalize="off"
           autoCorrect="off"
           spellCheck={false}
@@ -644,7 +676,7 @@ export function Browser({
         <ToolIconButton
           tooltipSide="top"
           className="icon-button"
-          tooltip="在系统浏览器中打开"
+          tooltip={translate("在系统浏览器中打开", "Open in System Browser")}
           disabled={!current}
           onClick={() => {
             if (desktop)
@@ -659,7 +691,12 @@ export function Browser({
         </ToolIconButton>
       </form>
       {picking && (
-        <div className="browser-picker-hint">点击元素后就地标注，再添加到会话 · Esc 取消</div>
+        <div className="browser-picker-hint">
+          {translate(
+            "点击元素后就地标注，再添加到会话 · Esc 取消",
+            "Click on the element to mark the place and then add to session. Esc Cancel",
+          )}
+        </div>
       )}
       <div ref={host} className="browser-surface">
         {annotation && (
@@ -667,7 +704,11 @@ export function Browser({
             source={annotation.source}
             onClose={() => setAnnotation(null)}
             onAttach={async (data) => {
-              await attachVisualAnnotation(annotation.sessionId, "网页标注.png", data);
+              await attachVisualAnnotation(
+                annotation.sessionId,
+                translate("网页标注.png", "Website notation.png"),
+                data,
+              );
               setAnnotation(null);
             }}
           />
@@ -702,7 +743,7 @@ export function Browser({
           <img
             ref={mirrorImage}
             className="browser-pixel-mirror"
-            alt="网页实时镜像"
+            alt={translate("网页实时镜像", "Web real-time mirrors")}
             draggable={false}
           />
         )}
@@ -721,9 +762,11 @@ export function Browser({
             {recentSites.length > 0 && (
               <section
                 className={`browser-recent ${showAllSites ? "expanded" : ""}`}
-                aria-label="最近打开的网站"
+                aria-label={translate("最近打开的网站", "Website recently opened")}
               >
-                <div className="browser-recent-title">最近打开</div>
+                <div className="browser-recent-title">
+                  {translate("最近打开", "Recently Opened")}
+                </div>
                 <div className="browser-recent-list">
                   {(showAllSites ? recentSites : recentSites.slice(0, 5)).map((site) => (
                     <UiButton key={site.url} onClick={() => void navigate(site.url)}>
@@ -741,7 +784,13 @@ export function Browser({
                     aria-expanded={showAllSites}
                     onClick={() => setShowAllSites((value) => !value)}
                   >
-                    {showAllSites ? "收起" : `展开其余 ${recentSites.length - 5} 个网站`}
+                    {showAllSites
+                      ? translate("收起", "Collapse")
+                      : translate(
+                          "展开其余 {0} 个网站",
+                          "Expand the remaining {0} websites",
+                          recentSites.length - 5,
+                        )}
                   </UiButton>
                 )}
               </section>
@@ -752,7 +801,7 @@ export function Browser({
           <iframe
             key={revision}
             src={current}
-            title="工作区浏览器"
+            title={translate("工作区浏览器", "Workspace Browser")}
             sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
             referrerPolicy="no-referrer"
           />

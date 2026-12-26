@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import type { ConnectionState } from "./connection-types";
@@ -64,10 +65,15 @@ export function DeviceMentions({
     </Pressable>
   );
   return (
-    <View style={s.list} accessibilityLabel="协作电脑建议">
+    <View
+      style={s.list}
+      accessibilityLabel={localize("协作电脑建议", "Collaboration computer suggestions")}
+    >
       {projectDevice ? (
         <>
-          {row("back", "返回电脑列表", "", () => setChoosingProject(""))}
+          {row("back", localize("返回电脑列表", "Back to computer list"), "", () =>
+            setChoosingProject(""),
+          )}
           {connection.snapshotFor(projectDevice.id)?.snapshot.workspaces.map((project) => {
             const agents = connection.snapshotFor(projectDevice.id)?.snapshot.agents || [];
             const agent = agents.find((item) => item.id === agentId) || agents[0];
@@ -97,18 +103,18 @@ export function DeviceMentions({
             matches.length === 1 ? matches[0] : workspaces.length === 1 ? workspaces[0] : undefined;
           const unavailable =
             device.status !== "connected"
-              ? "离线"
+              ? localize("离线", "Offline")
               : !snapshot?.capabilities?.includes("device_tasks")
-                ? "需要更新"
+                ? localize("需要更新", "Update required")
                 : !workspaces.length
-                  ? "缺少项目"
+                  ? localize("缺少项目", "Project missing")
                   : !agent
-                    ? "缺少 Agent"
+                    ? localize("缺少 Agent", "Agent missing")
                     : "";
           return row(
             device.id,
             "@" + device.name,
-            unavailable || project?.name || "选择项目",
+            unavailable || project?.name || localize("选择项目", "Choose a project"),
             () => {
               if (!project) {
                 setChoosingProject(device.id);
@@ -126,7 +132,7 @@ export function DeviceMentions({
         })
       ) : (
         <View style={s.row}>
-          <Text style={s.detail}>没有匹配的电脑</Text>
+          <Text style={s.detail}>{localize("没有匹配的电脑", "No matching computers")}</Text>
         </View>
       )}
     </View>

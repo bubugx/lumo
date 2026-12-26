@@ -1,3 +1,4 @@
+import { getLocale, t as translate } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { Button, MessageFeedback } from "@lumo/ui";
 import { FileText } from "lucide-react";
@@ -68,39 +69,52 @@ export default function ComputerScheduleRunDetails({
   }, [reference.deviceId, sessionReference.id, runReference.id, online]);
   return (
     <Modal
-      title={`${task.name} · 执行详情`}
+      title={translate("{0} · 执行详情", "{0} Implementation Details", task.name)}
       className="computer-schedule-run-modal"
       onClose={onClose}
     >
       <div className="schedule-detail-meta">
-        <time>{new Date(run.started).toLocaleString("zh-CN")}</time>
+        <time>{new Date(run.started).toLocaleString(getLocale())}</time>
         <span>{computerName(reference.deviceId)}</span>
         <span>
           {run.status === "approval"
-            ? "等待批准"
+            ? translate("等待批准", "Pending approval")
             : run.status === "thinking"
-              ? "执行中"
+              ? translate("执行中", "Running")
               : run.status === "completed"
-                ? "已完成"
+                ? translate("已完成", "Done")
                 : run.detail}
         </span>
       </div>
-      <div className="inbox-detail-tabs" role="group" aria-label="执行详情内容">
+      <div
+        className="inbox-detail-tabs"
+        role="group"
+        aria-label={translate("执行详情内容", "Details of implementation")}
+      >
         <Button className={tab === "result" ? "active" : ""} onClick={() => setTab("result")}>
-          交付结果
+          {translate("交付结果", "Delivery results")}
         </Button>
         <Button className={tab === "session" ? "active" : ""} onClick={() => setTab("session")}>
-          执行会话
+          {translate("执行会话", "Execute Session")}
         </Button>
       </div>
       {tab === "result" && (
         <div className="schedule-detail">
           {error && <MessageFeedback>{error}</MessageFeedback>}
-          {loading && <p role="status">正在读取执行电脑上的结果…</p>}
+          {loading && (
+            <p role="status">
+              {translate("正在读取执行电脑上的结果…", "Reading the results on the executable...")}
+            </p>
+          )}
           {result?.detail && <p className="schedule-muted">{result.detail}</p>}
           {result?.text && <MessageMarkdown text={result.text} remote />}
           {!result?.text && !loading && (
-            <p className="schedule-muted">暂无交付文字，可查看原执行会话。</p>
+            <p className="schedule-muted">
+              {translate(
+                "暂无交付文字，可查看原执行会话。",
+                "No text has been delivered, so you can see the original executive session.",
+              )}
+            </p>
           )}
           {result?.nextOffset !== null && result?.nextOffset !== undefined && (
             <Button
@@ -108,7 +122,7 @@ export default function ComputerScheduleRunDetails({
               disabled={!online || loading}
               onClick={() => void read(result.nextOffset!)}
             >
-              继续读取结果
+              {translate("继续读取结果", "Continue reading results")}
             </Button>
           )}
           {result?.files.map((file) => (
@@ -126,7 +140,12 @@ export default function ComputerScheduleRunDetails({
                 );
                 if (message) setArtifact({ ...file, messageId: message.id, type: "artifact" });
                 else
-                  setError("文件保存在执行电脑，原消息尚未取回。可打开原会话读取更早记录后查看。");
+                  setError(
+                    translate(
+                      "文件保存在执行电脑，原消息尚未取回。可打开原会话读取更早记录后查看。",
+                      "The file is being saved on the computer and the original message has not yet been retrieved. You can view it after you have read the original session earlier.",
+                    ),
+                  );
               }}
             >
               <FileText size={14} />
@@ -152,10 +171,10 @@ export default function ComputerScheduleRunDetails({
             openComputerSession(reference.deviceId, sessionReference.id);
           }}
         >
-          打开原会话
+          {translate("打开原会话", "Open original session")}
         </Button>
         <Button className="primary" onClick={onClose}>
-          关闭
+          {translate("关闭", "Close")}
         </Button>
       </div>
       {artifact && (

@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { create } from "zustand";
 import { useCallback, useSyncExternalStore } from "react";
 import {
@@ -61,7 +62,7 @@ export const useComputerWorkspace = create<{
 }>(() => ({
   computers: [],
   localComputerId: "",
-  localName: "这台电脑",
+  localName: "",
   scopes: savedScopes(),
   indexes: {},
 }));
@@ -116,7 +117,7 @@ export function setComputerScope(
 export function computerName(deviceId: string) {
   return (
     useComputerWorkspace.getState().computers.find((computer) => computer.id === deviceId)?.name ||
-    "原电脑"
+    t("原电脑", "Source computer")
   );
 }
 
@@ -139,9 +140,9 @@ export function computerRequest<T>(
     computer.authorized === false ||
     devices.snapshotFor(deviceId)?.authorization === "revoked"
   )
-    return Promise.reject(Error("电脑连接已移除或授权已失效。"));
+    return Promise.reject(Error(t("电脑连接已移除或授权已失效。", "The computer was disconnected or its authorization expired.")));
   if (devices.snapshotFor(deviceId)?.status !== "connected")
-    return Promise.reject(Error(`${computer.name} 暂时无法连接，草稿和已有记录仍然保留。`));
+    return Promise.reject(Error(t("{0} 暂时无法连接，草稿和已有记录仍然保留。", "{0} is temporarily unavailable. Drafts and existing records are still available.", computer.name)));
   const epoch = membershipEpochs.get(deviceId) || 0;
   const identity = computer.computerId;
   return devices.requestToDevice<T>(deviceId, method, args).then((result) => {
@@ -153,7 +154,7 @@ export function computerRequest<T>(
       (membershipEpochs.get(deviceId) || 0) !== epoch ||
       devices.snapshotFor(deviceId)?.authorization === "revoked"
     )
-      throw Error("电脑连接已移除或授权已失效，本次返回未应用。");
+      throw Error(t("电脑连接已移除或授权已失效，本次返回未应用。", "The computer was disconnected or its authorization expired. Its response was discarded."));
     return result;
   });
 }
@@ -201,7 +202,7 @@ export async function manageComputerSession(
   name?: string,
 ) {
   const reference = computerReference(targetId);
-  if (!reference) throw Error("远程会话标识无效。");
+  if (!reference) throw Error(t("远程会话标识无效。", "The remote chat ID is invalid."));
   const snapshot = await computerRequest<Snapshot>(reference.deviceId, "manage_session", {
     sessionId: reference.id,
     ...(name !== undefined ? { name } : { action }),
@@ -287,7 +288,7 @@ export function refreshComputerIndex(deviceId: string, force = false): Promise<v
           complete: false,
           loading: false,
           updated: Date.now(),
-          error: "此电脑尚未支持完整会话索引，当前仅显示已同步记录；更新 Lumo 后可查看全部会话。",
+          error: t("此电脑尚未支持完整会话索引，当前仅显示已同步记录；更新 Lumo 后可查看全部会话。", "Only synced chats appear here. Update Lumo on this computer to view all chats."),
         });
         return;
       }
@@ -304,7 +305,7 @@ export function refreshComputerIndex(deviceId: string, force = false): Promise<v
             limit: 100,
           });
           if (!Array.isArray(page.items) || !Number.isSafeInteger(page.total) || page.total < 0)
-            throw Error("电脑返回的会话索引无效。");
+            throw Error(t("电脑返回的会话索引无效。", "This computer returned an invalid chat index."));
           if (version && version !== page.version) {
             changed = true;
             break;
@@ -313,7 +314,7 @@ export function refreshComputerIndex(deviceId: string, force = false): Promise<v
           page.items.forEach((item) => items.set(item.id, item));
           offset += page.items.length;
           if (offset >= page.total) break;
-          if (!page.items.length) throw Error("会话索引尚未取回完整，请重试。");
+          if (!page.items.length) throw Error(t("会话索引尚未取回完整，请重试。", "The chat index is incomplete. Try again."));
         }
         if (!changed)
           index = {
@@ -325,7 +326,7 @@ export function refreshComputerIndex(deviceId: string, force = false): Promise<v
             error: "",
           };
       }
-      if (!index) throw Error("会话列表正在变化，已保留原记录，请稍后刷新。");
+      if (!index) throw Error(t("会话列表正在变化，已保留原记录，请稍后刷新。", "The chat list is changing. Existing entries are still available. Refresh in a moment."));
       updateIndex(deviceId, index);
       // Cache metadata only. Full transcripts are subscribed to on demand.
       const cached = {
@@ -442,7 +443,7 @@ export function computerNavigation(
     )) {
       const id = computerObjectId(computer.id, workspaceId!);
       if (!workspaces.some((workspace) => workspace.id === id))
-        workspaces.push({ id, name: `原项目 · ${computer.name}`, path: "" });
+        workspaces.push({ id, name: t("原项目 · {0}", "Original project · {0}", computer.name), path: "" });
     }
     for (const session of state.indexes[computer.id]?.items || [])
       sessions.push({

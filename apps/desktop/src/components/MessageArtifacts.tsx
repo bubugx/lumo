@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { useConversationSource } from "../lib/conversation-source";
 import { desktop } from "../lib/bridge";
@@ -63,9 +64,10 @@ export function MessageArtifacts({ message, sessionId }: { message: Message; ses
       : candidates;
   if (!artifacts.length || message.status === "thinking") return null;
   return (
-    <section className="message-artifacts" aria-label="交付产物">
+    <section className="message-artifacts" aria-label={translate("交付产物", "Delivery product")}>
       <div className="message-artifacts-heading">
-        文件产物 <span>{artifacts.length}</span>
+        {translate("文件产物 ", "File product ")}
+        <span>{artifacts.length}</span>
       </div>
       {(expanded ? artifacts : artifacts.slice(0, 5)).map((file) => {
         const Icon = /^(PPT|PPTX|ODP)$/.test(file.extension)
@@ -102,7 +104,13 @@ export function MessageArtifacts({ message, sessionId }: { message: Message; ses
           aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
         >
-          {expanded ? "收起产物" : `展开其余 ${artifacts.length - 5} 个产物`}
+          {expanded
+            ? translate("收起产物", "Put the product away.")
+            : translate(
+                "展开其余 {0} 个产物",
+                "Expand the remaining {0} products",
+                artifacts.length - 5,
+              )}
         </Button>
       )}
     </section>

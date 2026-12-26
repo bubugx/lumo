@@ -619,11 +619,22 @@ acceptance: try {
     await changes.getByRole("button", { name: "展开其余 55 个文件", exact: true }).click();
     await changes.getByRole("button", { name: "source-60.txt", exact: true }).waitFor();
     await changes.getByRole("button", { name: "加载更多变更", exact: true }).click();
-    await changes.getByRole("button", { name: "source-65.txt", exact: true }).waitFor();
+    const changedFile = changes.getByRole("button", { name: "source-65.txt", exact: true });
+    await changedFile.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "将文件添加到会话", exact: true }).click();
+    const draftFile = remote.getByRole("button", { name: "移除附件 source-65.txt", exact: true });
+    await draftFile.waitFor();
+    await hostPages.B.waitForFunction(() =>
+      window.__computerQA.calls.some(
+        ({ command, args }) =>
+          command === "read_preview_page" && args.path === "source-65.txt" && args.text === false,
+      ),
+    );
+    await draftFile.click();
     await changes.getByRole("button", { name: "收起变更", exact: true }).click();
     assert.equal(await changes.getByRole("button", { name: "source-65.txt" }).count(), 0);
     checks.push(
-      "the shared change summary expands both source-authorized pages and collapses again",
+      "the shared change summary expands both source-authorized pages, attaches a changed file to the remote draft, and collapses again",
     );
     await chooseSkill(remote);
     await hostPages.B.waitForFunction(() =>

@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { useState, useEffect, useRef, type CSSProperties } from "react";
 import { listen, emit } from "@tauri-apps/api/event";
@@ -25,7 +26,7 @@ export function Pet() {
   const [state, setState] = useState<PetState>({
     status: "idle",
     count: 0,
-    title: "Lumo 陪着你",
+    title: translate("Lumo 陪着你", "Lumo, stay with you."),
     tasks: [],
   });
   const [expanded, setExpanded] = useState(false);
@@ -189,16 +190,16 @@ export function Pet() {
     setExpanded(false);
   };
   const labels: Record<string, string> = {
-    thinking: "执行中",
-    approval: "待确认",
-    completed: "已完成",
-    error: "执行失败",
-    cancelled: "已停止",
-    idle: "待执行",
-    queued: "排队中",
-    paused: "已暂停",
-    stopping: "停止中",
-    running: "执行中",
+    thinking: translate("执行中", "Running"),
+    approval: translate("待确认", "Awaiting confirmation"),
+    completed: translate("已完成", "Done"),
+    error: translate("执行失败", "Implementation Failed"),
+    cancelled: translate("已停止", "Stopped"),
+    idle: translate("待执行", "Ready to run"),
+    queued: translate("排队中", "Queue"),
+    paused: translate("已暂停", "Paused"),
+    stopping: translate("停止中", "Stopping"),
+    running: translate("执行中", "Running"),
   };
   return (
     <div
@@ -215,7 +216,7 @@ export function Pet() {
         <UiButton
           type="button"
           className="pet-hide"
-          title="隐藏 Lumo"
+          title={translate("隐藏 Lumo", "Hide Lumo")}
           onClick={() => {
             if (desktop) void call("hide_pet").catch(console.error);
           }}
@@ -225,8 +226,8 @@ export function Pet() {
         <UiButton
           type="button"
           className="pet-resize"
-          title="调整宠物大小 · 拖动或点击"
-          aria-label="调整宠物大小"
+          title={translate("调整宠物大小 · 拖动或点击", "Resize pets. Drag or click")}
+          aria-label={translate("调整宠物大小", "Resize Pets")}
           aria-expanded={sizeControls}
           onPointerDown={(e) => {
             if (e.button !== 0) return;
@@ -290,7 +291,7 @@ export function Pet() {
           <div className="pet-size-controls">
             <UiButton
               type="button"
-              aria-label="缩小宠物"
+              aria-label={translate("缩小宠物", "Shrink pets.")}
               disabled={size <= MIN_SIZE}
               onClick={() => setSize((n) => clamp(n - 20))}
             >
@@ -298,7 +299,7 @@ export function Pet() {
             </UiButton>
             <UiInput
               type="range"
-              aria-label="宠物尺寸"
+              aria-label={translate("宠物尺寸", "Pet size")}
               min={MIN_SIZE}
               max={MAX_SIZE}
               step={10}
@@ -311,7 +312,7 @@ export function Pet() {
             />
             <UiButton
               type="button"
-              aria-label="放大宠物"
+              aria-label={translate("放大宠物", "Zoom in on pets.")}
               disabled={size >= MAX_SIZE}
               onClick={() => setSize((n) => clamp(n + 20))}
             >
@@ -359,7 +360,12 @@ export function Pet() {
           <UiButton
             type="button"
             className={`pet-progress-button ${state.status}`}
-            aria-label={`${count} 个进行中任务，${expanded ? "收起" : "展开"}任务列表`}
+            aria-label={translate(
+              "{0} 个进行中任务，{1}任务列表",
+              "{0} in progress, {1} task list",
+              count,
+              expanded ? translate("收起", "Collapse") : translate("展开", "Expand"),
+            )}
             aria-expanded={expanded}
             onClick={() => {
               setExpanded((v) => !v);
@@ -382,11 +388,15 @@ export function Pet() {
       {expanded && count > 0 && (
         <div className="pet-task-list" ref={taskList}>
           <header>
-            任务 <span>{count} 个进行中</span>
+            {translate("任务 ", "Tasks ")}
+            <span>
+              {count}
+              {translate(" 个进行中", " Ongoing")}
+            </span>
             <UiButton
               type="button"
               className="icon-button"
-              title="收起任务列表"
+              title={translate("收起任务列表", "Collapse task list")}
               onClick={() => setExpanded(false)}
             >
               <X size={12} />

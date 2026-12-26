@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
@@ -123,12 +124,12 @@ export function LumoPanel({
   const showingMessages = panel === "discussion" || panel === "execution";
   const title =
     panel === "settings"
-      ? "管家设置"
+      ? localize("管家设置", "Assistant settings")
       : panel === "discussion"
-        ? "相关对话"
+        ? localize("相关对话", "Related conversations")
         : panel === "execution"
-          ? "执行详情"
-          : "已安排的工作";
+          ? localize("执行详情", "Execution details")
+          : localize("已安排的工作", "Scheduled work");
   return (
     <Modal
       visible={!!panel}
@@ -144,7 +145,7 @@ export function LumoPanel({
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="关闭管家面板"
+          accessibilityLabel={localize("关闭管家面板", "Close Assistant panel")}
           onPress={() => onPanel()}
           style={StyleSheet.absoluteFill}
         />
@@ -171,7 +172,7 @@ export function LumoPanel({
             {onBackToDiscussion && (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="返回相关对话"
+                accessibilityLabel={localize("返回相关对话", "Back to related conversations")}
                 onPress={onBackToDiscussion}
                 style={s.icon}
               >
@@ -184,7 +185,7 @@ export function LumoPanel({
             {panel === "work" && (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="管家设置"
+                accessibilityLabel={localize("管家设置", "Assistant settings")}
                 onPress={() => onPanel("settings")}
                 style={s.icon}
               >
@@ -194,7 +195,7 @@ export function LumoPanel({
             {panel === "settings" && (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="返回已安排的工作"
+                accessibilityLabel={localize("返回已安排的工作", "Back to scheduled work")}
                 onPress={() => onPanel("work")}
                 style={s.icon}
               >
@@ -203,7 +204,7 @@ export function LumoPanel({
             )}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="关闭管家面板"
+              accessibilityLabel={localize("关闭管家面板", "Close Assistant panel")}
               onPress={() => onPanel()}
               style={s.icon}
             >
@@ -232,14 +233,16 @@ export function LumoPanel({
                       style={[s.filter, filter === value && s.filterActive]}
                     >
                       <Text style={[s.filterText, filter === value && { color: nav.accent }]}>
-                        {value === "all" ? `全部 ${work.length}` : `进行中 ${active.length}`}
+                        {value === "all"
+                          ? localize("全部 {1}", "All {1}", work.length)
+                          : localize("进行中 {1}", "In progress {1}", active.length)}
                       </Text>
                     </Pressable>
                   ))}
                   <View style={{ flex: 1 }} />
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel="刷新管家工作"
+                    accessibilityLabel={localize("刷新管家工作", "Refresh Assistant work")}
                     disabled={!connected}
                     onPress={onRefresh}
                     style={s.icon}
@@ -249,12 +252,19 @@ export function LumoPanel({
                 </View>
                 {!connected && (
                   <Text accessibilityLiveRegion="polite" style={s.hint}>
-                    电脑未连接，当前为上次同步的进度。
+                    {localize(
+                      "电脑未连接，当前为上次同步的进度。",
+                      "Computer disconnected. Showing last synced progress.",
+                    )}
                   </Text>
                 )}
                 {!!error && (
                   <Text accessibilityRole="alert" style={s.error}>
-                    进度同步失败：{error}，可点击刷新重试。
+                    {localize(
+                      "进度同步失败：{1}，可点击刷新重试。",
+                      "Could not sync progress: {1}. Refresh to try again.",
+                      error,
+                    )}
                   </Text>
                 )}
                 {shown.map((item) => (
@@ -264,7 +274,7 @@ export function LumoPanel({
                       accessibilityLabel={
                         item.status === "deleted"
                           ? item.title
-                          : `${item.sessionId ? "查看执行" : "查看任务"}：${item.title}`
+                          : `${item.sessionId ? localize("查看执行", "View execution") : localize("查看任务", "View task")}：${item.title}`
                       }
                       disabled={
                         !connected || item.status === "deleted" || (!item.sessionId && !item.taskId)
@@ -295,7 +305,11 @@ export function LumoPanel({
                       </View>
                       <Text style={s.meta}>
                         {[
-                          item.kind === "task" ? "任务" : item.teamId ? "团队会话" : "会话",
+                          item.kind === "task"
+                            ? localize("任务", "Tasks")
+                            : item.teamId
+                              ? localize("团队会话", "Team conversation")
+                              : localize("会话", "Conversations"),
                           state.snapshot.workspaces.find((w) => w.id === item.workspaceId)?.name,
                           state.snapshot.roles?.find((r) => r.id === item.roleId)?.name ||
                             state.snapshot.agents.find((a) => a.id === item.agentId)?.name ||
@@ -317,22 +331,33 @@ export function LumoPanel({
                           lumoWorkNeedsAttention(lumoWorkState(item)) && { color: colors.warning },
                         ]}
                       >
-                        {lumoWorkStatus(lumoWorkState(item))}
+                        {lumoWorkStatus(lumoWorkState(item), localize)}
                       </Text>
                       {item.taskId ? (
                         <Pressable
                           accessibilityRole="button"
-                          accessibilityLabel={`管理任务：${item.title}`}
+                          accessibilityLabel={localize(
+                            "管理任务：{1}",
+                            "Manage task: {1}",
+                            item.title,
+                          )}
                           disabled={!connected}
                           onPress={() => onOpenTask(item.taskId!)}
                           style={s.taskButton}
                         >
-                          <Text style={s.taskButtonText}>管理任务</Text>
+                          <Text style={s.taskButtonText}>
+                            {localize("管理任务", "Manage task")}
+                          </Text>
                           <Ionicons name="arrow-forward" size={14} color={nav.accent} />
                         </Pressable>
                       ) : (
                         item.status === "approval" && (
-                          <Text style={s.hint}>进入执行会话处理授权</Text>
+                          <Text style={s.hint}>
+                            {localize(
+                              "进入执行会话处理授权",
+                              "Open the execution conversation to respond to the approval request",
+                            )}
+                          </Text>
                         )
                       )}
                     </View>
@@ -342,12 +367,20 @@ export function LumoPanel({
                   <View style={s.empty}>
                     <Ionicons name="sparkles-outline" size={30} color={nav.accent} />
                     <Text style={s.emptyTitle}>
-                      {filter === "active" ? "当前没有进行中的工作" : "工作安排会显示在这里"}
+                      {filter === "active"
+                        ? localize("当前没有进行中的工作", "No work in progress")
+                        : localize("工作安排会显示在这里", "Scheduled work will appear here")}
                     </Text>
                     <Text style={s.hint}>
                       {filter === "active"
-                        ? "可切换“全部”查看已完成的工作。"
-                        : "把目标告诉管家，项目实施会安排到对应的任务和执行会话。"}
+                        ? localize(
+                            "可切换“全部”查看已完成的工作。",
+                            "Switch to “All” to see completed work.",
+                          )
+                        : localize(
+                            "把目标告诉管家，项目实施会安排到对应的任务和执行会话。",
+                            "Tell the Assistant your goal. Project work will be organized into tasks and execution conversations.",
+                          )}
                     </Text>
                   </View>
                 )}

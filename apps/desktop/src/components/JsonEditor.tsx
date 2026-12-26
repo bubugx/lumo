@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton, message } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import { EditorView, basicSetup } from "codemirror";
@@ -9,7 +10,7 @@ import { indentWithTab } from "@codemirror/commands";
 export function JsonEditor({
   value,
   onChange,
-  label = "JSON 配置",
+  label = translate("JSON 配置", "JSON Configuration"),
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -98,12 +99,14 @@ export function JsonEditor({
           disabled={!!error}
           onClick={() => onChange(JSON.stringify(JSON.parse(value), null, 2))}
         >
-          格式化
+          {translate("格式化", "Formatting")}
         </UiButton>
       </div>
       <div ref={host} />
       <div className="json-editor-status" role="status">
-        {error ? "JSON 格式待修正" : "JSON 格式有效"}
+        {error
+          ? translate("JSON 格式待修正", "JSON format to be amended")
+          : translate("JSON 格式有效", "JSON format is valid")}
       </div>
     </div>
   );

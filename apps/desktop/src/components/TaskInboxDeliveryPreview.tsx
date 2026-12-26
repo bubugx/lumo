@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button, Empty } from "@lumo/ui";
 import { useEffect } from "react";
 import { Layers } from "lucide-react";
@@ -32,7 +33,7 @@ export function TaskInboxDeliveryPreview({
   const close = () => useTaskDeliveryPreview.setState({ request: undefined });
   return (
     <Modal
-      title={selected.resource.title || "任务成果"}
+      title={selected.resource.title || translate("任务成果", "Mandate results")}
       className="task-inbox-delivery-modal"
       onClose={close}
     >
@@ -48,13 +49,16 @@ export function TaskInboxDeliveryPreview({
         <Empty
           size="compact"
           image={<Layers />}
-          title="成果插件不可用"
-          description="请检查对应插件是否已启用，任务审核记录仍然保留。"
+          title={translate("成果插件不可用", "Results plugin not available")}
+          description={translate(
+            "请检查对应插件是否已启用，任务审核记录仍然保留。",
+            "Please check if the corresponding plugins have been activated and mission clearance records are still maintained.",
+          )}
         />
       )}
       <div className="modal-actions">
         <Button className="secondary" onClick={close}>
-          返回任务
+          {translate("返回任务", "Back to Task")}
         </Button>
       </div>
     </Modal>

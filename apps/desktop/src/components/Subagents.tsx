@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button as UiButton } from "@lumo/ui";
 import {
@@ -45,18 +46,27 @@ export function Subagents({ session }: { session?: Session }) {
   const failed = agents.filter((a) => a.state === "error").length;
   if (!session || !agents.length) return null;
   const summary = active.length
-    ? `${agents.length} 个 · ${active.length} 执行中`
+    ? translate("{0} 个 · {1} 执行中", "{0} 1 {1} in progress", agents.length, active.length)
     : agents.every((a) => a.state === "completed")
-      ? `${agents.length} 已完成`
-      : `${agents.length} 个${failed ? ` · ${failed} 失败` : unknown.length ? ` · ${unknown.length} 状态未确认` : ""}`;
+      ? translate("{0} 已完成", "{0} finished", agents.length)
+      : translate(
+          "{0} 个{1}",
+          "{0} {1}",
+          agents.length,
+          failed
+            ? translate(" · {0} 失败", " {0} failed", failed)
+            : unknown.length
+              ? translate(" · {0} 状态未确认", " • {0} status not confirmed", unknown.length)
+              : "",
+        );
   return (
-    <section className="execution-subagents" aria-label="子智能体">
+    <section className="execution-subagents" aria-label={translate("子智能体", "Sub-intelligent")}>
       <header>
-        <span>子智能体</span>
+        <span>{translate("子智能体", "Sub-intelligent")}</span>
       </header>
       <UiButton
         className="execution-resource subagents-trigger"
-        aria-label={`查看子智能体：${summary}`}
+        aria-label={translate("查看子智能体：{0}", "View sub-intelligent: {0}", summary)}
         onClick={() => openSubagents(session.id)}
       >
         <Bot size={16} />
@@ -94,31 +104,48 @@ export function SubagentsPanel({ sessionId, visible }: { sessionId?: string; vis
   const selectedAgent = agents.find((a) => a.id === selected);
   if (!visible) return null;
   return (
-    <section className="subagents-panel" aria-label="子智能体执行情况">
+    <section
+      className="subagents-panel"
+      aria-label={translate("子智能体执行情况", "Subagent activity")}
+    >
       <header className="subagents-heading" ref={heading} tabIndex={-1}>
         {selectedAgent && (
           <UiButton
             className="icon-button"
             ref={backButton}
-            aria-label="返回子智能体列表"
+            aria-label={translate("返回子智能体列表", "Back to subagents")}
             onClick={() => setSelected(undefined)}
           >
             <ArrowLeft size={16} />
           </UiButton>
         )}
-        <strong>{selectedAgent?.name || `子智能体 · ${agents.length}`}</strong>
+        <strong>
+          {selectedAgent?.name || translate("子智能体 · {0}", "Subagents · {0}", agents.length)}
+        </strong>
       </header>
       {selectedAgent ? (
         <SubagentDetails key={selectedAgent.id} agent={selectedAgent} />
       ) : (
         <div className="subagents-list" ref={list}>
-          {!agents.length && <p className="subagents-empty">当前会话没有子智能体执行记录。</p>}
+          {!agents.length && (
+            <p className="subagents-empty">
+              {translate("当前会话没有子智能体执行记录。", "No subagent runs in this session.")}
+            </p>
+          )}
           {[
-            { label: "活跃", items: active },
-            { label: "已结束", items: ended },
-            ...(unknown.length ? [{ label: "状态未确认", items: unknown }] : []),
-          ].map(({ label, items }) => (
-            <div className="subagents-group" key={label}>
+            { id: "active", label: translate("活跃", "Active"), items: active },
+            { id: "finished", label: translate("已结束", "Finished"), items: ended },
+            ...(unknown.length
+              ? [
+                  {
+                    id: "unknown",
+                    label: translate("状态未确认", "Status unconfirmed"),
+                    items: unknown,
+                  },
+                ]
+              : []),
+          ].map(({ id, label, items }) => (
+            <div className="subagents-group" key={id}>
               <h3>
                 {label} · {items.length}
               </h3>
@@ -135,7 +162,10 @@ export function SubagentsPanel({ sessionId, visible }: { sessionId?: string; vis
                   <Bot size={20} aria-hidden="true" />
                   <span className="subagent-row-copy">
                     <strong>{agent.name}</strong>
-                    <small>{agent.task || "任务内容未由 Agent 提供"}</small>
+                    <small>
+                      {agent.task ||
+                        translate("任务内容未由 Agent 提供", "Task content not provided by Agent")}
+                    </small>
                   </span>
                   <span className={`subagent-state ${agent.state}`}>
                     <StateIcon state={agent.state} />
@@ -144,8 +174,10 @@ export function SubagentsPanel({ sessionId, visible }: { sessionId?: string; vis
                   <ChevronRight size={14} aria-hidden="true" />
                 </UiButton>
               ))}
-              {label === "活跃" && !items.length && (
-                <p className="subagents-empty">没有正在执行的子智能体</p>
+              {id === "active" && !items.length && (
+                <p className="subagents-empty">
+                  {translate("没有正在执行的子智能体", "No subagents are running")}
+                </p>
               )}
             </div>
           ))}
@@ -196,27 +228,39 @@ function SubagentDetails({ agent }: { agent: Subagent }) {
           <span>{[detail.model, detail.reasoningEffort].filter(Boolean).join(" · ")}</span>
         )}
       </div>
-      <h3>任务</h3>
-      <p className="subagent-task">{detail.task || "Agent 未提供任务内容。"}</p>
-      {loading && <p role="status">正在读取完整记录…</p>}
+      <h3>{translate("任务", "Tasks")}</h3>
+      <p className="subagent-task">
+        {detail.task ||
+          translate("Agent 未提供任务内容。", "Agent did not provide the content of the mission.")}
+      </p>
+      {loading && <p role="status">{translate("正在读取完整记录…", "Reading full records...")}</p>}
       {error && (
         <div role="alert">
-          <p>完整记录读取失败：{error}</p>
+          <p>
+            {translate("完整记录读取失败：", "Could not read the full record: ")}
+            {error}
+          </p>
           <UiButton className="secondary" onClick={() => setRetry((n) => n + 1)}>
-            重试
+            {translate("重试", "Try again")}
           </UiButton>
         </div>
       )}
-      <h3>执行结果</h3>
+      <h3>{translate("执行结果", "Execution Results")}</h3>
       {detail.result ? (
         <MessageMarkdown text={detail.result} />
       ) : (
         <p className="subagents-empty">
           {agent.state === "running"
-            ? "正在执行，返回结果后会实时更新。"
+            ? translate(
+                "正在执行，返回结果后会实时更新。",
+                "Implementation is ongoing and will be updated in real time upon return.",
+              )
             : agent.state === "unknown"
-              ? "尚未收到明确的子智能体结束状态。"
-              : "Agent 未返回结果内容。"}
+              ? translate(
+                  "尚未收到明确的子智能体结束状态。",
+                  "No clear end state for sub-intelligents has been received.",
+                )
+              : translate("Agent 未返回结果内容。", "Agent did not return the result content.")}
         </p>
       )}
     </div>

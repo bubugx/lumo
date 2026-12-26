@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton } from "@lumo/ui";
 import {
   forwardRef,
@@ -92,15 +93,31 @@ export const GraphCanvas = forwardRef<
   }, [size]);
   return (
     <div className="graph-canvas-shell">
-      <div className="graph-canvas-controls" role="group" aria-label={`${label}视图控制`}>
-        <UiButton className="icon-button" aria-label={`缩小${label}`} onClick={() => zoom(1 / 1.2)}>
+      <div
+        className="graph-canvas-controls"
+        role="group"
+        aria-label={translate("{0}视图控制", "{0} View Control", label)}
+      >
+        <UiButton
+          className="icon-button"
+          aria-label={translate("缩小{0}", "Zoom Out {0}", label)}
+          onClick={() => zoom(1 / 1.2)}
+        >
           <Minus size={14} />
         </UiButton>
         <span>{Math.round(view.scale * 100)}%</span>
-        <UiButton className="icon-button" aria-label={`放大${label}`} onClick={() => zoom(1.2)}>
+        <UiButton
+          className="icon-button"
+          aria-label={translate("放大{0}", "Zoom {0}", label)}
+          onClick={() => zoom(1.2)}
+        >
           <Plus size={14} />
         </UiButton>
-        <UiButton className="icon-button" aria-label={`适应${label}`} onClick={fit}>
+        <UiButton
+          className="icon-button"
+          aria-label={translate("适应{0}", "Adapt to {0}", label)}
+          onClick={fit}
+        >
           <Focus size={14} />
         </UiButton>
       </div>
@@ -108,7 +125,11 @@ export const GraphCanvas = forwardRef<
         ref={host}
         className="graph-canvas-viewport"
         tabIndex={0}
-        aria-label={`${label}，拖动平移、滚轮缩放，方向键移动，零键复位`}
+        aria-label={translate(
+          "{0}，拖动平移、滚轮缩放，方向键移动，零键复位",
+          "{0}, drag equals, roller zooms, direction keys move, zero key reset",
+          label,
+        )}
         onKeyDown={(event) => {
           if ((event.target as Element).closest("button")) return;
           const delta: Record<string, [number, number]> = {

@@ -1,3 +1,4 @@
+import { getLocale, t as translate } from "../lib/i18n";
 import { Button as UiButton, MessageFeedback } from "@lumo/ui";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -21,21 +22,50 @@ import { useHub } from "../lib/store";
 import "../client-updates.less";
 
 const labels = {
-  idle: "检查是否有可用的新版本。",
-  checking: "正在检查更新…",
-  latest: "当前已是最新版本",
-  available: "新版本已就绪，可以开始下载。",
-  downloading: "正在下载更新…",
-  verifying: "下载完成，正在校验签名…",
-  ready: "下载和校验已完成，安装后将自动重启。",
-  installing: "正在安装更新，即将重新启动…",
-  error: "更新暂未完成，请重试。",
+  get idle() {
+    return translate("检查是否有可用的新版本。", "Checks if a new version is available.");
+  },
+  get checking() {
+    return translate("正在检查更新…", "Checking update...");
+  },
+  get latest() {
+    return translate("当前已是最新版本", "The current version is the latest");
+  },
+  get available() {
+    return translate(
+      "新版本已就绪，可以开始下载。",
+      "A new version is ready to start downloading.",
+    );
+  },
+  get downloading() {
+    return translate("正在下载更新…", "Downloading update...");
+  },
+  get verifying() {
+    return translate("下载完成，正在校验签名…", "Download complete, checking signature...");
+  },
+  get ready() {
+    return translate(
+      "下载和校验已完成，安装后将自动重启。",
+      "Downloads and verifications have been completed and will be automatically restarted after installation.",
+    );
+  },
+  get installing() {
+    return translate("正在安装更新，即将重新启动…", "Installing update, restarting soon...");
+  },
+  get error() {
+    return translate("更新暂未完成，请重试。", "The update is not yet complete, please try again.");
+  },
 };
 export function ClientUpdateEntry() {
   const { status, open } = useClientUpdates();
   if (!status.version || ["idle", "checking", "latest"].includes(status.phase)) return null;
   const downloading = ["downloading", "verifying"].includes(status.phase);
-  const label = status.phase === "ready" ? "安装更新" : downloading ? "正在更新" : "下载更新";
+  const label =
+    status.phase === "ready"
+      ? translate("安装更新", "Install Update")
+      : downloading
+        ? translate("正在更新", "Updating")
+        : translate("下载更新", "Download Update");
   const progress = status.total
     ? Math.min(100, Math.round((status.downloaded / status.total) * 100))
     : undefined;
@@ -53,7 +83,9 @@ export function ClientUpdateEntry() {
       ) : (
         <Download size={19} />
       )}
-      <span>{downloading && progress !== undefined ? `${progress}%` : "更新"}</span>
+      <span>
+        {downloading && progress !== undefined ? `${progress}%` : translate("更新", "Update")}
+      </span>
       {!downloading && <i aria-hidden="true" />}
     </UiButton>
   );
@@ -64,25 +96,41 @@ export function ClientUpdateSettings() {
     <section className="setting-section client-update-settings">
       <div className="settings-heading">
         <div>
-          <h1>应用更新</h1>
-          <p>当前版本 v{status.currentVersion}</p>
+          <h1>{translate("应用更新", "Apply Update")}</h1>
+          <p>
+            {translate("当前版本 v", "Current version v ")}
+            {status.currentVersion}
+          </p>
         </div>
       </div>
       <div className="client-update-setting-row">
         <div>
-          <strong>{status.version ? `发现新版本 v${status.version}` : labels[status.phase]}</strong>
+          <strong>
+            {status.version
+              ? translate("发现新版本 v{0}", "New version found v {0}", status.version)
+              : labels[status.phase]}
+          </strong>
           <p>
             {desktop
               ? status.installBlocked?.message ||
                 status.error ||
                 (status.checkedAt
-                  ? `上次检查：${new Date(status.checkedAt).toLocaleString("zh-CN")}`
-                  : "启动时自动检查更新")
-              : "浏览器预览不执行本机更新，请使用桌面客户端。"}
+                  ? translate(
+                      "上次检查：{0}",
+                      "Last checked: {0}",
+                      new Date(status.checkedAt).toLocaleString(getLocale()),
+                    )
+                  : translate("启动时自动检查更新", "Automatically check updates on startup"))
+              : translate(
+                  "浏览器预览不执行本机更新，请使用桌面客户端。",
+                  "The browser preview does not perform the home page update. Use a desktop client.",
+                )}
           </p>
         </div>
         <UiButton className="secondary" onClick={() => void check(true)}>
-          {status.version ? "查看更新" : "检查更新"}
+          {status.version
+            ? translate("查看更新", "View Updates")
+            : translate("检查更新", "Check for updates")}
           <RefreshCw size={14} />
         </UiButton>
       </div>
@@ -145,7 +193,11 @@ function OpenClientUpdateDialog() {
   const installBlocked = status.phase === "ready" && status.installBlocked;
   return (
     <Modal
-      title={status.version ? `Lumo v${status.version}` : "检查应用更新"}
+      title={
+        status.version
+          ? `Lumo v${status.version}`
+          : translate("检查应用更新", "Check application update")
+      }
       onClose={() => {
         if (!saving) close();
       }}
@@ -161,24 +213,30 @@ function OpenClientUpdateDialog() {
           )}
           <div>
             <strong>
-              {installBlocked ? "更新包已下载并校验，等待安装。" : labels[status.phase]}
+              {installBlocked
+                ? translate(
+                    "更新包已下载并校验，等待安装。",
+                    "Update package downloaded and verified pending installation.",
+                  )
+                : labels[status.phase]}
             </strong>
             <p>
-              当前版本 v{status.currentVersion}
+              {translate("当前版本 v", "Current version v ")}
+              {status.currentVersion}
               {status.version && ` → v${status.version}`}
             </p>
           </div>
         </div>
         {status.notes && (
           <div className="client-update-notes">
-            <h3>本次更新</h3>
+            <h3>{translate("本次更新", "This update")}</h3>
             <p>{status.notes}</p>
           </div>
         )}
         {downloading && (
           <div className="client-update-progress">
             <progress
-              aria-label="客户端下载进度"
+              aria-label={translate("客户端下载进度", "Client Download Progress")}
               value={status.total ? status.downloaded : undefined}
               max={status.total || 1}
             />
@@ -194,28 +252,33 @@ function OpenClientUpdateDialog() {
         {ready && (
           <section className="client-update-tasks" aria-labelledby="client-update-tasks-title">
             <div className="client-update-tasks-heading">
-              <h3 id="client-update-tasks-title">本机任务</h3>
+              <h3 id="client-update-tasks-title">{translate("本机任务", "Current assignment")}</h3>
               <RefreshButton
                 className="secondary"
                 loading={taskCheck.checking}
                 disabled={saving}
                 onRefresh={refreshTasks}
               >
-                刷新检测
+                {translate("刷新检测", "Refresh Test")}
               </RefreshButton>
             </div>
             {sessionIds?.length ? (
               <details className="client-update-task-details">
                 <summary>
                   <span role="status">
-                    本机有 {sessionIds.length} 个会话正在执行任务，请结束后再安装。
+                    {translate("本机有 ", "Here we go. ")}
+                    {sessionIds.length}
+                    {translate(
+                      " 个会话正在执行任务，请结束后再安装。",
+                      " One session is on assignment and will be installed at the end of the session.",
+                    )}
                   </span>
                   <ChevronDown size={15} aria-hidden="true" />
                 </summary>
                 <ul className="client-update-task-list">
                   {sessionIds.map((id, index) => {
                     const session = sessions[index];
-                    const name = session?.name || `会话 ${id}`;
+                    const name = session?.name || translate("会话 {0}", "Session {0}", id);
                     const workspace = workspaces.find((item) => item.id === session?.workspaceId);
                     return (
                       <li key={id}>
@@ -225,7 +288,7 @@ function OpenClientUpdateDialog() {
                         </div>
                         <UiButton
                           className="secondary"
-                          aria-label={`打开会话 ${name}`}
+                          aria-label={translate("打开会话 {0}", "Open Session {0}", name)}
                           disabled={saving || !session}
                           onClick={() => {
                             const scope = useComputerWorkspace.getState().scopes.sessions;
@@ -235,7 +298,9 @@ function OpenClientUpdateDialog() {
                             close();
                           }}
                         >
-                          {session ? "打开会话" : "等待会话同步"}
+                          {session
+                            ? translate("打开会话", "Open Session")
+                            : translate("等待会话同步", "Waiting for session sync")}
                           {session && <ArrowUpRight size={14} />}
                         </UiButton>
                       </li>
@@ -246,10 +311,14 @@ function OpenClientUpdateDialog() {
             ) : (
               <p className="client-update-hint" role="status">
                 {taskCheck.error
-                  ? `本机任务检测失败，请刷新重试。${taskCheck.error}`
+                  ? translate(
+                      "本机任务检测失败，请刷新重试。{0}",
+                      "The current task test failed, please refresh. {0}",
+                      taskCheck.error,
+                    )
                   : sessionIds
-                    ? "本机没有正在执行的任务。"
-                    : "正在检测本机任务…"}
+                    ? translate("本机没有正在执行的任务。", "This aircraft has no ongoing mandate.")
+                    : translate("正在检测本机任务…", "Testing for host task...")}
               </p>
             )}
             {installBlocked ? (
@@ -257,14 +326,19 @@ function OpenClientUpdateDialog() {
                 {installBlocked.message}
               </p>
             ) : sessionIds?.length === 0 ? (
-              <p className="client-update-hint">安装将保存会话并关闭应用及终端，然后自动重启。</p>
+              <p className="client-update-hint">
+                {translate(
+                  "安装将保存会话并关闭应用及终端，然后自动重启。",
+                  "Install will save the session and close the application and terminal, and then restart automatically.",
+                )}
+              </p>
             ) : null}
           </section>
         )}
         <div className="client-update-actions">
           {status.phase === "ready" && (
             <UiButton className="secondary" disabled={saving} onClick={() => void discard()}>
-              删除下载缓存
+              {translate("删除下载缓存", "Remove Download Cache")}
             </UiButton>
           )}
           <UiButton
@@ -272,7 +346,11 @@ function OpenClientUpdateDialog() {
             disabled={status.phase === "installing" || saving}
             onClick={close}
           >
-            {downloading ? "后台下载" : status.phase === "latest" ? "完成" : "稍后"}
+            {downloading
+              ? translate("后台下载", "Backstage Download")
+              : status.phase === "latest"
+                ? translate("完成", "Completed")
+                : translate("稍后", "Later")}
           </UiButton>
           {status.phase === "ready" ? (
             <UiButton
@@ -303,7 +381,9 @@ function OpenClientUpdateDialog() {
               }}
             >
               <RotateCw size={15} />
-              {saving ? "正在保存…" : "安装并重启"}
+              {saving
+                ? translate("正在保存…", "Saving...")
+                : translate("安装并重启", "Install and restart")}
             </UiButton>
           ) : (
             !busy &&
@@ -313,7 +393,11 @@ function OpenClientUpdateDialog() {
                 onClick={() => void (status.version ? download() : check(true))}
               >
                 {status.version ? <Download size={15} /> : <RefreshCw size={15} />}
-                {status.version ? (status.phase === "error" ? "重新下载" : "下载更新") : "重新检查"}
+                {status.version
+                  ? status.phase === "error"
+                    ? translate("重新下载", "Redownload")
+                    : translate("下载更新", "Download Update")
+                  : translate("重新检查", "Recheck")}
               </UiButton>
             )
           )}

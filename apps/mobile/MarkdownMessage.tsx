@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { isMermaid } from "@lumo/protocol/mermaid";
 import { ArtifactTextLink } from "./ArtifactViewer";
@@ -72,7 +73,7 @@ function inline(tokens: Token[] = [], mentionNames?: readonly string[]): React.R
         </Text>
       );
     if (t.type === "br") return "\n";
-    if (t.type === "image") return token.text || "图片";
+    if (t.type === "image") return token.text || localize("图片", "Image");
     if (t.type === "link")
       return (
         <MarkdownLink key={i} href={token.href}>
@@ -87,7 +88,7 @@ function inline(tokens: Token[] = [], mentionNames?: readonly string[]): React.R
           part.mention ? (
             <Text
               key={`${i}:${index}`}
-              accessibilityLabel={`内容引用：${part.mention}`}
+              accessibilityLabel={localize("内容引用：{1}", "Content reference: {1}", part.mention)}
               style={[styles.mention, mentionFlow]}
             >
               {part.text}

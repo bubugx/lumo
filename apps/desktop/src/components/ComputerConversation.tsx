@@ -1,3 +1,4 @@
+import { getLocale, t as translate } from "../lib/i18n";
 import { useConversationShareMode } from "../lib/conversation-share-mode";
 import { MessageHistory } from "./MessageHistory";
 import {
@@ -82,7 +83,7 @@ function approvalMessage(message: MobileSession["messages"][number]): Message {
   return {
     id: message.id,
     role: message.role === "user" ? "user" : "assistant",
-    name: message.name || "执行助手",
+    name: message.name || translate("执行助手", "Executive Assistant"),
     time: message.time,
     runId: message.runId,
     blocks: [],
@@ -91,7 +92,7 @@ function approvalMessage(message: MobileSession["messages"][number]): Message {
           ...message.approval,
           id: message.approval.id || message.id,
           question: !!message.approval.question,
-          title: message.approval.title || "操作审批",
+          title: message.approval.title || translate("操作审批", "Operation approval"),
           input: {
             ...message.approval.input,
             ...(message.approval.command ? { command: message.approval.command } : {}),
@@ -134,7 +135,10 @@ function ComputerProjectBranch({
           "get_project_git",
           { sessionId, branchOnly: true },
         );
-        if (active) setBranch(info.repository ? info.branch || "分离的 HEAD" : undefined);
+        if (active)
+          setBranch(
+            info.repository ? info.branch || translate("分离的 HEAD", "Separated HEAD") : undefined,
+          );
       } catch {
         // Keep the last branch for this session until the connection recovers.
       } finally {
@@ -152,7 +156,10 @@ function ComputerProjectBranch({
   }, [deviceId, sessionId, online, busy]);
   if (!branch) return null;
   return (
-    <span className="project-button project-git-branch" title={`当前分支 ${branch}`}>
+    <span
+      className="project-button project-git-branch"
+      title={translate("当前分支 {0}", "Current branch {0}", branch)}
+    >
       <GitBranch size={14} aria-hidden="true" />
       <span>{branch}</span>
     </span>
@@ -453,19 +460,27 @@ export function ComputerConversation({
     hasInput &&
     !!(target.sessionId || agentId);
   const showStop = pending === "stop" || (busy && !sending && !canSend);
-  const stopLabel = draft.stop ? "停止待确认" : "停止执行";
+  const stopLabel = draft.stop
+    ? translate("停止待确认", "Stop pending confirmation")
+    : translate("停止执行", "Stop execution");
   const sendTitle = sending
-    ? "正在发送…"
+    ? translate("正在发送…", "Sending...")
     : importing
-      ? "正在读取附件…"
+      ? translate("正在读取附件…", "Reading Attachments...")
       : busy
-        ? "追加到执行电脑的队列"
-        : "发送任务";
+        ? translate("追加到执行电脑的队列", "Append to Queue for Executing Computer")
+        : translate("发送任务", "Send task");
   const queueActions = sourceSnapshot?.capabilities?.includes("desktop_queue_tray_v1");
   const queued = session?.queuedMessages || [];
   const perform = async (label: string, action: () => Promise<void>, reportToVoice = false) => {
     if (operating.current) {
-      if (reportToVoice) throw Error("已有操作正在进行，请稍后发送。");
+      if (reportToVoice)
+        throw Error(
+          translate(
+            "已有操作正在进行，请稍后发送。",
+            "The operation is already in progress. Please send it later.",
+          ),
+        );
       return;
     }
     operating.current = true;
@@ -527,12 +542,21 @@ export function ComputerConversation({
       draft.pending ||
       !(draft.text.trim() || files.length || references.length)
     ) {
-      if (voiceSubmission) throw Error("暂时无法发送到执行电脑。识别文字已保留。");
+      if (voiceSubmission)
+        throw Error(
+          translate(
+            "暂时无法发送到执行电脑。识别文字已保留。",
+            "Could not send to the execution computer. Your dictated text was kept.",
+          ),
+        );
       return;
     }
     let sessionId = target.sessionId;
     if (!sessionId) {
-      if (!agentId) throw Error("请选择这台电脑上的执行器。");
+      if (!agentId)
+        throw Error(
+          translate("请选择这台电脑上的执行器。", "Please select an executor on this computer."),
+        );
       const clientSessionId = draft.creationId || crypto.randomUUID();
       patchDraft({ creationId: clientSessionId });
       const created = await computerRequest<{ id: string }>(deviceId, "new_session", {
@@ -598,7 +622,13 @@ export function ComputerConversation({
   };
   const stop = () =>
     void perform("stop", async () => {
-      if (!session?.executionToken) throw Error("请先刷新并核对当前执行状态。");
+      if (!session?.executionToken)
+        throw Error(
+          translate(
+            "请先刷新并核对当前执行状态。",
+            "Refresh and check the current run status first.",
+          ),
+        );
       patchDraft({ stop: { token: session.executionToken } });
       await computerRequest(deviceId, "stop_run", {
         sessionId: target.sessionId,
@@ -607,7 +637,7 @@ export function ComputerConversation({
       const current = await update();
       if (!current?.busy || current.executionToken !== session.executionToken) {
         patchDraft({ stop: undefined });
-        message("原执行已结束。", "success");
+        message(translate("原执行已结束。", "The original run has ended."), "success");
       }
     });
   const reconcile = () =>
@@ -622,8 +652,14 @@ export function ComputerConversation({
         setFiles(computerDraft(deviceId, target.sessionId).files);
         message(
           accepted
-            ? "已核对：执行电脑已接收原消息。"
-            : "执行电脑尚未接收原消息，可使用原消息标识重试。",
+            ? translate(
+                "已核对：执行电脑已接收原消息。",
+                "Checked: Executing computer received the original message.",
+              )
+            : translate(
+                "执行电脑尚未接收原消息，可使用原消息标识重试。",
+                "The executory computer has not yet received the original message and can be retested using the original message identification.",
+              ),
         );
       }
       if (draft.stop) {
@@ -634,8 +670,17 @@ export function ComputerConversation({
         );
         if (!state.busy || state.executionToken !== draft.stop.token) {
           patchDraft({ stop: undefined });
-          message("已核对：原执行已结束。", "success");
-        } else message("原执行仍在运行，停止尚未确认。");
+          message(
+            translate("已核对：原执行已结束。", "Confirmed: the original run has ended."),
+            "success",
+          );
+        } else
+          message(
+            translate(
+              "原执行仍在运行，停止尚未确认。",
+              "The original run is still running. A stop has yet to be confirmed.",
+            ),
+          );
         await update();
       }
     });
@@ -785,36 +830,60 @@ export function ComputerConversation({
                 className="plain"
                 onClick={() => openComputerSession(deviceId, target.sessionId)}
               >
-                打开原会话
+                {translate("打开原会话", "Open original session")}
               </Button>
-              <Button className="plain icon-button" aria-label="文件与成果" onClick={showFiles}>
+              <Button
+                className="plain icon-button"
+                aria-label={translate("文件与成果", "Documentation and results")}
+                onClick={showFiles}
+              >
                 <FileText size={14} />
               </Button>
             </div>
           )}
           {restricted && (
             <div className="computer-connection-notice" role="status">
-              要使用会话和任务，请在被控电脑的设备设置中开启「允许 Lumo 远程连接」。
+              {translate(
+                "要访问会话和任务，请在对方电脑的「设备与协作」中开启「允许远程协作」。",
+                "Enable Allow remote collaboration in Devices & Collaboration on the other computer to access conversations and tasks.",
+              )}
             </div>
           )}
           {!restricted && (!online || !knownComputer) && (
             <div className="computer-connection-notice" role="status">
               {knownComputer
-                ? `${name} 暂时无法连接。${sourceSnapshot?.updated ? `以下为 ${new Date(sourceSnapshot!.updated).toLocaleTimeString("zh-CN")} 的记录，当前执行状态待核对。` : "连接后可读取完整会话。"}`
-                : "电脑连接已移除或授权已失效，草稿仍保留在这台电脑。"}
+                ? translate(
+                    "{0} 暂时无法连接。{1}",
+                    "{0} is temporarily unconnected. {1}",
+                    name,
+                    sourceSnapshot?.updated
+                      ? translate(
+                          "以下为 {0} 的记录，当前执行状态待核对。",
+                          "Below are the records of {0}, the current state of implementation to be verified.",
+                          new Date(sourceSnapshot!.updated).toLocaleTimeString(getLocale()),
+                        )
+                      : translate(
+                          "连接后可读取完整会话。",
+                          "Reads the full session after connecting.",
+                        ),
+                  )
+                : translate(
+                    "电脑连接已移除或授权已失效，草稿仍保留在这台电脑。",
+                    "The computer connection has been removed or the authorization has expired and the draft remains on this computer.",
+                  )}
               <div className="computer-notice-actions">
                 {knownComputer && (
                   <Button
                     className="secondary"
                     onClick={() => void perform("connect", () => devices.reconnectDevice(deviceId))}
                   >
-                    重新连接
+                    {translate("重新连接", "Reconnect")}
                   </Button>
                 )}
                 {!embedded && (
                   <Button className="secondary" onClick={leaveComputerSession}>
                     <ArrowLeft size={14} />
-                    返回本机会话
+                    {translate("返回本机会话", "Go back to the opportunity")}
                   </Button>
                 )}
               </div>
@@ -822,17 +891,28 @@ export function ComputerConversation({
           )}
           {!restricted && online && !capable && (
             <div className="computer-connection-notice">
-              请更新 {name} 上的 Lumo，以使用完整会话索引、发送回执和远程跟进。
+              {translate("请更新 ", "Please update. ")}
+              {name}
+              {translate(
+                " 上的 Lumo，以使用完整会话索引、发送回执和远程跟进。",
+                " to use the full session index, send a reply and follow up remotely.",
+              )}
             </div>
           )}
           {(sendNeedsReconciliation || draft.stop) && (
             <div className="computer-connection-notice" role="status">
               {sendNeedsReconciliation
-                ? "原消息的发送结果待核对。"
-                : "停止请求尚未确认，原执行可能仍在运行。"}
+                ? translate(
+                    "原消息的发送结果待核对。",
+                    "The results of the original message are to be verified.",
+                  )
+                : translate(
+                    "停止请求尚未确认，原执行可能仍在运行。",
+                    "The cessation request has not yet been confirmed and the original execution may still be in operation.",
+                  )}
               <div className="computer-notice-actions">
                 <Button className="secondary" disabled={!online || !!pending} onClick={reconcile}>
-                  核对原操作
+                  {translate("核对原操作", "Verify Original Operation")}
                 </Button>
                 {sendNeedsReconciliation && notReceived && (
                   <Button
@@ -845,7 +925,7 @@ export function ComputerConversation({
                       })
                     }
                   >
-                    重试原消息
+                    {translate("重试原消息", "Try original message again")}
                   </Button>
                 )}
               </div>
@@ -857,7 +937,9 @@ export function ComputerConversation({
               {team && (
                 <div className="computer-remote-queue">
                   <span>
-                    团队协作 · {team.completedCount} / {team.taskCount} 项完成
+                    {translate("团队协作 · ", "Teamwork. ")}
+                    {team.completedCount} / {team.taskCount}
+                    {translate(" 项完成", " Item completion")}
                   </span>
                   {team.interaction && (
                     <div>
@@ -886,7 +968,9 @@ export function ComputerConversation({
                       })
                     }
                   >
-                    {team.status === "paused" ? "恢复团队执行" : "暂停后续任务"}
+                    {team.status === "paused"
+                      ? translate("恢复团队执行", "Recovery team execution")
+                      : translate("暂停后续任务", "Suspension of the follow-up mandate")}
                   </Button>
                 </div>
               )}
@@ -899,7 +983,10 @@ export function ComputerConversation({
                 {before && (
                   <div ref={historyTop} className="computer-history-top">
                     {historyLoading && (
-                      <span role="status" aria-label="正在加载历史消息">
+                      <span
+                        role="status"
+                        aria-label={translate("正在加载历史消息", "Loading history messages")}
+                      >
                         <Loader2 size={18} className="spin" aria-hidden="true" />
                       </span>
                     )}
@@ -910,11 +997,15 @@ export function ComputerConversation({
                     className="computer-remote-loading"
                     role="status"
                     aria-live="polite"
-                    aria-label={`正在读取 ${name} 的原会话`}
+                    aria-label={translate(
+                      "正在读取 {0} 的原会话",
+                      "Reading {0} original session",
+                      name,
+                    )}
                   >
                     <div className="computer-remote-loading-content">
                       <Loader2 size={20} strokeWidth={1.5} className="spin" aria-hidden="true" />
-                      <p>正在读取原会话</p>
+                      <p>{translate("正在读取原会话", "Reading original session")}</p>
                       <span>{name}</span>
                     </div>
                   </div>
@@ -932,8 +1023,11 @@ export function ComputerConversation({
                 )}
                 {!loading && target.sessionId && !session && (
                   <Empty
-                    title={summary?.name || "会话暂不可用"}
-                    description="记录保留在执行电脑，连接后可重新读取。"
+                    title={summary?.name || translate("会话暂不可用", "Session not available")}
+                    description={translate(
+                      "记录保留在执行电脑，连接后可重新读取。",
+                      "Records are kept on a computer that is rereadable after connection.",
+                    )}
                   >
                     <Button
                       className="secondary"
@@ -944,7 +1038,7 @@ export function ComputerConversation({
                         })
                       }
                     >
-                      重新读取
+                      {translate("重新读取", "Reread")}
                     </Button>
                   </Empty>
                 )}
@@ -968,7 +1062,7 @@ export function ComputerConversation({
                           onRespond={approve}
                           message={approvalMessage({
                             id: messageId,
-                            name: "执行助手",
+                            name: translate("执行助手", "Executive Assistant"),
                             role: "assistant",
                             text: "",
                             time: 0,
@@ -992,7 +1086,12 @@ export function ComputerConversation({
                   browsingScope !== deviceId &&
                   knownComputer && (
                     <div className="composer-changes-summary computer-scope-notice">
-                      <span>此会话不在当前筛选中</span>
+                      <span>
+                        {translate(
+                          "此会话不在当前筛选中",
+                          "This session is not in the current filter",
+                        )}
+                      </span>
                       <Button
                         type="button"
                         className="plain"
@@ -1001,7 +1100,7 @@ export function ComputerConversation({
                           editorRef.current?.focus();
                         }}
                       >
-                        显示所在电脑
+                        {translate("显示所在电脑", "Show the computer in place")}
                       </Button>
                     </div>
                   )}
@@ -1018,7 +1117,7 @@ export function ComputerConversation({
                   paused={session?.queuePaused}
                   detail={session?.queueDetail}
                   disabled={!online || !!pending}
-                  editTitle="编辑队列任务"
+                  editTitle={translate("编辑队列任务", "Edit Queue Task")}
                   onEdit={(item) =>
                     void perform("queue-read", async () => {
                       const result = await computerRequest<{ text: string }>(
@@ -1078,7 +1177,7 @@ export function ComputerConversation({
                           <FolderOpen size={14} aria-hidden="true" />
                           {sourceSnapshot?.workspaces.find(
                             (workspace) => workspace.id === session?.workspaceId,
-                          )?.name || "原会话项目"}
+                          )?.name || translate("原会话项目", "Original Session Item")}
                         </span>
                         {session?.workspaceId && (
                           <ComputerProjectBranch
@@ -1093,7 +1192,7 @@ export function ComputerConversation({
                     ) : (
                       <>
                         <Select
-                          label="执行电脑的项目"
+                          label={translate("执行电脑的项目", "Implementation of computer projects")}
                           value={workspaceId}
                           disabled={!online || !!pending}
                           onValueChange={(value) => {
@@ -1101,7 +1200,7 @@ export function ComputerConversation({
                             setDraftContexts([]);
                           }}
                           options={[
-                            { value: "", label: "独立会话" },
+                            { value: "", label: translate("独立会话", "Independent Session") },
                             ...(sourceSnapshot?.workspaces || []).map((workspace) => ({
                               value: workspace.id,
                               label: workspace.name,
@@ -1146,7 +1245,7 @@ export function ComputerConversation({
                             <button
                               type="button"
                               className="composer-image-trigger"
-                              aria-label={`预览 ${attachment.name}`}
+                              aria-label={translate("预览 {0}", "Preview {0}", attachment.name)}
                             >
                               <img src={attachment.preview} alt="" />
                             </button>
@@ -1159,18 +1258,24 @@ export function ComputerConversation({
                     <ComputerDraftEditor
                       ref={editorRef}
                       draftKey={draftKey}
-                      label={`发给 ${name} 的消息`}
+                      label={translate("发给 {0} 的消息", "Message to {0}", name)}
                       onChange={(text, mentionIds) => patchDraft({ text, mentionIds })}
                       onSubmit={send}
                       onFiles={addFiles}
                       placeholder={
                         !online
-                          ? "可以先写下内容，连接后由你发送…"
+                          ? translate(
+                              "可以先写下内容，连接后由你发送…",
+                              "You can write it down first, connect it and send it to you...",
+                            )
                           : busy
-                            ? "追加任务或补充要求…"
+                            ? translate("追加任务或补充要求…", "Additional tasks or requests...")
                             : isLumo
-                              ? "告诉 Lumo 你的目标…"
-                              : "描述任务，或继续这项工作…"
+                              ? translate("告诉 Lumo 你的目标…", "Tell Lumo your target...")
+                              : translate(
+                                  "描述任务，或继续这项工作…",
+                                  "Describe the mission, or continue it...",
+                                )
                       }
                       members={members}
                       commands={knownComputer ? catalog?.commands : undefined}
@@ -1224,11 +1329,13 @@ export function ComputerConversation({
                         session?.mode === "team" ? null : (
                           <>
                             <Select
-                              label="选择 Agent"
+                              label={translate("选择 Agent", "Choose an agent")}
                               value={target.sessionId ? session?.agentId || "" : agentId}
                               disabled={!online || !!pending || busy}
                               placeholder={
-                                sourceSnapshot?.agents.length ? "选择 Agent" : "无可用 Agent"
+                                sourceSnapshot?.agents.length
+                                  ? translate("选择 Agent", "Choose an agent")
+                                  : translate("无可用 Agent", "No agent available")
                               }
                               options={(sourceSnapshot?.agents || []).map((agent) => ({
                                 value: agent.id,
@@ -1285,7 +1392,13 @@ export function ComputerConversation({
                       <ComposerSendButton
                         busy={showStop}
                         title={showStop ? stopLabel : sendTitle}
-                        aria-label={showStop ? stopLabel : busy ? "追加到队列" : "发送任务"}
+                        aria-label={
+                          showStop
+                            ? stopLabel
+                            : busy
+                              ? translate("追加到队列", "Append to Queue")
+                              : translate("发送任务", "Send task")
+                        }
                         disabled={showStop ? !online || !!pending || !!draft.stop : !canSend}
                         loading={showStop ? pending === "stop" : sending}
                         onClick={showStop ? stop : send}
@@ -1297,15 +1410,18 @@ export function ComputerConversation({
             </div>
           </div>
           {knownComputer && queueEdit && (
-            <Modal title="编辑队列任务" onClose={() => setQueueEdit(undefined)}>
+            <Modal
+              title={translate("编辑队列任务", "Edit Queue Task")}
+              onClose={() => setQueueEdit(undefined)}
+            >
               <Textarea
-                aria-label="队列任务内容"
+                aria-label={translate("队列任务内容", "Queue Task Contents")}
                 value={queueEdit.text}
                 onChange={(event) => setQueueEdit({ ...queueEdit, text: event.target.value })}
               />
               <div className="modal-actions">
                 <Button className="secondary" onClick={() => setQueueEdit(undefined)}>
-                  取消
+                  {translate("取消", "Cancel")}
                 </Button>
                 <Button
                   className="primary"
@@ -1324,7 +1440,7 @@ export function ComputerConversation({
                     })
                   }
                 >
-                  保存修改
+                  {translate("保存修改", "Save Changes")}
                 </Button>
               </div>
             </Modal>
@@ -1387,7 +1503,7 @@ function QuestionAnswerFieldsRemote({
     <>
       {request.kind === "add_role" && (
         <Select
-          label="执行电脑的角色"
+          label={translate("执行电脑的角色", "Execute Computer Roles")}
           value={roleId}
           disabled={disabled || sending}
           onValueChange={setRoleId}
@@ -1402,7 +1518,7 @@ function QuestionAnswerFieldsRemote({
             {request.draft?.name} · {request.draft?.identity}
           </p>
           <Select
-            label="新角色的执行器"
+            label={translate("新角色的执行器", "Executor for New Roles")}
             value={agentId}
             disabled={disabled || sending}
             onValueChange={setAgentId}
@@ -1429,7 +1545,7 @@ function QuestionAnswerFieldsRemote({
             disabled={disabled || sending}
             onClick={() => void respond(false)}
           >
-            拒绝请求
+            {translate("拒绝请求", "Request denied")}
           </Button>
         )}
         <Button
@@ -1438,7 +1554,9 @@ function QuestionAnswerFieldsRemote({
           loading={sending}
           onClick={() => void respond(true)}
         >
-          {roleRequest ? "批准请求" : "提交回答"}
+          {roleRequest
+            ? translate("批准请求", "Request granted")
+            : translate("提交回答", "Submission of responses")}
         </Button>
       </div>
     </>

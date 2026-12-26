@@ -1,0 +1,92 @@
+import {
+  createLocaleStore,
+  getBrowserLanguage,
+  parseLanguagePreference,
+  translate,
+  type LanguagePreference,
+} from "@lumo/i18n";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { useSyncExternalStore } from "react";
+import { isLumoDesktop } from "./desktop-surface";
+
+const storageKey = "lumo.language";
+let nativeSystemLanguage: string | undefined;
+let nativeLanguageRevision = -1;
+const store = createLocaleStore({
+  readPreference() {
+    try {
+      return globalThis.localStorage?.getItem(storageKey);
+    } catch {
+      return undefined;
+    }
+  },
+  getSystemLanguage: () => nativeSystemLanguage ?? getBrowserLanguage(),
+});
+
+export const { getLocale, subscribe: subscribeLocale } = store;
+export function useLocale() {
+  return useSyncExternalStore(subscribeLocale, getLocale, getLocale);
+}
+export function useLanguagePreference() {
+  return useSyncExternalStore(subscribeLocale, store.getPreference, store.getPreference);
+}
+
+export function t(chinese: string, english: string, ...values: unknown[]): string {
+  const text = translate(getLocale(), chinese, english);
+  return values.length
+    ? text.replace(/\{(\d+)\}/g, (token, index) =>
+        Number(index) < values.length ? String(values[Number(index)]) : token,
+      )
+    : text;
+}
+
+interface NativeLanguage {
+  preference: LanguagePreference;
+  systemLanguage: string;
+  revision: number;
+}
+
+function applyNativeLanguage({ preference, systemLanguage, revision }: NativeLanguage) {
+  if (revision < nativeLanguageRevision) return;
+  nativeLanguageRevision = revision;
+  nativeSystemLanguage = systemLanguage;
+  store.setPreference(parseLanguagePreference(preference));
+}
+
+export async function setLanguagePreference(preference: LanguagePreference) {
+  if (isLumoDesktop()) {
+    const applied = await invoke<NativeLanguage>("set_app_language", { preference });
+    applyNativeLanguage(applied);
+    return;
+  }
+  globalThis.localStorage?.setItem(storageKey, preference);
+  store.setPreference(preference);
+}
+
+let initialized: Promise<void> | undefined;
+export function initializeLocale() {
+  return (initialized ??= (async () => {
+    const updateDocument = () => {
+      document.documentElement.lang = getLocale();
+    };
+    subscribeLocale(updateDocument);
+    updateDocument();
+    window.addEventListener("languagechange", store.refreshSystemLanguage);
+    if (isLumoDesktop()) {
+      const refresh = () => invoke<NativeLanguage>("get_app_language").then(applyNativeLanguage);
+      const guardedRefresh = () => refresh().catch(() => {});
+      await listen<NativeLanguage>("lumo-language-changed", ({ payload }) =>
+        applyNativeLanguage(payload),
+      ).catch(() => {});
+      window.addEventListener("focus", guardedRefresh);
+      await guardedRefresh();
+    } else {
+      window.addEventListener("storage", (event) => {
+        if (event.key === storageKey || event.key === null) {
+          store.setPreference(parseLanguagePreference(event.newValue));
+        }
+      });
+    }
+  })());
+}

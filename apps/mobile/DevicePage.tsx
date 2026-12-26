@@ -1,3 +1,4 @@
+import { connectionMessage, localize, mobileDeviceLabel } from "./mobile-copy";
 import React from "react";
 import { View, Text } from "react-native";
 import { Glass, Action } from "./MobileControls";
@@ -38,16 +39,18 @@ export function DevicePage({
       <View style={d.row}>
         <Text style={d.title}>
           {connected
-            ? "电脑已连接"
+            ? localize("电脑已连接", "Computer connected")
             : state.status === "waiting"
-              ? "等待电脑响应"
+              ? localize("等待电脑响应", "Waiting for computer response")
               : device?.paused
-                ? "已断开连接"
-                : "连接一台电脑"}
+                ? localize("已断开连接", "Disconnected")
+                : localize("连接一台电脑", "Connect a computer")}
         </Text>
         <Action
           compact
-          title={paired ? "添加设备" : "扫码连接"}
+          title={
+            paired ? localize("添加设备", "Add device") : localize("扫码连接", "Scan to connect")
+          }
           icon="scan-outline"
           secondary={paired}
           disabled={busy}
@@ -58,17 +61,35 @@ export function DevicePage({
         <Text style={d.caption}>
           {paired
             ? connected && device
-              ? `当前设备 · ${device.name}`
+              ? localize("当前设备 · {1}", "Current device · {1}", mobileDeviceLabel(device))
               : device?.paused
-                ? "配对已保存，点击重新连接即可恢复"
-                : "配对已保存"
-            : "在电脑端「设备与协作」生成二维码，扫码后确认。"}
+                ? localize(
+                    "配对已保存，点击重新连接即可恢复",
+                    "Pairing saved. Tap Reconnect to restore the connection.",
+                  )
+                : localize("配对已保存", "Pairing saved")
+            : localize(
+                "在电脑端「设备与协作」生成二维码，扫码后确认。",
+                "Generate a QR code under Devices & Collaboration on the computer, then scan and confirm it.",
+              )}
         </Text>
         {paired &&
           (canDisconnect ? (
-            <Action compact title="断开本次连接" secondary disabled={busy} onPress={onDisconnect} />
+            <Action
+              compact
+              title={localize("断开本次连接", "Disconnect this session")}
+              secondary
+              disabled={busy}
+              onPress={onDisconnect}
+            />
           ) : (
-            <Action compact title="重新连接" secondary disabled={busy} onPress={onReconnect} />
+            <Action
+              compact
+              title={localize("重新连接", "Reconnect")}
+              secondary
+              disabled={busy}
+              onPress={onReconnect}
+            />
           ))}
       </View>
       <DeviceList
@@ -82,7 +103,7 @@ export function DevicePage({
       {!restricted && <PairingDelegation key={state.activeDeviceId} state={state} />}
       {state.error && (
         <Text style={d.error} accessibilityRole="alert">
-          {state.error}
+          {connectionMessage(state.error)}
         </Text>
       )}
     </Glass>

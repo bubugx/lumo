@@ -183,7 +183,7 @@ export interface TeamInteraction {
   requestedBy: string;
 }
 export interface ToolBlock {
-  textReference?: Omit<import("./text-references").TextReference, "id" | "text">;
+  textReference?: Omit<import("./text-references").DraftReference, "id" | "text">;
   textSource?: string;
   textBytes?: number;
   titleSource?: string;

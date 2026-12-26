@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useId, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ChevronDown } from "lucide-react";
@@ -52,10 +53,38 @@ export function RemoteAvailabilitySettings() {
     }
   }
   const toggles = [
-    ["onPower", "接电时保持远程可用", "拔电后恢复系统睡眠策略。"],
-    ["duringTasks", "执行任务时防止自动睡眠", "低电量、合盖和手动睡眠仍受系统限制。"],
-    ["launchAtLogin", "登录后自动启动 Lumo", "启动后沿用已保存的远程接入开关。"],
-    ["wakeBridge", "允许手机唤醒同一局域网内的其他电脑", ""],
+    [
+      "onPower",
+      translate("接电时保持远程可用", "Maintain remote access to electrical connection"),
+      translate(
+        "拔电后恢复系统睡眠策略。",
+        "The system's sleep strategy is restored after the power has been lifted.",
+      ),
+    ],
+    [
+      "duringTasks",
+      translate("执行任务时防止自动睡眠", "Prevent automatic sleep while on mission"),
+      translate(
+        "低电量、合盖和手动睡眠仍受系统限制。",
+        "Low electricity, combined caps and manual sleep continue to be systematically restricted.",
+      ),
+    ],
+    [
+      "launchAtLogin",
+      translate("登录后自动启动 Lumo", "Autostart Lumo after login"),
+      translate(
+        "启动后沿用已保存的远程接入开关。",
+        "Continues the saved remote access switch after startup.",
+      ),
+    ],
+    [
+      "wakeBridge",
+      translate(
+        "允许手机唤醒同一局域网内的其他电脑",
+        "Allow cell phones to awaken other computers in the same local area network",
+      ),
+      "",
+    ],
   ] as const;
   return (
     <div className="remote-availability-settings">
@@ -78,7 +107,7 @@ export function RemoteAvailabilitySettings() {
       ))}
       <details className="remote-wake-settings remote-disclosure">
         <summary>
-          睡眠唤醒设置
+          {translate("睡眠唤醒设置", "Sleep awakening settings")}
           <ChevronDown className="remote-disclosure-chevron" size={14} aria-hidden="true" />
         </summary>
         <form
@@ -90,13 +119,18 @@ export function RemoteAvailabilitySettings() {
           }}
         >
           <p className="remote-wake-hint" id={`${formId}-hint`}>
-            需要支持网络唤醒的网卡，以及同一局域网内在线的唤醒桥。
+            {translate(
+              "需要支持网络唤醒的网卡，以及同一局域网内在线的唤醒桥。",
+              "Network awakening web cards need to be supported, as well as online awakening bridges within the same local area network.",
+            )}
           </p>
           <div className="remote-wake-field">
-            <label htmlFor={`${formId}-mac`}>网卡 MAC 地址</label>
+            <label htmlFor={`${formId}-mac`}>
+              {translate("网卡 MAC 地址", "Netcard MAC Address")}
+            </label>
             <Input
               id={`${formId}-mac`}
-              aria-label="唤醒网卡地址"
+              aria-label={translate("唤醒网卡地址", "Wake up webcard address")}
               aria-describedby={`${formId}-hint`}
               value={mac}
               placeholder="00:11:22:33:44:55"
@@ -107,10 +141,12 @@ export function RemoteAvailabilitySettings() {
             />
           </div>
           <div className="remote-wake-field">
-            <label htmlFor={`${formId}-broadcast`}>局域网广播地址</label>
+            <label htmlFor={`${formId}-broadcast`}>
+              {translate("局域网广播地址", "LAN broadcasting address")}
+            </label>
             <Input
               id={`${formId}-broadcast`}
-              aria-label="唤醒广播地址"
+              aria-label={translate("唤醒广播地址", "Wake up the radio address")}
               value={broadcast}
               spellCheck={false}
               disabled={!status?.supported}
@@ -124,13 +160,22 @@ export function RemoteAvailabilitySettings() {
               disabled={busy || !status?.supported}
               aria-busy={busy}
             >
-              保存唤醒地址
+              {translate("保存唤醒地址", "Save Awakening Address")}
             </Button>
           </div>
         </form>
       </details>
-      {!desktop && <p className="muted">请在桌面应用中设置。</p>}
-      <p className="muted">关闭窗口继续运行；退出 Lumo 或注销会断开连接。</p>
+      {!desktop && (
+        <p className="muted">
+          {translate("请在桌面应用中设置。", "Set it in the desktop application.")}
+        </p>
+      )}
+      <p className="muted">
+        {translate(
+          "关闭窗口继续运行；退出 Lumo 或注销会断开连接。",
+          "Closes the window and continues to run; exits Lumo or cancels connections.",
+        )}
+      </p>
       {!!(error || status?.error) && <MessageFeedback>{error || status?.error}</MessageFeedback>}
     </div>
   );

@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
 import jsQR from "jsqr";
 import type { ScannerProps } from "./PairingScanner";
@@ -56,8 +57,14 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
         if (!stopped)
           setError(
             (cause as Error).name === "NotAllowedError"
-              ? "相机权限未开启，请在浏览器设置中允许相机访问后重试。"
-              : "无法启动相机，请确认设备有可用相机并通过 HTTPS 打开。",
+              ? localize(
+                  "相机权限未开启，请在浏览器设置中允许相机访问后重试。",
+                  "Camera permission is off. Allow access in browser settings and try again.",
+                )
+              : localize(
+                  "无法启动相机，请确认设备有可用相机并通过 HTTPS 打开。",
+                  "The camera could not start. Check that the device has a working camera and that the page uses HTTPS.",
+                ),
           );
       }
     })();
@@ -84,7 +91,10 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
         autoPlay
         muted
         playsInline
-        aria-label="扫描连接二维码的相机画面"
+        aria-label={localize(
+          "扫描连接二维码的相机画面",
+          "Camera view for scanning the connection QR code",
+        )}
         style={{
           position: "absolute",
           inset: 0,
@@ -103,9 +113,13 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
           background: "#18131ddd",
         }}
       >
-        <h2>扫描电脑端二维码</h2>
+        <h2>{localize("扫描电脑端二维码", "Scan the computer's QR code")}</h2>
         <p role={error ? "alert" : undefined}>
-          {error || "打开电脑端 Lumo → 设置 → 移动连接，将二维码放入画面。"}
+          {error ||
+            localize(
+              "打开电脑端 Lumo → 设置 → 移动连接，将二维码放入画面。",
+              "On your computer, open Lumo → Settings → Mobile connection, then align the QR code in the frame.",
+            )}
         </p>
         {error && (
           <button
@@ -115,11 +129,11 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
             }}
             style={{ padding: 14, marginRight: 12 }}
           >
-            重试相机
+            {localize("重试相机", "Retry camera")}
           </button>
         )}
         <button onClick={onCancel} style={{ padding: 14 }}>
-          取消扫描
+          {localize("取消扫描", "Cancel scan")}
         </button>
       </div>
     </div>

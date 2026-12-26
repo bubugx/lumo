@@ -5,6 +5,7 @@ import {
 } from "./message-text.ts";
 import type { LumoWork } from "./lumo.ts";
 import type { ToolBlock } from "./activity.ts";
+import { chineseCopy, type Translate } from "./localization.ts";
 
 type DiscussionBlock = Pick<ToolBlock, "id" | "type" | "text" | "phase" | "status"> & {
   textReference?: { sessionId: string; messageId?: string };
@@ -32,11 +33,14 @@ export function lumoMessageTime(message: DiscussionMessage) {
     : message.time;
 }
 
-export function lumoStoppedReplyText({ id, runId }: Pick<DiscussionMessage, "id" | "runId">) {
+export function lumoStoppedReplyText(
+  { id, runId }: Pick<DiscussionMessage, "id" | "runId">,
+  translate: Translate = chineseCopy,
+) {
   // The host schedules a separate reply to summarize completed child work.
   return id.startsWith("lumo-answer-") || runId?.startsWith("lumo-resume-")
-    ? "结果汇总已停止。"
-    : "这次处理已停止。";
+    ? translate("结果汇总已停止。", "Result summary stopped.")
+    : translate("这次处理已停止。", "This run was stopped.");
 }
 
 export function earlierLumoReplies(messages: readonly DiscussionMessage[]) {

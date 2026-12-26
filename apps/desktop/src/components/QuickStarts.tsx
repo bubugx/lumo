@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import {
   Button as UiButton,
   Input as UiInput,
@@ -38,12 +39,12 @@ export function QuickStarts({ onChoose }: { onChoose: (prompt: string) => void }
   const [editing, setEditing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   return (
-    <section className="quick-starts" aria-label="快速开始">
+    <section className="quick-starts" aria-label={translate("快速开始", "Quick starts")}>
       <div className="quick-starts-heading">
-        <span>快速开始</span>
+        <span>{translate("快速开始", "Quick starts")}</span>
         <UiButton className="text-button" onClick={() => setEditing(true)}>
           <SlidersHorizontal size={13} />
-          自定义
+          {translate("自定义", "Custom")}
         </UiButton>
       </div>
       <div className="quick-starts-grid">
@@ -68,11 +69,16 @@ export function QuickStarts({ onChoose }: { onChoose: (prompt: string) => void }
       </div>
       {items.length > 4 && (
         <UiButton className="text-button quick-start-more" onClick={() => setExpanded(!expanded)}>
-          {expanded ? "收起" : `更多提示（${items.length - 4}）`}
+          {expanded
+            ? translate("收起", "Collapse")
+            : translate("更多提示（{0}）", "More prompts ({0})", items.length - 4)}
         </UiButton>
       )}
       {editing && (
-        <Modal title="自定义快速开始" onClose={() => setEditing(false)}>
+        <Modal
+          title={translate("自定义快速开始", "Customize quick starts")}
+          onClose={() => setEditing(false)}
+        >
           <QuickStartForm
             initial={items}
             onClose={() => setEditing(false)}
@@ -120,10 +126,17 @@ function QuickStartForm({
       }}
     >
       <p className="form-note">
-        点击卡片会将提示词填入输入框，你可以修改后再发送。设置保存在本机。
+        {translate(
+          "点击卡片会将提示词填入输入框，你可以修改后再发送。设置保存在本机。",
+          "Select a card to add its prompt to the message box. You can edit it before sending. Quick starts are stored on this computer.",
+        )}
       </p>
       <div className="quick-start-editor">
-        <div className="quick-start-list" role="group" aria-label="提示列表">
+        <div
+          className="quick-start-list"
+          role="group"
+          aria-label={translate("提示列表", "Prompts")}
+        >
           {items.map((item) => (
             <UiButton
               type="button"
@@ -133,7 +146,7 @@ function QuickStartForm({
               onClick={() => setSelected(item.id)}
             >
               <Sparkles size={14} />
-              <span>{item.title || "未命名提示"}</span>
+              <span>{item.title || translate("未命名提示", "Untitled prompt")}</span>
             </UiButton>
           ))}
           <UiButton
@@ -147,38 +160,41 @@ function QuickStartForm({
             }}
           >
             <Plus size={14} />
-            添加提示
+            {translate("添加提示", "Add prompt")}
           </UiButton>
         </div>
         <div className="quick-start-fields">
           {current ? (
             <>
               <label>
-                标题
+                {translate("标题", "Title")}
                 <UiInput
-                  aria-label="提示标题"
+                  aria-label={translate("提示标题", "Prompt title")}
                   maxLength={40}
                   value={current.title}
                   onChange={(e) => patch({ title: e.target.value })}
-                  placeholder="例如：检查代码变更"
+                  placeholder={translate("例如：检查代码变更", "Example: Review code changes")}
                 />
               </label>
               <label>
-                提示词
+                {translate("提示词", "Prompt")}
                 <UiTextarea
-                  aria-label="快速开始提示词"
+                  aria-label={translate("快速开始提示词", "Quick-start prompt")}
                   maxLength={8000}
                   rows={8}
                   value={current.prompt}
                   onChange={(e) => patch({ prompt: e.target.value })}
-                  placeholder="描述你希望 Agent 完成的任务…"
+                  placeholder={translate(
+                    "描述你希望 Agent 完成的任务…",
+                    "Describe what you'd like the agent to do…",
+                  )}
                 />
               </label>
               <div className="quick-start-edit-actions">
                 <UiButton
                   type="button"
                   className="icon-button"
-                  title="上移提示"
+                  title={translate("上移提示", "Move prompt up")}
                   disabled={index <= 0}
                   onClick={() => move(-1)}
                 >
@@ -187,7 +203,7 @@ function QuickStartForm({
                 <UiButton
                   type="button"
                   className="icon-button"
-                  title="下移提示"
+                  title={translate("下移提示", "Move prompt down")}
                   disabled={index >= items.length - 1}
                   onClick={() => move(1)}
                 >
@@ -203,12 +219,17 @@ function QuickStartForm({
                   }}
                 >
                   <Trash2 size={14} />
-                  删除提示
+                  {translate("删除提示", "Delete prompt")}
                 </UiButton>
               </div>
             </>
           ) : (
-            <div className="quick-start-empty">添加你常用的提示词，或恢复默认提示。</div>
+            <div className="quick-start-empty">
+              {translate(
+                "添加你常用的提示词，或恢复默认提示。",
+                "Add your own prompts or restore the defaults.",
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -223,13 +244,13 @@ function QuickStartForm({
             setError("");
           }}
         >
-          恢复默认
+          {translate("恢复默认", "Restore defaults")}
         </UiButton>
         <UiButton type="button" className="secondary" onClick={onClose}>
-          取消
+          {translate("取消", "Cancel")}
         </UiButton>
         <UiButton type="submit" className="primary">
-          保存
+          {translate("保存", "Save")}
         </UiButton>
       </div>
     </form>

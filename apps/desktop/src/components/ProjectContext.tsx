@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { openProjectEditor } from "../lib/project-editor";
 import { useRef, useState, type ReactNode } from "react";
 import * as Context from "@radix-ui/react-context-menu";
@@ -63,7 +64,7 @@ export function ProjectContext({ project, children }: { project: Workspace; chil
       <Context.Portal>
         <Context.Content
           className="menu-content session-menu"
-          aria-label="项目操作"
+          aria-label={translate("项目操作", "Project operations")}
           collisionPadding={10}
           onCloseAutoFocus={(event) => {
             if (pending.current) {
@@ -82,7 +83,11 @@ export function ProjectContext({ project, children }: { project: Workspace; chil
             }
           >
             {project.pinnedAt ? <PinOff size={15} /> : <Pin size={15} />}
-            <span>{project.pinnedAt ? "取消固定项目" : "固定项目到顶部"}</span>
+            <span>
+              {project.pinnedAt
+                ? translate("取消固定项目", "Cancel Fixed Items")
+                : translate("固定项目到顶部", "Fixed item to top")}
+            </span>
           </Context.Item>
           <Context.Item
             className="menu-item session-menu-item"
@@ -91,7 +96,7 @@ export function ProjectContext({ project, children }: { project: Workspace; chil
             }
           >
             <Pencil size={15} />
-            <span>重命名项目…</span>
+            <span>{translate("重命名项目…", "Rename Item...")}</span>
           </Context.Item>
           <Context.Item
             className="menu-item session-menu-item"
@@ -102,14 +107,14 @@ export function ProjectContext({ project, children }: { project: Workspace; chil
             }
           >
             <FolderPen size={15} />
-            <span>编辑项目…</span>
+            <span>{translate("编辑项目…", "Edit Item...")}</span>
           </Context.Item>
           <Context.Item
             className="menu-item session-menu-item"
             onSelect={() => action(() => void openProject(project.path, "folder"))}
           >
             <FolderOpen size={15} />
-            <span>在文件夹中打开</span>
+            <span>{translate("在文件夹中打开", "Open in Folder")}</span>
           </Context.Item>
           <Context.Item
             className="menu-item session-menu-item"
@@ -120,7 +125,7 @@ export function ProjectContext({ project, children }: { project: Workspace; chil
             }
           >
             <Archive size={15} />
-            <span>查看项目归档会话</span>
+            <span>{translate("查看项目归档会话", "View Project Archive Session")}</span>
           </Context.Item>
           <Context.Separator className="menu-separator" />
           <Context.Item
@@ -128,12 +133,19 @@ export function ProjectContext({ project, children }: { project: Workspace; chil
             onSelect={() =>
               action(() => {
                 patch({ hidden: true });
-                useHub.getState().notify("项目已从列表移除，文件与会话仍保留");
+                useHub
+                  .getState()
+                  .notify(
+                    translate(
+                      "项目已从列表移除，文件与会话仍保留",
+                      "Items have been removed from the list and the document address remains",
+                    ),
+                  );
               })
             }
           >
             <Trash2 size={15} />
-            <span>从列表移除项目</span>
+            <span>{translate("从列表移除项目", "Remove items from the list")}</span>
           </Context.Item>
         </Context.Content>
       </Context.Portal>

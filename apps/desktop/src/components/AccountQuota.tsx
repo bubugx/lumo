@@ -1,3 +1,4 @@
+import { getLocale, t as translate } from "../lib/i18n";
 import {
   formatQuotaPercent,
   quotaLevel,
@@ -27,22 +28,23 @@ export function AccountQuota({
   const quota = useHub((state) => state.agentQuotas?.[key]);
   const read = useQuotaReads((state) => state[key]);
   return (
-    <section className="account-quota" aria-label="订阅额度">
+    <section className="account-quota" aria-label={translate("订阅额度", "Subscription quota")}>
       <header className="account-quota-header">
-        <h3>订阅额度</h3>
+        <h3>{translate("订阅额度", "Subscription quota")}</h3>
         <RefreshButton
           className="text-button"
           disabled={disabled}
           loading={read?.reading}
           onRefresh={() => refreshAccountQuota({ agentId, instanceId })}
         >
-          刷新额度
+          {translate("刷新额度", "Refresh Amount")}
         </RefreshButton>
       </header>
       <QuotaReadings quota={quota} read={read} />
       {quota?.updatedAt ? (
         <p className="account-quota-updated">
-          更新于 {new Date(quota.updatedAt).toLocaleString("zh-CN")}
+          {translate("更新于 ", "Update on ")}
+          {new Date(quota.updatedAt).toLocaleString(getLocale())}
         </p>
       ) : null}
     </section>
@@ -64,11 +66,25 @@ export function QuotaReadings({
   )?.credits;
   return (
     <>
-      {read?.reading && !windows.length && <p role="status">正在查询订阅额度…</p>}
+      {read?.reading && !windows.length && (
+        <p role="status">{translate("正在查询订阅额度…", "Querying subscriptions...")}</p>
+      )}
       {read?.error && <p role="status">{read.error}</p>}
-      {quota?.ordinaryUsageAllowed === false && <p role="status">订阅额度当前不可用</p>}
+      {quota?.ordinaryUsageAllowed === false && (
+        <p role="status">
+          {translate("订阅额度当前不可用", "Subscriptions are not currently available")}
+        </p>
+      )}
       {!windows.length && !credits && !read?.reading && !read?.error && (
-        <p>{quota?.reason || (quota ? "当前账号未返回订阅额度。" : "暂无额度数据")}</p>
+        <p>
+          {quota?.reason ||
+            (quota
+              ? translate(
+                  "当前账号未返回订阅额度。",
+                  "This account did not report a subscription quota.",
+                )
+              : translate("暂无额度数据", "Data not available"))}
+        </p>
       )}
       {!!windows.length && (
         <div className="usage-quota-list">
@@ -79,20 +95,23 @@ export function QuotaReadings({
       )}
       {credits && (
         <p>
-          {read?.error ? "上次额外点数" : "额外点数"}{" "}
-          {credits.unlimited ? "不限量" : credits.balance}
+          {read?.error
+            ? translate("上次额外点数", "Last extra point")
+            : translate("额外点数", "Extra points")}{" "}
+          {credits.unlimited ? translate("不限量", "Unlimited") : credits.balance}
         </p>
       )}
     </>
   );
 }
 
-const resetDate = new Intl.DateTimeFormat("zh-CN", {
-  month: "numeric",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
+const resetDate = () =>
+  new Intl.DateTimeFormat(getLocale(), {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 
 function QuotaMeter({
   name,
@@ -118,13 +137,15 @@ function QuotaMeter({
       <div className="usage-quota-window-label">
         <span>{name}</span>
         <strong>
-          {expired ? "待刷新" : `${previous ? "上次剩余" : "剩余"} ${quotaRemaining(used)}`}
+          {expired
+            ? translate("待刷新", "Refresh needed")
+            : `${previous ? translate("上次剩余", "Last surplus") : translate("剩余", "Remaining")} ${quotaRemaining(used)}`}
         </strong>
       </div>
       <div
         className="usage-quota-meter"
         role="progressbar"
-        aria-label={`${name}${expired || previous ? "上次剩余比例" : "剩余比例"}`}
+        aria-label={`${name}${expired || previous ? translate("上次剩余比例", "Last residual ratio") : translate("剩余比例", "Remaining ratio")}`}
         aria-valuenow={remaining}
         aria-valuemin={0}
         aria-valuemax={100}
@@ -133,10 +154,14 @@ function QuotaMeter({
       </div>
       <div className="usage-quota-window-meta">
         {reset !== undefined && (
-          <span>{expired ? "已过重置时间" : `${resetDate.format(reset)} 重置`}</span>
+          <span>
+            {expired
+              ? translate("已过重置时间", "Over-reset time")
+              : translate("{0} 重置", "Resets {0}", resetDate().format(reset))}
+          </span>
         )}
         <span>
-          {expired ? "上次剩余" : "已用"}{" "}
+          {expired ? translate("上次剩余", "Last surplus") : translate("已用", "Used")}{" "}
           {expired ? quotaRemaining(used) : formatQuotaPercent(used)}
         </span>
       </div>

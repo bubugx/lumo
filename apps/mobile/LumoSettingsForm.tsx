@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import type { LumoSettings, LumoSettingsView } from "@lumo/protocol/lumo";
@@ -108,7 +109,7 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
       if (token === live.current) {
         setView(next);
         setForm(next.settings);
-        setNotice("已保存，下次执行生效");
+        setNotice(localize("已保存，下次执行生效", "Saved. Changes apply to the next run."));
       }
     } catch (e) {
       if (token === live.current) setError((e as Error).message);
@@ -172,10 +173,18 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
     <View style={s.form}>
       {!connected && (
         <Text accessibilityRole="alert" style={s.hint}>
-          连接电脑后可修改管家设置。
+          {localize(
+            "连接电脑后可修改管家设置。",
+            "Connect a computer to change Assistant settings.",
+          )}
         </Text>
       )}
-      {loading && <ActivityIndicator accessibilityLabel="正在读取管家设置" color={nav.accent} />}
+      {loading && (
+        <ActivityIndicator
+          accessibilityLabel={localize("正在读取管家设置", "Loading Assistant settings")}
+          color={nav.accent}
+        />
+      )}
       {!!error && (
         <View style={s.feedback}>
           <Text accessibilityRole="alert" style={s.error}>
@@ -187,7 +196,7 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
             onPress={() => setRetry((v) => v + 1)}
             style={s.reload}
           >
-            <Text style={s.link}>重新载入设置</Text>
+            <Text style={s.link}>{localize("重新载入设置", "Reload settings")}</Text>
           </Pressable>
         </View>
       )}
@@ -196,8 +205,9 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
           <View style={s.group}>
             {row(
               "agent",
-              "管家 Agent",
-              agents.find((agent) => agent.id === form.agentId)?.name || "请选择",
+              localize("管家 Agent", "Assistant Agent"),
+              agents.find((agent) => agent.id === form.agentId)?.name ||
+                localize("请选择", "Choose an option"),
             )}
             {choice === "agent" &&
               options(agents, form.agentId || "", (id) =>
@@ -211,14 +221,14 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
               )}
             {row(
               "account",
-              "账号实例",
+              localize("账号实例", "Account"),
               state.snapshot.providerInstances?.find((a) => a.id === form.providerInstanceId)
-                ?.name || "默认账号",
+                ?.name || localize("默认账号", "Default account"),
             )}
             {choice === "account" &&
               options(
                 [
-                  { id: "", name: "默认账号" },
+                  { id: "", name: localize("默认账号", "Default account") },
                   ...(state.snapshot.providerInstances || []).filter(
                     (a) => a.agentId === form.agentId,
                   ),
@@ -234,12 +244,13 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
               )}
             {row(
               "model",
-              "管家模型",
+              localize("管家模型", "Assistant model"),
               form.profileId
-                ? catalog?.profiles.find((p) => p.id === form.profileId)?.name || "自定义模型"
+                ? catalog?.profiles.find((p) => p.id === form.profileId)?.name ||
+                    localize("自定义模型", "Custom model")
                 : form.nativeModel
                   ? model?.name || form.nativeModel
-                  : "跟随 CLI 默认",
+                  : localize("跟随 CLI 默认", "Use CLI default"),
             )}
             {choice === "model" && (
               <ModelOptions
@@ -264,10 +275,10 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
                 <>
                   {row(
                     "effort",
-                    "管家思考深度",
+                    localize("管家思考深度", "Assistant reasoning effort"),
                     form.reasoningEffort
                       ? reasoningEffortLabel(form.reasoningEffort, model?.supportedReasoningEfforts)
-                      : "自动",
+                      : localize("自动", "Automatic"),
                   )}
                   {choice === "effort" && (
                     <ModelOptions
@@ -290,27 +301,29 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
               )}
             {row(
               "permission",
-              "管家执行权限",
+              localize("管家执行权限", "Assistant permissions"),
               form.permissionMode === "ask"
-                ? "逐次询问"
+                ? localize("逐次询问", "Ask each time")
                 : form.permissionMode === "full"
-                  ? "完全访问"
-                  : "自动审批",
+                  ? localize("完全访问", "Full access")
+                  : localize("自动审批", "Auto-approve"),
             )}
             {choice === "permission" &&
               options(
                 [
-                  { id: "auto", name: "自动审批" },
-                  { id: "ask", name: "逐次询问" },
-                  { id: "full", name: "完全访问" },
+                  { id: "auto", name: localize("自动审批", "Auto-approve") },
+                  { id: "ask", name: localize("逐次询问", "Ask each time") },
+                  { id: "full", name: localize("完全访问", "Full access") },
                 ],
                 form.permissionMode || "auto",
                 (id) => patch({ permissionMode: id as LumoSettings["permissionMode"] }),
               )}
             <View style={s.row}>
-              <Text style={[s.label, { flex: 1 }]}>每次派发前确认</Text>
+              <Text style={[s.label, { flex: 1 }]}>
+                {localize("每次派发前确认", "Confirm before each dispatch")}
+              </Text>
               <Switch
-                accessibilityLabel="每次派发前确认"
+                accessibilityLabel={localize("每次派发前确认", "Confirm before each dispatch")}
                 value={!!form.confirmDispatch}
                 disabled={disabled}
                 onValueChange={(value) => patch({ confirmDispatch: value })}
@@ -320,26 +333,33 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
             </View>
           </View>
           <View style={s.section}>
-            <Text style={s.sectionTitle}>工作偏好</Text>
+            <Text style={s.sectionTitle}>{localize("工作偏好", "Work preferences")}</Text>
             <TextInput
-              accessibilityLabel="管家工作偏好"
+              accessibilityLabel={localize("管家工作偏好", "Assistant work preferences")}
               value={form.instructions || ""}
               multiline
               maxLength={4000}
               editable={!disabled}
               textAlignVertical="top"
-              placeholder="例如：完成后说明验证结果和待办。"
+              placeholder={localize(
+                "例如：完成后说明验证结果和待办。",
+                "Example: Summarize verification results and remaining tasks.",
+              )}
               placeholderTextColor={colors.muted}
               onChangeText={(value) => patch({ instructions: value })}
               style={s.input}
             />
           </View>
           <View style={s.section}>
-            <Text style={s.sectionTitle}>可自动选派的角色</Text>
+            <Text style={s.sectionTitle}>
+              {localize("可自动选派的角色", "Roles available for automatic dispatch")}
+            </Text>
             <View style={s.row}>
-              <Text style={[s.label, { flex: 1 }]}>使用全部可用角色</Text>
+              <Text style={[s.label, { flex: 1 }]}>
+                {localize("使用全部可用角色", "Use all available roles")}
+              </Text>
               <Switch
-                accessibilityLabel="使用全部可用角色"
+                accessibilityLabel={localize("使用全部可用角色", "Use all available roles")}
                 value={form.roleIds === undefined}
                 disabled={disabled}
                 trackColor={{ false: nav.separator, true: nav.accent }}
@@ -375,7 +395,12 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
                 </Pressable>
               ))}
             {!state.snapshot.roles?.length && (
-              <Text style={s.hint}>尚未配置角色，管家仍可安排 Agent 执行。</Text>
+              <Text style={s.hint}>
+                {localize(
+                  "尚未配置角色，管家仍可安排 Agent 执行。",
+                  "There are no configured roles yet. The Assistant can still assign work to an Agent.",
+                )}
+              </Text>
             )}
           </View>
           {!!notice && (
@@ -385,13 +410,17 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
           )}
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="保存管家设置"
+            accessibilityLabel={localize("保存管家设置", "Save Assistant settings")}
             disabled={disabled || !form.agentId}
             onPress={() => void save()}
             style={s.save}
           >
             {saving && <ActivityIndicator color={colors.surface} size="small" />}
-            <Text style={s.saveText}>{saving ? "正在保存…" : "保存管家设置"}</Text>
+            <Text style={s.saveText}>
+              {saving
+                ? localize("正在保存…", "Saving…")
+                : localize("保存管家设置", "Save Assistant settings")}
+            </Text>
           </Pressable>
         </>
       )}

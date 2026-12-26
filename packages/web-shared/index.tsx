@@ -5,6 +5,10 @@ import { createPortal } from "react-dom";
 import { api } from "./api.ts";
 export { API, api, ApiError } from "./api.ts";
 
+type Localize = (chinese: string, english: string) => string;
+const defaultLocalize: Localize = (chinese) => chinese;
+const defaultErrorMessage = (message: string) => message;
+
 export function useAccount({ admin = false } = {}) {
   const [user, setUser] = useState(null);
   const [state, setState] = useState("loading");
@@ -56,7 +60,7 @@ export function useAccount({ admin = false } = {}) {
   };
   return { user, state, error, refresh, onLogin, request, logout };
 }
-export function Brand({ admin = false }) {
+export function Brand({ admin = false, localize = defaultLocalize }) {
   return (
     <div className="brand-word">
       <svg
@@ -72,11 +76,18 @@ export function Brand({ admin = false }) {
         <path d="m15 4 5 5M4 20l-1-1a1 1 0 0 1 0-1L16 5a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L7 22a1 1 0 0 1-1 0Z" />
         <path d="M5 2v6M2 5h6M19 15v6M16 18h6" />
       </svg>
-      Lumo{!admin && <span>开发者</span>}
+      Lumo{!admin && <span>{localize("开发者", "Developers")}</span>}
     </div>
   );
 }
-export function Modal({ title, children, onClose, busy = false, className = "" }) {
+export function Modal({
+  title,
+  children,
+  onClose,
+  busy = false,
+  className = "",
+  closeLabel = "关闭弹窗",
+}) {
   const ref = useRef(null);
   const titleId = useId();
   useEffect(() => {
@@ -110,7 +121,7 @@ export function Modal({ title, children, onClose, busy = false, className = "" }
             type="button"
             className="icon-button"
             disabled={busy}
-            aria-label="关闭弹窗"
+            aria-label={closeLabel}
             onClick={onClose}
           >
             <svg
@@ -131,7 +142,14 @@ export function Modal({ title, children, onClose, busy = false, className = "" }
     document.body,
   );
 }
-export function Auth({ onLogin, admin = false, notice = "", showBrand = true }) {
+export function Auth({
+  onLogin,
+  admin = false,
+  notice = "",
+  showBrand = true,
+  localize = defaultLocalize,
+  formatError = defaultErrorMessage,
+}) {
   const [register, setRegister] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -139,12 +157,21 @@ export function Auth({ onLogin, admin = false, notice = "", showBrand = true }) 
   const passwordId = useId();
   return (
     <div className="auth-card">
-      {showBrand && <Brand admin={admin} />}
-      <h1>{register ? "创建发布者账户" : admin ? "登录管理中心" : "欢迎回来"}</h1>
+      {showBrand && <Brand admin={admin} localize={localize} />}
+      <h1>
+        {register
+          ? localize("创建发布者账户", "Create a publisher account")
+          : admin
+            ? "登录管理中心"
+            : localize("欢迎回来", "Welcome back")}
+      </h1>
       <p>
         {admin
           ? "使用管理员账户审核插件，查看匿名聚合统计。"
-          : "浏览与使用 Lumo 无需登录。登录后可以发布和管理插件。"}
+          : localize(
+              "浏览与使用 Lumo 无需登录。登录后可以发布和管理插件。",
+              "Sign in to publish and manage plugins. You can browse and use Lumo without an account.",
+            )}
       </p>
       {notice && !error && (
         <div className="auth-notice" role="status">
@@ -181,12 +208,12 @@ export function Auth({ onLogin, admin = false, notice = "", showBrand = true }) 
         <fieldset disabled={busy}>
           {register && (
             <label>
-              昵称
+              {localize("昵称", "Display name")}
               <UiInput name="name" required maxLength={50} autoComplete="nickname" />
             </label>
           )}
           <label>
-            {admin ? "管理员账号" : "邮箱"}
+            {admin ? "管理员账号" : localize("邮箱", "Email")}
             <UiInput
               name="email"
               type={admin ? "text" : "email"}
@@ -198,7 +225,7 @@ export function Auth({ onLogin, admin = false, notice = "", showBrand = true }) 
             />
           </label>
           <div className="auth-password">
-            <label htmlFor={passwordId}>密码</label>
+            <label htmlFor={passwordId}>{localize("密码", "Password")}</label>
             <div className="password-field">
               <UiInput
                 id={passwordId}
@@ -213,7 +240,11 @@ export function Auth({ onLogin, admin = false, notice = "", showBrand = true }) 
               <UiButton
                 type="button"
                 onClick={() => setVisible(!visible)}
-                aria-label={visible ? "隐藏密码" : "显示密码"}
+                aria-label={
+                  visible
+                    ? localize("隐藏密码", "Hide password")
+                    : localize("显示密码", "Show password")
+                }
                 aria-controls={passwordId}
               >
                 <svg
@@ -245,10 +276,13 @@ export function Auth({ onLogin, admin = false, notice = "", showBrand = true }) 
           {register && (
             <>
               <small id="password-hint" className="muted">
-                至少 10 个字符，建议使用独立密码。
+                {localize(
+                  "至少 10 个字符，建议使用独立密码。",
+                  "Use at least 10 characters and choose a unique password.",
+                )}
               </small>
               <label>
-                确认密码
+                {localize("确认密码", "Confirm password")}
                 <UiInput
                   name="confirm"
                   type={visible ? "text" : "password"}
@@ -262,11 +296,15 @@ export function Auth({ onLogin, admin = false, notice = "", showBrand = true }) 
           )}
           {error && (
             <div className="auth-error" role="alert">
-              {error}
+              {formatError(error)}
             </div>
           )}
           <UiButton className="button primary auth-submit" disabled={busy}>
-            {busy ? "正在连接…" : register ? "创建账户并登录" : "登录"}
+            {busy
+              ? localize("正在连接…", "Connecting…")
+              : register
+                ? localize("创建账户并登录", "Create account and sign in")
+                : localize("登录", "Sign in")}
           </UiButton>
         </fieldset>
       </form>
@@ -280,7 +318,9 @@ export function Auth({ onLogin, admin = false, notice = "", showBrand = true }) 
             setVisible(false);
           }}
         >
-          {register ? "已有账户，去登录" : "还没有账户？注册发布者"}
+          {register
+            ? localize("已有账户，去登录", "Already have an account? Sign in")
+            : localize("还没有账户？注册发布者", "Create a publisher account")}
         </UiButton>
       )}
     </div>

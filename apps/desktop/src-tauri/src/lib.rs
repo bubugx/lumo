@@ -65,6 +65,7 @@ mod host_team_runtime;
 mod html_preview;
 mod installations;
 mod knowledge;
+mod language;
 #[cfg(target_os = "macos")]
 mod macos;
 mod marketplace;
@@ -1165,8 +1166,8 @@ async fn launch_agent(
             let session = snapshot["sessions"].as_array().into_iter().flatten()
                 .find(|session| session["id"] == request.session_id && session["skydive"] == true);
             let skydive = cfg!(target_os = "macos") && session.is_some();
-            if skydive && !computer_tools::skydive::enabled_at(&file) {
-                return Err("Skydive 插件已停用".into());
+            if skydive {
+                computer_tools::skydive::require_voice(&file)?;
             }
             let intent = session.filter(|_| skydive).and_then(|session| {
                 engine::skydive_apps::queued_intent(&host, &request, session).ok().flatten()
@@ -1301,7 +1302,7 @@ async fn launch_agent(
     if !a2a && !direct_model {
         request.instructions.push_str(crate::tool_catalog::INSTRUCTIONS);
         if skydive_tools {
-            request.instructions.push_str("\nSkydive 桌面指令直接使用 lumo_tools 中的电脑操作工具。列出应用用 computer_apps，读取界面用 computer_snapshot；用已知 bundleId 后台打开应用时用 computer_open，明确要求切到前台时用 computer_activate。已知多步操作用 computer_batch，检查回执并在结果不确定时先读取界面。只有需要其他工具时才搜索和加载。完成后简短回复。");
+            request.instructions.push_str("\nSkydive 的普通问答和算式直接回答，输入疑似缺少运算符时先确认。桌面指令直接使用 lumo_tools 中的电脑操作工具。已知 bundleId 时直接用 computer_snapshot 读取运行中的应用，需要打开并操作界面时用 computer_open 的 snapshot:true 一次完成打开和读取。查找未知应用用 computer_apps，明确要求切到前台时用 computer_activate。已知多步操作用 computer_batch，需核对结果时附带 snapshotBundleId。结果不确定时先读取界面。只有需要其他工具时才搜索和加载。完成后简短回复。");
         }
     }
     checkpoint_request.instructions = request.instructions.clone();
@@ -3082,7 +3083,8 @@ pub fn run() {
         .on_menu_event(|app, event| menu::action(app, event.id().as_ref()))
         .setup(move |app| {
             let setup_started = std::time::Instant::now();
-            menu::install(app.handle())?;
+            let locale = language::install(app.handle())?;
+            menu::install(app.handle(), locale)?;
             #[cfg(target_os = "macos")]
             {
                 macos::observe_application_activation(app.handle().clone());
@@ -3560,6 +3562,8 @@ pub fn run() {
             watch_pet_overlay,
             focus_main,
             set_app_theme,
+            language::get_app_language,
+            language::set_app_language,
             menu::set_app_shortcuts,
             menu::set_app_shortcut_recording,
             open_browser,

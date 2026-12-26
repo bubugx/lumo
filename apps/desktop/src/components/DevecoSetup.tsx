@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button, message } from "@lumo/ui";
 import { ChevronRight, ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -9,7 +10,7 @@ import { Modal } from "./Modal";
 import "../deveco-setup.less";
 
 type Agreement = { termsUrl: string; privacyUrl: string; version: string; accepted?: boolean };
-type LoginPhase = "idle" | "opening" | "waiting" | "requested" | "success";
+type LoginPhase = "idle" | "starting" | DevecoLoginProgress | "success";
 
 export function DevecoSetup({ agent, onClose }: { agent: Agent; onClose: () => void }) {
   const [agreement, setAgreement] = useState<Agreement>();
@@ -21,6 +22,7 @@ export function DevecoSetup({ agent, onClose }: { agent: Agent; onClose: () => v
   const [loginError, setLoginError] = useState("");
   const [reopening, setReopening] = useState(false);
   const loginAttempt = useRef(0);
+  const canRestart = login === "browserRequested" || login === "browserUnconfirmed";
 
   useEffect(() => {
     let active = true;
@@ -38,6 +40,13 @@ export function DevecoSetup({ agent, onClose }: { agent: Agent; onClose: () => v
       active = false;
     };
   }, [agent, agreementRequest]);
+
+  useEffect(
+    () => () => {
+      loginAttempt.current++;
+    },
+    [],
+  );
 
   const refreshAgreement = () => {
     setAgreement(undefined);
@@ -63,22 +72,26 @@ export function DevecoSetup({ agent, onClose }: { agent: Agent; onClose: () => v
 
   const openAgreementLink = (url: string) => {
     void call("browser_external", { url }).catch((cause) =>
-      message("无法打开华为协议页面", "error", { description: errorText(cause) }),
+      message(
+        translate("无法打开华为协议页面", "Could not open the Huawei agreement page."),
+        "error",
+        { description: errorText(cause) },
+      ),
     );
   };
 
   const openLogin = async () => {
     const attempt = ++loginAttempt.current;
     let settled = false;
-    setReopening(login === "waiting" || login === "requested");
-    setLogin("opening");
+    setReopening(canRestart);
+    setLogin("starting");
     setLoginError("");
     try {
       await call("deveco_login", {
         agent,
+        restart: canRestart,
         onProgress: (progress: DevecoLoginProgress) => {
-          if (settled || attempt !== loginAttempt.current) return;
-          setLogin(progress === "browserOpened" ? "waiting" : "requested");
+          if (!settled && attempt === loginAttempt.current) setLogin(progress);
         },
       });
       if (attempt === loginAttempt.current) setLogin("success");
@@ -93,33 +106,52 @@ export function DevecoSetup({ agent, onClose }: { agent: Agent; onClose: () => v
   };
 
   return (
-    <Modal title="DevEco Code 使用设置" className="deveco-setup" onClose={onClose}>
-      <section className="deveco-account" aria-label="华为账号">
+    <Modal
+      title={translate("DevEco Code 使用设置", "DevEco Code Use Settings")}
+      className="deveco-setup"
+      onClose={onClose}
+    >
+      <section className="deveco-account" aria-label={translate("华为账号", "It's an account.")}>
         <div className="deveco-account-intro">
           <AgentMark agent={agent} size={32} />
           <div>
-            <h3>华为账号</h3>
-            <p>登录后可使用 DevEco Code 内置模型。</p>
+            <h3>{translate("华为账号", "It's an account.")}</h3>
+            <p>
+              {translate(
+                "登录后可使用 DevEco Code 内置模型。",
+                "You can use the DevEco Code built-in model after login.",
+              )}
+            </p>
           </div>
         </div>
         <div className="deveco-setup-actions">
           <Button
             className="primary"
-            loading={login === "opening"}
+            loading={login === "starting"}
             disabled={consenting}
             onClick={() => void openLogin()}
           >
-            {login === "waiting" || login === "requested" || (login === "opening" && reopening)
-              ? "重新打开浏览器"
-              : "登录华为账号"}
-            {login !== "opening" && <ExternalLink size={14} aria-hidden="true" />}
+            {canRestart || (login === "starting" && reopening)
+              ? translate("重新发起登录", "Relaunch Login")
+              : translate("登录华为账号", "Login is an account number")}
+            {login !== "starting" && <ExternalLink size={14} aria-hidden="true" />}
           </Button>
           {login !== "idle" && (
             <p role="status">
-              {login === "opening" && "正在打开浏览器…"}
-              {login === "waiting" && "请在浏览器完成华为账号授权。"}
-              {login === "requested" && "已请求打开默认浏览器。若页面未打开，可重试。"}
-              {login === "success" && "华为账号已登录。"}
+              {login === "starting" &&
+                translate("正在启动 DevEco Code 登录…", "Starting DevEco Code login...")}
+              {login === "browserRequested" &&
+                translate(
+                  "请在系统浏览器完成华为账号授权。若页面未打开，可重新发起登录。",
+                  "Please complete the user-account authorization on the system browser. If the page is not open, you can restart the login.",
+                )}
+              {login === "browserUnconfirmed" &&
+                translate(
+                  "DevEco Code 尚未报告浏览器启动。若授权页已打开，可继续授权。",
+                  "DevEco Code has not started the browser. You can continue authorization if the authorized page is open.",
+                )}
+              {login === "success" &&
+                translate("华为账号已登录。", "The account number is already in place.")}
             </p>
           )}
         </div>
@@ -129,32 +161,41 @@ export function DevecoSetup({ agent, onClose }: { agent: Agent; onClose: () => v
       <details className="deveco-agreement">
         <summary>
           <ChevronRight size={14} aria-hidden="true" />
-          华为 DevEco Code 产品协议
+          {translate("华为 DevEco Code 产品协议", "Chinese DevEco Code Product Agreement")}
         </summary>
         <div className="deveco-agreement-content">
-          <p>华为要求首次使用 DevEco Code 时阅读并同意其产品协议。</p>
-          {reading && <p role="status">正在读取产品协议…</p>}
+          <p>
+            {translate(
+              "华为要求首次使用 DevEco Code 时阅读并同意其产品协议。",
+              "China is asking for the first use of DevEco Code to read and agree on its product agreement.",
+            )}
+          </p>
+          {reading && (
+            <p role="status">{translate("正在读取产品协议…", "Reading product protocol...")}</p>
+          )}
           {agreement && (
             <div className="deveco-setup-actions">
               <Button className="text-button" onClick={() => openAgreementLink(agreement.termsUrl)}>
-                用户协议 <ExternalLink size={13} aria-hidden="true" />
+                {translate("用户协议 ", "User protocol ")}
+                <ExternalLink size={13} aria-hidden="true" />
               </Button>
               <Button
                 className="text-button"
                 onClick={() => openAgreementLink(agreement.privacyUrl)}
               >
-                隐私声明 <ExternalLink size={13} aria-hidden="true" />
+                {translate("隐私声明 ", "Declaration of privacy ")}
+                <ExternalLink size={13} aria-hidden="true" />
               </Button>
               {agreement.accepted ? (
-                <p role="status">已同意产品协议</p>
+                <p role="status">{translate("已同意产品协议", "Agreed product agreement")}</p>
               ) : (
                 <Button
                   className="secondary"
                   loading={consenting}
-                  disabled={login === "opening"}
+                  disabled={login === "starting"}
                   onClick={() => void acceptAgreement()}
                 >
-                  同意协议
+                  {translate("同意协议", "Agreed.")}
                 </Button>
               )}
             </div>
@@ -163,7 +204,7 @@ export function DevecoSetup({ agent, onClose }: { agent: Agent; onClose: () => v
             <div className="deveco-setup-actions">
               <p role="alert">{agreementError}</p>
               <Button className="text-button" onClick={refreshAgreement}>
-                重新读取
+                {translate("重新读取", "Reread")}
               </Button>
             </div>
           )}

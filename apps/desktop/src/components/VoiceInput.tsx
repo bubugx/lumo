@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useRef, type CSSProperties } from "react";
 import { Button } from "@lumo/ui";
 import { message } from "@lumo/ui/dom";
@@ -50,9 +51,18 @@ export function VoiceButton({
     <Button
       type="button"
       className={`icon-button voice-trigger${recording ? " is-active" : ""}`}
-      aria-label={recording ? "结束语音输入" : "语音输入"}
+      aria-label={
+        recording ? translate("结束语音输入", "Stop dictation") : translate("语音输入", "Dictate")
+      }
       aria-pressed={recording}
-      title={recording ? "正在聆听 · 再次点击结束；停顿后说「确认发送」可发送" : "语音输入"}
+      title={
+        recording
+          ? translate(
+              "正在聆听 · 再次点击结束；停顿后说「确认发送」可发送",
+              "Listening. Click again to stop, or pause and say “Lumo, send” to send.",
+            )
+          : translate("语音输入", "Dictate")
+      }
       disabled={blocked}
       onClick={() => {
         if (recording) void voice.stop();
@@ -86,7 +96,7 @@ export function VoiceHost() {
     if (continuous) return;
     if (phase === "starting") dismiss.current?.();
     if (phase !== "error") return;
-    const reason = errorText(error || "语音识别中断");
+    const reason = errorText(error || translate("语音识别中断", "Voice recognition aborted."));
     const help = voiceHelp(reason);
     if (help) {
       dismiss.current?.();
@@ -122,35 +132,43 @@ export function VoiceHost() {
 export function DictationSettings() {
   const language = useVoiceLanguage((state) => state.language);
   return (
-    <section className="setting-section" aria-label="会话语音输入">
-      <h2>会话语音输入</h2>
+    <section className="setting-section" aria-label={translate("会话语音输入", "Dictation")}>
+      <h2>{translate("会话语音输入", "Dictation")}</h2>
       <div className="setting-row">
         <div>
-          <strong>识别语言</strong>
-          <p>点击会话输入框的麦克风即可转写，文字可以编辑后再发送。</p>
+          <strong>{translate("识别语言", "Dictation language")}</strong>
+          <p>
+            {translate(
+              "点击会话输入框的麦克风即可转写，文字可以编辑后再发送。",
+              "Select the microphone in the message box to dictate. You can edit the text before sending.",
+            )}
+          </p>
         </div>
-        <Select
-          label="语音识别语言"
-          value={language}
-          onValueChange={(value) => {
-            try {
-              setVoiceLanguage(value === "en-US" ? "en-US" : "zh-CN");
-            } catch (error) {
-              useHub.getState().notify(errorText(error));
-            }
-          }}
-          options={[
-            { value: "zh-CN", label: "简体中文" },
-            { value: "en-US", label: "English (US)" },
-          ]}
-        />
+        <div className="dictation-actions">
+          {desktop && (
+            <Button type="button" className="secondary" onClick={() => openSpeechSettings()}>
+              <Settings2 size={14} />
+              {translate("打开系统语音设置", "Open system voice settings")}
+            </Button>
+          )}
+          <Select
+            label={translate("语音识别语言", "Dictation language")}
+            value={language}
+            onValueChange={(value) => {
+              try {
+                setVoiceLanguage(value === "en-US" || value === "zh-CN" ? value : "system");
+              } catch (error) {
+                useHub.getState().notify(errorText(error));
+              }
+            }}
+            options={[
+              { value: "system", label: translate("跟随界面语言", "Follow display language") },
+              { value: "zh-CN", label: translate("简体中文", "Simplified Chinese") },
+              { value: "en-US", label: "English (US)" },
+            ]}
+          />
+        </div>
       </div>
-      {desktop && (
-        <Button type="button" className="secondary" onClick={() => openSpeechSettings()}>
-          <Settings2 size={14} />
-          打开系统语音设置
-        </Button>
-      )}
     </section>
   );
 }

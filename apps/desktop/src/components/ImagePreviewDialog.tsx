@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useConversationSource } from "../lib/conversation-source";
 import { MessageFeedback } from "@lumo/ui";
 import { ToolIconButton } from "./Tooltip";
@@ -59,15 +60,16 @@ import {
 import "../image-viewer.less";
 
 const scales = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
-const tools = [
-  ["draw", "标注", Pencil],
-  ["comment", "添加评论", MessageSquarePlus],
-  ["background", "移除背景", WandSparkles],
-  ["erase", "擦除", Eraser],
-  ["resize", "调整大小", Scaling],
-  ["crop", "裁切", Crop],
-] as const;
-type Tool = (typeof tools)[number][0];
+const tools = () =>
+  [
+    ["draw", translate("标注", "Annotate"), Pencil],
+    ["comment", translate("添加评论", "Add Comment"), MessageSquarePlus],
+    ["background", translate("移除背景", "Remove Background"), WandSparkles],
+    ["erase", translate("擦除", "Erase"), Eraser],
+    ["resize", translate("调整大小", "Resize"), Scaling],
+    ["crop", translate("裁切", "Crop"), Crop],
+  ] as const;
+type Tool = ReturnType<typeof tools>[number][0];
 const fullCrop = { x: 0, y: 0, width: 1, height: 1 };
 const noAnnotations: ImageAnnotation[] = [];
 type ImageHistory = { edits: ImageEdit[]; cursor: number };
@@ -453,8 +455,8 @@ function ImageViewer({
       >
         <textarea
           ref={commentInput}
-          aria-label="图片评论"
-          placeholder="写下这处评论…"
+          aria-label={translate("图片评论", "Photo Comment")}
+          placeholder={translate("写下这处评论…", "Write down this comment...")}
           rows={3}
           maxLength={500}
           value={comment}
@@ -465,7 +467,7 @@ function ImageViewer({
           {commentAt?.number !== undefined && (
             <ToolIconButton
               type="button"
-              tooltip="删除评论"
+              tooltip={translate("删除评论", "Delete Comment")}
               className="image-comment-delete"
               onClick={() => {
                 commit({ kind: "comment-update", number: commentAt.number!, text: null });
@@ -476,10 +478,10 @@ function ImageViewer({
             </ToolIconButton>
           )}
           <button type="button" className="image-comment-cancel" onClick={closeComment}>
-            取消
+            {translate("取消", "Cancel")}
           </button>
           <button type="submit" className="image-comment-save" disabled={!comment.trim()}>
-            保存
+            {translate("保存", "Save")}
           </button>
         </div>
       </form>
@@ -563,7 +565,9 @@ function ImageViewer({
     if (!image) return;
     void run(async () => {
       const blob = await imageEditsPng(image, edits);
-      const filename = name.replace(/\.[^.]+$/, "") + (edits.length ? " - 已编辑.png" : ".png");
+      const filename =
+        name.replace(/\.[^.]+$/, "") +
+        (edits.length ? translate(" - 已编辑.png", " - Edited.png") : ".png");
       if (attach && sessionId) {
         const text = comments.map((item) => `${item.number}. ${item.text}`).join("\n");
         await attachVisualAnnotation(sessionId, filename, blob, text);
@@ -582,7 +586,9 @@ function ImageViewer({
   }
 
   const readPng = () =>
-    image ? imageEditsPng(image, edits) : Promise.reject(Error("图片尚未加载"));
+    image
+      ? imageEditsPng(image, edits)
+      : Promise.reject(Error(translate("图片尚未加载", "Image has not loaded")));
 
   return (
     <Dialog.Content
@@ -639,21 +645,31 @@ function ImageViewer({
             </span>
           )}
         </div>
-        <div className="image-viewer-actions" role="group" aria-label="图片操作">
+        <div
+          className="image-viewer-actions"
+          role="group"
+          aria-label={translate("图片操作", "Picture Operations")}
+        >
           <ToolIconButton
             className="icon-button"
-            tooltip="缩小图片"
+            tooltip={translate("缩小图片", "Zoom Out Pictures")}
             disabled={scale <= scales[0]}
             onClick={() => zoomStep(-1)}
           >
             <Minus size={16} aria-hidden="true" />
           </ToolIconButton>
-          <ToolIconButton className="image-viewer-fit" tooltip="适合窗口" onClick={() => zoom(1)}>
-            {Math.abs(scale - 1) > 0.001 ? `${Math.round(scale * 100)}%` : "适合窗口"}
+          <ToolIconButton
+            className="image-viewer-fit"
+            tooltip={translate("适合窗口", "Fit to Window")}
+            onClick={() => zoom(1)}
+          >
+            {Math.abs(scale - 1) > 0.001
+              ? `${Math.round(scale * 100)}%`
+              : translate("适合窗口", "Fit to Window")}
           </ToolIconButton>
           <ToolIconButton
             className="icon-button"
-            tooltip="放大图片"
+            tooltip={translate("放大图片", "Zoom In Pictures")}
             disabled={scale >= scales.at(-1)!}
             onClick={() => zoomStep(1)}
           >
@@ -662,22 +678,25 @@ function ImageViewer({
           {openInSystem && (
             <ToolIconButton
               className="image-viewer-open"
-              tooltip="在系统图片查看器中打开原图"
+              tooltip={translate(
+                "在系统图片查看器中打开原图",
+                "Open the original image in the System Picture Viewer",
+              )}
               disabled={busy}
               onClick={() => void run(openInSystem)}
             >
               <ExternalLink size={16} aria-hidden="true" />
-              <span>系统打开</span>
+              <span>{translate("系统打开", "System Open")}</span>
             </ToolIconButton>
           )}
           <ToolIconButton
             className="icon-button"
-            tooltip="复制图片"
+            tooltip={translate("复制图片", "Copy Pictures")}
             disabled={busy || !image || tool === "draw"}
             onClick={() =>
               void run(async () => {
                 await copyImage(readPng);
-                useHub.getState().notify("图片已复制");
+                useHub.getState().notify(translate("图片已复制", "Image copied"));
               })
             }
           >
@@ -685,7 +704,7 @@ function ImageViewer({
           </ToolIconButton>
           <ToolIconButton
             className="icon-button"
-            tooltip="导出 PNG 副本"
+            tooltip={translate("导出 PNG 副本", "Export PNG Copy")}
             disabled={busy || !image || tool === "draw"}
             onClick={() => output(false)}
           >
@@ -693,7 +712,7 @@ function ImageViewer({
           </ToolIconButton>
           <ToolIconButton
             className="icon-button"
-            tooltip="关闭图片预览"
+            tooltip={translate("关闭图片预览", "Close image preview")}
             disabled={busy}
             onClick={onClose}
           >
@@ -723,7 +742,11 @@ function ImageViewer({
                 className={`image-viewer-navigation image-viewer-${previous ? "previous" : "next"}`}
               >
                 <ToolIconButton
-                  tooltip={previous ? "上一张图片" : "下一张图片"}
+                  tooltip={
+                    previous
+                      ? translate("上一张图片", "Previous Image")
+                      : translate("下一张图片", "Next Image")
+                  }
                   tooltipSide={previous ? "right" : "left"}
                   aria-keyshortcuts={previous ? "ArrowLeft" : "ArrowRight"}
                   disabled={
@@ -741,7 +764,7 @@ function ImageViewer({
           ref={viewport}
           className="image-viewer-viewport"
           role="region"
-          aria-label="图片"
+          aria-label={translate("图片", "Image")}
           tabIndex={scale !== 1 ? 0 : undefined}
         >
           <div
@@ -786,7 +809,7 @@ function ImageViewer({
                     !event.target.hasAttribute("data-thumbnail")
                   ) {
                     setImage(undefined);
-                    setError("无法读取图片");
+                    setError(translate("无法读取图片", "Could not read image"));
                   }
                 }}
                 onPointerDown={startPointer}
@@ -796,7 +819,13 @@ function ImageViewer({
                 onLostPointerCapture={(event) => endPointer(event, false)}
               >
                 {children}
-                {painted && <canvas ref={canvas} role="img" aria-label={name + "编辑预览"} />}
+                {painted && (
+                  <canvas
+                    ref={canvas}
+                    role="img"
+                    aria-label={name + translate("编辑预览", "Edit Preview")}
+                  />
+                )}
                 {tool === "draw" && size && annotationToolbar.current && (
                   <ImageAnnotationEditor
                     initialItems={initialAnnotations}
@@ -823,7 +852,7 @@ function ImageViewer({
                 {comments.map((item) => (
                   <Popover
                     key={item.number}
-                    label={`评论 ${item.number}`}
+                    label={translate("评论 {0}", "Comment {0}", item.number)}
                     className="image-comment-popover"
                     side="right"
                     align="start"
@@ -837,7 +866,7 @@ function ImageViewer({
                       <button
                         type="button"
                         className="image-viewer-pin"
-                        aria-label={`编辑评论 ${item.number}`}
+                        aria-label={translate("编辑评论 {0}", "Edit Comment {0}", item.number)}
                         data-comment-number={item.number}
                         disabled={busy || (!!tool && tool !== "comment")}
                         style={{
@@ -855,7 +884,7 @@ function ImageViewer({
                 ))}
                 {tool === "comment" && commentAt && commentAt.number === undefined && (
                   <Popover
-                    label="添加图片评论"
+                    label={translate("添加图片评论", "Add Picture Comment")}
                     className="image-comment-popover"
                     side="right"
                     align="start"
@@ -868,7 +897,7 @@ function ImageViewer({
                       <button
                         type="button"
                         className="image-viewer-pin"
-                        aria-label="待添加的评论"
+                        aria-label={translate("待添加的评论", "Comments to be added")}
                         style={{ left: `${commentAt.x * 100}%`, top: `${commentAt.y * 100}%` }}
                         onPointerDown={(event) => event.stopPropagation()}
                       >
@@ -891,9 +920,9 @@ function ImageViewer({
           <div className="image-viewer-options">
             {tool === "erase" && (
               <label>
-                橡皮大小{" "}
+                {translate("橡皮大小", "Rubber size ")}{" "}
                 <input
-                  aria-label="橡皮大小"
+                  aria-label={translate("橡皮大小", "Rubber size")}
                   type="range"
                   min={8}
                   max={80}
@@ -904,11 +933,16 @@ function ImageViewer({
             )}
             {tool === "background" && (
               <>
-                <span>点击图片中要移除的背景色</span>
+                <span>
+                  {translate(
+                    "点击图片中要移除的背景色",
+                    "Click the background color to remove from the picture",
+                  )}
+                </span>
                 <label>
-                  容差{" "}
+                  {translate("容差", "Tolerance ")}{" "}
                   <input
-                    aria-label="背景色容差"
+                    aria-label={translate("背景色容差", "Background color tolerance")}
                     type="range"
                     min={0}
                     max={100}
@@ -917,7 +951,7 @@ function ImageViewer({
                   />
                 </label>
                 <button type="button" onClick={() => markPoint({ x: 0, y: 0 })}>
-                  取左上角颜色
+                  {translate("取左上角颜色", "Top Left Color")}
                 </button>
               </>
             )}
@@ -932,7 +966,7 @@ function ImageViewer({
                 }}
               >
                 <label>
-                  宽{" "}
+                  {translate("宽", "Kuan ")}{" "}
                   <input
                     type="number"
                     min={1}
@@ -943,7 +977,7 @@ function ImageViewer({
                   px
                 </label>
                 <label>
-                  高{" "}
+                  {translate("高", "High ")}{" "}
                   <input
                     type="number"
                     min={1}
@@ -959,12 +993,19 @@ function ImageViewer({
                     checked={keepAspect}
                     onChange={(event) => setKeepAspect(event.target.checked)}
                   />
-                  保持比例
+                  {translate("保持比例", "Maintain ratio")}
                 </label>
                 <button type="submit" disabled={!validResize}>
-                  应用
+                  {translate("应用", "Apply")}
                 </button>
-                {!validResize && <small>最长边 8192 px，总像素不超过 1678 万</small>}
+                {!validResize && (
+                  <small>
+                    {translate(
+                      "最长边 8192 px，总像素不超过 1678 万",
+                      "Maximum margin 8192 px with a total pixel not exceeding 16.7 million",
+                    )}
+                  </small>
+                )}
               </form>
             )}
             {tool === "crop" && (
@@ -977,9 +1018,9 @@ function ImageViewer({
                   }
                 }}
               >
-                <span>拖动选择裁切区域</span>
+                <span>{translate("拖动选择裁切区域", "Drag Selection")}</span>
                 <label>
-                  宽{" "}
+                  {translate("宽", "Kuan ")}{" "}
                   <input
                     type="number"
                     min={1}
@@ -996,7 +1037,7 @@ function ImageViewer({
                   px
                 </label>
                 <label>
-                  高{" "}
+                  {translate("高", "High ")}{" "}
                   <input
                     type="number"
                     min={1}
@@ -1018,18 +1059,22 @@ function ImageViewer({
                     !Math.round(crop.width * size.width) || !Math.round(crop.height * size.height)
                   }
                 >
-                  裁切
+                  {translate("裁切", "Crop")}
                 </button>
               </form>
             )}
             <button type="button" onClick={() => selectTool()}>
-              完成
+              {translate("完成", "Completed")}
             </button>
           </div>
         )}
         {tool !== "draw" && (
-          <div className="image-viewer-tools" role="group" aria-label="编辑图片">
-            {tools.map(([id, label, Icon]) => (
+          <div
+            className="image-viewer-tools"
+            role="group"
+            aria-label={translate("编辑图片", "Edit Pictures")}
+          >
+            {tools().map(([id, label, Icon]) => (
               <ToolIconButton
                 key={id}
                 tooltip={label}
@@ -1044,12 +1089,13 @@ function ImageViewer({
             ))}
             {(tool === "comment" || comments.length > 0) && (
               <span className="image-viewer-comment-count" role="status">
-                {comments.length} 条评论
+                {comments.length}
+                {translate(" 条评论", " Commentary")}
               </span>
             )}
             <span className="image-viewer-divider" aria-hidden="true" />
             <ToolIconButton
-              tooltip="撤销"
+              tooltip={translate("撤销", "Undo")}
               tooltipSide="top"
               disabled={!history.cursor || busy}
               onClick={() => stepHistory(-1)}
@@ -1057,7 +1103,7 @@ function ImageViewer({
               <Undo2 size={17} aria-hidden="true" />
             </ToolIconButton>
             <ToolIconButton
-              tooltip="重做"
+              tooltip={translate("重做", "Redo")}
               tooltipSide="top"
               disabled={history.cursor === history.edits.length || busy}
               onClick={() => stepHistory(1)}
@@ -1071,7 +1117,7 @@ function ImageViewer({
                 disabled={!image || busy || !edits.length}
                 onClick={() => output(true)}
               >
-                加入会话
+                {translate("加入会话", "Add Session")}
               </button>
             )}
           </div>

@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { message } from "@lumo/ui";
@@ -15,14 +16,14 @@ export type TaskSummaryEntry = TaskSummaryJob & {
 export const summaryRunning = (job: TaskSummaryJob) =>
   !["ready", "error", "cancelled"].includes(job.phase);
 export const summaryPhases = {
-  queued: "等待整理",
-  preparing: "正在准备会话资料",
-  connecting: "正在连接 Agent",
-  generating: "正在归纳任务目标和验收要求",
-  validating: "正在检查生成内容",
-  ready: "任务草稿已就绪，请审查",
-  error: "任务整理未完成",
-  cancelled: "已停止整理",
+  get queued() { return t("等待整理", "Queued"); },
+  get preparing() { return t("正在准备会话资料", "Preparing chat context"); },
+  get connecting() { return t("正在连接 Agent", "Connecting to agent"); },
+  get generating() { return t("正在归纳任务目标和验收要求", "Summarizing goals and acceptance criteria"); },
+  get validating() { return t("正在检查生成内容", "Checking the draft"); },
+  get ready() { return t("任务草稿已就绪，请审查", "Draft ready for review"); },
+  get error() { return t("任务整理未完成", "Task draft incomplete"); },
+  get cancelled() { return t("已停止整理", "Drafting stopped"); },
 } as const;
 export const useTaskSummaries = create<{
   jobs: TaskSummaryEntry[];
@@ -47,8 +48,8 @@ export function applyTaskSummary(job: TaskSummaryJob) {
     manual: false,
     ...previous,
     ...job,
-    sourceName: job.sourceName || previous?.sourceName || session?.name || "来源会话",
-    agentName: job.agentName || previous?.agentName || "当前 Agent",
+    sourceName: job.sourceName || previous?.sourceName || session?.name || t("来源会话", "Source chat"),
+    agentName: job.agentName || previous?.agentName || t("当前 Agent", "Current agent"),
     ...(result || {}),
   };
   useTaskSummaries.setState((state) => ({
@@ -56,7 +57,7 @@ export function applyTaskSummary(job: TaskSummaryJob) {
   }));
   if (job.phase === "ready" && !notified.has(job.id)) {
     notified.add(job.id);
-    message("任务草稿已就绪，请审查后创建。", "success", { description: entry.sourceName });
+    message(t("任务草稿已就绪，请审查后创建。", "Review the draft before creating the task."), "success", { description: entry.sourceName });
   }
 }
 
@@ -118,7 +119,7 @@ export function startTaskSummary(session: Session, messageId?: string) {
     updatedAt: now,
     sourceName: session.name,
     agentName:
-      useHub.getState().agents.find((agent) => agent.id === session.agentId)?.name || "当前 Agent",
+      useHub.getState().agents.find((agent) => agent.id === session.agentId)?.name || t("当前 Agent", "Current agent"),
     title: "",
     instruction: "",
     linked: !messageId && session.mode !== "team",

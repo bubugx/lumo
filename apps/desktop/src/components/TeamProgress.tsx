@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { teamActivities } from "../lib/team-activity";
 import { teamPhases } from "../lib/team-workflow";
@@ -36,9 +37,9 @@ export function TeamProgress({ session }: { session?: Session }) {
     run.tasks.find((t) => t.status === "running") || run.tasks.find((t) => t.status === "pending");
   const rateLimit = active ? rateLimitWait(run) : undefined;
   const label = awaitingNextRun
-    ? "等待下一轮"
+    ? translate("等待下一轮", "Waiting for the next run")
     : rateLimit
-      ? "等待模型恢复"
+      ? translate("等待模型恢复", "Waiting for model availability")
       : active && current
         ? teamPhases[current.phase]
         : teamRunLabels[run.status];
@@ -52,18 +53,26 @@ export function TeamProgress({ session }: { session?: Session }) {
         ) : (
           <Workflow size={14} aria-hidden="true" />
         )}
-        <strong>团队协作</strong>
+        <strong>{translate("团队协作", "Team collaboration")}</strong>
         <span>{label}</span>
         <span
           className="team-progress-count"
           title={
             run.concurrency?.mode === "custom"
-              ? `本轮并发上限为 ${run.concurrency.limit} 项`
+              ? translate(
+                  "本轮并发上限为 {0} 项",
+                  "{0} entry for this cycle",
+                  run.concurrency.limit,
+                )
               : undefined
           }
         >
-          {tasks.length ? `已完成 ${completed} / ${tasks.length}` : "尚未派工"}
-          {active && running > 0 && ` · ${running} 项执行中`}
+          {tasks.length
+            ? translate("已完成 {0} / {1}", "{0} / {1}", completed, tasks.length)
+            : translate("尚未派工", "I haven't sent them yet.")}
+          {active &&
+            running > 0 &&
+            translate(" · {0} 项执行中", " • {0} under implementation", running)}
         </span>
       </div>
       <UiButton
@@ -71,7 +80,7 @@ export function TeamProgress({ session }: { session?: Session }) {
         className="plain team-progress-open"
         onClick={() => openTeamConsole(useHub.getState())}
       >
-        查看协作
+        {translate("查看协作", "View Collaboration")}
       </UiButton>
       <UiButton
         type="button"
@@ -83,13 +92,19 @@ export function TeamProgress({ session }: { session?: Session }) {
           }))
         }
       >
-        {session.collaborationView === "summary" ? "完整记录" : "协作摘要"}
+        {session.collaborationView === "summary"
+          ? translate("完整记录", "Full Record")
+          : translate("协作摘要", "Summary of collaboration")}
       </UiButton>
       {run.status !== "complete" && (
         <UiButton
           type="button"
           className="team-progress-control"
-          aria-label={run.status === "active" ? "暂停协作" : "重新执行协作"}
+          aria-label={
+            run.status === "active"
+              ? translate("暂停协作", "Suspend collaboration")
+              : translate("重新执行协作", "Reimplementation of collaboration")
+          }
           onClick={() =>
             void useHub
               .getState()
@@ -130,7 +145,12 @@ function TeamLiveStatus({
   );
   return (
     <div className="team-live-status" role="status">
-      {current.length > 1 && <strong>{current.length} 位成员正在协作</strong>}
+      {current.length > 1 && (
+        <strong>
+          {current.length}
+          {translate(" 位成员正在协作", " One of the members is collaborating.")}
+        </strong>
+      )}
       {current.map((activity) => {
         const message = activity.messageId ? messages.get(activity.messageId) : undefined;
         const at = message?.agentVisibleProgressAt ?? message?.time;
@@ -140,16 +160,24 @@ function TeamLiveStatus({
             {at !== undefined && (
               <span aria-live="off">
                 {" "}
-                · {message?.agentVisibleProgressAt !== undefined
-                  ? "距上次可见进展"
-                  : "本轮已运行"}{" "}
-                {Math.max(0, Math.floor((now - at) / 1000))} 秒
+                ·{" "}
+                {message?.agentVisibleProgressAt !== undefined
+                  ? translate("距上次可见进展", "Last seen progress")
+                  : translate("本轮已运行", "This round is running")}{" "}
+                {Math.max(0, Math.floor((now - at) / 1000))}
+                {translate(" 秒", " sec")}
               </span>
             )}
           </div>
         );
       })}
-      {!current.length && (rateLimit || session.teamRun?.detail || "正在检查可执行分工与前置依赖…")}
+      {!current.length &&
+        (rateLimit ||
+          session.teamRun?.detail ||
+          translate(
+            "正在检查可执行分工与前置依赖…",
+            "Checking executable division of duties and predependency...",
+          ))}
     </div>
   );
 }
@@ -183,18 +211,36 @@ export function TeamPreparation({ session }: { session?: Session }) {
     return () => clearInterval(timer);
   }, [run?.id, task?.id, visible]);
   if (!visible || !run) return null;
-  const name = roles.find((r) => r.id === (task?.roleId || run.coordinatorId))?.name || "负责人";
+  const name =
+    roles.find((r) => r.id === (task?.roleId || run.coordinatorId))?.name ||
+    translate("负责人", "Officer in Charge");
   return (
     <div className="team-preparation" role="status" aria-live="polite">
       <Loader2 size={16} className="spin" aria-hidden="true" />
       <div>
         <strong>
-          {name} · {task ? teamPhases[task.phase] : "准备协作"}
+          {name} ·{" "}
+          {task ? teamPhases[task.phase] : translate("准备协作", "Prepare to collaborate.")}
         </strong>
-        <p>{task?.title || run.detail || "正在检查成员配置并准备分派任务"}</p>
-        <small>尚未收到 Agent 输出，返回内容后会实时展示。</small>
+        <p>
+          {task?.title ||
+            run.detail ||
+            translate(
+              "正在检查成员配置并准备分派任务",
+              "Checking for membership configuration and preparing to assign tasks",
+            )}
+        </p>
+        <small>
+          {translate(
+            "尚未收到 Agent 输出，返回内容后会实时展示。",
+            "No Agent output has been received and will be shown in real time when the contents are returned.",
+          )}
+        </small>
       </div>
-      <time aria-live="off">{Math.max(0, Math.floor((now - since) / 1000))} 秒</time>
+      <time aria-live="off">
+        {Math.max(0, Math.floor((now - since) / 1000))}
+        {translate(" 秒", " sec")}
+      </time>
     </div>
   );
 }

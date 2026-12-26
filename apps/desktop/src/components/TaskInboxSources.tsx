@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useId, useState } from "react";
 import { Button, Input, Textarea } from "@lumo/ui";
 import {
@@ -20,13 +21,40 @@ import { taskInboxAgentOptions } from "../lib/task-inbox-availability";
 import { call, errorText, uid } from "../lib/bridge";
 import { saveScheduledTask, runScheduledTask } from "../lib/schedules";
 import { useTaskInbox } from "../lib/task-inbox";
-const instruction =
-  "检查当前项目，找出值得处理且有证据的问题。记录问题影响、复现方式和建议处理要求。本轮只检查，不修改项目。";
+const instruction = () =>
+  translate(
+    "检查当前项目，找出值得处理且有证据的问题。记录问题影响、复现方式和建议处理要求。本轮只检查，不修改项目。",
+    "Check the current project to identify issues that are worth addressing and which are supported by evidence.",
+  );
 const sources = [
-  { id: "schedule", label: "定时检查", icon: Clock3 },
-  { id: "mcp", label: "外部 MCP / HTTP", icon: Plug },
-  { id: "channel", label: "聊天渠道", icon: MessageSquare },
-  { id: "plugin", label: "插件接入", icon: Puzzle },
+  {
+    id: "schedule",
+    get label() {
+      return translate("定时检查", "Scheduled check");
+    },
+    icon: Clock3,
+  },
+  {
+    id: "mcp",
+    get label() {
+      return translate("外部 MCP / HTTP", "External MCP/HTTP");
+    },
+    icon: Plug,
+  },
+  {
+    id: "channel",
+    get label() {
+      return translate("聊天渠道", "Chat channels");
+    },
+    icon: MessageSquare,
+  },
+  {
+    id: "plugin",
+    get label() {
+      return translate("插件接入", "Plugin integration");
+    },
+    icon: Puzzle,
+  },
 ] as const;
 type Source = (typeof sources)[number]["id"];
 type Receipt = { id?: string; steps: string[] };
@@ -59,8 +87,8 @@ export function TaskInboxSources({
     );
   const canRunCheck =
     !!workspace && agentOptions.some((option) => option.value === agent && !option.disabled);
-  const [name, setName] = useState("项目例行检查"),
-    [prompt, setPrompt] = useState(instruction);
+  const [name, setName] = useState(translate("项目例行检查", "Routine project review")),
+    [prompt, setPrompt] = useState(instruction());
   const [busy, setBusy] = useState("");
   const [errors, setErrors] = useState<Partial<Record<Source, string>>>({});
   const [receipts, setReceipts] = useState<Partial<Record<Source, Receipt>>>({});
@@ -83,13 +111,21 @@ export function TaskInboxSources({
     }
   };
   return (
-    <Modal title="接入与测试" open={open} onClose={onClose} className="task-inbox-source-modal">
-      <section className="inbox-sources" aria-label="接入与通道测试">
+    <Modal
+      title={translate("接入与测试", "Integration & testing")}
+      open={open}
+      onClose={onClose}
+      className="task-inbox-source-modal"
+    >
+      <section
+        className="inbox-sources"
+        aria-label={translate("接入与通道测试", "Access and access tests")}
+      >
         <div
           id={`${tabsId}-tabs`}
           className="inbox-source-tabs"
           role="tablist"
-          aria-label="任务接入方式"
+          aria-label={translate("任务接入方式", "Job Access Method")}
         >
           {sources.map(({ id, label, icon: Icon }, index) => (
             <Button
@@ -125,14 +161,14 @@ export function TaskInboxSources({
         </div>
         <div className="inbox-source-config" hidden={source !== "schedule"}>
           <div className="inbox-field">
-            <span>接入项目</span>
+            <span>{translate("接入项目", "Integrate project")}</span>
             <Select
-              label="接入项目"
+              label={translate("接入项目", "Integrate project")}
               value={workspace}
               onValueChange={setWorkspace}
               disabled={!!busy}
               options={[
-                { value: "", label: "请选择项目" },
+                { value: "", label: translate("请选择项目", "Select project") },
                 ...hub.workspaces
                   .filter((w) => !w.hidden)
                   .map((w) => ({ value: w.id, label: w.name })),
@@ -140,17 +176,17 @@ export function TaskInboxSources({
             />
           </div>
           <div className="inbox-field" hidden={source !== "schedule"}>
-            <span>检查执行器</span>
+            <span>{translate("检查执行器", "Check executor")}</span>
             <Select
-              label="检查执行器"
+              label={translate("检查执行器", "Check executor")}
               classes={{ menu: "select-content inbox-agent-menu" }}
               value={agent}
               placeholder={
                 agent
-                  ? "原执行器不可用"
+                  ? translate("原执行器不可用", "Original executor not available")
                   : agentOptions.length
-                    ? "请选择执行器"
-                    : "暂无已安装的执行器"
+                    ? translate("请选择执行器", "Please select the executor")
+                    : translate("暂无已安装的执行器", "There are currently no installed executors")
               }
               onValueChange={setAgent}
               disabled={!!busy}
@@ -167,24 +203,27 @@ export function TaskInboxSources({
         >
           <h2>
             <Clock3 size={17} />
-            定时检查
+            {translate("定时检查", "Scheduled check")}
           </h2>
           <p>
-            在定时任务中将“输出目标”选择为“任务收件箱”。执行器将发现的可执行工作逐项提交。开启自动调度后，待执行任务会自动启动。没有发现时不创建任务。
+            {translate(
+              "在定时任务中将“输出目标”选择为“任务收件箱”。执行器将发现的可执行工作逐项提交。开启自动调度后，待执行任务会自动启动。没有发现时不创建任务。",
+              'Select the output target in a time task as the " task inbox ". The executor will submit each item of executable found. When auto-scheduled, the task will start automatically. If not found, the task will not be created.',
+            )}
           </p>
           <label className="inbox-field">
-            <span>检查计划名称</span>
+            <span>{translate("检查计划名称", "Check schedule name")}</span>
             <Input
               value={name}
-              aria-label="检查计划名称"
+              aria-label={translate("检查计划名称", "Check schedule name")}
               onChange={(e) => setName(e.target.value)}
             />
           </label>
           <label className="inbox-field">
-            <span>检查指令</span>
+            <span>{translate("检查指令", "Check command")}</span>
             <Textarea
               value={prompt}
-              aria-label="检查指令"
+              aria-label={translate("检查指令", "Check command")}
               onChange={(e) => setPrompt(e.target.value)}
             />
           </label>
@@ -216,7 +255,7 @@ export function TaskInboxSources({
                 })
               }
             >
-              创建检查计划
+              {translate("创建检查计划", "Synchronising folder")}
               <ArrowUpRight size={13} />
             </Button>
             <Button
@@ -228,7 +267,7 @@ export function TaskInboxSources({
                   const id = uid();
                   await saveScheduledTask({
                     id,
-                    name: "收件箱接入测试",
+                    name: translate("收件箱接入测试", "Inbox Access Test"),
                     outputTarget: "task-inbox",
                     prompt:
                       "这是任务收件箱通道测试，不修改项目。请通过 lumo_tools 搜索并加载 task_inbox 模块，调用 task_inbox_propose，只提交一条待澄清测试项：requestId=inbox-channel-test，stage=clarify，clarificationNote=仅供核对来源，无需执行，title=定时检查通道测试，instruction=确认来源和任务内容后清理此测试项，evidence=来自定时检查执行会话的工具提交。提交成功后结束本次检查。",
@@ -247,19 +286,32 @@ export function TaskInboxSources({
                   await runScheduledTask(id, true);
                   setReceipt({
                     steps: [
-                      "测试检查已发起",
-                      "执行器将调用提案工具提交测试项",
-                      "可在定时任务执行记录中核对结果",
+                      translate("测试检查已发起", "Test check initiated"),
+                      translate(
+                        "执行器将调用提案工具提交测试项",
+                        "Executor will call the proposal tool to submit a test item",
+                      ),
+                      translate(
+                        "可在定时任务执行记录中核对结果",
+                        "The results can be reconciled in timed task performance records",
+                      ),
                     ],
                   });
                 })
               }
             >
               <Play size={13} />
-              {busy === "test-schedule" ? "正在发起…" : "运行检查通道测试"}
+              {busy === "test-schedule"
+                ? translate("正在发起…", "TaskInboxSources initiating…")
+                : translate("运行检查通道测试", "Run the check channel test")}
             </Button>
           </div>
-          <small>测试会真实运行所选 Agent；测试计划默认暂停，之后可在定时任务中清理。</small>
+          <small>
+            {translate(
+              "测试会真实运行所选 Agent；测试计划默认暂停，之后可在定时任务中清理。",
+              "The test will actually run the selected Agent; the test plan is suspended by default and can then be cleared in a timed task.",
+            )}
+          </small>
         </article>
         <article
           className="inbox-source-section"
@@ -270,11 +322,21 @@ export function TaskInboxSources({
         >
           <h2>
             <Plug size={17} />
-            外部 MCP / HTTP
+            {translate("外部 MCP / HTTP", "External MCP/HTTP")}
           </h2>
           <div className="external-task-intro">
-            <p>发布脚本、CI 和其他服务可将任务、进度和交付结果写入 Lumo 收件箱。</p>
-            <p>首次连接时批准可用的项目和操作，后续调用凭有效令牌在授权范围内提交。</p>
+            <p>
+              {translate(
+                "发布脚本、CI 和其他服务可将任务、进度和交付结果写入 Lumo 收件箱。",
+                "Publish scripts, CI and other services to write tasks, progress and deliverables in the Lumo Inbox.",
+              )}
+            </p>
+            <p>
+              {translate(
+                "首次连接时批准可用的项目和操作，后续调用凭有效令牌在授权范围内提交。",
+                "Approving available items and operations at the first connection, followed by submission within delegated authority with a valid token.",
+              )}
+            </p>
           </div>
           <ExternalTaskSettings
             active={open && source === "mcp"}
@@ -282,25 +344,31 @@ export function TaskInboxSources({
               <details className="inbox-settings-panel">
                 <summary>
                   <FlaskConical size={16} aria-hidden="true" />
-                  测试接口
+                  {translate("测试接口", "TaskInboxSources testing interface")}
                   <ChevronDown size={14} aria-hidden="true" />
                 </summary>
                 <div className="inbox-settings-panel-body">
                   <p>
                     {running
-                      ? "发送一条待澄清任务，验证 MCP 和 HTTP 都能写入收件箱。"
-                      : "请先开启接口，再选择项目发送测试任务。"}
+                      ? translate(
+                          "发送一条待澄清任务，验证 MCP 和 HTTP 都能写入收件箱。",
+                          "Sends a task to clarify that both MCP and HTTP can be written into the inbox.",
+                        )
+                      : translate(
+                          "请先开启接口，再选择项目发送测试任务。",
+                          "Please enable the interface first, then send test tasks to the project.",
+                        )}
                   </p>
                   <div className="external-task-test">
                     <div className="inbox-field">
-                      <span>测试项目</span>
+                      <span>{translate("测试项目", "Test project")}</span>
                       <Select
-                        label="测试项目"
+                        label={translate("测试项目", "Test project")}
                         value={testWorkspace}
                         onValueChange={setTestWorkspace}
                         disabled={!!busy}
                         options={[
-                          { value: "", label: "请选择项目" },
+                          { value: "", label: translate("请选择项目", "Select project") },
                           ...hub.workspaces
                             .filter((item) => !item.hidden)
                             .map((item) => ({ value: item.id, label: item.name })),
@@ -321,7 +389,9 @@ export function TaskInboxSources({
                         })
                       }
                     >
-                      {busy === "mcp" ? "正在测试…" : "发送测试任务"}
+                      {busy === "mcp"
+                        ? translate("正在测试…", "TaskInboxSources under test…")
+                        : translate("发送测试任务", "Send Test Tasks")}
                     </Button>
                   </div>
                 </div>
@@ -331,49 +401,98 @@ export function TaskInboxSources({
           <details className="inbox-settings-panel">
             <summary>
               <Braces size={16} aria-hidden="true" />
-              调用示例与参数
+              {translate("调用示例与参数", "Call example and parameter")}
               <ChevronDown size={14} aria-hidden="true" />
             </summary>
             <div className="inbox-settings-panel-body" data-selectable="true">
               <p>
-                MCP 调用工具 <code>lumo_propose_task</code>。HTTP 使用{" "}
-                <code>POST /v1/task-inbox/items</code>。两种方式都使用客户端的 OAuth 访问令牌。
+                {translate("MCP 调用工具 ", "MCP Call Tool ")}
+                <code>lumo_propose_task</code>
+                {translate("。HTTP 使用", "HTTP uses ")} <code>POST /v1/task-inbox/items</code>
+                {translate(
+                  "。两种方式都使用客户端的 OAuth 访问令牌。",
+                  ". Both methods use the client ' s OAuth access token.",
+                )}
               </p>
-              <p>下例使用「登记进度与交付」权限，将外部检查结果写入待审核。</p>
+              <p>
+                {translate(
+                  "下例使用「登记进度与交付」权限，将外部检查结果写入待审核。",
+                  'The following example uses the "registry progress and delivery" permission to write the results of an external inspection pending review.',
+                )}
+              </p>
               <pre>
                 {JSON.stringify(
                   {
                     requestId: "your-stable-event-id",
-                    projectId: "已授权的项目 ID",
-                    title: "验收检查报告",
-                    instruction: "核对检查结果和处理记录。",
+                    projectId: translate("已授权的项目 ID", "Authorized projects ID"),
+                    title: translate("验收检查报告", "Receiving and inspection reports"),
+                    instruction: translate(
+                      "核对检查结果和处理记录。",
+                      "Check the results of inspections and process records.",
+                    ),
                     stage: "review",
-                    evidence: "检查已完成，结果见报告 #123。",
+                    evidence: translate(
+                      "检查已完成，结果见报告 #123。",
+                      "Inspection completed. See report #123.",
+                    ),
                   },
                   null,
                   2,
                 )}
               </pre>
-              <p>HTTP 调用可将上面的 JSON 保存为 proposal.json，并粘贴已开启的 HTTP 提交地址。</p>
-              <pre>{`curl -X POST '<HTTP 提交地址>' \\
-  -H 'Authorization: Bearer <OAuth access token>' \\
-  -H 'Content-Type: application/json' \\
-  -H 'Accept: application/json' \\
-  --data-binary @proposal.json`}</pre>
               <p>
-                「提交任务」权限（<code>lumo:propose</code>）支持省略 <code>stage</code>，也可指定{" "}
-                <code>clarify</code>（待澄清）或 <code>ready</code>（待执行）。待澄清可填{" "}
-                <code>clarificationNote</code>，待执行须填写 <code>agentId</code>。
+                {translate(
+                  "HTTP 调用可将上面的 JSON 保存为 proposal.json，并粘贴已开启的 HTTP 提交地址。",
+                  "HTTP calls to save the above JSON as proposal.json and paste the open HTTP submission address.",
+                )}
+              </p>
+              <pre>
+                {translate(
+                  "curl -X POST '<HTTP 提交地址>' \\\n  -H 'Authorization: Bearer <OAuth access token>' \\\n  -H 'Content-Type: application/json' \\\n  -H 'Accept: application/json' \\\n  --data-binary @proposal.json",
+                  "\"Curl-X POST' <HTTP submission address\" \\-H 'Authorization:Bearer <auth access to town>\" \\H 'Content-Type: application/json' \\H 'Accessation/Json' \\-data-binary.json",
+                )}
+              </pre>
+              <p>
+                {translate("「提交任务」权限（", '"Submitting Tasks" permission.')}
+                <code>lumo:propose</code>
+                {translate("）支持省略 ", ") Support for omitted ")}
+                <code>stage</code>
+                {translate("，也可指定", "TaskInboxSources also specify ")} <code>clarify</code>
+                {translate("（待澄清）或 ", "(To be clarified) or ")}
+                <code>ready</code>
+                {translate(
+                  "（待执行）。待澄清可填",
+                  "(To be implemented). Subject to clarification ",
+                )}{" "}
+                <code>clarificationNote</code>
+                {translate("，待执行须填写 ", ", to be completed ")}
+                <code>agentId</code>。
               </p>
               <p>
-                「登记进度与交付」权限（<code>lumo:task-record</code>）支持 <code>running</code>
-                （执行中）、<code>review</code>（待审核）和 <code>done</code>
-                （已完成），须填写 <code>evidence</code> 作为依据。
+                {translate(
+                  "「登记进度与交付」权限（",
+                  '"Registration of progress and delivery" permission.',
+                )}
+                <code>lumo:task-record</code>
+                {translate("）支持 ", "TaskInboxSources supports ")}
+                <code>running</code>
+                {translate("（执行中）、", "(In progress),.")}
+                <code>review</code>
+                {translate("（待审核）和 ", "(Under review) and. ")}
+                <code>done</code>
+                {translate("（已完成），须填写 ", "(Completed), must be filled in. ")}
+                <code>evidence</code>
+                {translate(" 作为依据。", " As a reference.")}
               </p>
-              <p>同一事件重试时沿用原 requestId 和内容。提交回执的 stage 表示任务所在阶段。</p>
+              <p>
+                {translate(
+                  "同一事件重试时沿用原 requestId 和内容。提交回执的 stage 表示任务所在阶段。",
+                  "When the same event is repeated, follow the original requestId and content. The stage submitted to the reply indicates the stage of the task.",
+                )}
+              </p>
               {hub.agents.length > 0 && (
                 <dl className="external-task-agent-ids">
-                  <dt>执行器 ID</dt>
+                  <dt>{translate("执行器 ID", "Executor ID.")}</dt>
                   {hub.agents.map((item) => (
                     <dd key={item.id}>
                       <span>{item.name}</span> <code>{item.id}</code>
@@ -393,12 +512,23 @@ export function TaskInboxSources({
         >
           <h2>
             <MessageSquare size={17} />
-            聊天渠道
+            {translate("聊天渠道", "Chat channels")}
           </h2>
           <p>
-            已授权的微信、飞书、钉钉、Slack 等聊天渠道发送 <code>/propose 任务内容</code>
-            ，消息会进入收件箱并返回接收回执。发送 <code>/task 任务内容</code>{" "}
-            继续按原有授权直接执行。
+            {translate(
+              "已授权的微信、飞书、钉钉、Slack 等聊天渠道发送 ",
+              "Authorized micro-mails, flybooks, nails, slacks, etc. ",
+            )}
+            <code>{translate("/propose 任务内容", "/propose job content")}</code>
+            {translate(
+              "，消息会进入收件箱并返回接收回执。发送 ",
+              "Messages will enter the inbox and return receipt after processing. ",
+            )}
+            <code>{translate("/task 任务内容", "/task task content.")}</code>{" "}
+            {translate(
+              "继续按原有授权直接执行。",
+              " Continue to be implemented directly under the original mandate.",
+            )}
           </p>
           <Button
             className="secondary"
@@ -406,7 +536,7 @@ export function TaskInboxSources({
               hub.update({ page: "settings", settingsTarget: { tab: "notifications" } })
             }
           >
-            配置并测试聊天渠道
+            {translate("配置并测试聊天渠道", "Configure and test chat channels.")}
             <ArrowUpRight size={13} />
           </Button>
         </article>
@@ -419,27 +549,36 @@ export function TaskInboxSources({
         >
           <h2>
             <Puzzle size={17} />
-            插件接入
+            {translate("插件接入", "Plugin integration")}
           </h2>
           <p>
-            插件声明 <code>tasks.propose</code> 权限后可以提交任务，并用 <code>stage</code>
-            指定初始看板阶段。
+            {translate("插件声明 ", "TaskInboxSources plugin declaration ")}
+            <code>tasks.propose</code>
+            {translate(
+              " 权限后可以提交任务，并用 ",
+              " You can submit tasks after permission and use them. ",
+            )}
+            <code>stage</code>
+            {translate("指定初始看板阶段。", "Specify the initial Kanban stage.")}
           </p>
           <details className="inbox-source-disclosure">
             <summary>
-              查看插件调用示例
+              {translate("查看插件调用示例", "View plugin invocation examples.")}
               <ChevronDown size={14} aria-hidden="true" />
             </summary>
             <div className="inbox-source-detail-body">
-              <pre>{`await lumo.invoke('tasks.propose', {
-  idempotencyKey: 'sync-report-123',
-  draft: {
-    title: '验收同步报告', instruction: '核对失败记录的处理结论'
-  },
-  stage: 'review',
-  evidence: '同步检查已完成，报告中列出的 3 条失败记录已复核'
-});`}</pre>
-              <p>执行中需要填写进度依据，待审核和已完成需要填写交付依据。</p>
+              <pre>
+                {translate(
+                  "await lumo.invoke('tasks.propose', {\n  idempotencyKey: 'sync-report-123',\n  draft: {\n    title: '验收同步报告', instruction: '核对失败记录的处理结论'\n  },\n  stage: 'review',\n  evidence: '同步检查已完成，报告中列出的 3 条失败记录已复核'\n});",
+                  ") await lomo.invoke (`tasks.propose', {idempotencyKey: 'sync-report-123', draft: {tile: 'receipt of the simultaneous report', introaction: }, stop: 'review', event: 'Synchronization check completed, 3 failure logs included in the report have been reviewed');",
+                )}
+              </pre>
+              <p>
+                {translate(
+                  "执行中需要填写进度依据，待审核和已完成需要填写交付依据。",
+                  "The basis for progress needs to be completed in implementation, pending review and completion.",
+                )}
+              </p>
             </div>
           </details>
         </article>
@@ -458,7 +597,7 @@ export function TaskInboxSources({
             ))}
             {receipt.id && (
               <Button className="secondary" onClick={() => onOpen(receipt.id!)}>
-                查看测试任务
+                {translate("查看测试任务", "View Test Tasks")}
                 <ArrowUpRight size={13} />
               </Button>
             )}
@@ -467,12 +606,24 @@ export function TaskInboxSources({
                 <p>
                   {testProposal ? <Check size={14} /> : <Clock3 size={14} />}
                   {testProposal
-                    ? "提案已进入收件箱，定时检查通道通过"
+                    ? translate(
+                        "提案已进入收件箱，定时检查通道通过",
+                        "The proposal has been entered into the inbox and the passage is checked regularly.",
+                      )
                     : testRun?.status === "completed"
-                      ? "检查已完成，本轮未收到提案，请查看执行结果"
+                      ? translate(
+                          "检查已完成，本轮未收到提案，请查看执行结果",
+                          "Completed tasks, no proposals received in this round, please check execution results.",
+                        )
                       : testRun?.status === "error"
-                        ? "检查执行失败，请查看运行记录"
-                        : "等待执行器提交提案回执…"}
+                        ? translate(
+                            "检查执行失败，请查看运行记录",
+                            "The check failed. See the run log for details.",
+                          )
+                        : translate(
+                            "等待执行器提交提案回执…",
+                            "Waiting for executor to submit proposal reply...",
+                          )}
                 </p>
                 <Button
                   className="secondary"
@@ -482,7 +633,9 @@ export function TaskInboxSources({
                       : hub.update({ page: "schedules", scheduleTargetId: testSchedule.id })
                   }
                 >
-                  {testProposal ? "查看测试任务" : "查看测试运行"}
+                  {testProposal
+                    ? translate("查看测试任务", "View Test Tasks")
+                    : translate("查看测试运行", "View test runs.")}
                 </Button>
               </>
             )}

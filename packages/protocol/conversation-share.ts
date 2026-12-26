@@ -1,3 +1,4 @@
+import { chineseCopy, type Translate } from "./localization.ts";
 export const shareLifetimeOptions = [
   { seconds: 3600, label: "1 小时" },
   { seconds: 86400, label: "1 天" },
@@ -49,6 +50,11 @@ export const shareRoleLabels: Record<ShareRole, string> = {
   assistant: "助手",
   system: "系统",
 };
+
+export function shareRoleLabel(role: ShareRole, translate: Translate = chineseCopy) {
+  const english = { user: "user", assistant: "assistant", system: "system" };
+  return translate(shareRoleLabels[role], english[role]);
+}
 
 export const shareDefaultTitle = "会话分享";
 export const shareMaskToken = "【已遮盖】";
@@ -128,9 +134,15 @@ export function editShareSelection(
     : text.slice(0, start) + shareMaskToken + text.slice(end);
 }
 
-export function shareExpiryError(expiresAt: number, now = Date.now()): string {
-  if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) return "到期时间必须晚于当前时间";
-  if (expiresAt > now + shareMaxLifetimeMs) return "到期时间最远可选 30 天后";
+export function shareExpiryError(
+  expiresAt: number,
+  now = Date.now(),
+  translate: Translate = chineseCopy,
+): string {
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= now)
+    return translate("到期时间必须晚于当前时间", "Expiration must be in the future");
+  if (expiresAt > now + shareMaxLifetimeMs)
+    return translate("到期时间最远可选 30 天后", "Expiration can be set up to 30 days ahead");
   return "";
 }
 
@@ -140,15 +152,37 @@ export function shareLocalDateTime(value: number) {
   return `${time.getFullYear()}-${pad(time.getMonth() + 1)}-${pad(time.getDate())}T${pad(time.getHours())}:${pad(time.getMinutes())}`;
 }
 
-export function validateShareContent(content: ShareContent, maxBytes: number = shareLimits.bytes) {
-  if (!content.messages.length) return { error: "请至少选择一条有内容的消息。" };
+export function validateShareContent(
+  content: ShareContent,
+  maxBytes: number = shareLimits.bytes,
+  translate: Translate = chineseCopy,
+) {
+  if (!content.messages.length)
+    return {
+      error: translate("请至少选择一条有内容的消息。", "Select at least one message with content."),
+    };
   if (content.messages.length > shareLimits.messages)
-    return { error: `一次最多分享 ${shareLimits.messages} 条消息，请缩小选择范围。` };
+    return {
+      error: translate(
+        `一次最多分享 ${shareLimits.messages} 条消息，请缩小选择范围。`,
+        `Select up to ${shareLimits.messages} messages to share.`,
+      ),
+    };
   const title = content.title.trim();
   if (!title || /[\r\n]/.test(content.title) || content.messages.some(({ text }) => !text.trim()))
-    return { error: "分享标题或消息为空，或标题包含换行" };
+    return {
+      error: translate(
+        "分享标题或消息为空，或标题包含换行",
+        "Provide a single-line title and make sure all selected messages contain text",
+      ),
+    };
   if (content.messages.some(({ text }) => text.length > shareLimits.message))
-    return { error: "单条消息过长，请仅保留要分享的片段。" };
+    return {
+      error: translate(
+        "单条消息过长，请仅保留要分享的片段。",
+        "One message is too long. Select the excerpt you want to share.",
+      ),
+    };
   const bytes = new TextEncoder().encode(
     JSON.stringify({ title, messages: content.messages }),
   ).length;
@@ -156,14 +190,24 @@ export function validateShareContent(content: ShareContent, maxBytes: number = s
     return {
       error:
         maxBytes === legacyShareBytes
-          ? "当前配对电脑最多支持 128 KB，请缩小选择范围或更新电脑端。"
-          : "分享超过 5 MB，请缩小选择范围。",
+          ? translate(
+              "当前配对电脑最多支持 128 KB，请缩小选择范围或更新电脑端。",
+              "This computer supports shares up to 128 KB. Narrow the selection or update Lumo on the computer.",
+            )
+          : translate(
+              "分享超过 5 MB，请缩小选择范围。",
+              "The share exceeds 5 MB. Narrow the selection.",
+            ),
     };
   return { error: "", title, bytes };
 }
 
-export function shareContentError(content: ShareContent, maxBytes?: number): string {
-  return validateShareContent(content, maxBytes).error;
+export function shareContentError(
+  content: ShareContent,
+  maxBytes?: number,
+  translate: Translate = chineseCopy,
+): string {
+  return validateShareContent(content, maxBytes, translate).error;
 }
 
 // Even with JSON escaping and the encrypted envelope, a part fits in a 1 MiB relay frame.
@@ -174,8 +218,9 @@ export async function publishPairedShare(
   call: ShareCall,
   payload: ShareCreate,
   signal?: AbortSignal,
+  translate: Translate = chineseCopy,
 ) {
-  if (signal?.aborted) throw Error("分享已取消。");
+  if (signal?.aborted) throw Error(translate("分享已取消。", "Share canceled."));
   const body = JSON.stringify(payload);
   if (new TextEncoder().encode(body).length <= legacyShareBytes + 1024)
     return call<{ share: ShareRecord }>("share_create", { payload });
@@ -188,10 +233,10 @@ export async function publishPairedShare(
     if (end === body.length)
       return call<{ share: ShareRecord }>("share_create_part", { ...args, final: true });
     await call("share_create_part", args);
-    if (signal?.aborted) throw Error("分享已取消。");
+    if (signal?.aborted) throw Error(translate("分享已取消。", "Share canceled."));
     start = end;
   }
-  throw Error("分享内容为空。");
+  throw Error(translate("分享内容为空。", "The share is empty."));
 }
 
 export function createShareUpload() {
@@ -249,8 +294,8 @@ export function createShareUpload() {
   return { accept, reset };
 }
 
-export function shareExpiryLabel(value: number): string {
-  return new Date(value).toLocaleString("zh-CN", {
+export function shareExpiryLabel(value: number, locale = "zh-CN"): string {
+  return new Date(value).toLocaleString(locale, {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",

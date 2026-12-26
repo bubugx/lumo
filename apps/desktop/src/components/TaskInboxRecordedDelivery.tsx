@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useState } from "react";
 import { Button, Textarea } from "@lumo/ui";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
@@ -21,13 +22,17 @@ export function TaskInboxRecordedDelivery({
     <section>
       {item.recordedEvidence && (
         <>
-          <h3>{running ? "外部执行进度" : "交付依据"}</h3>
+          <h3>
+            {running
+              ? translate("外部执行进度", "Progress in the implementation of external commitments")
+              : translate("交付依据", "Basis of delivery")}
+          </h3>
           <p className="inbox-readonly">{item.recordedEvidence}</p>
         </>
       )}
       {running && !archived && (
         <label className="inbox-field">
-          <span>交付结果与依据</span>
+          <span>{translate("交付结果与依据", "Results and basis of delivery")}</span>
           <Textarea
             value={note}
             disabled={!!busy}
@@ -44,7 +49,7 @@ export function TaskInboxRecordedDelivery({
               loading={busy === "record-review"}
               onClick={() => onRecord(note.trim())}
             >
-              提交审核
+              {translate("提交审核", "Submitted for review")}
             </Button>
           ) : (
             <Button
@@ -53,7 +58,7 @@ export function TaskInboxRecordedDelivery({
               loading={busy === "accept"}
               onClick={onAccept}
             >
-              确认完成
+              {translate("确认完成", "Confirm complete.")}
             </Button>
           )}
         </div>

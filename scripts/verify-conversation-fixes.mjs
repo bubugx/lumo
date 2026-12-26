@@ -230,6 +230,7 @@ export async function call(command,args={}){
  if(command==='open_chat_image_preview'&&args.attachmentId==='menu-image')
    return {id:'menu-image-preview',url:'data:image/png;base64,'+${JSON.stringify(previewPng)}};
  if(command==='read_chat_attachment'){const text=window.__qaSourceTexts?.[args.attachmentId] || '# 上传资料\\n\\n用户上传的文件。';return {data:btoa(Array.from(new TextEncoder().encode(text),b=>String.fromCharCode(b)).join(''))};}
+ if(command==='read_preview_asset'){const text=window.__qaArtifactTexts?.[args.path] || 'File content: '+args.path;return {data:btoa(Array.from(new TextEncoder().encode(text),b=>String.fromCharCode(b)).join(''))};}
  if(command==='read_tool_image')return {data:${JSON.stringify(previewPng)},mime:'image/png'};
  if(command==='git_changes'||command==='git_change_baseline')return {repository:true,branch:'main',files:window.__changed?[{path:'src/main.ts',status:'M',additions:7,deletions:1,fingerprint:'after'}]:[]};
  if(command==='list_workspace_files')return args.path==='src'?[{name:'main.ts',path:'src/main.ts',directory:false}]:[{name:'src',path:'src',directory:true}];

@@ -1,3 +1,4 @@
+import { getLocale, t as translate } from "../lib/i18n";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button, Empty } from "@lumo/ui";
 import { Select } from "@lumo/ui/select";
@@ -24,7 +25,7 @@ type DiffPage = { text: string; nextOffset: number | null; version?: string; bas
 type RecordedPage = DiffPage & { offset: number; readAt: number };
 type Change = { path: string; status?: string; additions?: number; deletions?: number };
 const deviceSnapshot = () => devices.state;
-const dateTime = (time: number) => new Date(time).toLocaleString("zh-CN", { hour12: false });
+const dateTime = (time: number) => new Date(time).toLocaleString(getLocale(), { hour12: false });
 
 /** Native and remote readers validate the requested workflow, session, task and
  * manifest again. The UI never obtains an arbitrary path-based file capability. */
@@ -57,11 +58,11 @@ function ReadError({ error, retry, busy }: { error: string; retry: () => void; b
     <div className="collaboration-read-error" role="status">
       <AlertCircle size={15} />
       <div>
-        <strong>暂时无法读取</strong>
+        <strong>{translate("暂时无法读取", "Could not read for the time being")}</strong>
         <p>{error}</p>
       </div>
       <Button className="secondary" loading={busy} onClick={retry}>
-        重新读取
+        {translate("重新读取", "Reread")}
       </Button>
     </div>
   ) : null;
@@ -69,7 +70,11 @@ function ReadError({ error, retry, busy }: { error: string; retry: () => void; b
 
 function DiffText({ text }: { text: string }) {
   return (
-    <pre className="collaboration-diff-text" data-selectable="true" aria-label="文件差异">
+    <pre
+      className="collaboration-diff-text"
+      data-selectable="true"
+      aria-label={translate("文件差异", "Document differences")}
+    >
       {text.split("\n").map((line, index) => (
         <span
           key={index}
@@ -126,10 +131,20 @@ function PaginatedDiff({
         (page.nextOffset !== null &&
           (!Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset))
       )
-        throw Error("返回的差异分页无效，请重新读取。");
+        throw Error(
+          translate(
+            "返回的差异分页无效，请重新读取。",
+            "Read again if you have returned an invalid page break.",
+          ),
+        );
       const previousVersion = pagesRef.current[0]?.version;
       if (immutable && offset > 0 && previousVersion && page.version !== previousVersion)
-        throw Error("成果版本已变化，保留已读取内容。请从第一页重新读取。");
+        throw Error(
+          translate(
+            "成果版本已变化，保留已读取内容。请从第一页重新读取。",
+            "The result version has been changed to keep the readout. Read it again from page one.",
+          ),
+        );
       const entry = { ...page, offset, readAt: Date.now() };
       setPages((old) => (offset === 0 ? [entry] : [...old, entry]));
     } catch (reason) {
@@ -152,7 +167,9 @@ function PaginatedDiff({
       <div className="collaboration-diff-toolbar">
         <span>
           <GitBranch size={14} />
-          {immutable ? "交付版本的不可变差异" : "远端工作目录的现场差异"}
+          {immutable
+            ? translate("交付版本的不可变差异", "Irreversible differences in deliverable versions")
+            : translate("远端工作目录的现场差异", "Field differences in remote work directory")}
         </span>
         <Button
           className="text-button"
@@ -161,26 +178,29 @@ function PaginatedDiff({
           onClick={() => void load(0)}
         >
           <RefreshCw size={13} />
-          重新读取
+          {translate("重新读取", "Reread")}
         </Button>
       </div>
       {pages[0]?.version && (
         <dl className="collaboration-version">
-          <dt>成果版本</dt>
+          <dt>{translate("成果版本", "Outcome version")}</dt>
           <dd>{pages[0].version}</dd>
-          <dt>输入基线</dt>
-          <dd>{pages[0].baseCommit || "未记录"}</dd>
+          <dt>{translate("输入基线", "Enter baseline")}</dt>
+          <dd>{pages[0].baseCommit || translate("未记录", "No record")}</dd>
         </dl>
       )}
       {!immutable && (
         <p className="collaboration-reading-note">
-          每页标明实际读取时间。工作目录可能继续变化，现场差异不作为固定交付版本或最终验收。
+          {translate(
+            "每页标明实际读取时间。工作目录可能继续变化，现场差异不作为固定交付版本或最终验收。",
+            "Each page indicates when you actually read it. The work directory may continue to change and the field differences are not a fixed delivery version or final acceptance.",
+          )}
         </p>
       )}
       <ReadError error={error} retry={() => void load(retryOffset.current)} busy={busy} />
       {!pages.length && busy && (
         <p className="collaboration-reading-note" role="status">
-          正在读取差异…
+          {translate("正在读取差异…", "Reading differences...")}
         </p>
       )}
       <div className="collaboration-diff-pages">
@@ -189,8 +209,11 @@ function PaginatedDiff({
             {!immutable && (
               <p className="collaboration-page-caption">
                 <Clock3 size={12} />
-                截至 {dateTime(page.readAt)}
-                {page.offset > 0 ? ` · 后续范围 ${page.offset}` : ""}
+                {translate("截至 ", "As at ")}
+                {dateTime(page.readAt)}
+                {page.offset > 0
+                  ? translate(" · 后续范围 {0}", " • Follow-up coverage {0}", page.offset)
+                  : ""}
               </p>
             )}
             {page.text ? (
@@ -199,8 +222,14 @@ function PaginatedDiff({
               <Empty
                 size="compact"
                 image={false}
-                title="当前范围没有文本差异"
-                description="二进制成果或仍在执行的变更请回到源会话核对。"
+                title={translate(
+                  "当前范围没有文本差异",
+                  "There are no text differences in the current scope",
+                )}
+                description={translate(
+                  "二进制成果或仍在执行的变更请回到源会话核对。",
+                  "For binary results or changes that are still being implemented, please return to the source session for reconciliation.",
+                )}
               />
             )}
           </section>
@@ -214,7 +243,7 @@ function PaginatedDiff({
             disabled={busy}
             onClick={() => void load(next)}
           >
-            读取下一页
+            {translate("读取下一页", "Read Next Page")}
           </Button>
         </div>
       )}
@@ -231,7 +260,12 @@ function LocalInspection({
 }) {
   const read = async (offset: number) => {
     if (!target.workflowId || !target.manifestId)
-      throw Error("当前任务没有可追溯的成果版本，请返回执行现场检查成果清单。");
+      throw Error(
+        translate(
+          "当前任务没有可追溯的成果版本，请返回执行现场检查成果清单。",
+          "There is no retroactive version of the results of the current mandate, and please return to the list of results of the on-site inspection.",
+        ),
+      );
     return call<DiffPage>("host_collaboration_diff", {
       id: target.workflowId,
       sessionId: target.sessionId,
@@ -242,7 +276,10 @@ function LocalInspection({
   };
   return (
     <Modal
-      title={target.path || "本机协作成果差异"}
+      title={
+        target.path ||
+        translate("本机协作成果差异", "Differences in the results of this collaboration")
+      }
       className="collaboration-inspection-modal"
       onClose={onClose}
     >
@@ -268,14 +305,24 @@ function remoteRecord(target: CollaborationInspectionTarget) {
         task.sessionId === target.remoteSessionId,
     );
   if (!task || !target.remoteSessionId)
-    throw Error("该远端执行不属于当前会话或已移除，请返回执行台重新选择。");
+    throw Error(
+      translate(
+        "该远端执行不属于当前会话或已移除，请返回执行台重新选择。",
+        "This remote execution does not belong to the current session or has been removed. Please return to the executory and re-select it.",
+      ),
+    );
   return task;
 }
 
 function ownedRemote(target: CollaborationInspectionTarget) {
   const task = remoteRecord(target);
   if (devices.snapshotFor(target.deviceId)?.status !== "connected")
-    throw Error("执行电脑未连接。已读取的内容保留，请在电脑重新上线后重试。");
+    throw Error(
+      translate(
+        "执行电脑未连接。已读取的内容保留，请在电脑重新上线后重试。",
+        "Executing computers is not connected. Keep the readable contents, try again after the computer has been re-connected.",
+      ),
+    );
   return task;
 }
 
@@ -322,7 +369,13 @@ function RemoteInspection({
           "message_history",
           { sessionId: target.remoteSessionId, before },
         );
-        if (result.id !== target.remoteSessionId) throw Error("返回的历史记录不属于所选会话。");
+        if (result.id !== target.remoteSessionId)
+          throw Error(
+            translate(
+              "返回的历史记录不属于所选会话。",
+              "Returns historical records are not part of the selected session.",
+            ),
+          );
         if (!alive.current) return;
         const additions = result.messages.filter(
           (message) =>
@@ -374,19 +427,24 @@ function RemoteInspection({
     );
   return (
     <Modal
-      title={`${target.deviceName} · ${target.view === "session" ? "源会话" : "现场变更"}`}
+      title={`${target.deviceName} · ${target.view === "session" ? translate("源会话", "Source Session") : translate("现场变更", "Change of scene")}`}
       className="collaboration-inspection-modal"
       onClose={onClose}
     >
       <div className="collaboration-inspection" data-testid="collaboration-inspection">
         <div className="collaboration-inspection-toolbar">
           <p>
-            {session?.name || "正在读取源会话"}
-            {readingAt && <small>截至 {dateTime(readingAt)}</small>}
+            {session?.name || translate("正在读取源会话", "Reading source session")}
+            {readingAt && (
+              <small>
+                {translate("截至 ", "As at ")}
+                {dateTime(readingAt)}
+              </small>
+            )}
           </p>
           <Button className="secondary" loading={busy} onClick={() => void refresh()}>
             <RefreshCw size={13} />
-            刷新记录
+            {translate("刷新记录", "Refresh Records")}
           </Button>
         </div>
         <ReadError error={error} retry={() => void refresh()} busy={busy} />
@@ -394,16 +452,23 @@ function RemoteInspection({
           <div className="collaboration-source-session">
             {!historyEnd && (session?.messageTotal || 0) > messages.length && (
               <Button className="text-button" loading={busy} onClick={() => void refresh(true)}>
-                读取更早消息
+                {translate("读取更早消息", "Read Earlier Messages")}
               </Button>
             )}
             {messages.map((message) => (
               <article key={message.id}>
                 <header>
-                  <strong>{message.role === "user" ? "任务" : message.name || "执行器"}</strong>
+                  <strong>
+                    {message.role === "user"
+                      ? translate("任务", "Tasks")
+                      : message.name || translate("执行器", "Agent")}
+                  </strong>
                   <time>{dateTime(message.time)}</time>
                 </header>
-                <pre data-selectable="true">{message.text || "此条记录没有公开文本。"}</pre>
+                <pre data-selectable="true">
+                  {message.text ||
+                    translate("此条记录没有公开文本。", "The record is not publicly available.")}
+                </pre>
                 {message.approval && (
                   <Button
                     className="secondary"
@@ -416,13 +481,20 @@ function RemoteInspection({
                       }
                     }}
                   >
-                    前往源会话处理审批
+                    {translate("前往源会话处理审批", "Go to source session processing clearance")}
                   </Button>
                 )}
               </article>
             ))}
             {!messages.length && !busy && !error && (
-              <Empty size="compact" image={false} title="源会话暂无公开消息" />
+              <Empty
+                size="compact"
+                image={false}
+                title={translate(
+                  "源会话暂无公开消息",
+                  "There's no public information on the source session.",
+                )}
+              />
             )}
           </div>
         ) : target.manifestId &&
@@ -447,12 +519,21 @@ function RemoteInspection({
           <>
             {candidates.length > 1 && (
               <Select
-                label="选择变更来源消息"
+                label={translate(
+                  "选择变更来源消息",
+                  "Choose the message that produced these changes",
+                )}
                 value={chosen?.id || ""}
                 onValueChange={setSelectedMessage}
                 options={candidates.map((message) => ({
                   value: message.id,
-                  label: `${message.name || "执行器"} · ${dateTime(message.time)} · ${message.fileChangeCount || message.fileChanges?.length || 0} 个文件`,
+                  label: translate(
+                    "{0} · {1} · {2} 个文件",
+                    "{0} XYZ {1} {2} files",
+                    message.name || translate("执行器", "Agent"),
+                    dateTime(message.time),
+                    message.fileChangeCount || message.fileChanges?.length || 0,
+                  ),
                 }))}
               />
             )}
@@ -464,8 +545,14 @@ function RemoteInspection({
                 <Empty
                   size="compact"
                   image={false}
-                  title="尚未记录可查看的文件变更"
-                  description="执行中的变更可能尚未形成回执；可以刷新记录或回到源会话查看。"
+                  title={translate(
+                    "尚未记录可查看的文件变更",
+                    "Cannot initialise Evolution's mail component.",
+                  )}
+                  description={translate(
+                    "执行中的变更可能尚未形成回执；可以刷新记录或回到源会话查看。",
+                    "The change under implementation may not yet be recognizable; it can be updated or returned to the source session.",
+                  )}
                 />
               )
             )}
@@ -514,7 +601,9 @@ function RemoteChanges({
         (result.nextOffset !== null &&
           (!Number.isSafeInteger(result.nextOffset) || result.nextOffset <= offset))
       )
-        throw Error("返回的变更清单分页无效。");
+        throw Error(
+          translate("返回的变更清单分页无效。", "The returned change list page is invalid."),
+        );
       setChanges((old) => (offset === 0 ? result.changes : [...old, ...result.changes]));
       setNext(result.nextOffset);
     } catch (reason) {
@@ -537,7 +626,7 @@ function RemoteChanges({
       <div className="collaboration-selected-diff">
         <Button className="text-button" onClick={() => setFile("")}>
           <ArrowLeft size={13} />
-          返回变更清单
+          {translate("返回变更清单", "Returns Change List")}
         </Button>
         <h3>{selected}</h3>
         <PaginatedDiff
@@ -557,9 +646,15 @@ function RemoteChanges({
       </div>
     );
   return (
-    <section className="collaboration-change-list" aria-label="远端现场变更清单">
+    <section
+      className="collaboration-change-list"
+      aria-label={translate("远端现场变更清单", "Remote Field Change List")}
+    >
       <p className="collaboration-reading-note">
-        变更来自所选消息的已记录文件。读取 Diff 时核对实际工作目录，尚未绑定不可变交付版本。
+        {translate(
+          "变更来自所选消息的已记录文件。读取 Diff 时核对实际工作目录，尚未绑定不可变交付版本。",
+          "Change a recorded file from the selected message. Checks the actual work directory when you read Diff, and no irreversible delivery has been tied.",
+        )}
       </p>
       <ReadError error={error} retry={() => void read(retryOffset.current)} busy={busy} />
       {changes.map((change) => (
@@ -576,15 +671,22 @@ function RemoteChanges({
       ))}
       {busy && !changes.length && (
         <p className="collaboration-reading-note" role="status">
-          正在读取变更清单…
+          {translate("正在读取变更清单…", "Reading Change List...")}
         </p>
       )}
       {!busy && !changes.length && !error && (
-        <Empty size="compact" image={false} title="此消息没有已登记的变更" />
+        <Empty
+          size="compact"
+          image={false}
+          title={translate(
+            "此消息没有已登记的变更",
+            "There are no registered changes to this message.",
+          )}
+        />
       )}
       {next !== null && changes.length > 0 && (
         <Button className="secondary" loading={busy} onClick={() => void read(next)}>
-          读取更多文件
+          {translate("读取更多文件", "Read More Files")}
         </Button>
       )}
     </section>

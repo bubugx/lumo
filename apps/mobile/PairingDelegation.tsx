@@ -1,3 +1,4 @@
+import { connectionMessage, localize, mobileLanguage } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
 import { AppState, Share, StyleSheet, Switch, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -26,19 +27,41 @@ import {
 
 const invitations = new Map<string, PairingInvitation>();
 const statusLabels = {
-  active: "等待新电脑请求连接",
-  used: "已使用，邀请已失效",
-  consumed: "已使用，邀请已失效",
-  revoked: "已撤销",
-  expired: "已过期",
+  get active() {
+    return localize("等待新电脑请求连接", "Waiting for the new computer to request a connection");
+  },
+  get used() {
+    return localize("已使用，邀请已失效", "Used · Invitation expired");
+  },
+  get consumed() {
+    return localize("已使用，邀请已失效", "Used · Invitation expired");
+  },
+  get revoked() {
+    return localize("已撤销", "Revoked");
+  },
+  get expired() {
+    return localize("已过期", "Expired");
+  },
 };
 const requestLabels = {
-  pending: "等待你确认",
-  approved: "已批准",
-  rejected: "已拒绝",
-  expired: "请求已过期",
+  get pending() {
+    return localize("等待你确认", "Awaiting confirmation");
+  },
+  get approved() {
+    return localize("已批准", "Approved");
+  },
+  get rejected() {
+    return localize("已拒绝", "Rejected");
+  },
+  get expired() {
+    return localize("请求已过期", "Request expired");
+  },
 };
-const at = (time: number) => new Date(time).toLocaleTimeString("zh-CN", { hour12: false });
+const at = (time: number) =>
+  new Date(time).toLocaleTimeString(mobileLanguage.getLocale(), {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 
 /** Delegation stays within the selected, already paired host. The code itself
  * grants no trust: a matching, current request still needs an explicit click. */
@@ -89,12 +112,22 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
   }, [hostId]);
   const assertHost = () => {
     if (connection.state.activeDeviceId !== hostId || connection.state.status !== "connected")
-      throw Error("连接电脑已切换或离线，请重新核对请求。");
+      throw Error(
+        localize(
+          "连接电脑已切换或离线，请重新核对请求。",
+          "The connected computer changed or went offline. Review the request again.",
+        ),
+      );
     if (
       !canControlDesktop(connection.state) ||
       !connection.state.snapshot.capabilities?.includes(pairingDelegationCapability)
     )
-      throw Error("请先在电脑上允许此手机控屏。");
+      throw Error(
+        localize(
+          "请先在电脑上允许此手机控屏。",
+          "Allow desktop control for this phone on the computer first.",
+        ),
+      );
   };
   const requestHost = async <T,>(
     method: string,
@@ -103,7 +136,12 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
     const version = generation.current;
     const response = await connection.request<T>(method, args);
     if (!alive.current || version !== generation.current)
-      throw Error("查看的电脑已变化，请在当前电脑重新核对请求。");
+      throw Error(
+        localize(
+          "查看的电脑已变化，请在当前电脑重新核对请求。",
+          "The computer you are viewing changed. Review the request on the current computer.",
+        ),
+      );
     assertHost();
     return response;
   };
@@ -148,7 +186,13 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
         return;
       }
       const restored = response.invitation ? validateInvitation(response.invitation) : invitation;
-      if (!restored) throw Error("当前邀请缺少可核对信息，请重新生成临时邀请。");
+      if (!restored)
+        throw Error(
+          localize(
+            "当前邀请缺少可核对信息，请重新生成临时邀请。",
+            "This invitation is missing verification details. Create a new temporary invitation.",
+          ),
+        );
       const value = validateInvitationStatus(response, restored.id);
       if (!invitation) setInvitation(restored);
       setStatus(value);
@@ -208,7 +252,12 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
   const respond = (request: PairingConnectionRequest, approve: boolean) =>
     void perform(`${approve ? "approve" : "reject"}:${request.id}`, async () => {
       if (!invitation || !status || !requestCanBeAnswered(invitation, status, request))
-        throw Error("请求已过期或状态变化，请先重新读取。");
+        throw Error(
+          localize(
+            "请求已过期或状态变化，请先重新读取。",
+            "The request has expired or changed. Refresh it first.",
+          ),
+        );
       const latest = validateInvitationStatus(
         await requestHost<PairingInvitationStatus>("pairing_invitation_status", {
           invitationId: invitation.id,
@@ -222,7 +271,12 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
         current.fingerprint !== request.fingerprint ||
         !requestCanBeAnswered(invitation, latest, current)
       )
-        throw Error("请求设备或指纹已变化，请重新核对后操作。");
+        throw Error(
+          localize(
+            "请求设备或指纹已变化，请重新核对后操作。",
+            "The requesting device or fingerprint changed. Review it before continuing.",
+          ),
+        );
       try {
         await requestHost("pairing_request_respond", {
           invitationId: invitation.id,
@@ -241,13 +295,25 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
         setUnverified(false);
         if (confirmed.state !== "active") invitations.delete(hostId);
         setNotice(
-          approve ? "已提交批准，请以当前请求回执为准。" : "已提交拒绝，请以当前请求回执为准。",
+          approve
+            ? localize(
+                "已提交批准，请以当前请求回执为准。",
+                "Approval submitted. Check the request for the result.",
+              )
+            : localize(
+                "已提交拒绝，请以当前请求回执为准。",
+                "Rejection submitted. Check the request for the result.",
+              ),
         );
       } catch (reason) {
         setConfirming("");
         setUnverified(true);
         throw Error(
-          `未能核实授权结果，请先刷新请求；不会自动重复批准。${reason instanceof Error ? reason.message : String(reason)}`,
+          localize(
+            "未能核实授权结果，请先刷新请求；不会自动重复批准。{1}",
+            "The authorization result could not be verified. Refresh the request. Approval will not be resubmitted automatically. {1}",
+            reason instanceof Error ? reason.message : String(reason),
+          ),
         );
       }
       if (approve) await readComputers();
@@ -259,7 +325,10 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
     <View style={[d.divider, s.root]} testID="pairing-delegation">
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="让另一台电脑连接这台电脑"
+        accessibilityLabel={localize(
+          "让另一台电脑连接这台电脑",
+          "Connect another computer to this one",
+        )}
         accessibilityState={{ expanded }}
         onPress={() => {
           setExpanded(!expanded);
@@ -269,7 +338,7 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
       >
         <Ionicons name="link-outline" size={19} color={colors.accent} />
         <View style={{ flex: 1 }}>
-          <Text style={d.label}>让另一台电脑连接</Text>
+          <Text style={d.label}>{localize("让另一台电脑连接", "Connect another computer")}</Text>
         </View>
         <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={16} color={colors.muted} />
       </Pressable>
@@ -277,7 +346,7 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
         <View style={s.content}>
           {canManageScreen && computers !== undefined && (
             <View style={s.authorized}>
-              <Text style={d.heading}>已配对电脑</Text>
+              <Text style={d.heading}>{localize("已配对电脑", "Paired computers")}</Text>
               {computers.map((item) => (
                 <View key={item.channel} style={s.request}>
                   <View style={d.row}>
@@ -287,14 +356,18 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                       </Text>
                       <Text style={d.caption}>
                         {item.revokePending
-                          ? "解除授权待确认"
+                          ? localize("解除授权待确认", "Waiting to confirm revocation")
                           : item.desktopAuthorized
-                            ? "控屏已开启"
-                            : "控屏已关闭"}
+                            ? localize("控屏已开启", "Desktop control enabled")
+                            : localize("控屏已关闭", "Desktop control disabled")}
                       </Text>
                     </View>
                     <Switch
-                      accessibilityLabel={`允许「${item.name}」控屏`}
+                      accessibilityLabel={localize(
+                        "允许「{1}」控屏",
+                        "Allow desktop control for “{1}”",
+                        item.name,
+                      )}
                       value={item.desktopAuthorized && !item.revokePending}
                       disabled={!connected || !!busy || item.revokePending}
                       onValueChange={(enabled) =>
@@ -305,16 +378,20 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                   {screenConfirm === item.channel && (
                     <View style={s.confirmation}>
                       <Text style={d.body}>
-                        允许「{item.name}」查看当前电脑的各显示器，并使用鼠标和键盘操作？
+                        {localize(
+                          "允许「{1}」查看当前电脑的各显示器，并使用鼠标和键盘操作？",
+                          "Allow “{1}” to view the current computer's displays and control its mouse and keyboard?",
+                          item.name,
+                        )}
                       </Text>
                       <View style={s.actions}>
                         <Action
-                          title="取消"
+                          title={localize("取消", "Cancel")}
                           secondary
                           onPress={() => setScreenConfirm(undefined)}
                         />
                         <Action
-                          title="允许控屏"
+                          title={localize("允许控屏", "Allow desktop control")}
                           disabled={!connected || !!busy || item.revokePending}
                           onPress={() => setDesktopControl(item, true)}
                         />
@@ -324,7 +401,7 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                 </View>
               ))}
               <Action
-                title="刷新已配对电脑"
+                title={localize("刷新已配对电脑", "Refresh paired computers")}
                 secondary
                 compact
                 disabled={!connected || !!busy}
@@ -336,18 +413,22 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
             <>
               {busy === "refresh" && !checked && (
                 <Text style={d.caption} accessibilityLiveRegion="polite">
-                  正在核对已有临时邀请…
+                  {localize("正在核对已有临时邀请…", "Checking existing temporary invitations…")}
                 </Text>
               )}
               <Action
-                title={busy === "create" ? "正在生成邀请…" : "生成 5 分钟连接邀请"}
+                title={
+                  busy === "create"
+                    ? localize("正在生成邀请…", "Creating invitation…")
+                    : localize("生成 5 分钟连接邀请", "Create a 5-minute invitation")
+                }
                 icon="link-outline"
                 disabled={!connected || Boolean(busy)}
                 onPress={create}
               />
               {error && (
                 <Action
-                  title="重新核对已有邀请"
+                  title={localize("重新核对已有邀请", "Check existing invitation again")}
                   secondary
                   disabled={!connected || Boolean(busy)}
                   onPress={() => void refresh()}
@@ -357,10 +438,14 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
           ) : (
             <>
               <View style={s.invitation} testID="pairing-invitation">
-                <Text style={s.invitationTitle}>单次邀请</Text>
+                <Text style={s.invitationTitle}>
+                  {localize("单次邀请", "Single-use invitation")}
+                </Text>
                 <Text style={d.caption}>
-                  {status ? statusLabels[status.state] : "正在核对请求状态"} · 有效至{" "}
-                  {at(invitation.expiresAt)}
+                  {status
+                    ? statusLabels[status.state]
+                    : localize("正在核对请求状态", "Checking request status")}{" "}
+                  {localize("· 有效至", "· Expires")} {at(invitation.expiresAt)}
                 </Text>
                 {usable && (
                   <>
@@ -371,12 +456,18 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                     )}
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={showLink ? "收起临时连接链接" : "查看临时连接链接"}
+                      accessibilityLabel={
+                        showLink
+                          ? localize("收起临时连接链接", "Hide temporary connection link")
+                          : localize("查看临时连接链接", "Show temporary connection link")
+                      }
                       onPress={() => setShowLink(!showLink)}
                       style={s.linkDisclosure}
                     >
                       <Text style={d.link}>
-                        {showLink ? "收起临时连接链接" : "查看临时连接链接"}
+                        {showLink
+                          ? localize("收起临时连接链接", "Hide temporary connection link")
+                          : localize("查看临时连接链接", "Show temporary connection link")}
                       </Text>
                     </Pressable>
                     {showLink && (
@@ -386,26 +477,30 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                     )}
                     <View style={s.actions}>
                       <Action
-                        title="复制连接链接"
+                        title={localize("复制连接链接", "Copy connection link")}
                         icon="copy-outline"
                         secondary
                         disabled={!connected || Boolean(busy)}
                         onPress={() =>
                           void Clipboard.setStringAsync(invitation.link).then(
-                            () => setNotice("已复制链接"),
+                            () => setNotice(localize("已复制链接", "Link copied")),
                             (reason) => setError(String(reason)),
                           )
                         }
                       />
                       <Action
-                        title="分享链接"
+                        title={localize("分享链接", "Share link")}
                         icon="share-outline"
                         secondary
                         disabled={!connected || Boolean(busy)}
                         onPress={() =>
                           void Share.share({
                             message: invitation.link,
-                            title: `${invitation.targetDeviceName} 的临时连接邀请`,
+                            title: localize(
+                              "{1} 的临时连接邀请",
+                              "Temporary connection invitation for {1}",
+                              invitation.targetDeviceName,
+                            ),
                           }).catch((reason) => setError(String(reason)))
                         }
                       />
@@ -413,13 +508,25 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                   </>
                 )}
               </View>
-              {usable && <Text style={d.caption}>在新电脑的「添加电脑」中粘贴链接。</Text>}
+              {usable && (
+                <Text style={d.caption}>
+                  {localize(
+                    "在新电脑的「添加电脑」中粘贴链接。",
+                    "On the new computer, paste the link under “Add computer”.",
+                  )}
+                </Text>
+              )}
               <View style={s.requestsHeading}>
                 <Text style={d.label}>
-                  连接请求 {requests.filter((request) => request.state === "pending").length}
+                  {localize("连接请求", "Connection requests")}{" "}
+                  {requests.filter((request) => request.state === "pending").length}
                 </Text>
                 <Action
-                  title={busy === "refresh" ? "正在核对…" : "刷新请求"}
+                  title={
+                    busy === "refresh"
+                      ? localize("正在核对…", "Checking…")
+                      : localize("刷新请求", "Refresh requests")
+                  }
                   secondary
                   compact
                   disabled={!connected || Boolean(busy)}
@@ -437,34 +544,55 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                     <View style={s.requestTitle}>
                       <Ionicons name="desktop-outline" size={18} color={colors.secondary} />
                       <Text style={[d.label, { flex: 1 }]}>
-                        {request.deviceName || "未命名设备"}
+                        {request.deviceName || localize("未命名设备", "Unnamed device")}
                       </Text>
-                      <Text style={d.caption}>{requestLabels[request.state] || "状态待核实"}</Text>
+                      <Text style={d.caption}>
+                        {requestLabels[request.state] ||
+                          localize("状态待核实", "Awaiting verification")}
+                      </Text>
                     </View>
                     <Text style={d.caption}>
-                      {request.platform || "系统未记录"} · 请求于 {at(request.requestedAt)}
+                      {request.platform || localize("系统未记录", "Not recorded")}{" "}
+                      {localize("· 请求于", "· Requested at")} {at(request.requestedAt)}
                     </Text>
                     <Text style={d.body}>
-                      申请权限：{request.scopeDescription || "未记录，无法批准"}
+                      {localize(
+                        "申请权限：{1}",
+                        "Requested permissions: {1}",
+                        request.scopeDescription ||
+                          localize("未记录，无法批准", "Missing, approval unavailable"),
+                      )}
                     </Text>
-                    <Text style={d.caption}>设备公钥指纹</Text>
+                    <Text style={d.caption}>
+                      {localize("设备公钥指纹", "Device public key fingerprint")}
+                    </Text>
                     <Text selectable style={s.fingerprint}>
-                      {request.fingerprint || "未记录，无法批准"}
+                      {request.fingerprint ||
+                        localize("未记录，无法批准", "Missing, approval unavailable")}
                     </Text>
                     {request.state === "pending" && (
                       <>
                         {confirming === request.id ? (
                           <View style={s.confirmation}>
-                            <Text style={d.body}>核对新电脑显示的指纹后批准。</Text>
+                            <Text style={d.body}>
+                              {localize(
+                                "核对新电脑显示的指纹后批准。",
+                                "Verify the fingerprint shown on the new computer before approving.",
+                              )}
+                            </Text>
                             <View style={s.actions}>
                               <Action
-                                title="取消"
+                                title={localize("取消", "Cancel")}
                                 secondary
                                 disabled={Boolean(busy)}
                                 onPress={() => setConfirming("")}
                               />
                               <Action
-                                title={busy.startsWith("approve:") ? "正在批准…" : "批准此电脑连接"}
+                                title={
+                                  busy.startsWith("approve:")
+                                    ? localize("正在批准…", "Approving…")
+                                    : localize("批准此电脑连接", "Approve this computer")
+                                }
                                 disabled={!canRespond}
                                 onPress={() => respond(request, true)}
                               />
@@ -473,13 +601,17 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                         ) : (
                           <View style={s.actions}>
                             <Action
-                              title={busy.startsWith("reject:") ? "正在拒绝…" : "拒绝"}
+                              title={
+                                busy.startsWith("reject:")
+                                  ? localize("正在拒绝…", "Rejecting…")
+                                  : localize("拒绝", "Reject")
+                              }
                               secondary
                               disabled={!canRespond}
                               onPress={() => respond(request, false)}
                             />
                             <Action
-                              title="核对并批准"
+                              title={localize("核对并批准", "Review and approve")}
                               disabled={!canRespond}
                               onPress={() => setConfirming(request.id)}
                             />
@@ -492,12 +624,24 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
               })}
               {!requests.length && (
                 <Text style={d.caption}>
-                  {usable ? "尚未收到新电脑的连接请求。" : "邀请已结束，可以重新生成。"}
+                  {usable
+                    ? localize(
+                        "尚未收到新电脑的连接请求。",
+                        "No connection request from the new computer yet.",
+                      )
+                    : localize(
+                        "邀请已结束，可以重新生成。",
+                        "The invitation has ended. You can create another.",
+                      )}
                 </Text>
               )}
               {usable ? (
                 <Action
-                  title={busy === "revoke" ? "正在撤销…" : "撤销临时邀请"}
+                  title={
+                    busy === "revoke"
+                      ? localize("正在撤销…", "Revoking…")
+                      : localize("撤销临时邀请", "Revoke temporary invitation")
+                  }
                   secondary
                   disabled={!connected || Boolean(busy)}
                   onPress={() =>
@@ -518,7 +662,7 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                 />
               ) : (
                 <Action
-                  title="重新生成临时邀请"
+                  title={localize("重新生成临时邀请", "Create a new temporary invitation")}
                   disabled={!connected || Boolean(busy)}
                   onPress={create}
                 />
@@ -532,7 +676,7 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
           )}
           {error && (
             <Text style={d.error} accessibilityRole="alert">
-              {error}
+              {connectionMessage(error)}
             </Text>
           )}
         </View>

@@ -1,3 +1,4 @@
+import { t as translate, useLocale } from "../lib/i18n";
 import { useConversationSource } from "../lib/conversation-source";
 import { readTranscriptBlock } from "../lib/transcript-text";
 import { Empty, MessageFeedback, SearchInput } from "@lumo/ui";
@@ -57,15 +58,29 @@ export function ToolHistory({
     return (label + " " + detail).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
   });
   return (
-    <div className="tool-history" aria-label={terminalOnly ? "终端执行历史" : "工具执行历史"}>
+    <div
+      className="tool-history"
+      aria-label={
+        terminalOnly
+          ? translate("终端执行历史", "Terminal Execution History")
+          : translate("工具执行历史", "Tool Execution History")
+      }
+    >
       <header className="tool-history-toolbar">
         <div>
-          <strong>{terminalOnly ? "终端记录" : "执行记录"}</strong>
-          <span>{tools.length} 项操作</span>
+          <strong>
+            {terminalOnly
+              ? translate("终端记录", "Terminal records")
+              : translate("执行记录", "Execute records")}
+          </strong>
+          <span>
+            {tools.length}
+            {translate(" 项操作", " Item Operations")}
+          </span>
         </div>
         <SearchInput
-          aria-label="搜索执行记录"
-          placeholder="搜索操作或命令…"
+          aria-label={translate("搜索执行记录", "Search execution log")}
+          placeholder={translate("搜索操作或命令…", "Search Operations or Commands...")}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -75,9 +90,22 @@ export function ToolHistory({
           <Empty
             image={query ? <Search /> : <Terminal />}
             size="compact"
-            title={query ? "没有匹配的执行记录" : `暂无${terminalOnly ? "终端" : "工具"}执行记录`}
+            title={
+              query
+                ? translate("没有匹配的执行记录", "No performance log matching")
+                : translate(
+                    "暂无{0}执行记录",
+                    "Not available {0} executable",
+                    terminalOnly ? translate("终端", "Terminal") : translate("工具", "Tools"),
+                  )
+            }
             description={
-              query ? "试试其他操作名称或关键词。" : "Agent 的工具操作和执行结果会显示在这里。"
+              query
+                ? translate("试试其他操作名称或关键词。", "Try another operation name or keyword.")
+                : translate(
+                    "Agent 的工具操作和执行结果会显示在这里。",
+                    "Agent's tool operations and implementation results will be displayed here.",
+                  )
             }
           />
         )}
@@ -115,6 +143,7 @@ const HistoryItem = memo(function HistoryItem({
   selected: boolean;
   revision: number;
 }) {
+  useLocale();
   const [open, setOpen] = useState(false),
     ref = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
@@ -152,14 +181,14 @@ const HistoryItem = memo(function HistoryItem({
         kind as "read" | "search" | "edit" | "tool" | "plan"
       ] || Terminal;
   const state = failed
-    ? "失败"
+    ? translate("失败", "Failed")
     : running
-      ? "执行中"
+      ? translate("执行中", "Running")
       : block.status === "completed"
-        ? "已完成"
+        ? translate("已完成", "Done")
         : messageStatus === "cancelled"
-          ? "已停止"
-          : "已记录";
+          ? translate("已停止", "Stopped")
+          : translate("已记录", "Recorded");
   const stateKind = failed
     ? "failed"
     : running
@@ -189,7 +218,9 @@ const HistoryItem = memo(function HistoryItem({
             <Icon size={15} />
           )}
         </span>
-        <strong>{toolImagePath(block) ? "已查看 1 张图像" : label}</strong>
+        <strong>
+          {toolImagePath(block) ? translate("已查看 1 张图像", "Viewed 1 image") : label}
+        </strong>
         {!toolImagePath(block) && <span className="history-detail">{detail}</span>}
         <span className={`history-state ${stateKind}`} role="img" aria-label={state} title={state}>
           <i aria-hidden="true" />
@@ -199,7 +230,12 @@ const HistoryItem = memo(function HistoryItem({
         <>
           <MessageFeedback>{readError}</MessageFeedback>
           <p role="status">
-            {readError ? "暂时无法读取完整记录，请重新展开重试。" : "正在读取完整执行记录…"}
+            {readError
+              ? translate(
+                  "暂时无法读取完整记录，请重新展开重试。",
+                  "For the time being, it is not possible to read the full record. Please retry.",
+                )
+              : translate("正在读取完整执行记录…", "Reading full executor record...")}
           </p>
         </>
       )}
@@ -219,7 +255,9 @@ const HistoryItem = memo(function HistoryItem({
             </section>
           ))
         ) : (
-          <p>工具尚未返回详细输出</p>
+          <p>
+            {translate("工具尚未返回详细输出", "The tool has not returned the detailed output")}
+          </p>
         ))}
     </details>
   );

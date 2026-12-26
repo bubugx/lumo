@@ -9,6 +9,7 @@
     "check": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@lumo/i18n": "workspace:*",
     "@lumo/protocol": "workspace:*",
     "@lumo/ui": "workspace:*",
     "@lumo/web-shared": "workspace:*",

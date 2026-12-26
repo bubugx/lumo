@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import { DeploymentContext } from "./DeploymentPicker";
@@ -39,10 +40,10 @@ export function SessionDialogs() {
     <Modal
       title={
         dialog.kind === "rename"
-          ? "重命名会话"
+          ? translate("重命名会话", "Rename Session")
           : dialog.kind === "deployment"
-            ? "会话部署环境"
-            : "永久删除会话"
+            ? translate("会话部署环境", "Session deployment environment")
+            : translate("永久删除会话", "Delete Sessions Forever")
       }
       onClose={() => setDialog(null)}
     >
@@ -58,10 +59,10 @@ export function SessionDialogs() {
             setDialog(null);
           }}
         >
-          <p>使用简短、容易辨认的名称。</p>
+          <p>{translate("使用简短、容易辨认的名称。", "Use short, easily identifiable names.")}</p>
           <UiInput
             ref={input}
-            aria-label="会话名称"
+            aria-label={translate("会话名称", "Session Name")}
             autoFocus
             maxLength={120}
             value={name}
@@ -69,20 +70,31 @@ export function SessionDialogs() {
           />
           <div className="session-dialog-actions">
             <UiButton type="button" className="secondary" onClick={() => setDialog(null)}>
-              取消
+              {translate("取消", "Cancel")}
             </UiButton>
             <UiButton className="primary" disabled={!name.trim()}>
-              保存
+              {translate("保存", "Save")}
             </UiButton>
           </div>
         </form>
       ) : (
         <div className="session-dialog-form">
-          <p>将永久删除「{session.name}」在 Lumo 中的会话记录，此操作无法撤销。项目文件会保留。</p>
-          {sessionBusy(session) && <p className="form-hint">请先停止正在执行的任务。</p>}
+          <p>
+            {translate("将永久删除「", "Delete Permanently ")}
+            {session.name}
+            {translate(
+              "」在 Lumo 中的会话记录，此操作无法撤销。项目文件会保留。",
+              ". The project file will be kept.",
+            )}
+          </p>
+          {sessionBusy(session) && (
+            <p className="form-hint">
+              {translate("请先停止正在执行的任务。", "Please stop the task under way.")}
+            </p>
+          )}
           <div className="session-dialog-actions">
             <UiButton className="secondary" onClick={() => setDialog(null)}>
-              取消
+              {translate("取消", "Cancel")}
             </UiButton>
             <UiButton
               className="primary danger"
@@ -92,7 +104,7 @@ export function SessionDialogs() {
                 setDialog(null);
               }}
             >
-              永久删除
+              {translate("永久删除", "Delete permanently")}
             </UiButton>
           </div>
         </div>

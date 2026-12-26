@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useState } from "react";
 import { Button, Input, MessageFeedback } from "@lumo/ui";
 import { errorText } from "../lib/bridge";
@@ -14,14 +15,29 @@ import { Modal } from "./Modal";
 import { Select } from "./Select";
 
 export function concurrencyLabel(policy: TeamConcurrency) {
-  if (policy.mode === "custom") return `上限 ${policy.limit} 项`;
-  return policy.mode === "auto" ? "自动" : "不限制";
+  if (policy.mode === "custom") return translate("上限 {0} 项", "{0} entry", policy.limit);
+  return policy.mode === "auto" ? translate("自动", "Auto") : translate("不限制", "Unlimited");
 }
 
 const descriptions = {
-  auto: "就绪任务并行执行。模型限流时暂缓相关派工，本机内存紧张时暂缓增加并发。",
-  unlimited: "就绪任务立即启动。模型限流时也继续派工，可能增加失败率。",
-  custom: "空出名额即补派，遇到模型限流时暂缓相关派工。",
+  get auto() {
+    return translate(
+      "就绪任务并行执行。模型限流时暂缓相关派工，本机内存紧张时暂缓增加并发。",
+      "The readiness task is carried out in parallel. The model limits the time of flow to the relevant dispatcher and the time of stress on the aircraft to increase co-exist.",
+    );
+  },
+  get unlimited() {
+    return translate(
+      "就绪任务立即启动。模型限流时也继续派工，可能增加失败率。",
+      "The readiness task is launched immediately. Model time limits also continue to be applied, which may increase the failure rate.",
+    );
+  },
+  get custom() {
+    return translate(
+      "空出名额即补派，遇到模型限流时暂缓相关派工。",
+      "Free places are filled, and the assignment is suspended in case of model currents.",
+    );
+  },
 };
 
 export function TeamConcurrencyDialog({
@@ -65,7 +81,14 @@ export function TeamConcurrencyDialog({
     }
   };
   return (
-    <Modal title={session ? "当前会话并发设置" : "团队并发设置"} onClose={() => !busy && onClose()}>
+    <Modal
+      title={
+        session
+          ? translate("当前会话并发设置", "Current session with settings")
+          : translate("团队并发设置", "Team and Send Settings")
+      }
+      onClose={() => !busy && onClose()}
+    >
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -74,23 +97,23 @@ export function TeamConcurrencyDialog({
       >
         {session && (
           <label>
-            作用范围
+            {translate("作用范围", "Scope of action")}
             <Select
-              label="作用范围"
+              label={translate("作用范围", "Scope of action")}
               disabled={busy}
               value={once ? "once" : "session"}
               onValueChange={(value) => setOnce(value === "once")}
               options={[
-                { value: "session", label: "当前会话" },
-                { value: "once", label: "仅下一轮" },
+                { value: "session", label: translate("当前会话", "Current Session") },
+                { value: "once", label: translate("仅下一轮", "Next round only") },
               ]}
             />
           </label>
         )}
         <label>
-          并发策略
+          {translate("并发策略", "Simultaneous strategy.")}
           <Select
-            label="并发策略"
+            label={translate("并发策略", "Simultaneous strategy.")}
             disabled={busy}
             value={mode}
             onValueChange={(value) => setMode(value as typeof mode)}
@@ -99,19 +122,27 @@ export function TeamConcurrencyDialog({
                 ? [
                     {
                       value: "inherit",
-                      label: `跟随${once ? "会话" : "全局"}（${concurrencyLabel(inherited)}）`,
+                      label: translate(
+                        "跟随{0}（{1}）",
+                        "Follow {0} ({1})",
+                        once ? translate("会话", "Session") : translate("全局", "Global"),
+                        concurrencyLabel(inherited),
+                      ),
                     },
                   ]
                 : []),
-              { value: "auto", label: "自动（推荐）" },
-              { value: "unlimited", label: "不限制" },
-              { value: "custom", label: "自定义上限" },
+              { value: "auto", label: translate("自动（推荐）", "Automatic (recommended)") },
+              { value: "unlimited", label: translate("不限制", "Unlimited") },
+              { value: "custom", label: translate("自定义上限", "Custom ceilings") },
             ]}
           />
         </label>
         {mode === "custom" && (
           <label>
-            每个团队同时执行的任务数
+            {translate(
+              "每个团队同时执行的任务数",
+              "Number of simultaneous tasks performed by each team",
+            )}
             <Input
               type="number"
               min={1}
@@ -119,7 +150,11 @@ export function TeamConcurrencyDialog({
               step={1}
               required
               disabled={busy}
-              placeholder={`输入 1 至 ${maxTeamConcurrency} 的整数`}
+              placeholder={translate(
+                "输入 1 至 {0} 的整数",
+                "Enter an integer number from 1 to {0}",
+                maxTeamConcurrency,
+              )}
               value={limit}
               onChange={(event) => setLimit(event.target.value)}
             />
@@ -127,22 +162,34 @@ export function TeamConcurrencyDialog({
         )}
         <p className="form-hint">
           {descriptions[mode === "inherit" ? inherited.mode : mode]}
-          所有策略都检查依赖、成员占用和文件冲突。
+          {translate(
+            "所有策略都检查依赖、成员占用和文件冲突。",
+            " All strategies examine dependency, membership occupancy and document conflicts.",
+          )}
         </p>
         <p className="form-hint">
           {once
-            ? "仅用于本会话下一轮团队任务，启动后恢复原设置。关闭或重新加载窗口会清除临时设置。"
+            ? translate(
+                "仅用于本会话下一轮团队任务，启动后恢复原设置。关闭或重新加载窗口会清除临时设置。",
+                "Only for the next round of team tasks in this session, and restores the original settings after startup. Closing or reloading windows clears temporary settings.",
+              )
             : session
-              ? "从下一轮团队任务开始生效，替换当前会话的并发设置。"
-              : "适用于所有跟随全局设置的团队，从下一轮团队任务开始生效。"}
+              ? translate(
+                  "从下一轮团队任务开始生效，替换当前会话的并发设置。",
+                  "Effective from the next round of team tasks, replaces the current session ' s simultaneous settings.",
+                )
+              : translate(
+                  "适用于所有跟随全局设置的团队，从下一轮团队任务开始生效。",
+                  "To apply to all teams following global set-up, effective from the next round of team tasks.",
+                )}
         </p>
         {error && <MessageFeedback>{error}</MessageFeedback>}
         <div className="modal-actions">
           <Button className="secondary" type="button" disabled={busy} onClick={onClose}>
-            取消
+            {translate("取消", "Cancel")}
           </Button>
           <Button className="primary" type="submit" disabled={busy} loading={busy}>
-            保存
+            {translate("保存", "Save")}
           </Button>
         </div>
       </form>

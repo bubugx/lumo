@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import React, { useEffect, useState } from "react";
 import { ActivityIndicator, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -18,11 +19,21 @@ type ResultIndicator = {
 type Indicator = { kind: "running" | "approval" | "review" } | ResultIndicator;
 
 export const indicatorLabels = {
-  running: "执行中",
-  approval: "待授权",
-  review: "待审核",
-  completed: "执行成功",
-  error: "执行异常",
+  get running() {
+    return localize("执行中", "Running");
+  },
+  get approval() {
+    return localize("待授权", "Awaiting authorization");
+  },
+  get review() {
+    return localize("待审核", "Awaiting review");
+  },
+  get completed() {
+    return localize("执行成功", "Execution succeeded");
+  },
+  get error() {
+    return localize("执行异常", "Execution error");
+  },
 };
 
 const dotColors = {

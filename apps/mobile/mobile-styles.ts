@@ -82,6 +82,15 @@ export const styles = StyleSheet.create({
   },
   settingsCard: { padding: 14, borderRadius: 16 },
   settingsRow: { minHeight: 52, flexDirection: "row", alignItems: "center", gap: 12 },
+  languageCard: { marginBottom: 12 },
+  languageHeading: { minHeight: 40, flexDirection: "row", alignItems: "center", gap: 12 },
+  languageOption: {
+    minHeight: 48,
+    paddingLeft: 33,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
   switchTrack: {
     width: 44,
     height: 26,

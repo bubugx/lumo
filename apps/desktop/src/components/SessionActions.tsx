@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton } from "@lumo/ui";
 import { useRef, useState, type ReactNode } from "react";
 import * as Context from "@radix-ui/react-context-menu";
@@ -58,7 +59,11 @@ function Actions({
           onSelect={() => action(() => requestSessionTask(session.id, undefined, taskTrigger()))}
         >
           <ListTodo size={15} />
-          <span>{linkedTask ? "查看关联任务" : "跟进为任务…"}</span>
+          <span>
+            {linkedTask
+              ? translate("查看关联任务", "View Associated Task")
+              : translate("跟进为任务…", "Follow up on the mission...")}
+          </span>
         </M.Item>
       )}
       <M.Item
@@ -74,14 +79,18 @@ function Actions({
         }
       >
         <Pencil size={15} />
-        <span>重命名</span>
+        <span>{translate("重命名", "Rename")}</span>
       </M.Item>
       <M.Item
         className="menu-item session-menu-item"
         onSelect={() => action(() => s.pinSession(session.id))}
       >
         <PinIcon pinned={!!session.pinnedAt} />
-        <span>{session.pinnedAt ? "取消固定" : "固定会话"}</span>
+        <span>
+          {session.pinnedAt
+            ? translate("取消固定", "Unpin session")
+            : translate("固定会话", "Pin session")}
+        </span>
       </M.Item>
       <M.Item
         className="menu-item session-menu-item"
@@ -96,13 +105,13 @@ function Actions({
         }
       >
         <Server size={15} />
-        <span>查看部署环境</span>
+        <span>{translate("查看部署环境", "View deployment environment")}</span>
       </M.Item>
       {project && (
         <M.Sub>
           <M.SubTrigger className="menu-item session-menu-item">
             <FolderIcon />
-            <span>打开项目</span>
+            <span>{translate("打开项目", "Open project")}</span>
             <ChevronRight size={14} />
           </M.SubTrigger>
           <M.Portal>
@@ -114,7 +123,7 @@ function Actions({
               {apps.loading && (
                 <div className="project-menu-hint">
                   <Loader2 size={14} className="spin" />
-                  检测本机应用…
+                  {translate("检测本机应用…", "Test the mainframe application...")}
                 </div>
               )}
               {apps.apps.map((app) => (
@@ -128,7 +137,10 @@ function Actions({
                 </M.Item>
               ))}
               {!apps.loading && !apps.apps.length && (
-                <div className="project-menu-hint">{apps.error || "未检测到可用应用"}</div>
+                <div className="project-menu-hint">
+                  {apps.error ||
+                    translate("未检测到可用应用", "Available applications not detected")}
+                </div>
               )}
             </M.SubContent>
           </M.Portal>
@@ -140,7 +152,7 @@ function Actions({
         onSelect={() => action(() => s.forkSession(session.id))}
       >
         <GitFork size={15} />
-        <span>分叉为新会话</span>
+        <span>{translate("分叉为新会话", "Fork to New Session")}</span>
       </M.Item>
       <M.Separator className="menu-separator" />
       <M.Item
@@ -148,7 +160,11 @@ function Actions({
         onSelect={() => action(() => s.archiveSession(session.id, !session.archivedAt))}
       >
         {session.archivedAt ? <ArchiveRestore size={15} /> : <Archive size={15} />}
-        <span>{session.archivedAt ? "恢复会话" : "归档会话"}</span>
+        <span>
+          {session.archivedAt
+            ? translate("恢复会话", "Restore Session")
+            : translate("归档会话", "Archived sessions")}
+        </span>
       </M.Item>
       <M.Item
         className="menu-item session-menu-item danger"
@@ -164,7 +180,7 @@ function Actions({
         }
       >
         <Trash2 size={15} />
-        <span>永久删除</span>
+        <span>{translate("永久删除", "Delete permanently")}</span>
       </M.Item>
     </>
   );
@@ -289,8 +305,8 @@ export function SessionMore({
         <UiButton
           ref={trigger}
           className="icon-button session-more"
-          aria-label={`会话操作 ${session.name}`}
-          title="会话操作"
+          aria-label={translate("会话操作 {0}", "Session Operation {0}", session.name)}
+          title={translate("会话操作", "Session Operation")}
         >
           <MoreHorizontal size={16} />
         </UiButton>

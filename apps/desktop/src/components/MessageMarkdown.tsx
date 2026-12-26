@@ -1,3 +1,4 @@
+import { t as translate, useLocale } from "../lib/i18n";
 import {
   memo,
   Children,
@@ -47,7 +48,9 @@ export function MarkdownCodeBlock({ children, className }: ComponentProps<"pre">
       await navigator.clipboard.writeText(code.current?.textContent || "");
       setCopied(true);
     } catch (error) {
-      useHub.getState().notify("复制代码失败：" + errorText(error));
+      useHub
+        .getState()
+        .notify(translate("复制代码失败：", "Could not copy code: ") + errorText(error));
     }
   };
   const child = Children.toArray(children)[0];
@@ -62,8 +65,8 @@ export function MarkdownCodeBlock({ children, className }: ComponentProps<"pre">
         <Button
           type="button"
           className="markdown-code-copy"
-          aria-label="复制代码"
-          title={copied ? "已复制" : "复制代码"}
+          aria-label={translate("复制代码", "Copy code")}
+          title={copied ? translate("已复制", "Copied") : translate("复制代码", "Copy code")}
           onClick={() => void copy()}
         >
           {copied ? <Check size={13} /> : <Copy size={13} />}
@@ -90,7 +93,7 @@ function MarkdownTable({ children }: ComponentProps<"table">) {
       className="markdown-table-scroll"
       tabIndex={0}
       role="group"
-      aria-label="消息表格"
+      aria-label={translate("消息表格", "Message Table")}
       style={{ "--markdown-table-columns": columns } as CSSProperties}
     >
       <table>{children}</table>
@@ -133,7 +136,14 @@ function RemoteLink({ href, children }: { href?: string; children?: React.ReactN
       {children}
     </a>
   ) : (
-    <span title="文件保存在执行电脑，请在远程会话中查看">{children}</span>
+    <span
+      title={translate(
+        "文件保存在执行电脑，请在远程会话中查看",
+        "File saved on the active computer. Please see it in a remote session",
+      )}
+    >
+      {children}
+    </span>
   );
 }
 
@@ -178,7 +188,15 @@ function AppMarkdownLink({ href = "", children }: ComponentProps<"a">) {
       href={href}
       onClick={(event) => {
         event.preventDefault();
-        if (remote && !source) useHub.getState().notify("请在来源电脑上的 Lumo 查看这项内容。");
+        if (remote && !source)
+          useHub
+            .getState()
+            .notify(
+              translate(
+                "请在来源电脑上的 Lumo 查看这项内容。",
+                "Read this on the source computer Lumo.",
+              ),
+            );
         else openLumoLink(target, source?.deviceId);
       }}
       onAuxClick={(event) => event.preventDefault()}
@@ -252,6 +270,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   messageId?: string;
   blockId?: string;
 }) {
+  useLocale();
   const container = useRef<HTMLDivElement>(null);
   const complete = useMemo(
     () => (streaming ? undefined : markdownCache.parse(text)),

@@ -1147,3 +1147,37 @@
     transition: none;
   }
 }
+
+.lh-copy .word-purple {
+  display: inline-block;
+  position: relative;
+}
+.lh-copy h1 .word-purple svg {
+  left: 0;
+  width: 100%;
+}
+.lh-copy p {
+  max-width: 43ch;
+}
+:lang(en) .lh-copy h1 {
+  font-size: clamp(38px, 4.2vw, 68px);
+  line-height: 1.12;
+  letter-spacing: -0.04em;
+}
+:lang(en) .lumo-home :is(.section-heading, .extension-copy, .mobile-copy, .lh-cta) h2 {
+  text-wrap: balance;
+}
+@media (max-width: 760px) {
+  :lang(en) .lh-copy h1 {
+    font-size: clamp(38px, 8.5vw, 60px);
+  }
+  .lh-actions {
+    flex-wrap: wrap;
+    row-gap: 12px;
+  }
+}
+@media (max-width: 760px) {
+  .extension-shot {
+    width: 100%;
+  }
+}

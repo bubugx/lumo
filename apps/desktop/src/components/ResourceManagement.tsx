@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { Button, Empty } from "@lumo/ui";
 import { Download, Plug, Plus, Search, Sparkles } from "lucide-react";
@@ -39,7 +40,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
   const [busy, setBusy] = useState("");
   const [query, setQuery] = useState("");
   const handledTarget = useRef<SettingsTarget | undefined>(undefined);
-  const title = kind === "mcp" ? "MCP 工具" : "Skills";
+  const title = kind === "mcp" ? translate("MCP 工具", "MCP Tools") : "Skills";
   const Icon = kind === "mcp" ? Plug : Sparkles;
   useEffect(() => {
     if (!target?.itemId || handledTarget.current === target) return;
@@ -62,7 +63,13 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
   const save = async (name: string, content: string) => {
     if (!editor) return;
     const { resource, scope } = editor;
-    if (!scope.root && scope.kind !== "global") throw Error("请先将资源所在目录添加为项目");
+    if (!scope.root && scope.kind !== "global")
+      throw Error(
+        translate(
+          "请先将资源所在目录添加为项目",
+          "Please add the resource directory to the item first",
+        ),
+      );
     if (resource) {
       await call("write_workspace_file", { cwd: scope.root, path: resource.path, content });
     } else {
@@ -112,7 +119,14 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
           .getState()
           .notify(
             [
-              imported ? `已导入 ${imported} 项到${scopeLabel(destination, title)}` : "",
+              imported
+                ? translate(
+                    "已导入 {0} 项到{1}",
+                    "Imported {0} entry to {1}",
+                    imported,
+                    scopeLabel(destination, title),
+                  )
+                : "",
               ...failures,
             ]
               .filter(Boolean)
@@ -130,12 +144,16 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
         <div>
           <h1>{title}</h1>
           <p>
-            全局{title}适用于所有会话，项目{title}仅在关联项目中加载。
+            {translate("全局", "Global ")}
+            {title}
+            {translate("适用于所有会话，项目", " All Sessions, Items ")}
+            {title}
+            {translate("仅在关联项目中加载。", " Loads only in associated items.")}
           </p>
         </div>
         <RefreshButton
           className="secondary"
-          title={`刷新${title}`}
+          title={translate("刷新{0}", "Refresh {0}", title)}
           loading={state.scanning}
           disabled={!state.canCreate}
           onRefresh={() => useHub.getState().scan(state.scope.root || undefined)}
@@ -148,7 +166,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
             onClick={() => void importFiles()}
           >
             <Download size={14} />
-            导入
+            {translate("导入", "Import")}
           </Button>
         )}
         <Button
@@ -157,7 +175,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
           onClick={() => setEditor({ scope: state.scope })}
         >
           <Plus size={15} />
-          添加
+          {translate("添加", "Add")}
         </Button>
       </div>
       <ResourceScopeControls state={state} label={title} onChange={() => setQuery("")}>
@@ -165,9 +183,17 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
           <ManagementSearch
             value={query}
             onChange={setQuery}
-            label={`搜索${state.view === "global" ? "全局" : "项目"}${title}`}
+            label={translate(
+              "搜索{0}{1}",
+              "Search {0} {1}",
+              state.view === "global" ? translate("全局", "Global") : translate("项目", "Project"),
+              title,
+            )}
           />
-          <span className="management-result-count">{resources.length} 项</span>
+          <span className="management-result-count">
+            {resources.length}
+            {translate(" 项", " Item")}
+          </span>
         </div>
         <div className={kind === "mcp" ? "mcp-grid" : "resource-list"}>
           {resources.map(({ resource, scope, label, servers }) => (
@@ -184,7 +210,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
                 </div>
                 <Button
                   className={`toggle ${resource.enabled ? "on" : ""}`}
-                  aria-label={`${resource.enabled ? "停用" : "启用"} ${label}`}
+                  aria-label={`${resource.enabled ? translate("停用", "Disable") : translate("启用", "Enable")} ${label}`}
                   aria-pressed={resource.enabled}
                   onClick={() => {
                     const hub = useHub.getState();
@@ -199,26 +225,28 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
                 </Button>
                 <Button
                   className="secondary"
-                  aria-label={`编辑 ${label}`}
+                  aria-label={translate("编辑 {0}", "Edit {0}", label)}
                   disabled={!scope.root}
                   onClick={() => setEditor({ resource, scope })}
                 >
-                  编辑
+                  {translate("编辑", "Edit")}
                 </Button>
                 <Button
                   className="secondary"
-                  aria-label={`移除 ${label}`}
+                  aria-label={translate("移除 {0}", "Remove {0}", label)}
                   disabled={!!busy || !scope.root}
                   onClick={() => setRemoving({ resource, scope })}
                 >
-                  移除
+                  {translate("移除", "Remove")}
                 </Button>
               </article>
               {kind === "mcp" && (
                 <div
                   className="mcp-card-servers"
                   role={servers.length > 1 ? "region" : undefined}
-                  aria-label={servers.length > 1 ? `${label} 的服务` : undefined}
+                  aria-label={
+                    servers.length > 1 ? translate("{0} 的服务", "{0} service", label) : undefined
+                  }
                   tabIndex={servers.length > 1 ? 0 : undefined}
                 >
                   {servers.length ? (
@@ -231,7 +259,10 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
                             title={endpoint ? `${name} · ${endpoint}` : name}
                           >
                             {servers.length > 1 && <strong>{name}</strong>}
-                            <span>{endpoint || "尚未设置服务地址"}</span>
+                            <span>
+                              {endpoint ||
+                                translate("尚未设置服务地址", "No service address set yet")}
+                            </span>
                           </div>
                           <McpAuthorization
                             name={name}
@@ -242,7 +273,12 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
                       );
                     })
                   ) : (
-                    <p className="mcp-unconfigured">尚未配置服务，请编辑配置</p>
+                    <p className="mcp-unconfigured">
+                      {translate(
+                        "尚未配置服务，请编辑配置",
+                        "Edit the settings to configure this service.",
+                      )}
+                    </p>
                   )}
                 </div>
               )}
@@ -255,14 +291,14 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
             size="compact"
             title={
               state.scanning
-                ? `正在读取${title}…`
+                ? translate("正在读取{0}…", "Reading {0}...", title)
                 : query
-                  ? `没有匹配的${title}`
+                  ? translate("没有匹配的{0}", "No match for {0}", title)
                   : state.view === "global"
-                    ? `还没有全局${title}`
+                    ? translate("还没有全局{0}", "No global {0}", title)
                     : !state.projectId
-                      ? "还没有项目"
-                      : `该项目还没有${title}`
+                      ? translate("还没有项目", "There's no project.")
+                      : translate("该项目还没有{0}", "{0} not yet available", title)
             }
           >
             {!state.scanning && (query || state.canCreate) && (
@@ -270,7 +306,16 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
                 className="secondary"
                 onClick={() => (query ? setQuery("") : setEditor({ scope: state.scope }))}
               >
-                {query ? "清除搜索" : `添加${state.view === "global" ? "全局" : "项目"}${title}`}
+                {query
+                  ? translate("清除搜索", "Clear Search")
+                  : translate(
+                      "添加{0}{1}",
+                      "Add {0} {1}",
+                      state.view === "global"
+                        ? translate("全局", "Global")
+                        : translate("项目", "Project"),
+                      title,
+                    )}
               </Button>
             )}
           </Empty>
@@ -278,7 +323,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
       </ResourceScopeControls>
       {editor && (
         <Modal
-          title={`${editor.resource ? "编辑" : "添加"}${scopeLabel(editor.scope, title)}`}
+          title={`${editor.resource ? translate("编辑", "Edit") : translate("添加", "Add")}${scopeLabel(editor.scope, title)}`}
           onClose={() => setEditor(null)}
         >
           {kind === "mcp" ? (
@@ -303,14 +348,18 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
       )}
       {removing?.resource && (
         <Modal
-          title={`移除 ${removing.resource.name}`}
+          title={translate("移除 {0}", "Remove {0}", removing.resource.name)}
           onClose={() => {
             if (busy !== "remove") setRemoving(null);
           }}
         >
           <p>
-            从{scopeLabel(removing.scope, title)}中移除此资源。完整文件会移至所在空间的 .lumo
-            回收目录，可手动恢复。
+            {translate("从", "From ")}
+            {scopeLabel(removing.scope, title)}
+            {translate(
+              "中移除此资源。完整文件会移至所在空间的 .lumo 回收目录，可手动恢复。",
+              ". The complete file is moved to the.lumo recovery directory of the space in which you are located and can be manually restored.",
+            )}
           </p>
           <p className="rule-remove-path">{removing.resource.path}</p>
           <div className="modal-actions">
@@ -319,7 +368,7 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
               disabled={busy === "remove"}
               onClick={() => setRemoving(null)}
             >
-              取消
+              {translate("取消", "Cancel")}
             </Button>
             <Button
               className="primary"
@@ -341,7 +390,9 @@ export function Resources({ kind, target }: { kind: "mcp" | "skill"; target?: Se
                   .finally(() => setBusy(""));
               }}
             >
-              {busy === "remove" ? "正在移除…" : "确认移除"}
+              {busy === "remove"
+                ? translate("正在移除…", "Removing...")
+                : translate("确认移除", "Confirm Remove")}
             </Button>
           </div>
         </Modal>

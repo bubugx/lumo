@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { Button, MessageFeedback, message } from "@lumo/ui";
 import { ArrowUpRight, Download, FileText, Image as ImageIcon } from "lucide-react";
@@ -41,7 +42,10 @@ export function TaskTimelineNoteContent({
         />
       )}
       {!!conversations.length && (
-        <div className="task-timeline-session-actions" aria-label="引用会话">
+        <div
+          className="task-timeline-session-actions"
+          aria-label={translate("引用会话", "Quote Session")}
+        >
           {conversations.map(([id, name]) => {
             const sessionId = id.slice(SESSION_MENTION_PREFIX.length);
             return (
@@ -49,7 +53,7 @@ export function TaskTimelineNoteContent({
                 key={id}
                 className="secondary"
                 title={name}
-                aria-label={`打开引用会话 ${name}`}
+                aria-label={translate("打开引用会话 {0}", "Open reference session {0}", name)}
                 onClick={() => {
                   try {
                     openTaskTimelineSession(
@@ -67,7 +71,10 @@ export function TaskTimelineNoteContent({
         </div>
       )}
       {!!entry.attachments?.length && (
-        <div className="message-attachments task-timeline-attachments" aria-label="记录附件">
+        <div
+          className="message-attachments task-timeline-attachments"
+          aria-label={translate("记录附件", "Log Attachments")}
+        >
           {entry.attachments.map((attachment) => (
             <TimelineAttachment
               key={attachment.id}
@@ -120,7 +127,11 @@ function TimelineAttachment({
       type="button"
       className="attachment-card attachment-preview"
       title={name}
-      aria-label={image ? `预览图片 ${name}` : `下载附件 ${name}`}
+      aria-label={
+        image
+          ? translate("预览图片 {0}", "Preview image {0}", name)
+          : translate("下载附件 {0}", "Download attachment {0}", name)
+      }
       onClick={image ? undefined : () => void download()}
       loading={loading}
       disabled={loading}
@@ -192,13 +203,13 @@ function TimelineAttachmentImage({
           src={src}
           alt={attachment.name}
           data-thumbnail={src === thumbnail || undefined}
-          onError={() => setError("无法读取图片")}
+          onError={() => setError(translate("无法读取图片", "Could not read image"))}
         />
       )}
       {error ? (
         <MessageFeedback>{error}</MessageFeedback>
       ) : (
-        !url && <p role="status">正在加载图片…</p>
+        !url && <p role="status">{translate("正在加载图片…", "Loading pictures...")}</p>
       )}
     </>
   );

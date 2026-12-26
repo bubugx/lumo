@@ -1,8 +1,9 @@
+import { t as translate, useLocale } from "../lib/i18n";
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { Checkbox } from "@lumo/ui";
 import { ShareSelection, hasShareTextSelection } from "@lumo/ui/share-selection";
-import { shareRoleLabels } from "@lumo/protocol/conversation-share";
+import { shareRoleLabel } from "@lumo/protocol/conversation-share";
 import { useConversationShareMode } from "../lib/conversation-share-mode";
 import {
   reconcileConversationScroll,
@@ -109,6 +110,7 @@ export const MessageHistory = memo(function MessageHistory({
   footer?: ReactNode;
   readOlderForFind?: (signal: AbortSignal) => Promise<boolean>;
 }) {
+  useLocale();
   const source = useConversationSource();
   const share = useConversationShareMode(
     source ? computerReference(session.id)?.id : session.id,
@@ -359,12 +361,21 @@ export const MessageHistory = memo(function MessageHistory({
           selectable && draft ? (
             <div className="share-message-control">
               <Checkbox
-                aria-label={`选择这条${shareRoleLabels[message.role]}消息`}
+                aria-label={translate(
+                  "选择这条{0}消息",
+                  "Select this {0} message",
+                  shareRoleLabel(message.role, translate),
+                )}
                 checked={!!row?.included}
                 disabled={draft.working}
                 onChange={() => draft.include(message.id, !row?.included)}
               />
-              {row?.kept && <span title="仅分享选区" aria-label="仅分享选区" />}
+              {row?.kept && (
+                <span
+                  title={translate("仅分享选区", "Share Selection Only")}
+                  aria-label={translate("仅分享选区", "Share Selection Only")}
+                />
+              )}
             </div>
           ) : undefined
         }
@@ -478,7 +489,15 @@ export function LumoDiscussionPanel({
     () => (history ? conversationRows(history, true, false).assignments : undefined),
     [history],
   );
-  if (!session || !discussion) return <div className="tool-empty">这组相关对话已不可用</div>;
+  if (!session || !discussion)
+    return (
+      <div className="tool-empty">
+        {translate(
+          "这组相关对话已不可用",
+          "This set of related conversations is no longer available",
+        )}
+      </div>
+    );
   return (
     <MessageContextMenu
       key={discussion[0].id}
@@ -502,7 +521,11 @@ export function LumoDiscussionPanel({
           : undefined
       }
     >
-      <section className="lumo-discussion-messages" aria-label="相关对话" tabIndex={0}>
+      <section
+        className="lumo-discussion-messages"
+        aria-label={translate("相关对话", "Related dialogue")}
+        tabIndex={0}
+      >
         {discussion.map((message) => (
           <MessageView
             key={message.id}

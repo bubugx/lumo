@@ -1,4 +1,5 @@
 import { verifyMobileSessionRecovery } from "./lib/verify-mobile-session-recovery.mjs";
+import { verifyMobileLanguages } from "./lib/verify-mobile-languages.mjs";
 import { createMobileLumoFixture, verifyMobileLumo } from "./lib/verify-mobile-lumo.mjs";
 import {
   createMobileImageFixture,
@@ -57,6 +58,7 @@ const sessionSwitchOnly =
   process.argv.includes("--session-switch-only") ||
   process.argv.includes("--artifacts-only");
 const taskStatesOnly = process.argv.includes("--task-states-only");
+const languagesOnly = process.argv.includes("--languages-only");
 const lumoOnly = process.argv.includes("--lumo-only");
 const messageStatusOnly = process.argv.includes("--message-status-only");
 const imagePipelineOnly = process.argv.includes("--image-pipeline-only");
@@ -93,7 +95,7 @@ await build({
     import {taskInbox,createTaskInboxClient,refreshTaskInbox,useTaskInbox} from './apps/desktop/src/lib/task-inbox';
     import {call} from './apps/desktop/src/lib/bridge';
     import {referenceBlock} from './apps/desktop/src/lib/text-references';
-    if(${process.argv.includes("--task-models-only") || taskStatesOnly || lumoOnly})Object.assign(taskInbox,createTaskInboxClient({request:call,refresh:refreshTaskInbox,synchronize:async()=>{}}));
+    if(${process.argv.includes("--task-models-only") || taskStatesOnly || lumoOnly || languagesOnly})Object.assign(taskInbox,createTaskInboxClient({request:call,refresh:refreshTaskInbox,synchronize:async()=>{}}));
     useRemote.setState({approved:true});
     useRemoteAccess.setState({access:{id:'qa-collaboration',accepting:true}});
     useHub.setState({sessions:[],detections:[{id:'codex',installed:true}],roles:[{id:'writer',name:'写作成员',agentId:'codex'},{id:'reviewer',name:'审阅成员',agentId:'codex'}],save:async()=>{},send:async(text,files,options)=>{
@@ -244,7 +246,7 @@ if (sharesOnly) {
 }
 if (process.argv.includes("--task-models-only"))
   globalThis.__mobileSmoke.taskModels = createMobileTaskModelFixture({ useHub, useTaskInbox });
-if (taskStatesOnly)
+if (taskStatesOnly || languagesOnly)
   globalThis.__mobileSmoke.taskModels = createMobileTaskStateFixture({ useHub, useTaskInbox });
 if (lumoOnly)
   globalThis.__mobileSmoke.taskModels = createMobileLumoFixture({ useHub, useTaskInbox });
@@ -587,8 +589,13 @@ verification: try {
     ...(taskStatesOnly ? { slowMo: 120 } : {}),
     ...(engine === "webkit" ? {} : { channel: "chrome" }),
   });
+  if (languagesOnly) {
+    await verifyMobileLanguages({ browser, address, fixtureLink, screenshots, engine });
+    break verification;
+  }
   const context = await browser.newContext({
     viewport: { width: 393, height: 852 },
+    locale: "zh-CN",
     deviceScaleFactor: 2,
     isMobile: true,
     hasTouch: true,
@@ -2406,6 +2413,7 @@ verification: try {
   );
 
   const privacyContext = await browser.newContext({
+    locale: "zh-CN",
     viewport: { width: 393, height: 852 },
     isMobile: true,
     hasTouch: true,

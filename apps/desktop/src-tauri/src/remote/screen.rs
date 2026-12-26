@@ -352,11 +352,17 @@ pub async fn remote_set_screen_permission(
     enabled: bool,
     access_id: Option<String>,
     phone_room: Option<String>,
+    phone_channel: Option<String>,
 ) -> Result<&'static str, String> {
     super::access::ensure_main(&window)?;
     let channel = super::remote_channel(Some(channel))?;
     let assisted = channel.starts_with("assisted:");
-    if access_id.is_some() != phone_room.is_some() || (phone_room.is_some() && !assisted) {
+    if access_id.is_some() != phone_room.is_some()
+        || (phone_room.is_some() && !assisted)
+        || phone_channel.as_deref().is_some_and(|channel| {
+            phone_room.is_none() || !super::device_channel(channel, "mobile")
+        })
+    {
         return Err("手机只能管理协助配对的电脑".into());
     }
     let (control, authorizer) = {
@@ -371,7 +377,7 @@ pub async fn remote_set_screen_permission(
         let (scope, stopped) = control.set_permission(&channel, enabled, || {
             if let Some(authorizer) = authorizer {
                 authorizer.ensure_active()?;
-                let phone = transport::saved(&app, "mobile")?;
+                let phone = transport::saved(&app, phone_channel.as_deref().unwrap_or("mobile"))?;
                 if phone["room"].as_str() != phone_room.as_deref()
                     || phone["trusted"] != true
                     || phone["revokePending"] == true

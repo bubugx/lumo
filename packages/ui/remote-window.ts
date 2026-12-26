@@ -1,3 +1,4 @@
+import { uiText } from "./locale-source.ts";
 import { useEffect, useRef, useState } from "react";
 import type { RemoteScreenInput, RemoteWindowFrame } from "@lumo/protocol/remote-types";
 
@@ -23,7 +24,9 @@ type Scroll = Extract<RemoteScreenInput, { kind: "scroll" }>;
 type ScrollBatch = { action: Scroll; frame: RemoteWindowFrame; until: number };
 
 export function displayName(index: number, primary: boolean) {
-  return primary ? "主显示器" : `显示器 ${index + 1}`;
+  return primary
+    ? uiText("主显示器", "Primary display")
+    : uiText(`显示器 ${index + 1}`, `Display ${index + 1}`);
 }
 
 // Consume trackpad fractions across events. Browser pinch zoom arrives as
@@ -62,7 +65,9 @@ function readFrame(value: unknown): RemoteWindowFrame {
     frame.image.length === JPEG_PREFIX.length ||
     frame.image.length > JPEG_PREFIX.length + 320_000
   )
-    throw Error("电脑返回的桌面画面不完整");
+    throw Error(
+      uiText("电脑返回的桌面画面不完整", "The computer returned an incomplete desktop image."),
+    );
   if (
     frame.displays !== undefined &&
     (!Array.isArray(frame.displays) ||
@@ -79,7 +84,9 @@ function readFrame(value: unknown): RemoteWindowFrame {
       new Set(frame.displays.map(({ id }) => id)).size !== frame.displays.length ||
       !frame.displays.some(({ id }) => id === frame.displayId))
   )
-    throw Error("电脑返回的显示器列表不完整");
+    throw Error(
+      uiText("电脑返回的显示器列表不完整", "The computer returned an incomplete list of displays."),
+    );
   return frame;
 }
 
@@ -233,7 +240,13 @@ export function useRemoteWindow(
         }
         if (!previous || result != null) {
           const next = readFrame(result);
-          if (previous && next.id !== previous.id) throw Error("远程画面已切换，请重新打开");
+          if (previous && next.id !== previous.id)
+            throw Error(
+              uiText(
+                "远程画面已切换，请重新打开",
+                "The remote display changed. Reopen the session.",
+              ),
+            );
           if (!current()) {
             if (!previous) void request("remote_screen_close", { id: next.id }).catch(() => {});
             return;
@@ -406,7 +419,18 @@ export function useRemoteWindow(
         session.moving = Promise.race([
           submit(),
           new Promise<never>((_, reject) => {
-            timeout = setTimeout(() => reject(Error("鼠标移动超时，请核对画面后重试")), 1000);
+            timeout = setTimeout(
+              () =>
+                reject(
+                  Error(
+                    uiText(
+                      "鼠标移动超时，请核对画面后重试",
+                      "Pointer movement timed out. Check the display before trying again.",
+                    ),
+                  ),
+                ),
+              1000,
+            );
           }),
         ]);
         if (!(await session.moving)) return false;
@@ -437,7 +461,12 @@ export function useRemoteWindow(
     onFrameError: (failed: RemoteWindowFrame) => {
       const session = viewer.current;
       if (session?.frame === failed && !session.secureInput)
-        session.fail("无法显示电脑桌面画面，请重新打开");
+        session.fail(
+          uiText(
+            "无法显示电脑桌面画面，请重新打开",
+            "Could not show the computer desktop. Reopen the session.",
+          ),
+        );
     },
     input,
     selectDisplay: (id: string) => viewer.current?.selectDisplay(id),

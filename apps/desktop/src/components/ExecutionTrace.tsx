@@ -1,3 +1,4 @@
+import { t as translate, useLocale } from "../lib/i18n";
 import { useConversationSource } from "../lib/conversation-source";
 import { Button as UiButton } from "@lumo/ui";
 import { readTranscriptBlock } from "../lib/transcript-text";
@@ -45,6 +46,7 @@ export const ExecutionTrace = memo(
     active?: boolean;
     sessionId: string;
   }) {
+    useLocale();
     const stopped = stoppedPendingRecord(message);
     const working = active && !stopped && ["thinking", "approval"].includes(message.status || "");
     const [open, setOpen] = useState(false);
@@ -62,18 +64,18 @@ export const ExecutionTrace = memo(
     const current = visible.filter((b) => b.type !== "text").at(-1);
     const currentLabel = current ? activityLabel(current) : undefined;
     const label = stopped
-      ? "执行记录"
+      ? translate("执行记录", "Execute records")
       : working
         ? message.status === "approval"
-          ? "等待你的确认"
-          : agentHealthLabel(message) || "正在工作"
+          ? translate("等待你的确认", "Wait for your confirmation.")
+          : agentHealthLabel(message) || translate("正在工作", "Working")
         : message.status === "cancelled"
-          ? "已停止"
+          ? translate("已停止", "Stopped")
           : runFailed
-            ? "执行失败"
+            ? translate("执行失败", "Implementation Failed")
             : failed
-              ? "执行记录"
-              : "已完成";
+              ? translate("执行记录", "Execute records")
+              : translate("已完成", "Done");
     const health = working || stopped ? message.agentHealth : undefined;
     if (!visible.length && !health) return null;
     return (
@@ -93,8 +95,8 @@ export const ExecutionTrace = memo(
           )}
           <span>
             {label}
-            {calls > 0 && ` · ${calls} 项操作`}
-            {!working && message.finishedAt && ` · ${duration} 秒`}
+            {calls > 0 && translate(" · {0} 项操作", " {0} operations", calls)}
+            {!working && message.finishedAt && translate(" · {0} 秒", " {0} sec", duration)}
           </span>
           <ChevronRight size={12} className={open ? "rotated" : ""} />
         </UiButton>
@@ -102,13 +104,16 @@ export const ExecutionTrace = memo(
           <span className="execution-current">
             {currentLabel.kind === "log"
               ? message.agentReadyAt
-                ? "等待模型响应…"
-                : "正在连接 Agent…"
+                ? translate("等待模型响应…", "Waiting for model response...")
+                : translate("正在连接 Agent…", "Connecting Agent...")
               : [currentLabel.label, currentLabel.detail].filter(Boolean).join(" ")}
           </span>
         )}
         {open && (
-          <div className="execution-details" aria-label="执行过程">
+          <div
+            className="execution-details"
+            aria-label={translate("执行过程", "Implementation process")}
+          >
             {visible.map((b) =>
               b.type === "text" ? (
                 <div className="markdown process-comment" key={b.id}>
@@ -155,6 +160,7 @@ const ExecutionItem = memo(function ExecutionItem({
   running: boolean;
   sessionId: string;
 }) {
+  useLocale();
   const source = useConversationSource();
   const [open, setOpen] = useState(false);
   const [full, setFull] = useState<ToolBlock>();
@@ -187,7 +193,7 @@ const ExecutionItem = memo(function ExecutionItem({
       <div className="execution-item image">
         <div className="execution-line">
           <Images size={14} />
-          <span>已查看 1 张图像</span>
+          <span>{translate("已查看 1 张图像", "Viewed 1 image")}</span>
         </div>
         <ToolImage
           path={imagePath}
@@ -219,7 +225,7 @@ const ExecutionItem = memo(function ExecutionItem({
       )}
       <span className="execution-item-label">{label}</span>
       {detail && <span className="execution-item-detail">{detail}</span>}
-      {failed && <span className="execution-item-state">失败</span>}
+      {failed && <span className="execution-item-state">{translate("失败", "Failed")}</span>}
       {expandable && <ChevronRight size={11} className="execution-chevron" />}
     </>
   );
@@ -238,7 +244,9 @@ const ExecutionItem = memo(function ExecutionItem({
       {open && (
         <div className="execution-output">
           {(block.textSource || (source && block.truncated)) && !full && (
-            <p role="status">{readError || "正在读取完整执行记录…"}</p>
+            <p role="status">
+              {readError || translate("正在读取完整执行记录…", "Reading full executor record...")}
+            </p>
           )}
           {sections.map((s, i) => (
             <section key={i}>

@@ -1,10 +1,9 @@
 import { Button as UiButton } from "@lumo/ui";
-import { useState } from "react";
+import { lazy, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import pluginGuide from "../../../docs/plugin-api.md?raw";
-import userGuide from "../../../docs/user-guide.md?raw";
 import { publicMarketplace, publicPlatformFeatures } from "./site-settings";
+import { useWebsiteLanguage } from "./language";
 
 const guideImages = import.meta.glob<string>("../../../docs/assets/user-guide/*.webp", {
   eager: true,
@@ -13,24 +12,63 @@ const guideImages = import.meta.glob<string>("../../../docs/assets/user-guide/*.
 });
 
 export default function Docs({ developer = true }) {
-  const source = developer ? pluginGuide : userGuide;
+  const { locale } = useWebsiteLanguage();
+  const Guide = developer ? pluginGuides[locale] : userGuides[locale];
+  return <Guide />;
+}
+
+function lazyGuide(load: () => Promise<{ default: string }>, developer: boolean) {
+  return lazy(async () => {
+    const { default: source } = await load();
+    return { default: () => <GuideContent source={source} developer={developer} /> };
+  });
+}
+
+const userGuides = {
+  "zh-CN": lazyGuide(() => import("../../../docs/user-guide.md?raw"), false),
+  en: lazyGuide(() => import("./guides/user-guide.en.md?raw"), false),
+};
+const pluginGuides = {
+  "zh-CN": lazyGuide(() => import("../../../docs/plugin-api.md?raw"), true),
+  en: lazyGuide(() => import("./guides/plugin-api.en.md?raw"), true),
+};
+
+function GuideContent({ source, developer }: { source: string; developer: boolean }) {
+  const { locale, t } = useWebsiteLanguage();
+  const roleSection = t("角色模式与自动协作", "Role mode and automatic collaboration");
   const showFullGuide = developer || publicPlatformFeatures;
   const guideContent = showFullGuide
     ? source
     : source
         .split(/(?=^## )/m)
-        .filter((section) => !section.startsWith("## 角色模式与自动协作\n"))
+        .filter((section) => !section.startsWith(`## ${roleSection}\n`))
         .join("")
-        .replace("或团队角色", "")
-        .replace("[插件开发指南](https://lumo.org.cn/docs/plugins)", "")
-        .replace(/^内置角色的职责分类及来源映射参见.*\n?/m, "");
+        .replace(t("或团队角色", " or role"), "")
+        .replace(
+          t(
+            "[插件开发指南](https://lumo.org.cn/docs/plugins)",
+            "[Plugin developer guide](/docs/plugins)",
+          ),
+          "",
+        )
+        .replace(
+          locale === "en"
+            ? /^See the \[role catalog\].*\n?/m
+            : /^内置角色的职责分类及来源映射参见.*\n?/m,
+          "",
+        );
   const guide = publicMarketplace
     ? guideContent
-    : guideContent.replace("[插件市场](https://lumo.org.cn/plugins)", "");
-  const title = developer ? "插件开发指南" : "使用指南";
+    : guideContent.replace(
+        t("[插件市场](https://lumo.org.cn/plugins)", "[Plugin marketplace](/plugins)"),
+        "",
+      );
+  const title = developer
+    ? t("插件开发指南", "Plugin developer guide")
+    : t("使用指南", "User guide");
   const sections = [...source.matchAll(/^## (.+)$/gm)]
     .map((m, i) => ({ title: m[1], id: `section-${i}` }))
-    .filter((section) => showFullGuide || section.title !== "角色模式与自动协作");
+    .filter((section) => showFullGuide || section.title !== roleSection);
   const [copied, setCopied] = useState("");
   return (
     <main className="docs-page">
@@ -38,7 +76,12 @@ export default function Docs({ developer = true }) {
         <span className="eyebrow">{developer ? "LUMO DEVELOPERS" : "LUMO"}</span>
         <h3>{title}</h3>
         <small>
-          {developer ? "与桌面内文档使用同一份源文件" : "安装 Agent、管理任务与连接设备"}
+          {developer
+            ? t("Lumo 桌面插件接口与发布说明", "Desktop plugin API and publishing")
+            : t(
+                "安装 Agent、管理任务与连接设备",
+                "Install agents, manage tasks, and connect devices",
+              )}
         </small>
         {sections.map((s) => (
           <a href={`#${s.id}`} key={s.id}>
@@ -69,8 +112,8 @@ export default function Docs({ developer = true }) {
                   }}
                 >
                   {copied === (children as import("react").ReactElement<any>)?.props?.children
-                    ? "已复制"
-                    : "复制"}
+                    ? t("已复制", "Copied")
+                    : t("复制", "Copy")}
                 </UiButton>
                 <pre>{children}</pre>
               </div>

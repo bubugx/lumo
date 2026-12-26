@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import type { Message } from "../lib/types";
 import { useHub } from "../lib/store";
 import { deliveriesForMessage, useSessionDeliveries } from "../lib/session-deliveries";
@@ -18,8 +19,16 @@ export function MessagePluginDeliveries({
   );
   if (!resources.length) return null;
   return (
-    <section className="message-plugin-deliveries" aria-label="关联插件成果">
-      <small>插件中的原始内容 · 点击查看最新版本与处理记录</small>
+    <section
+      className="message-plugin-deliveries"
+      aria-label={translate("关联插件成果", "Association Plugin Outcome")}
+    >
+      <small>
+        {translate(
+          "插件中的原始内容 · 点击查看最新版本与处理记录",
+          "• Click to view the latest version and processing records",
+        )}
+      </small>
       {resources.map((r) => (
         <DeliveryCard key={r.key} resource={r} sessionId={sessionId} />
       ))}

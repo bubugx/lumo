@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button, MessageFeedback } from "@lumo/ui";
 import { listen } from "@tauri-apps/api/event";
 import { Check, LoaderCircle, Blocks } from "lucide-react";
@@ -289,7 +290,12 @@ export function ExtensionWorkbench({
         appliedPhase = "stopped";
         clearInterval(timer);
         setPhase("stopped");
-        setError("启动编辑器超时，请重试；已经下载的环境会直接复用");
+        setError(
+          translate(
+            "启动编辑器超时，请重试；已经下载的环境会直接复用",
+            "Start editor timeout, please try again; downloaded environment will be directly reused",
+          ),
+        );
         void call("editor_extensions_close", { id: ownedId }).catch(() => {});
         return;
       }
@@ -321,7 +327,7 @@ export function ExtensionWorkbench({
               if (disposed || event.payload.id !== ownedId) return;
               const sessionId = current.current.tab.sessionId;
               if (!sessionId) {
-                notify("请先选择会话");
+                notify(translate("请先选择会话", "Please select a session first."));
                 return;
               }
               void addFileReference(
@@ -1010,12 +1016,15 @@ export function ExtensionWorkbench({
                 }
               : { clipPath: terminalClip(terminal), pointerEvents: "none" }
           }
-          aria-label="支持 VS Code 扩展的代码编辑器"
+          aria-label={translate(
+            "支持 VS Code 扩展的代码编辑器",
+            "Code editor to support VS Code extensions",
+          )}
         >
           <img
             ref={mirror}
             className="extension-editor-mirror"
-            alt="代码编辑器画面"
+            alt={translate("代码编辑器画面", "Code Editor Image")}
             draggable={false}
           />
         </div>
@@ -1029,11 +1038,14 @@ export function ExtensionWorkbench({
             <strong>
               {preparing
                 ? stage === "prepare" && download
-                  ? "正在准备扩展环境"
-                  : "正在打开编辑器"
-                : "扩展编辑器需要恢复"}
+                  ? translate("正在准备扩展环境", "Preparing to expand the environment.")
+                  : translate("正在打开编辑器", "Opening editor")
+                : translate("扩展编辑器需要恢复", "Extension editor needs to be restored")}
             </strong>
-            <ol className="extension-preparation-steps" aria-label="编辑器启动进度">
+            <ol
+              className="extension-preparation-steps"
+              aria-label={translate("编辑器启动进度", "Editor start progress")}
+            >
               {extensionPreparationStages.map((item, index) => (
                 <li
                   key={item.id}
@@ -1047,7 +1059,9 @@ export function ExtensionWorkbench({
                   </span>
                   {item.label}
                   {index === setupStep && !preparing && (
-                    <span className="extension-preparation-failed">未完成</span>
+                    <span className="extension-preparation-failed">
+                      {translate("未完成", "Incomplete")}
+                    </span>
                   )}
                 </li>
               ))}
@@ -1056,25 +1070,42 @@ export function ExtensionWorkbench({
             <p>
               {preparing
                 ? extensionPreparationMessage(stage, download)
-                : "文件可继续查看和编辑，请重新连接扩展。"}
+                : translate(
+                    "文件可继续查看和编辑，请重新连接扩展。",
+                    "File can continue to be viewed and edited. Please reconnect to the extension.",
+                  )}
             </p>
             <p className="extension-preparation-time" aria-live="off">
-              已用时 {elapsed} 秒{preparing && elapsed >= 10 ? " · 仍在等待当前阶段完成" : ""}
+              {translate("已用时 ", "Used ")}
+              {elapsed}
+              {translate(" 秒", " sec ")}
+              {preparing && elapsed >= 10
+                ? translate(
+                    " · 仍在等待当前阶段完成",
+                    " :: Still awaiting completion of the current phase",
+                  )
+                : ""}
             </p>
             {preparing &&
             stage === "prepare" &&
             download?.total &&
             download.phase === "download" ? (
               <progress
-                aria-label="编辑器环境下载进度"
+                aria-label={translate(
+                  "编辑器环境下载进度",
+                  "Download progress in editor environment",
+                )}
                 max={download.total}
                 value={download.bytes}
               />
             ) : null}
             <div>
               {!preparing && (
-                <Button aria-label="重启扩展编辑器" onClick={restart}>
-                  重新连接扩展
+                <Button
+                  aria-label={translate("重启扩展编辑器", "Restart Extension Editor")}
+                  onClick={restart}
+                >
+                  {translate("重新连接扩展", "Reconnect Extension")}
                 </Button>
               )}
               <Button
@@ -1084,7 +1115,9 @@ export function ExtensionWorkbench({
                   onFallback();
                 }}
               >
-                {preparing ? "取消" : "继续查看文件"}
+                {preparing
+                  ? translate("取消", "Cancel")
+                  : translate("继续查看文件", "Continue Viewing File")}
               </Button>
             </div>
           </div>

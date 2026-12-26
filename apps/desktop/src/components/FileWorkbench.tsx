@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useConversationSource } from "../lib/conversation-source";
 import { projectBrowseDirectories, projectRoots } from "../lib/projects";
 import { Select } from "./Select";
@@ -103,7 +104,7 @@ export function FileWorkbench({
     <ToolIconButton
       ref={layoutToggle}
       className="icon-button"
-      tooltip="调整查看器布局"
+      tooltip={translate("调整查看器布局", "Adjust Viewer Layout")}
       aria-pressed={editingLayout}
       onClick={() => setEditingLayout((value) => !value)}
     >
@@ -256,7 +257,11 @@ export function FileWorkbench({
   const browseDirectories =
     !source && browseProject ? projectBrowseDirectories(browseProject, browseSession) : [];
   if (browseDirectories.length && !browseDirectories.some((entry) => entry.path === cwd))
-    browseDirectories.unshift({ id: "execution", name: "当前执行目录", path: cwd });
+    browseDirectories.unshift({
+      id: "execution",
+      name: translate("当前执行目录", "Current Executing Directory"),
+      path: cwd,
+    });
   const localBusy = useHub((state) => {
     const workspaceIds = new Set(
       state.workspaces
@@ -324,10 +329,10 @@ export function FileWorkbench({
     }
   }, [tab.sourceRevision]);
   const listModes = [
-    { id: "artifacts", label: "产物" },
-    { id: "sources", label: "来源" },
-    { id: "files", label: "文件" },
-    { id: "changes", label: `变更 ${changes.length}` },
+    { id: "artifacts", label: translate("产物", "Artifact") },
+    { id: "sources", label: translate("来源", "Source") },
+    { id: "files", label: translate("文件", "File") },
+    { id: "changes", label: translate("变更 {0}", "Change {0}", changes.length) },
   ] as const;
   const listPanel = useId();
   const [searchResults, setSearchResults] = useState<Entry[]>([]);
@@ -429,7 +434,14 @@ export function FileWorkbench({
   };
   const restartExtensions = () => {
     if (extensionState?.phase === "ready" && (unsavedBasic || extensionState.dirty?.length)) {
-      useHub.getState().notify("请先保存修改，再重新连接扩展");
+      useHub
+        .getState()
+        .notify(
+          translate(
+            "请先保存修改，再重新连接扩展",
+            "Please save the changes and reconnect to the extension.",
+          ),
+        );
       return;
     }
     const close = extensionState?.id
@@ -466,7 +478,7 @@ export function FileWorkbench({
     desktop && !source && cwd ? (
       <ToolIconButton
         className="icon-button"
-        aria-label="安装和管理 VS Code 扩展"
+        aria-label={translate("安装和管理 VS Code 扩展", "Install and manage VS Code extensions")}
         aria-pressed={toolsPanel === "extensions"}
         aria-busy={preparingExtensions || undefined}
         tooltipContent={
@@ -475,10 +487,13 @@ export function FileWorkbench({
         tooltip={
           extensionState?.message ||
           (toolsPanel === "extensions" && !extensionActive
-            ? "正在连接 VS Code 扩展管理，文件可继续编辑"
+            ? translate(
+                "正在连接 VS Code 扩展管理，文件可继续编辑",
+                "Connecting VS Code extension management, files can continue editing",
+              )
             : toolsPanel === "extensions"
-              ? "收起扩展管理"
-              : "安装和管理 VS Code 扩展")
+              ? translate("收起扩展管理", "Close Extension Management")
+              : translate("安装和管理 VS Code 扩展", "Install and manage VS Code extensions"))
         }
         onClick={() => togglePanel("extensions")}
       >
@@ -494,14 +509,18 @@ export function FileWorkbench({
     desktop && !source && cwd ? (
       <ToolIconButton
         className="icon-button"
-        aria-label="搜索项目内容"
+        aria-label={translate("搜索项目内容", "Search for Item Contents")}
         aria-pressed={toolsPanel === "search"}
         tooltip={
           toolsPanel === "search" && !extensionActive
-            ? extensionState?.message || "正在连接 VS Code 项目搜索，文件可继续编辑"
+            ? extensionState?.message ||
+              translate(
+                "正在连接 VS Code 项目搜索，文件可继续编辑",
+                "Connecting to VS Code search, files can continue editing",
+              )
             : toolsPanel === "search"
-              ? "收起项目搜索"
-              : "搜索项目内容"
+              ? translate("收起项目搜索", "Close Project Search")
+              : translate("搜索项目内容", "Search for Item Contents")
         }
         onClick={() => togglePanel("search")}
       >
@@ -765,7 +784,11 @@ export function FileWorkbench({
       <ToolIconButton
         ref={terminalToggle}
         className="icon-button"
-        tooltip={terminalVisible ? "收起项目终端" : "打开项目终端"}
+        tooltip={
+          terminalVisible
+            ? translate("收起项目终端", "Close the project terminal")
+            : translate("打开项目终端", "Open Project Terminal")
+        }
         aria-expanded={terminalVisible}
         aria-controls={terminalId ? terminalRegion : undefined}
         onClick={() => {
@@ -812,7 +835,7 @@ export function FileWorkbench({
         <header className="workspace-file-header">
           {browseDirectories.length > 1 && (
             <Select
-              label="查看项目目录"
+              label={translate("查看项目目录", "View Item Directory")}
               className="workspace-directory-switch"
               value={cwd}
               options={browseDirectories.map((root) => ({ value: root.path, label: root.name }))}
@@ -837,7 +860,7 @@ export function FileWorkbench({
               ref={fileTabs}
               className="workspace-file-tabs"
               role="tablist"
-              aria-label="已打开文件"
+              aria-label={translate("已打开文件", "Open File")}
               onKeyDown={(event) => {
                 if (
                   !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) ||
@@ -876,15 +899,25 @@ export function FileWorkbench({
                       <FileTypeIcon path={file.path} />
                       <span>
                         {name}
-                        {file.diffRunId ? " · 执行前后" : ""}
+                        {file.diffRunId
+                          ? translate(" · 执行前后", " :: Before and after implementation")
+                          : ""}
                       </span>
                     </UiButton>
                     <ToolIconButton
                       className="workspace-file-tab-close"
                       data-dirty={file.dirty || undefined}
-                      tooltip={`关闭标签页：${name}`}
+                      tooltip={translate("关闭标签页：{0}", "Close Tab: {0}", name)}
                       onClick={async () => {
-                        if (file.dirty && !window.confirm("此文件有未保存修改，确定关闭标签页？"))
+                        if (
+                          file.dirty &&
+                          !window.confirm(
+                            translate(
+                              "此文件有未保存修改，确定关闭标签页？",
+                              "This file has unsaved changes, are you sure to close the tab?",
+                            ),
+                          )
+                        )
                           return;
                         if (
                           extensionEnabled &&
@@ -921,7 +954,7 @@ export function FileWorkbench({
                         <i
                           className="workspace-file-dirty"
                           role="img"
-                          aria-label="有未保存的修改"
+                          aria-label={translate("有未保存的修改", "Unsaved Changes")}
                         />
                       )}
                       <X className="workspace-file-close-icon" size={13} aria-hidden="true" />
@@ -945,7 +978,7 @@ export function FileWorkbench({
           >
             <section
               className="workspace-viewer"
-              aria-label="文件查看器"
+              aria-label={translate("文件查看器", "File viewer")}
               aria-busy={
                 (extensionActive &&
                   (connectedHost?.document !== documentKey ||
@@ -1017,7 +1050,7 @@ export function FileWorkbench({
                                   aria-pressed={!active.diff}
                                   onClick={() => changeView(active, "code")}
                                 >
-                                  代码
+                                  {translate("代码", "Code")}
                                 </UiButton>
                               )}
                               {activeHasChanges && (
@@ -1025,7 +1058,7 @@ export function FileWorkbench({
                                   aria-pressed={!!active.diff}
                                   onClick={() => changeView(active, "diff")}
                                 >
-                                  差异
+                                  {translate("差异", "Diff")}
                                 </UiButton>
                               )}
                               {previewKind(active.path) !== "code" && (
@@ -1033,7 +1066,7 @@ export function FileWorkbench({
                                   disabled={active.dirty}
                                   onClick={() => changeView(active, "preview")}
                                 >
-                                  预览
+                                  {translate("预览", "Preview")}
                                 </UiButton>
                               )}
                             </>
@@ -1049,11 +1082,16 @@ export function FileWorkbench({
                             <FileReferenceButton target={{ cwd, path: active.path, sessionId }} />
                           )
                         }
-                        refresh={<RefreshButton title="刷新文件与变更" onRefresh={refresh} />}
+                        refresh={
+                          <RefreshButton
+                            title={translate("刷新文件与变更", "Refresh Files and Changes")}
+                            onRefresh={refresh}
+                          />
+                        }
                         save={
                           <ToolIconButton
                             className="icon-button"
-                            tooltip="保存全部文件"
+                            tooltip={translate("保存全部文件", "Save All Files")}
                             disabled={!files.some((file) => file.dirty)}
                             onClick={() =>
                               void editorAction(tab.id, "save").catch((error) =>
@@ -1086,12 +1124,22 @@ export function FileWorkbench({
                     terminal={terminalButton}
                     extensions={extensionButton}
                     search={searchButton}
-                    refresh={<RefreshButton title="刷新文件与变更" onRefresh={refresh} />}
+                    refresh={
+                      <RefreshButton
+                        title={translate("刷新文件与变更", "Refresh Files and Changes")}
+                        onRefresh={refresh}
+                      />
+                    }
                   />
                   <div className="tool-empty workspace-file-empty">
                     <Folder size={30} />
-                    <strong>选择文件查看</strong>
-                    <span>从文件列表打开代码、差异或任务产物</span>
+                    <strong>{translate("选择文件查看", "Select File View")}</strong>
+                    <span>
+                      {translate(
+                        "从文件列表打开代码、差异或任务产物",
+                        "Open code, discrepancy or task product from file list",
+                      )}
+                    </span>
                   </div>
                 </>
               )}
@@ -1100,13 +1148,13 @@ export function FileWorkbench({
               <section
                 id={terminalRegion}
                 className="workspace-inline-terminal"
-                aria-label="项目终端"
+                aria-label={translate("项目终端", "Project terminal")}
                 hidden={!terminalVisible}
                 style={layout.terminal === "bottom" ? { height: terminalHeight } : undefined}
               >
                 {terminalVisible && layout.terminal === "bottom" && (
                   <ResizeHandle
-                    label="调整项目终端高度"
+                    label={translate("调整项目终端高度", "Adjust project terminal height")}
                     orientation="horizontal"
                     value={terminalHeight}
                     min={terminalMinHeight}
@@ -1121,7 +1169,7 @@ export function FileWorkbench({
                     sessionId={sessionId}
                     terminalId={terminalId}
                     visible={visible && terminalVisible}
-                    heading="项目终端"
+                    heading={translate("项目终端", "Project terminal")}
                     onCollapse={() => {
                       setTerminalVisible(false);
                       terminalToggle.current?.focus();
@@ -1133,7 +1181,10 @@ export function FileWorkbench({
           </div>
           {!filesCollapsed && (fixedNativeLayout || !nativeSidebar) && (
             <ResizeHandle
-              label="调整产物与来源列表宽度"
+              label={translate(
+                "调整产物与来源列表宽度",
+                "Adjust the width of the list of products and sources",
+              )}
               value={filesWidth}
               min={Math.min(170, sidebarMax)}
               max={sidebarMax}
@@ -1148,14 +1199,14 @@ export function FileWorkbench({
             data-native-placeholder={(fixedNativeLayout && nativeSidebar) || undefined}
             data-panel-overlay={(nativeSidebar && panelLayout.keepFiles) || undefined}
             style={{ width: filesCollapsed && !nativeSidebar ? 34 : filesWidth }}
-            aria-label="文件列表"
+            aria-label={translate("文件列表", "File List")}
           >
             <div className="workspace-file-sidebar-header">
               {!filesCollapsed && (
                 <div
                   className="workspace-list-modes"
                   role="tablist"
-                  aria-label="文件列表范围"
+                  aria-label={translate("文件列表范围", "File list range")}
                   onKeyDown={(event) => {
                     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
                     event.preventDefault();
@@ -1194,7 +1245,11 @@ export function FileWorkbench({
               {!filesCollapsed && layoutButton}
               <ToolIconButton
                 className="workspace-files-toggle"
-                tooltip={filesCollapsed ? "展开文件列表" : "折叠文件列表"}
+                tooltip={
+                  filesCollapsed
+                    ? translate("展开文件列表", "Expand File List")
+                    : translate("折叠文件列表", "Collapse File List")
+                }
                 aria-expanded={!filesCollapsed}
                 onClick={() => setFilesCollapsed((v) => !v)}
               >
@@ -1205,14 +1260,21 @@ export function FileWorkbench({
               <>
                 <UiInput
                   aria-label={
-                    list === "artifacts" ? "搜索会话产物" : sourceMode ? "搜索来源" : "筛选文件"
+                    list === "artifacts"
+                      ? translate("搜索会话产物", "Search for Session Products")
+                      : sourceMode
+                        ? translate("搜索来源", "Search source")
+                        : translate("筛选文件", "Filter File")
                   }
                   placeholder={
                     list === "artifacts"
-                      ? "搜索产物或本轮需求…"
+                      ? translate(
+                          "搜索产物或本轮需求…",
+                          "Search product or current round demand...",
+                        )
                       : sourceMode
-                        ? "搜索来源文件…"
-                        : "筛选文件…"
+                        ? translate("搜索来源文件…", "Search for Source File...")
+                        : translate("筛选文件…", "Filter File...")
                   }
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
@@ -1226,7 +1288,12 @@ export function FileWorkbench({
                   {listError && list !== "artifacts" && !sourceMode && (
                     <>
                       <MessageFeedback>{listError}</MessageFeedback>
-                      <p className="workspace-list-empty">暂时无法读取目录，请刷新重试。</p>
+                      <p className="workspace-list-empty">
+                        {translate(
+                          "暂时无法读取目录，请刷新重试。",
+                          "Could not read the directory. Refresh to try again.",
+                        )}
+                      </p>
                     </>
                   )}
                   {list === "files" ? (
@@ -1234,11 +1301,13 @@ export function FileWorkbench({
                       <>
                         {searching && (
                           <p className="workspace-list-empty" role="status">
-                            正在搜索…
+                            {translate("正在搜索…", "Searching...")}
                           </p>
                         )}
                         {!searching && !searchResults.length && !listError && (
-                          <p className="workspace-list-empty">没有匹配的文件</p>
+                          <p className="workspace-list-empty">
+                            {translate("没有匹配的文件", "No matching file")}
+                          </p>
                         )}
                         {searchResults.map((entry) => (
                           <FileClipboardMenu
@@ -1265,15 +1334,21 @@ export function FileWorkbench({
                       renderTree("")
                     )
                   ) : list === "artifacts" ? (
-                    <div className="conversation-artifact-list" aria-label="按对话轮次分组的产物">
+                    <div
+                      className="conversation-artifact-list"
+                      aria-label={translate("按对话轮次分组的产物", "Products by dialogue cycle")}
+                    >
                       {artifacts.loading && (
                         <p className="workspace-list-empty" role="status">
-                          正在读取会话产物…
+                          {translate("正在读取会话产物…", "Reading Session Product...")}
                         </p>
                       )}
                       {artifacts.error && (
                         <MessageFeedback>
-                          部分产物暂时无法读取，请重新打开产物列表重试。
+                          {translate(
+                            "部分产物暂时无法读取，请重新打开产物列表重试。",
+                            "Some products are temporarily unreadable. Please re-open the list of products and try again.",
+                          )}
                         </MessageFeedback>
                       )}
                       {artifacts.groups.map((group) => {
@@ -1284,10 +1359,24 @@ export function FileWorkbench({
                         );
                         if (!files.length) return null;
                         return (
-                          <section key={group.id} aria-label={`第 ${group.round} 轮产物`}>
+                          <section
+                            key={group.id}
+                            aria-label={translate(
+                              "第 {0} 轮产物",
+                              "{0} Wheeled Product",
+                              group.round,
+                            )}
+                          >
                             <header title={group.title}>
-                              <strong>第 {group.round} 轮</strong>
-                              <span>{files.length} 个产物</span>
+                              <strong>
+                                {translate("第 ", "Article ")}
+                                {group.round}
+                                {translate(" 轮", " Wheel")}
+                              </strong>
+                              <span>
+                                {files.length}
+                                {translate(" 个产物", " A product.")}
+                              </span>
                               <small>{group.title}</small>
                             </header>
                             {files.map((file) => (
@@ -1328,12 +1417,20 @@ export function FileWorkbench({
                           ),
                         ) && (
                           <p className="workspace-list-empty">
-                            {filter ? "没有匹配的产物" : "本会话暂无交付产物"}
+                            {filter
+                              ? translate("没有匹配的产物", "There's no match.")
+                              : translate(
+                                  "本会话暂无交付产物",
+                                  "There is no delivery for this session.",
+                                )}
                           </p>
                         )}
                     </div>
                   ) : sourceMode ? (
-                    <div className="conversation-source-list" aria-label="来源列表">
+                    <div
+                      className="conversation-source-list"
+                      aria-label={translate("来源列表", "Source List")}
+                    >
                       {filteredSources.map((source) => (
                         <UiButton
                           key={source.id}
@@ -1361,7 +1458,9 @@ export function FileWorkbench({
                       ))}
                       {!filteredSources.length && (
                         <p className="workspace-list-empty">
-                          {filter ? "没有匹配的来源" : "本会话暂无来源文件"}
+                          {filter
+                            ? translate("没有匹配的来源", "No matching source")
+                            : translate("本会话暂无来源文件", "No source file for this session")}
                         </p>
                       )}
                     </div>
@@ -1382,7 +1481,9 @@ export function FileWorkbench({
                       ))
                   )}
                   {list === "changes" && !changes.length && (
-                    <p className="workspace-list-empty">没有文件变更</p>
+                    <p className="workspace-list-empty">
+                      {translate("没有文件变更", "No file changes")}
+                    </p>
                   )}
                 </div>
                 {branch && !sourceMode && list !== "artifacts" && (
@@ -1538,7 +1639,13 @@ function FileEditor({
     if (!selected || saving) return;
     if (
       dirty &&
-      (silent || !window.confirm("当前文件有未保存的修改，是否放弃修改并重新读取文件？"))
+      (silent ||
+        !window.confirm(
+          translate(
+            "当前文件有未保存的修改，是否放弃修改并重新读取文件？",
+            "Does the current file have unsaved changes, discard and reread the file?",
+          ),
+        ))
     )
       return;
     const current = ++revision.current;
@@ -1683,7 +1790,7 @@ function FileEditor({
       if (sessionId && !source) await syncPluginState(useHub.getState());
       await invoke("write_workspace_file", { sessionId, cwd, path, content: value });
       setSaved(value);
-      useHub.getState().notify("文件已保存");
+      useHub.getState().notify(translate("文件已保存", "File Saved"));
       void refresh();
     } catch (e) {
       useHub.getState().notify(errorText(e));
@@ -1706,7 +1813,7 @@ function FileEditor({
                   aria-pressed={view === "code"}
                   onClick={() => changeView("code")}
                 >
-                  代码
+                  {translate("代码", "Code")}
                 </UiButton>
               )}
               {text && hasChanges && (
@@ -1715,7 +1822,7 @@ function FileEditor({
                   aria-pressed={view === "diff"}
                   onClick={() => changeView("diff")}
                 >
-                  差异
+                  {translate("差异", "Diff")}
                 </UiButton>
               )}
               {previewable && (
@@ -1724,7 +1831,7 @@ function FileEditor({
                   aria-pressed={view === "preview"}
                   onClick={() => changeView("preview")}
                 >
-                  预览
+                  {translate("预览", "Preview")}
                 </UiButton>
               )}
             </>
@@ -1747,8 +1854,12 @@ function FileEditor({
             text && (
               <ToolIconButton
                 className="icon-button"
-                aria-label="保存文件"
-                tooltip={editable ? "保存文件" : "只读文件"}
+                aria-label={translate("保存文件", "Save File")}
+                tooltip={
+                  editable
+                    ? translate("保存文件", "Save File")
+                    : translate("只读文件", "Read-only files")
+                }
                 disabled={loading || paged || !editable || !dirty || saving}
                 onClick={() => void saveFile()}
               >
@@ -1758,7 +1869,7 @@ function FileEditor({
           }
           refresh={
             <RefreshButton
-              title="刷新文件与变更"
+              title={translate("刷新文件与变更", "Refresh Files and Changes")}
               disabled={loading || saving}
               onRefresh={() => Promise.all([refresh(), reloadFile(false)])}
             />
@@ -1775,15 +1886,21 @@ function FileEditor({
         {!visible && !dirty && !retainPreview && (view !== "code" || !editable) ? null : error &&
           !showingCheckpoint &&
           !tableView ? (
-          <ErrorState error={error} title="无法打开文件" />
+          <ErrorState error={error} title={translate("无法打开文件", "Could not open file")} />
         ) : loading ? (
           <div className="tool-empty" role="status">
-            正在打开文件…
+            {translate("正在打开文件…", "Opening file...")}
           </div>
         ) : showingCheckpoint && checkpointDiff.binary ? (
-          <div className="tool-empty">{checkpointDiff.reason || "此文件没有可显示的文本差异"}</div>
+          <div className="tool-empty">
+            {checkpointDiff.reason ||
+              translate("此文件没有可显示的文本差异", "No text differences to show in this file")}
+          </div>
         ) : view === "diff" && !showingCheckpoint && diffError ? (
-          <ErrorState error={diffError} title="无法读取文件差异" />
+          <ErrorState
+            error={diffError}
+            title={translate("无法读取文件差异", "Could not read file difference")}
+          />
         ) : paged && !showingCheckpoint && !tableView ? (
           <FileReferenceMenu target={fileReference} key={selected}>
             <PagedFilePreview

@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
 import { useState } from "react";
 import { ModalForm } from "./Modal";
@@ -22,8 +23,8 @@ function PairFields({
       {value.map(([key, val], index) => (
         <div className="mcp-pair" key={index}>
           <UiInput
-            aria-label={`${label}键 ${index + 1}`}
-            placeholder="键"
+            aria-label={translate("{0}键 {1}", "{0} key {1}", label, index + 1)}
+            placeholder={translate("键", "Keys")}
             required={!!val}
             value={key}
             onChange={(e) =>
@@ -31,8 +32,8 @@ function PairFields({
             }
           />
           <UiInput
-            aria-label={`${label}值 ${index + 1}`}
-            placeholder="值"
+            aria-label={translate("{0}值 {1}", "{0} value {1}", label, index + 1)}
+            placeholder={translate("值", "Value")}
             value={val}
             onChange={(e) =>
               onChange(value.map((p, i) => (i === index ? [p[0], e.target.value] : p)))
@@ -41,7 +42,7 @@ function PairFields({
           <UiButton
             type="button"
             className="icon-button"
-            aria-label={`移除${label} ${index + 1}`}
+            aria-label={translate("移除{0} {1}", "Remove {0} {1}", label, index + 1)}
             onClick={() => onChange(value.filter((_, i) => i !== index))}
           >
             <Trash2 size={14} />
@@ -54,7 +55,8 @@ function PairFields({
         onClick={() => onChange([...value, ["", ""]])}
       >
         <Plus size={14} />
-        添加{label}
+        {translate("添加", "Add ")}
+        {label}
       </UiButton>
     </div>
   );
@@ -93,7 +95,7 @@ function ServerFields({
   const updatePairs = (values: Pair[], field: "env" | "headers") => {
     const result = pairs(values);
     onValidity(!!result);
-    setPairError(result ? "" : "键名不能重复");
+    setPairError(result ? "" : translate("键名不能重复", "Keyname cannot be repeated"));
     if (result)
       patch({
         [field]: result,
@@ -104,22 +106,26 @@ function ServerFields({
     <>
       <section className="mcp-form-card">
         <label>
-          名称
+          {translate("名称", "Name")}
           <UiInput
             required
             autoFocus
-            aria-label="MCP 服务名称"
-            placeholder="例如：project-tools"
+            aria-label={translate("MCP 服务名称", "MCP Service Name")}
+            placeholder={translate("例如：project-tools", "For example: project-tools")}
             value={name}
             onChange={(e) => onName(e.target.value)}
           />
         </label>
         <div className="mcp-type-row">
-          <span>类型</span>
-          <div className="segmented" role="group" aria-label="MCP 连接类型">
+          <span>{translate("类型", "Type")}</span>
+          <div
+            className="segmented"
+            role="group"
+            aria-label={translate("MCP 连接类型", "MCP Connection Type")}
+          >
             {[
               { id: "stdio", name: "STDIO" },
-              { id: "http", name: "流式 HTTP" },
+              { id: "http", name: translate("流式 HTTP", "Fluid HTTP") },
               ...(kind === "sse" ? [{ id: "sse", name: "SSE" }] : []),
             ].map((t) => (
               <UiButton
@@ -150,22 +156,25 @@ function ServerFields({
         {kind === "stdio" ? (
           <>
             <label>
-              启动命令
+              {translate("启动命令", "Start Command")}
               <UiInput
                 required
-                aria-label="MCP 启动命令"
-                placeholder="例如：npx 或可执行文件路径"
+                aria-label={translate("MCP 启动命令", "MCP Startup Command")}
+                placeholder={translate(
+                  "例如：npx 或可执行文件路径",
+                  "For example: npx or executable file path",
+                )}
                 value={String(config.command || "")}
                 onChange={(e) => patch({ command: e.target.value })}
               />
             </label>
             <div className="mcp-field-section">
-              <label>参数</label>
+              <label>{translate("参数", "Parameters")}</label>
               {args.map((arg, index) => (
                 <div className="mcp-pair argument" key={index}>
                   <UiInput
-                    aria-label={`启动参数 ${index + 1}`}
-                    placeholder="一个参数"
+                    aria-label={translate("启动参数 {0}", "Start parameters {0}", index + 1)}
+                    placeholder={translate("一个参数", "One parameter")}
                     value={arg}
                     onChange={(e) => {
                       const next = args.map((a, i) => (i === index ? e.target.value : a));
@@ -176,7 +185,7 @@ function ServerFields({
                   <UiButton
                     type="button"
                     className="icon-button"
-                    aria-label={`移除参数 ${index + 1}`}
+                    aria-label={translate("移除参数 {0}", "Remove Parameter {0}", index + 1)}
                     onClick={() => {
                       const next = args.filter((_, i) => i !== index);
                       setArgs(next);
@@ -196,11 +205,11 @@ function ServerFields({
                 }}
               >
                 <Plus size={14} />
-                添加参数
+                {translate("添加参数", "Add Parameter")}
               </UiButton>
             </div>
             <PairFields
-              label="环境变量"
+              label={translate("环境变量", "Environment variables")}
               value={env}
               onChange={(v) => {
                 setEnv(v);
@@ -211,26 +220,33 @@ function ServerFields({
         ) : (
           <>
             <label>
-              服务地址
+              {translate("服务地址", "Service address")}
               <UiInput
                 required
-                aria-label="MCP 服务地址"
+                aria-label={translate("MCP 服务地址", "MCP service address")}
                 placeholder="https://example.com/mcp"
                 value={String(config.url || "")}
                 onChange={(e) => patch({ url: e.target.value })}
               />
             </label>
             <PairFields
-              label="请求头"
+              label={translate("请求头", "Request")}
               value={headers}
               onChange={(v) => {
                 setHeaders(v);
                 updatePairs(v, "headers");
               }}
             />
-            <p className="form-hint">需要登录的服务会自动发现 OAuth 授权。</p>
+            <p className="form-hint">
+              {translate(
+                "需要登录的服务会自动发现 OAuth 授权。",
+                "The service that requires a login will automatically find OAuth authorization.",
+              )}
+            </p>
             <details className="mcp-oauth">
-              <summary>OAuth 客户端配置（可选）</summary>
+              <summary>
+                {translate("OAuth 客户端配置（可选）", "OAuth Client Configuration (optional)")}
+              </summary>
               {(
                 [
                   ["clientId", "Client ID"],
@@ -323,7 +339,7 @@ export function McpForm({
   const current = entries[selected] || entries[0];
   const update = (name: string, config: McpConfig) => {
     if (entries.some(([other], i) => i !== selected && other === name)) {
-      setError("MCP 服务名称不能重复");
+      setError(translate("MCP 服务名称不能重复", "MCP service name cannot be repeated"));
       return;
     }
     setError("");
@@ -353,12 +369,16 @@ export function McpForm({
     >
       {children}
       {jsonMode ? (
-        <JsonEditor value={source} onChange={setSource} label="MCP JSON 配置" />
+        <JsonEditor
+          value={source}
+          onChange={setSource}
+          label={translate("MCP JSON 配置", "MCP JSON Configuration")}
+        />
       ) : (
         <>
           {entries.length > 1 && (
             <Select
-              label="选择 MCP 服务"
+              label={translate("选择 MCP 服务", "Select MCP Service")}
               value={String(selected)}
               onValueChange={(v) => {
                 setSelected(Number(v));
@@ -402,11 +422,13 @@ export function McpForm({
             }
           }}
         >
-          {jsonMode ? "返回表单" : "高级 · JSON"}
+          {jsonMode
+            ? translate("返回表单", "Returns Form")
+            : translate("高级 · JSON", "Advanced JSON")}
         </UiButton>
         <span />
         <UiButton type="button" className="secondary" onClick={onCancel}>
-          取消
+          {translate("取消", "Cancel")}
         </UiButton>
         <UiButton
           type="submit"
@@ -414,7 +436,7 @@ export function McpForm({
           loading={busy}
           disabled={!jsonMode && !validPairs}
         >
-          {busy ? "保存中…" : "保存"}
+          {busy ? translate("保存中…", "Saving...") : translate("保存", "Save")}
         </UiButton>
       </div>
     </ModalForm>

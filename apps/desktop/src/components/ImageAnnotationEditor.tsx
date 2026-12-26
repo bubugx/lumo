@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -21,14 +22,15 @@ import {
   type ImageSize,
 } from "../lib/image-edits";
 
-const annotationTools = [
-  ["select", "选择并拖动", MousePointer2],
-  ["stroke", "画笔", PenLine],
-  ["text", "文本", Type],
-  ["rectangle", "矩形", Square],
-  ["ellipse", "椭圆", Circle],
-] as const;
-type Tool = (typeof annotationTools)[number][0] | "erase";
+const annotationTools = () =>
+  [
+    ["select", translate("选择并拖动", "Select and drag"), MousePointer2],
+    ["stroke", translate("画笔", "Brush"), PenLine],
+    ["text", translate("文本", "Text"), Type],
+    ["rectangle", translate("矩形", "Rectangle"), Square],
+    ["ellipse", translate("椭圆", "Ellipse"), Circle],
+  ] as const;
+type Tool = ReturnType<typeof annotationTools>[number][0] | "erase";
 type Gesture = {
   pointer: number;
   start: ImagePoint;
@@ -379,7 +381,7 @@ export function ImageAnnotationEditor({
         data-tool={tool}
         data-selected={selected !== undefined || undefined}
         tabIndex={0}
-        aria-label="图片标注画布"
+        aria-label={translate("图片标注画布", "Pictures Tag Sheets")}
         onKeyDown={onKeyDown}
         onPointerDown={start}
         onPointerMove={drag}
@@ -393,7 +395,7 @@ export function ImageAnnotationEditor({
           className="image-annotation-text"
           data-inline-image-editor
           type="text"
-          aria-label="标注文本"
+          aria-label={translate("标注文本", "Mark text")}
           maxLength={120}
           spellCheck={false}
           style={{
@@ -421,10 +423,10 @@ export function ImageAnnotationEditor({
         <div
           className="image-viewer-tools image-annotation-tools"
           role="group"
-          aria-label="标注工具"
+          aria-label={translate("标注工具", "Tag Tool")}
           onKeyDown={onKeyDown}
         >
-          {annotationTools.map(([id, label, Icon]) => (
+          {annotationTools().map(([id, label, Icon]) => (
             <ToolIconButton
               key={id}
               tooltip={label}
@@ -435,11 +437,11 @@ export function ImageAnnotationEditor({
               <Icon size={17} aria-hidden="true" />
             </ToolIconButton>
           ))}
-          <Tooltip label="标注颜色" side="top">
+          <Tooltip label={translate("标注颜色", "Label Colours")} side="top">
             <input
               className="image-annotation-color"
               type="color"
-              aria-label="标注颜色"
+              aria-label={translate("标注颜色", "Label Colours")}
               value={selected === undefined ? color : items[selected].color}
               onChange={(event) => {
                 const next = event.target.value;
@@ -449,7 +451,7 @@ export function ImageAnnotationEditor({
             />
           </Tooltip>
           <ToolIconButton
-            tooltip="擦除标注"
+            tooltip={translate("擦除标注", "Erase the labels")}
             tooltipSide="top"
             aria-pressed={tool === "erase"}
             onClick={() => selectTool("erase")}
@@ -458,7 +460,7 @@ export function ImageAnnotationEditor({
           </ToolIconButton>
           <span className="image-viewer-divider" aria-hidden="true" />
           <ToolIconButton
-            tooltip="撤销标注"
+            tooltip={translate("撤销标注", "Unmark")}
             tooltipSide="top"
             disabled={!history.cursor}
             onClick={() => stepHistory(-1)}
@@ -466,7 +468,7 @@ export function ImageAnnotationEditor({
             <Undo2 size={17} aria-hidden="true" />
           </ToolIconButton>
           <ToolIconButton
-            tooltip="重做标注"
+            tooltip={translate("重做标注", "Remark")}
             tooltipSide="top"
             disabled={history.cursor === history.versions.length - 1}
             onClick={() => stepHistory(1)}
@@ -475,13 +477,17 @@ export function ImageAnnotationEditor({
           </ToolIconButton>
           <ToolIconButton
             className="image-annotation-save"
-            tooltip="保存标注"
+            tooltip={translate("保存标注", "Save Tags")}
             tooltipSide="top"
             onClick={() => onSave(withText())}
           >
-            保存
+            {translate("保存", "Save")}
           </ToolIconButton>
-          <ToolIconButton tooltip="取消标注" tooltipSide="top" onClick={onCancel}>
+          <ToolIconButton
+            tooltip={translate("取消标注", "Unmark")}
+            tooltipSide="top"
+            onClick={onCancel}
+          >
             <X size={17} aria-hidden="true" />
           </ToolIconButton>
         </div>,

@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { isReducedMotion } from "@lumo/ui/motion";
 import { Button as UiButton } from "@lumo/ui";
 import { useState, type ReactNode } from "react";
@@ -20,7 +21,7 @@ function CodeSample({ children }: { children?: ReactNode }) {
     <div className="plugin-guide-code">
       <UiButton
         className="icon-button"
-        title={copied ? "已复制" : "复制代码"}
+        title={copied ? translate("已复制", "Copied") : translate("复制代码", "Copy code")}
         onClick={async (event) => {
           const content =
             event.currentTarget.parentElement?.querySelector("pre")?.textContent || "";
@@ -41,14 +42,20 @@ function CodeSample({ children }: { children?: ReactNode }) {
 
 export function PluginGuide({ onBack }: { onBack: () => void }) {
   return (
-    <section className="plugin-guide" aria-label="插件开发文档">
+    <section
+      className="plugin-guide"
+      aria-label={translate("插件开发文档", "Plugin Development Document")}
+    >
       <UiButton className="text-button plugin-guide-back" onClick={onBack}>
         <ArrowLeft size={15} />
-        返回插件
+        {translate("返回插件", "Return Plugin")}
       </UiButton>
       <div className="plugin-guide-layout">
-        <nav className="plugin-guide-toc" aria-label="插件文档目录">
-          <span>开发指南 · API v1</span>
+        <nav
+          className="plugin-guide-toc"
+          aria-label={translate("插件文档目录", "Plugin Document Directory")}
+        >
+          <span>{translate("开发指南 · API v1", "Development Guide. API v1")}</span>
           {sections.map((section) => (
             <UiButton
               key={section.id}

@@ -1,3 +1,4 @@
+import { localize, mobileLanguage } from "./mobile-copy";
 import {
   useEffect,
   useMemo,
@@ -31,7 +32,7 @@ import {
   shareLimits,
   shareLocalDateTime,
   shareMaxLifetimeMs,
-  shareRoleLabels,
+  shareRoleLabel,
   shareUploadCapability,
   type ShareCall,
 } from "@lumo/protocol/conversation-share";
@@ -130,7 +131,7 @@ function Action({
 function Expiry({
   value,
   onChange,
-  label = "到期时间",
+  label = localize("到期时间", "Expiration"),
   disabled,
   iconOnly,
 }: {
@@ -148,8 +149,8 @@ function Expiry({
   );
   const error =
     !clock.hour || !clock.minute || Number(clock.hour) > 23 || Number(clock.minute) > 59
-      ? "请输入有效的小时和分钟"
-      : shareExpiryError(time, now);
+      ? localize("请输入有效的小时和分钟", "Enter a valid hour and minute")
+      : shareExpiryError(time, now, localize);
   const first = new Date(now);
   first.setHours(0, 0, 0, 0);
   const last = shareLocalDateTime(now + shareMaxLifetimeMs).slice(0, 10);
@@ -183,7 +184,9 @@ function Expiry({
           onPress={openPicker}
         >
           <Ionicons name="calendar-outline" size={16} color={colors.secondary} />
-          <Text style={styles.actionText}>{shareExpiryLabel(value)}</Text>
+          <Text style={styles.actionText}>
+            {shareExpiryLabel(value, mobileLanguage.getLocale())}
+          </Text>
           <Ionicons name="chevron-down-outline" size={13} color={colors.muted} />
         </Pressable>
       )}
@@ -202,15 +205,17 @@ function Expiry({
                   onPress={() => setClock({ ...clock, day })}
                   style={[styles.dateRow, day === clock.day && styles.selected]}
                 >
-                  <Text style={styles.text}>{day.replaceAll("-", "/")}</Text>
+                  <Text style={styles.text}>
+                    {new Date(`${day}T12:00`).toLocaleDateString(mobileLanguage.getLocale())}
+                  </Text>
                   {day === clock.day && <Ionicons name="checkmark" size={17} color={colors.text} />}
                 </Pressable>
               ))}
             </ScrollView>
             <View style={styles.actions}>
-              <Text style={styles.muted}>时间</Text>
+              <Text style={styles.muted}>{localize("时间", "Time")}</Text>
               <TextInput
-                accessibilityLabel="小时"
+                accessibilityLabel={localize("小时", "Hour")}
                 inputMode="numeric"
                 maxLength={2}
                 style={[styles.input, styles.clock]}
@@ -219,7 +224,7 @@ function Expiry({
               />
               <Text style={styles.text}>:</Text>
               <TextInput
-                accessibilityLabel="分钟"
+                accessibilityLabel={localize("分钟", "Minute")}
                 inputMode="numeric"
                 maxLength={2}
                 style={[styles.input, styles.clock]}
@@ -229,9 +234,9 @@ function Expiry({
             </View>
             {!!error && <Text style={styles.muted}>{error}</Text>}
             <View style={styles.actions}>
-              <Action label="取消" onPress={() => setOpen(false)} />
+              <Action label={localize("取消", "Cancel")} onPress={() => setOpen(false)} />
               <Action
-                label="确定到期时间"
+                label={localize("确定到期时间", "Confirm expiration")}
                 kind="primary"
                 disabled={!!error}
                 onPress={() => {
@@ -293,7 +298,11 @@ export function MobileShareMessageControls({
       <View style={styles.inlineActions}>
         <Pressable
           accessibilityRole="checkbox"
-          accessibilityLabel={`选择这条${shareRoleLabels[role]}消息`}
+          accessibilityLabel={localize(
+            "选择这条{1}消息",
+            "Select this {1} message",
+            shareRoleLabel(role, localize),
+          )}
           accessibilityState={{ checked: !!row?.included, disabled: draft.working }}
           aria-checked={!!row?.included}
           disabled={draft.working}
@@ -303,11 +312,19 @@ export function MobileShareMessageControls({
         >
           {row?.included && <Ionicons name="checkmark" size={13} color="#fff" />}
         </Pressable>
-        {!!row?.masks.length && <Text style={styles.muted}>已标注遮盖</Text>}
-        {row?.kept && <Text style={styles.muted}>仅分享选区</Text>}
+        {!!row?.masks.length && (
+          <Text style={styles.muted}>{localize("已标注遮盖", "Marked for redaction")}</Text>
+        )}
+        {row?.kept && (
+          <Text style={styles.muted}>{localize("仅分享选区", "Share selection only")}</Text>
+        )}
         {!web && (
           <Action
-            label={annotating ? "完成标注" : "标注文字"}
+            label={
+              annotating
+                ? localize("完成标注", "Finish marking")
+                : localize("标注文字", "Mark text")
+            }
             onPress={() => {
               if (annotating) setAnnotating(false);
               else draft.withMessage(id, () => setAnnotating(true));
@@ -354,7 +371,7 @@ function ShareMessage({
               <Ionicons name="hardware-chip-outline" size={16} color={colors.muted} aria-hidden />
             ))}
           <Text style={styles.role} numberOfLines={1}>
-            {row.agent?.name || shareRoleLabels[row.role]}
+            {row.agent?.name || shareRoleLabel(row.role, localize)}
           </Text>
         </View>
         <View style={user ? styles.userBubble : undefined}>
@@ -372,7 +389,11 @@ function ShareMessage({
         </View>
         {!web && (
           <Action
-            label={annotating ? "完成标注" : "标注文字"}
+            label={
+              annotating
+                ? localize("完成标注", "Finish marking")
+                : localize("标注文字", "Mark text")
+            }
             onPress={() => setAnnotating(!annotating)}
             disabled={draft.working}
           />
@@ -380,7 +401,7 @@ function ShareMessage({
         {annotating && <NativeShareText row={row} draft={draft} preview />}
         {row.truncated && (
           <Action
-            label="读取剩余正文"
+            label={localize("读取剩余正文", "Load remaining text")}
             disabled={draft.working}
             onPress={() => void draft.readMore(row)}
           />
@@ -420,7 +441,7 @@ function NativeShareText({
         autoCorrect={false}
         autoCapitalize="none"
         showSoftInputOnFocus={false}
-        accessibilityLabel="长按选择要标注的文字"
+        accessibilityLabel={localize("长按选择要标注的文字", "Press and hold to select text")}
         onChangeText={(text) => {
           if (text !== body) input.current?.setNativeProps({ text: body });
         }}
@@ -450,10 +471,13 @@ function NativeShareText({
         </Text>
       </TextInput>
       {selection && (
-        <View style={styles.actions} accessibilityLabel="处理选中文字">
+        <View
+          style={styles.actions}
+          accessibilityLabel={localize("处理选中文字", "Edit selected text")}
+        >
           {masks.length ? (
             <Action
-              label="取消遮盖"
+              label={localize("取消遮盖", "Undo redaction")}
               disabled={draft.working}
               onPress={() => {
                 input.current?.blur();
@@ -463,15 +487,18 @@ function NativeShareText({
             />
           ) : (
             <>
-              <Action label="遮盖" onPress={() => choose("mask")} />
-              <Action label="仅保留选区" onPress={() => choose("keep")} />
+              <Action label={localize("遮盖", "Redact")} onPress={() => choose("mask")} />
+              <Action
+                label={localize("仅保留选区", "Keep selection only")}
+                onPress={() => choose("keep")}
+              />
             </>
           )}
         </View>
       )}
       {!preview && row.truncated && (
         <Action
-          label="读取剩余正文"
+          label={localize("读取剩余正文", "Load remaining text")}
           disabled={draft.working}
           onPress={() => void draft.readMore(row)}
         />
@@ -484,7 +511,14 @@ function shareCall(deviceId: string): ShareCall {
 }
 
 function copyLink(url: string, onCopy: () => void) {
-  void Clipboard.setStringAsync(url).then(onCopy, () => warn("无法自动复制，请手动选择链接。"));
+  void Clipboard.setStringAsync(url).then(onCopy, () =>
+    warn(
+      localize(
+        "无法自动复制，请手动选择链接。",
+        "Could not copy automatically. Select the link manually.",
+      ),
+    ),
+  );
 }
 
 export function useMobileConversationShare(
@@ -564,23 +598,23 @@ export function MobileShareSelectionHeader({
     <Animated.View style={{ opacity: motion }}>
       <View style={styles.toolbar}>
         <Text accessibilityRole="header" style={[styles.heading, styles.grow]}>
-          选择分享消息
+          {localize("选择分享消息", "Choose messages to share")}
         </Text>
         <View style={styles.actions}>
-          <Text style={styles.muted}>全选消息</Text>
+          <Text style={styles.muted}>{localize("全选消息", "Select all messages")}</Text>
           <Switch
-            accessibilityLabel="全选消息"
+            accessibilityLabel={localize("全选消息", "Select all messages")}
             value={draft.allSelected}
             disabled={draft.working || !draft.messages.length}
             onValueChange={() => void draft.toggleAll()}
           />
         </View>
-        <Action icon="close" label="取消分享" onPress={onClose} />
+        <Action icon="close" label={localize("取消分享", "Cancel share")} onPress={onClose} />
       </View>
       <View style={styles.range}>
         <View style={styles.line} />
         <Action
-          label="从这里选到最后一条"
+          label={localize("从这里选到最后一条", "Select from here to the end")}
           kind="muted"
           disabled={!draft.started || draft.working}
           onPress={() => {
@@ -606,16 +640,19 @@ export function MobileShareSelectionFooter({ share }: { share: MobileShareMode }
       <View style={styles.actions}>
         <Text accessibilityLiveRegion="polite" style={[styles.muted, styles.grow]}>
           {draft.included.length
-            ? `已选 ${draft.included.length} 条`
+            ? localize("已选 {1} 条", "Selected: {1}", draft.included.length)
             : web
-              ? "勾选消息，或选中文字遮盖"
-              : "勾选要分享的消息"}
+              ? localize("勾选消息，或选中文字遮盖", "Select messages or mark text to redact")
+              : localize("勾选要分享的消息", "Select messages to share")}
         </Text>
         {!draft.started && draft.error && !draft.working && (
-          <Action label="重试" onPress={() => void draft.readHistory("initial")} />
+          <Action
+            label={localize("重试", "Retry")}
+            onPress={() => void draft.readHistory("initial")}
+          />
         )}
         <Action
-          label="预览分享"
+          label={localize("预览分享", "Preview share")}
           kind="primary"
           disabled={
             !draft.included.length || draft.working || draft.included.length > shareLimits.messages
@@ -677,20 +714,31 @@ export function ConversationShare({ share }: { share: MobileShareMode }) {
           {!draft.published && (
             <Action
               icon="chevron-back"
-              label="返回选择"
+              label={localize("返回选择", "Back to selection")}
               onPress={() => showPreview(false)}
               disabled={draft.working}
             />
           )}
           <Text accessibilityRole="header" style={[styles.heading, styles.grow]}>
-            {draft.published ? "分享链接已生成" : "分享预览"}
+            {draft.published
+              ? localize("分享链接已生成", "Share link created")
+              : localize("分享预览", "Share preview")}
           </Text>
           {!draft.published && (
-            <Action label={raw ? "查看格式预览" : "核对发布原文"} onPress={() => setRaw(!raw)} />
+            <Action
+              label={
+                raw
+                  ? localize("查看格式预览", "Preview formatting")
+                  : localize("核对发布原文", "Review source text")
+              }
+              onPress={() => setRaw(!raw)}
+            />
           )}
           <Action
             icon={draft.published ? "checkmark" : "close"}
-            label={draft.published ? "完成" : "取消分享"}
+            label={
+              draft.published ? localize("完成", "Done") : localize("取消分享", "Cancel share")
+            }
             onPress={onClose}
             disabled={draft.working}
           />
@@ -698,20 +746,24 @@ export function ConversationShare({ share }: { share: MobileShareMode }) {
         {draft.published ? (
           <View style={styles.result}>
             <Text style={styles.muted}>
-              链接有效期至 {shareExpiryLabel(draft.published.expiresAt)}。
+              {localize(
+                "链接有效期至 {1}。",
+                "Link expires {1}.",
+                shareExpiryLabel(draft.published.expiresAt, mobileLanguage.getLocale()),
+              )}
             </Text>
             <Text selectable style={styles.text}>
               {draft.published.url}
             </Text>
             <View style={styles.actions}>
               <Action
-                label={copied ? "已复制" : "复制链接"}
+                label={copied ? localize("已复制", "Copied") : localize("复制链接", "Copy link")}
                 kind="primary"
                 onPress={() => copyLink(draft.published!.url, () => setCopied(true))}
               />
               {!web && (
                 <Action
-                  label="发送链接"
+                  label={localize("发送链接", "Send link")}
                   onPress={() => void Share.share({ message: draft.published!.url })}
                 />
               )}
@@ -720,9 +772,9 @@ export function ConversationShare({ share }: { share: MobileShareMode }) {
         ) : (
           <>
             <View style={styles.fields}>
-              <Text style={styles.muted}>分享标题</Text>
+              <Text style={styles.muted}>{localize("分享标题", "Share title")}</Text>
               <TextInput
-                accessibilityLabel="分享标题"
+                accessibilityLabel={localize("分享标题", "Share title")}
                 style={styles.input}
                 maxLength={shareLimits.title}
                 value={draft.title}
@@ -730,17 +782,24 @@ export function ConversationShare({ share }: { share: MobileShareMode }) {
                 editable={!draft.working}
               />
               {!!draft.title.trim() && draft.content.title !== draft.title.trim() && (
-                <Text style={styles.muted}>公开标题为 {draft.content.title}</Text>
+                <Text style={styles.muted}>
+                  {localize("公开标题为", "Public title")} {draft.content.title}
+                </Text>
               )}
               <View style={styles.actions}>
-                <Text style={styles.muted}>到期时间</Text>
+                <Text style={styles.muted}>{localize("到期时间", "Expiration")}</Text>
                 <Expiry
                   value={draft.expiresAt}
                   onChange={draft.setExpiresAt}
                   disabled={draft.working}
                 />
               </View>
-              <Text style={styles.muted}>公开页按原文展示，包含 Markdown 标记和链接地址。</Text>
+              <Text style={styles.muted}>
+                {localize(
+                  "公开页按原文展示，包含 Markdown 标记和链接地址。",
+                  "The public page shows the original text, including Markdown syntax and link addresses.",
+                )}
+              </Text>
             </View>
             <ScrollView
               style={styles.grow}
@@ -774,11 +833,18 @@ export function ConversationShare({ share }: { share: MobileShareMode }) {
               <View style={styles.actions}>
                 <Text style={[styles.muted, styles.grow]}>
                   {draft.included.length
-                    ? `已选 ${draft.included.length} 条`
-                    : "点选消息或长按文字遮盖"}
+                    ? localize("已选 {1} 条", "Selected: {1}", draft.included.length)
+                    : localize(
+                        "点选消息或长按文字遮盖",
+                        "Select messages or press and hold text to redact it",
+                      )}
                 </Text>
                 <Action
-                  label={draft.working ? "发布中…" : "发布分享"}
+                  label={
+                    draft.working
+                      ? localize("发布中…", "Publishing…")
+                      : localize("发布分享", "Publish share")
+                  }
                   kind="primary"
                   disabled={draft.working || !!draft.validation}
                   onPress={() => void draft.publish()}
@@ -802,30 +868,37 @@ export function ConversationShareManager({
   const list = useShareManager(shareCall(deviceId));
   const [copied, setCopied] = useState("");
   function remove(id: string) {
-    const body = "删除后，访问此链接将显示 404。";
+    const body = localize(
+      "删除后，访问此链接将显示 404。",
+      "Anyone following this link will see a 404 after deletion.",
+    );
     if (web) {
       if (window.confirm(body)) void list.remove(id);
     } else {
-      Alert.alert("删除分享", body, [
-        { text: "取消", style: "cancel" },
-        { text: "删除", style: "destructive", onPress: () => void list.remove(id) },
+      Alert.alert(localize("删除分享", "Delete share"), body, [
+        { text: localize("取消", "Cancel"), style: "cancel" },
+        {
+          text: localize("删除", "Delete"),
+          style: "destructive",
+          onPress: () => void list.remove(id),
+        },
       ]);
     }
   }
   return (
     <>
       <View style={mobileStyles.header}>
-        <Action icon="chevron-back" label="返回" onPress={onBack} />
+        <Action icon="chevron-back" label={localize("返回", "Back")} onPress={onBack} />
         <Text
           accessibilityRole="header"
           numberOfLines={1}
           style={[mobileStyles.chatTitle, styles.grow]}
         >
-          分享管理
+          {localize("分享管理", "Manage shares")}
         </Text>
         <Action
           icon="refresh-outline"
-          label="刷新分享"
+          label={localize("刷新分享", "Refresh shares")}
           disabled={list.working}
           onPress={() => void list.refresh()}
         />
@@ -836,8 +909,12 @@ export function ConversationShareManager({
             {list.error}
           </Text>
         )}
-        {list.working && !list.shares && <Text style={styles.muted}>正在读取分享…</Text>}
-        {list.shares?.length === 0 && <Text style={styles.muted}>暂无分享链接</Text>}
+        {list.working && !list.shares && (
+          <Text style={styles.muted}>{localize("正在读取分享…", "Loading shares…")}</Text>
+        )}
+        {list.shares?.length === 0 && (
+          <Text style={styles.muted}>{localize("暂无分享链接", "No share links")}</Text>
+        )}
         {list.shares?.map((row) => (
           <View key={row.id} style={styles.record}>
             <View style={styles.recordInfo}>
@@ -846,17 +923,20 @@ export function ConversationShareManager({
               </Text>
               <View style={styles.recordMeta}>
                 <Text style={styles.recordMetaText}>
-                  {row.closed ? "已关闭 · " : ""}
-                  {row.messages} 条消息
+                  {row.closed ? localize("已关闭 · ", "Closed · ") : ""}
+                  {row.messages} {localize("条消息", "messages")}
                 </Text>
-                <Text style={styles.recordMetaText}>到期 {shareExpiryLabel(row.expiresAt)}</Text>
+                <Text style={styles.recordMetaText}>
+                  {localize("到期", "Expires")}{" "}
+                  {shareExpiryLabel(row.expiresAt, mobileLanguage.getLocale())}
+                </Text>
               </View>
             </View>
             <View style={styles.recordActions}>
               <Action
                 compact
                 icon="trash-outline"
-                label="删除分享"
+                label={localize("删除分享", "Delete share")}
                 kind="danger"
                 disabled={list.working}
                 onPress={() => remove(row.id)}
@@ -864,14 +944,18 @@ export function ConversationShareManager({
               <Expiry
                 iconOnly
                 value={row.expiresAt}
-                label="编辑到期时间"
+                label={localize("编辑到期时间", "Edit expiration")}
                 disabled={list.working || row.closed}
                 onChange={(time) => void list.update(row.id, time)}
               />
               <Action
                 compact
                 icon={copied === row.id ? "checkmark" : "copy-outline"}
-                label={copied === row.id ? "已复制" : "复制链接"}
+                label={
+                  copied === row.id
+                    ? localize("已复制", "Copied")
+                    : localize("复制链接", "Copy link")
+                }
                 disabled={list.working || row.closed}
                 onPress={() => copyLink(row.url, () => setCopied(row.id))}
               />

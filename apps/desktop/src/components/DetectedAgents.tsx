@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button } from "@lumo/ui";
 import { Check } from "lucide-react";
 import type { Agent, Detection } from "../lib/types";
@@ -16,7 +17,11 @@ export function DetectedAgents({
 }) {
   if (!detected.length) return null;
   return (
-    <div className="setup-detected-list" role="group" aria-label="可选 Agent">
+    <div
+      className="setup-detected-list"
+      role="group"
+      aria-label={translate("可选 Agent", "Available agents")}
+    >
       {detected.map(({ agent, detection }) => {
         const selected = agent.id === selectedId;
         return (
@@ -32,7 +37,9 @@ export function DetectedAgents({
             <AgentMark agent={agent} size={24} />
             <span className="setup-detected-agent-copy">
               <strong>{agent.name}</strong>
-              {detection.readiness === "unavailable" && <small>暂不可用</small>}
+              {detection.readiness === "unavailable" && (
+                <small>{translate("暂不可用", "Unavailable")}</small>
+              )}
             </span>
             {selected && <Check size={14} aria-hidden="true" />}
           </Button>

@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Text, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -103,7 +104,7 @@ export function ModelOptions({
   const options =
     kind === "model"
       ? [
-          { id: "", name: "跟随 CLI 默认" },
+          { id: "", name: localize("跟随 CLI 默认", "Use CLI default") },
           ...(catalog?.native || []).map((item) => ({ id: "native:" + item.id, name: item.name })),
           ...(customModels ? catalog?.profiles || [] : []).map((item) => ({
             id: "custom:" + item.id,
@@ -114,8 +115,12 @@ export function ModelOptions({
           {
             id: "",
             name: model?.defaultReasoningEffort
-              ? `自动（默认：${reasoningEffortLabel(model.defaultReasoningEffort, efforts)}）`
-              : "自动（模型默认）",
+              ? localize(
+                  "自动（默认：{1}）",
+                  "Automatic (default: {1})",
+                  reasoningEffortLabel(model.defaultReasoningEffort, efforts),
+                )
+              : localize("自动（模型默认）", "Automatic (model default)"),
           },
           ...efforts.map((item) => ({
             id: item.reasoningEffort,
@@ -134,19 +139,25 @@ export function ModelOptions({
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="刷新模型列表"
+          accessibilityLabel={localize("刷新模型列表", "Refresh models")}
           disabled={disabled || loading}
           onPress={onRefresh}
           style={{ minWidth: 44, minHeight: 44, justifyContent: "center", alignItems: "center" }}
         >
-          <Text style={[styles.smallMuted, (disabled || loading) && { opacity: 0.4 }]}>刷新</Text>
+          <Text style={[styles.smallMuted, (disabled || loading) && { opacity: 0.4 }]}>
+            {localize("刷新", "Refresh")}
+          </Text>
         </Pressable>
       </View>
       {options.map((item) => (
         <Pressable
           key={item.id}
           accessibilityRole="button"
-          accessibilityLabel={kind === "effort" ? `思考深度：${item.name}` : item.name}
+          accessibilityLabel={
+            kind === "effort"
+              ? localize("思考深度：{1}", "Reasoning effort: {1}", item.name)
+              : item.name
+          }
           disabled={disabled}
           accessibilityState={{ selected: (kind === "model" ? value : effort) === item.id }}
           style={styles.sheetOption}
@@ -159,21 +170,39 @@ export function ModelOptions({
         </Pressable>
       ))}
       {loading && !catalog && (
-        <ActivityIndicator accessibilityLabel="正在读取模型" color={colors.accent} />
+        <ActivityIndicator
+          accessibilityLabel={localize("正在读取模型", "Loading models")}
+          color={colors.accent}
+        />
       )}
       {!!error && (
         <Text accessibilityRole="alert" style={styles.empty}>
-          {catalog?.native.length ? `暂时无法更新，保留已加载的模型。${error}` : error}
+          {catalog?.native.length
+            ? localize(
+                "暂时无法更新，保留已加载的模型。{1}",
+                "Models could not be updated. Showing the previously loaded list. {1}",
+                error,
+              )
+            : error}
         </Text>
       )}
       {kind === "effort" && catalog && !efforts.length && (
-        <Text style={styles.empty}>当前模型未提供可选择的思考深度，使用模型默认设置。</Text>
+        <Text style={styles.empty}>
+          {localize(
+            "当前模型未提供可选择的思考深度，使用模型默认设置。",
+            "This model uses its default reasoning effort and offers no other options.",
+          )}
+        </Text>
       )}
       {kind === "model" &&
         catalog &&
         !catalog.native.length &&
         !catalog.profiles.length &&
-        !error && <Text style={styles.empty}>当前 Agent 使用 CLI 默认模型。</Text>}
+        !error && (
+          <Text style={styles.empty}>
+            {localize("当前 Agent 使用 CLI 默认模型。", "This Agent uses the CLI's default model.")}
+          </Text>
+        )}
     </>
   );
 }

@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button } from "@lumo/ui";
 import { FileCode2, FolderTree, GripVertical, RotateCcw, Terminal, X } from "lucide-react";
 import { useRef, useState, type PointerEvent } from "react";
@@ -10,8 +11,25 @@ import {
 } from "../lib/file-workbench-layout";
 import { ToolIconButton } from "./Tooltip";
 
-const names = { files: "文件列表", terminal: "终端" };
-const positions = { left: "左侧", right: "右侧", bottom: "下方" };
+const names = {
+  get files() {
+    return translate("文件列表", "File List");
+  },
+  get terminal() {
+    return translate("终端", "Terminal");
+  },
+};
+const positions = {
+  get left() {
+    return translate("左侧", "Left");
+  },
+  get right() {
+    return translate("右侧", "Right");
+  },
+  get bottom() {
+    return translate("下方", "Bottom");
+  },
+};
 
 export function FileWorkbenchLayoutEditor({
   layout,
@@ -31,7 +49,7 @@ export function FileWorkbenchLayoutEditor({
   const skipClick = useRef(false);
   const place = (module: FileWorkbenchModule, position: FileWorkbenchPosition) => {
     onChange(moveFileWorkbenchModule(layout, module, position));
-    setNotice(`${names[module]}已移至${positions[position]}`);
+    setNotice(translate("{0}已移至{1}", "{0} moved to {1}", names[module], positions[position]));
     setSelected(undefined);
     setTarget(undefined);
   };
@@ -47,7 +65,7 @@ export function FileWorkbenchLayoutEditor({
       className="file-layout-module"
       data-module={id}
       aria-pressed={selected === id}
-      aria-label={`移动${names[id]}`}
+      aria-label={translate("移动{0}", "Move {0}", names[id])}
       onClick={() => {
         if (!skipClick.current) setSelected(id);
         skipClick.current = false;
@@ -89,7 +107,7 @@ export function FileWorkbenchLayoutEditor({
   return (
     <section
       className="file-layout-customizer"
-      aria-label="调整查看器布局"
+      aria-label={translate("调整查看器布局", "Adjust Viewer Layout")}
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         if (selected) {
@@ -100,12 +118,17 @@ export function FileWorkbenchLayoutEditor({
     >
       <header>
         <div>
-          <strong>调整布局</strong>
-          <p>拖动模块到高亮区域，编辑区会自动填满剩余空间</p>
+          <strong>{translate("调整布局", "Adjust Layout")}</strong>
+          <p>
+            {translate(
+              "拖动模块到高亮区域，编辑区会自动填满剩余空间",
+              "Drag modules to highlight areas and the editing area automatically fills the remaining space",
+            )}
+          </p>
         </div>
         <ToolIconButton
           className="icon-button"
-          tooltip="恢复默认布局"
+          tooltip={translate("恢复默认布局", "Restore default layout")}
           onClick={() => {
             onChange(defaultFileWorkbenchLayout);
             setSelected(undefined);
@@ -113,7 +136,11 @@ export function FileWorkbenchLayoutEditor({
         >
           <RotateCcw size={15} />
         </ToolIconButton>
-        <ToolIconButton className="icon-button" tooltip="完成布局调整" onClick={onClose}>
+        <ToolIconButton
+          className="icon-button"
+          tooltip={translate("完成布局调整", "The layout adjustment is complete.")}
+          onClick={onClose}
+        >
           <X size={16} />
         </ToolIconButton>
       </header>
@@ -121,7 +148,7 @@ export function FileWorkbenchLayoutEditor({
         <div className="file-layout-editor-area" data-terminal-position={layout.terminal}>
           <div className="file-layout-code">
             <FileCode2 size={28} />
-            <span>编辑区</span>
+            <span>{translate("编辑区", "Edit Area")}</span>
             <i />
             <i />
             <i />
@@ -130,7 +157,10 @@ export function FileWorkbenchLayoutEditor({
         </div>
         {module("files")}
         {selected && (
-          <div className="file-layout-destinations" aria-label={`选择${names[selected]}的位置`}>
+          <div
+            className="file-layout-destinations"
+            aria-label={translate("选择{0}的位置", "Select the location of {0}", names[selected])}
+          >
             {(["left", "right", "bottom"] as const)
               .filter((position) => selected !== "files" || position !== "bottom")
               .map((position) => (
@@ -141,16 +171,25 @@ export function FileWorkbenchLayoutEditor({
                   data-highlighted={target === position}
                   onClick={() => place(selected, position)}
                 >
-                  <span>放到{positions[position]}</span>
+                  <span>
+                    {translate("放到", "Place ")}
+                    {positions[position]}
+                  </span>
                 </Button>
               ))}
           </div>
         )}
       </div>
       <footer>
-        <span role="status">{notice || "也可以点击模块，再选择目标区域"}</span>
+        <span role="status">
+          {notice ||
+            translate(
+              "也可以点击模块，再选择目标区域",
+              "You can also click on the module and select the target area",
+            )}
+        </span>
         <Button className="primary" onClick={onClose}>
-          完成
+          {translate("完成", "Completed")}
         </Button>
       </footer>
     </section>

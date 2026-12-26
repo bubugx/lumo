@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { Asset } from "expo-asset";
 import { File } from "expo-file-system";
 import * as Clipboard from "expo-clipboard";
@@ -76,7 +77,11 @@ export function MermaidDiagram({ source }: { source: string }) {
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={showSource ? "查看流程图" : "查看流程图源码"}
+          accessibilityLabel={
+            showSource
+              ? localize("查看流程图", "View diagram")
+              : localize("查看流程图源码", "View diagram source")
+          }
           accessibilityState={{ selected: showSource }}
           hitSlop={6}
           onPress={() => setShowSource((value) => !value)}
@@ -87,11 +92,17 @@ export function MermaidDiagram({ source }: { source: string }) {
             size={15}
             color={colors.text}
           />
-          <Text style={{ color: colors.text, fontSize: 12 }}>{showSource ? "流程图" : "源码"}</Text>
+          <Text style={{ color: colors.text, fontSize: 12 }}>
+            {showSource ? localize("流程图", "Diagram") : localize("源码", "Source")}
+          </Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={copied ? "已复制流程图源码" : "复制流程图源码"}
+          accessibilityLabel={
+            copied
+              ? localize("已复制流程图源码", "Diagram source copied")
+              : localize("复制流程图源码", "Copy diagram source")
+          }
           hitSlop={6}
           onPress={() => void copy()}
           style={{ padding: 7, minHeight: 32 }}
@@ -128,11 +139,19 @@ export function MermaidDiagram({ source }: { source: string }) {
         />
       )}
       {failed && (
-        <Text style={{ color: colors.muted, padding: 12 }}>图表暂无法解析，已保留源码。</Text>
+        <Text style={{ color: colors.muted, padding: 12 }}>
+          {localize(
+            "图表暂无法解析，已保留源码。",
+            "The diagram could not be parsed. Its source is still available.",
+          )}
+        </Text>
       )}
       {copyError && (
         <Text accessibilityRole="alert" style={{ color: colors.text, padding: 12 }}>
-          复制失败，请切换源码后手动复制。
+          {localize(
+            "复制失败，请切换源码后手动复制。",
+            "Copy failed. Switch to the source and copy it manually.",
+          )}
         </Text>
       )}
     </View>

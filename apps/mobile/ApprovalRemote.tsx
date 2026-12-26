@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
 import { View, Text, TextInput, Pressable } from "react-native";
 import type { RemoteApproval } from "@lumo/protocol/remote-types";
@@ -39,12 +40,18 @@ export function ApprovalRemote({
   const questions = raw.length
     ? raw.map((q: any, i: number) => ({
         id: String(q.id || q.question || q.header || i),
-        title: String(q.question || q.header || "你的选择"),
+        title: String(q.question || q.header || localize("你的选择", "Your choice")),
         options: Array.isArray(q.options)
           ? q.options.map((o: any) => (typeof o === "string" ? o : o.label))
           : [],
       }))
-    : [{ id: "answer", title: approval.title || "请补充信息", options: [] }];
+    : [
+        {
+          id: "answer",
+          title: approval.title || localize("请补充信息", "More information needed"),
+          options: [],
+        },
+      ];
   const respond = async (allow: boolean) => {
     if (!connected || busy) return;
     const deviceId = connection.state.activeDeviceId;
@@ -69,11 +76,22 @@ export function ApprovalRemote({
         await connection
           .viewSession(deviceId, sessionId, true)
           .then((applied) => {
-            if (!applied) throw Error("审批状态读取已被更新的会话取代");
+            if (!applied)
+              throw Error(
+                localize(
+                  "审批状态读取已被更新的会话取代",
+                  "The approval state was replaced by a newer conversation update.",
+                ),
+              );
           })
           .catch(() => {
             if (mounted.current && current.current === owner && generation.current === version)
-              setError("这条审批的状态已变化，未重复提交。最新状态暂时无法读取，请重新同步会话。");
+              setError(
+                localize(
+                  "这条审批的状态已变化，未重复提交。最新状态暂时无法读取，请重新同步会话。",
+                  "This approval has changed. Your response was not sent again. Resync the conversation to retrieve the latest status.",
+                ),
+              );
           });
       }
     } finally {
@@ -87,21 +105,25 @@ export function ApprovalRemote({
     <Glass style={styles.approval}>
       <Text style={styles.approvalTitle}>
         {approval.question
-          ? "需要你补充信息"
+          ? localize("需要你补充信息", "More information is needed from you")
           : approval.title?.includes("/request")
-            ? "授权 Agent 操作"
-            : approval.title || "需要你的确认"}
+            ? localize("授权 Agent 操作", "Authorize Agent action")
+            : approval.title || localize("需要你的确认", "Your confirmation is needed")}
       </Text>
       {lumo?.lumoAction === "projectSetup" ? (
         <Text style={styles.approvalBody}>
-          请在任务所在电脑为「{lumo.name}」关联工作目录。保存后，管家会接着处理本次请求。
+          {localize(
+            "请在任务所在电脑为「{1}」关联工作目录。保存后，管家会接着处理本次请求。",
+            "On the computer running the task, add a working directory for “{1}”. The Assistant will resume this request when you save.",
+            lumo.name,
+          )}
         </Text>
       ) : lumo?.lumoAction === "teamPlan" ? (
         <View style={{ gap: 8 }}>
           <Text style={styles.approvalTitle}>{lumo.title}</Text>
           <Text style={styles.approvalBody}>
             {lumo.projectName} · {lumo.roles.find((role) => role.id === lumo.coordinatorId)?.name}
-            负责协调
+            {localize("负责协调", "Coordinator")}
           </Text>
           <Text style={styles.approvalBody}>{lumo.objective}</Text>
           {lumo.tasks.map((task) => (
@@ -110,10 +132,18 @@ export function ApprovalRemote({
               <Text style={styles.approvalBody}>
                 {lumo.roles.find((role) => role.id === task.roleId)?.name}
                 {task.dependsOn.length > 0 &&
-                  ` · 等待 ${task.dependsOn.map((id) => lumo.tasks.find((step) => step.id === id)?.title || id).join("、")}`}
+                  localize(
+                    " · 等待 {1}",
+                    " · Waiting on {1}",
+                    task.dependsOn
+                      .map((id) => lumo.tasks.find((step) => step.id === id)?.title || id)
+                      .join("、"),
+                  )}
               </Text>
               <Text style={styles.approvalBody}>{task.instruction}</Text>
-              <Text style={styles.approvalBody}>交付 {task.deliverable}</Text>
+              <Text style={styles.approvalBody}>
+                {localize("交付", "Deliverable")} {task.deliverable}
+              </Text>
             </View>
           ))}
         </View>
@@ -135,7 +165,7 @@ export function ApprovalRemote({
             <TextInput
               value={answers[q.id] || ""}
               onChangeText={(text) => setAnswers((a) => ({ ...a, [q.id]: text }))}
-              placeholder="输入你的回答…"
+              placeholder={localize("输入你的回答…", "Enter your answer…")}
               placeholderTextColor={colors.muted}
               style={styles.linkInput}
             />
@@ -154,7 +184,12 @@ export function ApprovalRemote({
             </Text>
           )}
           {!approval.description && !command && (
-            <Text style={styles.approvalBody}>Agent 未提供操作目标。</Text>
+            <Text style={styles.approvalBody}>
+              {localize(
+                "Agent 未提供操作目标。",
+                "The Agent did not specify a target for this action.",
+              )}
+            </Text>
           )}
         </View>
       )}
@@ -164,19 +199,24 @@ export function ApprovalRemote({
         </Text>
       )}
       {approval.localOnly && (
-        <Text style={styles.approvalBody}>请在运行任务的电脑上查看并确认。</Text>
+        <Text style={styles.approvalBody}>
+          {localize(
+            "请在运行任务的电脑上查看并确认。",
+            "Review and confirm on the computer running the task.",
+          )}
+        </Text>
       )}
       <View style={styles.inlineActions}>
         <Action
           secondary
           title={
             lumo?.lumoAction === "projectSetup"
-              ? "取消本次配置"
+              ? localize("取消本次配置", "Cancel configuration")
               : lumo
-                ? "拒绝方案"
+                ? localize("拒绝方案", "Reject plan")
                 : approval.question
-                  ? "取消"
-                  : "拒绝"
+                  ? localize("取消", "Cancel")
+                  : localize("拒绝", "Reject")
           }
           disabled={busy || !connected}
           onPress={() => void respond(false)}
@@ -185,10 +225,10 @@ export function ApprovalRemote({
           <Action
             title={
               lumo?.lumoAction === "teamPlan"
-                ? "确认并启动团队"
+                ? localize("确认并启动团队", "Confirm and launch team")
                 : approval.question
-                  ? "提交回答"
-                  : "允许"
+                  ? localize("提交回答", "Submit answer")
+                  : localize("允许", "Allow")
             }
             disabled={
               busy ||

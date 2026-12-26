@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { FileDiff } from "./FileDiff";
 import { ArtifactTextLink } from "./ArtifactViewer";
 import React, { useState } from "react";
@@ -26,7 +27,8 @@ export function MessageChanges({ message, sessionId }: { message: Message; sessi
         "get_message_changes",
         { sessionId, messageId: message.id, offset: files.length },
       );
-      if (!result.changes.length) throw Error("暂时无法读取其余文件");
+      if (!result.changes.length)
+        throw Error(localize("暂时无法读取其余文件", "Could not load the remaining files"));
       setExtra((value) => [...value, ...result.changes]);
       return result.changes;
     } catch (e) {
@@ -37,10 +39,10 @@ export function MessageChanges({ message, sessionId }: { message: Message; sessi
   };
   const remaining = count - changes.length;
   return (
-    <View style={s.root} accessibilityLabel="文件变更">
+    <View style={s.root} accessibilityLabel={localize("文件变更", "File changes")}>
       <View style={s.heading}>
         <Ionicons name="git-compare-outline" size={16} color={colors.secondary} />
-        <Text style={s.title}>已变更 {count} 个文件</Text>
+        <Text style={s.title}>{localize("已变更 {1} 个文件", "Changed files: {1}", count)}</Text>
       </View>
       {changes.map((file, index) => (
         <View key={`${file.path}:${index}`} style={s.row}>
@@ -53,7 +55,7 @@ export function MessageChanges({ message, sessionId }: { message: Message; sessi
             {supportsDiff ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`查看变更 ${file.path}`}
+                accessibilityLabel={localize("查看变更 {1}", "View changes to {1}", file.path)}
                 onPress={() => setDiff(file.path)}
                 style={{ minHeight: 30, justifyContent: "center" }}
               >
@@ -63,15 +65,26 @@ export function MessageChanges({ message, sessionId }: { message: Message; sessi
               <ArtifactTextLink href={file.path}>{file.path}</ArtifactTextLink>
             )}
           </View>
-          <Text accessibilityLabel={`新增 ${file.additions || 0} 行`} style={s.add}>
+          <Text
+            accessibilityLabel={localize("新增 {1} 行", "Lines added: {1}", file.additions || 0)}
+            style={s.add}
+          >
             +{file.additions || 0}
           </Text>
-          <Text accessibilityLabel={`删除 ${file.deletions || 0} 行`} style={s.remove}>
+          <Text
+            accessibilityLabel={localize("删除 {1} 行", "Lines removed: {1}", file.deletions || 0)}
+            style={s.remove}
+          >
             −{file.deletions || 0}
           </Text>
         </View>
       ))}
-      {busy && <ActivityIndicator accessibilityLabel="加载文件变更" color={colors.accent} />}
+      {busy && (
+        <ActivityIndicator
+          accessibilityLabel={localize("加载文件变更", "Load file changes")}
+          color={colors.accent}
+        />
+      )}
       {!!error && <Text style={s.error}>{error}</Text>}
       {count > 10 && (
         <View style={s.actions}>
@@ -85,7 +98,9 @@ export function MessageChanges({ message, sessionId }: { message: Message; sessi
             disabled={busy}
           >
             <Text style={s.hint}>
-              {expanded ? "收起文件列表" : `展开其余 ${count - 10} 个文件`}
+              {expanded
+                ? localize("收起文件列表", "Collapse file list")
+                : localize("展开其余 {1} 个文件", "Show remaining files ({1})", count - 10)}
             </Text>
           </Pressable>
           {expanded && remaining > 0 && (
@@ -95,7 +110,9 @@ export function MessageChanges({ message, sessionId }: { message: Message; sessi
               disabled={busy}
               onPress={() => void loadMore()}
             >
-              <Text style={s.hint}>继续加载（剩余 {remaining} 个）</Text>
+              <Text style={s.hint}>
+                {localize("继续加载（剩余 {1} 个）", "Load more ({1} remaining)", remaining)}
+              </Text>
             </Pressable>
           )}
         </View>

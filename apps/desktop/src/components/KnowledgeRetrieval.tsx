@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton } from "@lumo/ui";
 import { useEffect, useState } from "react";
 import { Download, Loader2, SearchCheck } from "lucide-react";
@@ -39,23 +40,47 @@ export function KnowledgeRetrieval({ resources }: { resources: Resource[] }) {
   const ready = status?.state === "ready";
   const active = preparing || ["downloading", "indexing"].includes(status?.state || "");
   return (
-    <section className="knowledge-retrieval" aria-label="本地混合检索">
+    <section
+      className="knowledge-retrieval"
+      aria-label={translate("本地混合检索", "Local Mixed Search")}
+    >
       {active ? <Loader2 size={17} className="spin" /> : <SearchCheck size={17} />}
       <div>
-        <strong>{ready ? "混合检索" : "本地语义检索"}</strong>
+        <strong>
+          {ready
+            ? translate("混合检索", "Mixed Search")
+            : translate("本地语义检索", "Local syntax search")}
+        </strong>
         <p role="status">
           {error ||
             (active
-              ? status?.message || "准备本地模型…"
+              ? status?.message || translate("准备本地模型…", "Prepare local models...")
               : ready
-                ? `全文 + 语义 · 已索引 ${status?.indexed || 0} 个片段`
-                : status?.message || "准备开源模型后，在本机进行全文与语义混合检索。")}
+                ? translate(
+                    "全文 + 语义 · 已索引 {0} 个片段",
+                    "Full text + semantic. Indexed {0} clips",
+                    status?.indexed || 0,
+                  )
+                : status?.message ||
+                  translate(
+                    "准备开源模型后，在本机进行全文与语义混合检索。",
+                    "When open-source models are prepared, the full text and semantic combinations will be performed on this machine.",
+                  ))}
         </p>
         {!ready && !active && !error && status?.state !== "error" && (
-          <small>首次下载约 465 MiB，之后可离线使用；文档不上传，未准备时使用全文检索。</small>
+          <small>
+            {translate(
+              "首次下载约 465 MiB，之后可离线使用；文档不上传，未准备时使用全文检索。",
+              "The first download is about 465 MiB, which can then be used offline; the document is not available and full-text searches are used when not prepared.",
+            )}
+          </small>
         )}
         {status?.state === "downloading" && (
-          <progress aria-label="本地模型下载进度" value={status.downloaded} max={status.total} />
+          <progress
+            aria-label={translate("本地模型下载进度", "Local model download progress")}
+            value={status.downloaded}
+            max={status.total}
+          />
         )}
       </div>
       {(!ready || (status?.indexed || 0) < (status?.chunks || 0)) && (
@@ -74,13 +99,15 @@ export function KnowledgeRetrieval({ resources }: { resources: Resource[] }) {
           }}
         >
           {active ? (
-            "准备中…"
+            translate("准备中…", "Ready...")
           ) : ready ? (
-            "补建索引"
+            translate("补建索引", "Complementary Index")
           ) : (
             <>
               <Download size={14} />
-              {status?.state === "error" ? "重试" : "准备模型"}
+              {status?.state === "error"
+                ? translate("重试", "Try again")
+                : translate("准备模型", "Prepare the model.")}
             </>
           )}
         </UiButton>

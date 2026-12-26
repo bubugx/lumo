@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { Clock3, Loader2, Pause, ShieldAlert } from "lucide-react";
 import { Button } from "@lumo/ui";
@@ -80,10 +81,14 @@ function RemoteLumoEntry({ deviceId }: { deviceId: string }) {
       disabled={connection?.status !== "connected" || !supported}
       title={
         connection?.status !== "connected"
-          ? `${computerName(deviceId)} 暂时无法连接`
+          ? translate("{0} 暂时无法连接", "{0} temporarily cannot connect", computerName(deviceId))
           : supported
-            ? `打开 ${computerName(deviceId)} 的 Lumo 管家`
-            : `请更新 ${computerName(deviceId)} 上的 Lumo`
+            ? translate("打开 {0} 的 Lumo 管家", "Open {0}'s Lumo manager.", computerName(deviceId))
+            : translate(
+                "请更新 {0} 上的 Lumo",
+                "Update {0}'s Lumo manager.",
+                computerName(deviceId),
+              )
       }
       onOpen={() => void open()}
     />
@@ -118,8 +123,11 @@ function Entry({
   return (
     <Button
       className={`lumo-entry${active ? " active" : ""}`}
-      aria-label="Lumo 统一管家"
-      title={[title, activity?.description].filter(Boolean).join(" · ") || "Lumo 统一管家"}
+      aria-label={translate("Lumo 统一管家", "Lumo Unified Assistant")}
+      title={
+        [title, activity?.description].filter(Boolean).join(" · ") ||
+        translate("Lumo 统一管家", "Lumo Unified Assistant")
+      }
       disabled={disabled}
       loading={busy}
       onClick={onOpen}

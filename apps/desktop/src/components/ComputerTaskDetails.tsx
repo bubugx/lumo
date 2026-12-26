@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { Button, Empty, MessageFeedback } from "@lumo/ui";
 import { FileText, Plus, Unlink } from "lucide-react";
@@ -104,16 +105,22 @@ export function ComputerTaskResources({
     }
   };
   return (
-    <section className="task-resources" aria-label="任务关联资源">
+    <section
+      className="task-resources"
+      aria-label={translate("任务关联资源", "Mission-related resources")}
+    >
       <header>
-        <h3>关联资源{item.resources?.length ? ` · ${item.resources.length}` : ""}</h3>
+        <h3>
+          {translate("关联资源", "Associated resources ")}
+          {item.resources?.length ? ` · ${item.resources.length}` : ""}
+        </h3>
         <div>
           <Button
             className="secondary"
             disabled={!online || pending}
             onClick={() => setRevision((value) => value + 1)}
           >
-            刷新
+            {translate("刷新", "Refresh")}
           </Button>
           <Button
             className="secondary"
@@ -121,16 +128,27 @@ export function ComputerTaskResources({
             onClick={() => setPicker((value) => !value)}
           >
             <Plus size={14} />
-            挂载资源
+            {translate("挂载资源", "Mount Resource")}
           </Button>
         </div>
       </header>
       <p className="task-connection-hint">
-        资源保存在 {computerName(deviceId)}
-        ，可打开来源会话继续处理。开始执行或提交补充说明时，关联资源会提供给执行器。
+        {translate("资源保存在 ", "Save Resource In ")}
+        {computerName(deviceId)}
+        {translate(
+          "，可打开来源会话继续处理。开始执行或提交补充说明时，关联资源会提供给执行器。",
+          ", you can open the source session to continue processing. The associated resources will be made available to the executor when starting or submitting additional instructions.",
+        )}
       </p>
       {error && <MessageFeedback>{error}</MessageFeedback>}
-      {!online && <p className="inbox-muted">执行电脑暂时无法连接，连接后可读取最新资源。</p>}
+      {!online && (
+        <p className="inbox-muted">
+          {translate(
+            "执行电脑暂时无法连接，连接后可读取最新资源。",
+            "The implementation computer is temporarily unconnected and the latest resources can be read after connection.",
+          )}
+        </p>
+      )}
       <div className="task-resource-list">
         {(
           resources ||
@@ -148,12 +166,15 @@ export function ComputerTaskResources({
               <FileText size={18} />
               <span>
                 <strong>{resource.title}</strong>
-                <small>{resource.pluginName} · 打开来源会话</small>
+                <small>
+                  {resource.pluginName}
+                  {translate(" · 打开来源会话", " • Open source session")}
+                </small>
               </span>
             </Button>
             <Button
               className="icon-button"
-              aria-label={`移除关联：${resource.title}`}
+              aria-label={translate("移除关联：{0}", "Remove association: {0}", resource.title)}
               disabled={disabled || !online || pending}
               onClick={() => void update(resource, true)}
             >
@@ -165,11 +186,11 @@ export function ComputerTaskResources({
       {picker && (
         <>
           <Select
-            label="来源会话"
+            label={translate("来源会话", "Source Session")}
             value={source}
             onValueChange={setSource}
             options={[
-              { value: "", label: "选择来源会话" },
+              { value: "", label: translate("选择来源会话", "Select Source Session") },
               ...candidates.map((session) => ({ value: session.id, label: session.name })),
             ]}
           />
@@ -185,7 +206,7 @@ export function ComputerTaskResources({
                 }
                 onClick={() => void update({ ...resource, sessionId: source })}
               >
-                挂载资源
+                {translate("挂载资源", "Mount Resource")}
               </Button>
             </div>
           ))}
@@ -194,8 +215,11 @@ export function ComputerTaskResources({
       {resources?.length === 0 && !picker && (
         <Empty
           size="compact"
-          title="把工作资料放到任务里"
-          description="从执行电脑的来源会话选择已有资源。"
+          title={translate("把工作资料放到任务里", "Put your work in the mission.")}
+          description={translate(
+            "从执行电脑的来源会话选择已有资源。",
+            "Resources are selected from the source session of an executing computer.",
+          )}
         />
       )}
     </section>

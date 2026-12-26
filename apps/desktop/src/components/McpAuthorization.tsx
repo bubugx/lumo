@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import { call, desktop, errorText } from "../lib/bridge";
@@ -75,16 +76,16 @@ export function McpAuthorization({
       <div className="mcp-inventory-status">
         <span role="status">
           {!enabled
-            ? "已停用"
+            ? translate("已停用", "Disabled")
             : busy
               ? error
-                ? "正在连接…"
-                : "正在读取工具…"
+                ? translate("正在连接…", "Connecting...")
+                : translate("正在读取工具…", "Reading tool...")
               : inventory
-                ? `${inventory.tools} 个可用工具`
+                ? translate("{0} 个可用工具", "{0} available tools", inventory.tools)
                 : error
-                  ? "工具暂不可用"
-                  : "尚未检测"}
+                  ? translate("工具暂不可用", "Tools not available")
+                  : translate("尚未检测", "Not tested yet")}
         </span>
       </div>
       {enabled && (
@@ -95,14 +96,14 @@ export function McpAuthorization({
               disabled={busy || !desktop}
               onClick={() => void refresh(true)}
             >
-              连接 / 授权
+              {translate("连接 / 授权", "Connection / Authorization")}
             </UiButton>
           )}
           {inventory && (
             <UiButton
               className="icon-button"
-              title="查看工具列表"
-              aria-label={`${name} 查看工具列表`}
+              title={translate("查看工具列表", "View Tool List")}
+              aria-label={translate("{0} 查看工具列表", "{0} View Tool List", name)}
               onClick={() => setShowTools(true)}
             >
               <List size={15} />
@@ -110,8 +111,8 @@ export function McpAuthorization({
           )}
           <UiButton
             className="icon-button"
-            title="刷新工具"
-            aria-label={`${name} 刷新工具`}
+            title={translate("刷新工具", "Refresh Tool")}
+            aria-label={translate("{0} 刷新工具", "{0} Refresher", name)}
             disabled={busy || !desktop}
             loading={busy}
             onClick={() => void refresh()}
@@ -121,7 +122,10 @@ export function McpAuthorization({
         </div>
       )}
       {showTools && inventory && (
-        <Modal title={`${name} · ${inventory.tools} 个工具`} onClose={() => setShowTools(false)}>
+        <Modal
+          title={translate("{0} · {1} 个工具", "{0} - {1}", name, inventory.tools)}
+          onClose={() => setShowTools(false)}
+        >
           <div className="mcp-tool-list">
             {inventory.toolList.map((tool, index) => (
               <article key={tool.name + index}>
@@ -129,7 +133,14 @@ export function McpAuthorization({
                 {tool.description && <p>{tool.description}</p>}
               </article>
             ))}
-            {!inventory.tools && <p>此服务未提供可调用工具。</p>}
+            {!inventory.tools && (
+              <p>
+                {translate(
+                  "此服务未提供可调用工具。",
+                  "This service does not provide a callable tool.",
+                )}
+              </p>
+            )}
           </div>
         </Modal>
       )}

@@ -1,16 +1,18 @@
+import { t as translate } from "../lib/i18n";
 import { computerReference } from "../lib/computer-identity";
 import { appendComputerDraft } from "../lib/computer-conversation";
 import { readComputerFile } from "../lib/computer-session-source";
 import { ToolIconButton } from "./Tooltip";
 import * as Context from "@radix-ui/react-context-menu";
 import { Copy, FilePlus2, Quote } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { call, desktop, errorText, uid } from "../lib/bridge";
 import { copyRemoteFileToClipboard } from "../lib/remote-file-clipboard";
 import { useScopeDismiss } from "../lib/overlay-scope";
 import type { PluginDraft } from "../lib/plugin-composer";
 import { useHub } from "../lib/store";
 import { wholeFileReference, type DraftReference } from "../lib/text-references";
+import { isActiveSideChat } from "../lib/tool-dock";
 import type { Attachment } from "../lib/types";
 
 export type FileReferenceTarget = {
@@ -20,6 +22,12 @@ export type FileReferenceTarget = {
   attachmentId?: string;
   readAsset?: () => Promise<{ data: string }>;
 };
+
+const FileReferenceContext = createContext<FileReferenceTarget | undefined>(undefined);
+
+export function useFileReferenceTarget() {
+  return useContext(FileReferenceContext);
+}
 
 const selectionHighlight = "lumo-file-reference";
 
@@ -41,7 +49,13 @@ export async function copyReferenceFile(target: ClipboardFileTarget) {
   } else {
     await call("copy_local_file_to_clipboard", { cwd: target.cwd, path: target.path });
   }
-  useHub.getState().notify(target.directory ? "文件夹已复制" : "文件已复制");
+  useHub
+    .getState()
+    .notify(
+      target.directory
+        ? translate("文件夹已复制", "Synchronising folder")
+        : translate("文件已复制", "File copied"),
+    );
 }
 
 function CopyFileItem({ target }: { target: ClipboardFileTarget }) {
@@ -55,7 +69,9 @@ function CopyFileItem({ target }: { target: ClipboardFileTarget }) {
       }}
     >
       <Copy size={14} aria-hidden="true" />
-      {target.directory ? "复制文件夹" : "复制文件"}
+      {target.directory
+        ? translate("复制文件夹", "Synchronising folder")
+        : translate("复制文件", "Copy File")}
     </Context.Item>
   );
 }
@@ -84,7 +100,12 @@ export async function addFileReference(target: FileReferenceTarget, selection = 
   const { sessionId, cwd, path, readAsset } = target;
   const remote = computerReference(sessionId);
   if (remote) {
-    if (selection) appendComputerDraft(remote.deviceId, remote.id, `来源：${path}\n\n${selection}`);
+    if (selection)
+      appendComputerDraft(
+        remote.deviceId,
+        remote.id,
+        translate("来源：{0}\n\n{1}", "Source: {0}\n\n{1}", path, selection),
+      );
     else {
       const { data } = await (readAsset
         ? readAsset()
@@ -106,7 +127,7 @@ export async function addFileReference(target: FileReferenceTarget, selection = 
   const currentSession = () => {
     const { activeSession, sessions } = useHub.getState();
     return (
-      activeSession === sessionId &&
+      (activeSession === sessionId || isActiveSideChat(sessionId)) &&
       sessions.some((session) => session.id === sessionId && !session.archivedAt)
     );
   };
@@ -119,7 +140,7 @@ export async function addFileReference(target: FileReferenceTarget, selection = 
       sessionId,
       source: path,
       file: { name, excerpt: true },
-      text: `来源：${path}\n\n${selection}`,
+      text: translate("来源：{0}\n\n{1}", "Source: {0}\n\n{1}", path, selection),
     };
   } else {
     const { data } = await (readAsset
@@ -155,8 +176,8 @@ export function FileReferenceButton({
     <ToolIconButton
       type="button"
       className="icon-button"
-      aria-label="将文件添加到会话"
-      tooltip="将文件添加到会话"
+      aria-label={translate("将文件添加到会话", "Add File to Session")}
+      tooltip={translate("将文件添加到会话", "Add File to Session")}
       tooltipSide={tooltipSide}
       disabled={busy || disabled}
       onClick={async () => {
@@ -172,6 +193,32 @@ export function FileReferenceButton({
     >
       <FilePlus2 size={14} aria-hidden="true" />
     </ToolIconButton>
+  );
+}
+
+export function FileReferenceItem({
+  target,
+  selection = "",
+}: {
+  target: FileReferenceTarget;
+  selection?: string;
+}) {
+  const Icon = selection ? Quote : FilePlus2;
+  return (
+    <Context.Item
+      className="menu-item"
+      onSelect={() => {
+        if (selection) window.getSelection()?.removeAllRanges();
+        void addFileReference(target, selection).catch((error) =>
+          useHub.getState().notify(errorText(error)),
+        );
+      }}
+    >
+      <Icon size={14} aria-hidden="true" />
+      {selection
+        ? translate("将所选内容添加到会话", "Add selected content to session")
+        : translate("将文件添加到会话", "Add File to Session")}
+    </Context.Item>
   );
 }
 
@@ -264,13 +311,6 @@ export function FileReferenceMenu({
     }
     return { text: getSelection?.().trim() || "" };
   };
-  const add = (text?: string) => {
-    if (!target) return;
-    if (text) window.getSelection()?.removeAllRanges();
-    void addFileReference(target, text).catch((error) =>
-      useHub.getState().notify(errorText(error)),
-    );
-  };
   return (
     <Context.Root modal={false} open={open} onOpenChange={changeOpen}>
       <Context.Trigger asChild disabled={!target?.sessionId}>
@@ -278,7 +318,7 @@ export function FileReferenceMenu({
           className="file-reference-surface"
           ref={trigger}
           tabIndex={target ? 0 : undefined}
-          aria-label={target ? "文件预览" : undefined}
+          aria-label={target ? translate("文件预览", "File Preview") : undefined}
           onPointerDownCapture={(event) => {
             pointerSelection.current =
               event.button === 2 || (event.button === 0 && event.ctrlKey)
@@ -337,7 +377,7 @@ export function FileReferenceMenu({
             );
           }}
         >
-          {children}
+          <FileReferenceContext.Provider value={target}>{children}</FileReferenceContext.Provider>
         </div>
       </Context.Trigger>
       <Context.Portal>
@@ -346,16 +386,8 @@ export function FileReferenceMenu({
           collisionPadding={10}
           onCloseAutoFocus={(event) => event.preventDefault()}
         >
-          {selection && (
-            <Context.Item className="menu-item" onSelect={() => add(selection)}>
-              <Quote size={14} aria-hidden="true" />
-              将所选内容添加到会话
-            </Context.Item>
-          )}
-          <Context.Item className="menu-item" onSelect={() => add()}>
-            <FilePlus2 size={14} aria-hidden="true" />
-            将文件添加到会话
-          </Context.Item>
+          {target && selection && <FileReferenceItem target={target} selection={selection} />}
+          {target && <FileReferenceItem target={target} />}
           {target && <CopyFileItem target={target} />}
           {selection && (
             <Context.Item
@@ -367,7 +399,7 @@ export function FileReferenceMenu({
               }}
             >
               <Copy size={14} aria-hidden="true" />
-              复制所选内容
+              {translate("复制所选内容", "Copy Selection")}
             </Context.Item>
           )}
         </Context.Content>

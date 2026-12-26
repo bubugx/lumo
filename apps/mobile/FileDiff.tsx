@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -84,7 +85,7 @@ export function FileDiff({
           </Text>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="刷新文件差异"
+            accessibilityLabel={localize("刷新文件差异", "Refresh file diff")}
             onPress={() => {
               navigation.current++;
               setReload((value) => value + 1);
@@ -95,7 +96,7 @@ export function FileDiff({
           </Pressable>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="关闭文件差异"
+            accessibilityLabel={localize("关闭文件差异", "Close file diff")}
             onPress={close}
             style={s.action}
           >
@@ -104,9 +105,9 @@ export function FileDiff({
         </View>
         {canSwitch && (
           <FilePreviewNavigation
-            title="变更文件"
-            listLabel="切换变更文件"
-            fileLabel="变更文件"
+            title={localize("变更文件", "Changed files")}
+            listLabel={localize("切换变更文件", "Switch changed file")}
+            fileLabel={localize("变更文件", "Changed files")}
             icon="git-compare-outline"
             index={index}
             count={fileCount}
@@ -120,7 +121,7 @@ export function FileDiff({
           <ScrollView
             style={s.body}
             contentContainerStyle={s.fileList}
-            accessibilityLabel="变更文件列表"
+            accessibilityLabel={localize("变更文件列表", "Changed file list")}
           >
             {files.map((file) => {
               const selected = file.path === path;
@@ -130,7 +131,7 @@ export function FileDiff({
                 <Pressable
                   key={file.path}
                   accessibilityRole="button"
-                  accessibilityLabel={`查看变更 ${file.path}`}
+                  accessibilityLabel={localize("查看变更 {1}", "View changes to {1}", file.path)}
                   accessibilityState={{ selected }}
                   aria-current={selected ? "true" : undefined}
                   onPress={() => select(file.path)}
@@ -161,7 +162,10 @@ export function FileDiff({
             })}
             {!!filesError && <Text style={[s.note, { color: colors.danger }]}>{filesError}</Text>}
             {filesLoading ? (
-              <ActivityIndicator accessibilityLabel="加载其余变更文件" color={colors.accent} />
+              <ActivityIndicator
+                accessibilityLabel={localize("加载其余变更文件", "Load remaining changed files")}
+                color={colors.accent}
+              />
             ) : remaining > 0 ? (
               <Pressable
                 accessibilityRole="button"
@@ -169,7 +173,9 @@ export function FileDiff({
                 style={s.button}
               >
                 <Text style={s.context}>
-                  {filesError ? "重试加载文件" : `继续加载（剩余 ${remaining} 个）`}
+                  {filesError
+                    ? localize("重试加载文件", "Retry loading files")
+                    : localize("继续加载（剩余 {1} 个）", "Load more ({1} remaining)", remaining)}
                 </Text>
               </Pressable>
             ) : null}
@@ -211,10 +217,15 @@ function DiffContent({ sessionId, messageId, path }: DiffTarget) {
   }, [sessionId, messageId, path, offset, attempt]);
   return error ? (
     <Pressable accessibilityRole="button" onPress={() => setAttempt((n) => n + 1)} style={s.button}>
-      <Text style={s.note}>{error} · 重试</Text>
+      <Text style={s.note}>
+        {error} {localize("· 重试", "· Retry")}
+      </Text>
     </Pressable>
   ) : !page ? (
-    <ActivityIndicator accessibilityLabel="读取文件差异" color={colors.secondary} />
+    <ActivityIndicator
+      accessibilityLabel={localize("读取文件差异", "Loading file diff")}
+      color={colors.secondary}
+    />
   ) : (
     <>
       <ScrollView key={offset} style={s.body}>
@@ -237,14 +248,14 @@ function DiffContent({ sessionId, messageId, path }: DiffTarget) {
                   {line}
                 </Text>
               ))
-            : "当前没有可显示的 Git 文本差异。"}
+            : localize("当前没有可显示的 Git 文本差异。", "No Git text diff is available.")}
         </Text>
       </ScrollView>
       {(offset > 0 || page.nextOffset !== null) && (
         <View style={s.pagination}>
           {offset > 0 && (
             <Pressable accessibilityRole="button" onPress={() => setOffset(0)} style={s.button}>
-              <Text style={s.context}>回到开头</Text>
+              <Text style={s.context}>{localize("回到开头", "Back to start")}</Text>
             </Pressable>
           )}
           {page.nextOffset !== null && (
@@ -253,7 +264,7 @@ function DiffContent({ sessionId, messageId, path }: DiffTarget) {
               onPress={() => setOffset(page.nextOffset!)}
               style={s.button}
             >
-              <Text style={s.context}>下一段</Text>
+              <Text style={s.context}>{localize("下一段", "Next section")}</Text>
             </Pressable>
           )}
         </View>

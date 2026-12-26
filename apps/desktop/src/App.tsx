@@ -13,6 +13,7 @@ import { startupPhase } from "./lib/startup";
 import { lazyView } from "./components/lazy-view";
 import { preparePluginOverlay } from "./lib/plugins/overlay";
 import { MessageNotice, Button as UiButton, useMotion } from "@lumo/ui";
+import { officialPluginMetadata } from "@lumo/i18n/official-plugins";
 import { canControlDesktop, canKeepDesktop } from "@lumo/protocol/remote-types";
 import {
   ArrowLeft,
@@ -115,6 +116,7 @@ import { runDueSchedules } from "./lib/schedules";
 import { initScheduleToolBridge } from "./lib/schedule-tool-bridge";
 import { useHub } from "./lib/store";
 import { initUsageMetrics } from "./lib/usage";
+import { t, useLocale } from "./lib/i18n";
 const SettingsPage = lazyView(() =>
   import("./components/Management").then((m) => ({ default: m.SettingsPage })),
 );
@@ -190,18 +192,24 @@ function RemoteDesktopMenu({
   const current = available.find(({ id }) => id === targetId);
   return (
     <Menu
-      label="更多操作"
+      label={t("更多操作", "More actions")}
       items={[
-        ...(current ? [{ label: "控制电脑桌面", onSelect: () => onOpen(current.id) }] : []),
+        ...(current
+          ? [{ label: t("控制电脑桌面", "Control desktop"), onSelect: () => onOpen(current.id) }]
+          : []),
         ...available
           .filter(({ id }) => id !== targetId)
-          .map(({ id, name }) => ({ label: `控制桌面 · ${name}`, onSelect: () => onOpen(id) })),
+          .map(({ id, name }) => ({
+            label: t("控制桌面 · {0}", "Control desktop · {0}", name),
+            onSelect: () => onOpen(id),
+          })),
       ]}
     />
   );
 }
 
 export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
+  const locale = useLocale();
   const computerTaskPage = useComputerTaskPage();
   const taskItems = computerTaskPage.page.items;
   const inboxCount = useMemo(() => taskItems.filter(taskInboxNeedsAttention).length, [taskItems]);
@@ -280,7 +288,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       devices
         .snapshotFor(remoteTarget.deviceId)
         ?.snapshot.sessions.find((session) => session.id === remoteTarget.sessionId)?.name ||
-      (remoteTarget.sessionId ? "远程会话" : "新会话")
+      (remoteTarget.sessionId ? t("远程会话", "Remote chat") : t("新会话", "New chat"))
     : "";
   const floatVisible = useExecutionFloatVisibility();
   const [search, setSearch] = useState(0);
@@ -436,7 +444,11 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const nativeMac = desktop && /Mac/.test(navigator.platform);
   const isPet = new URLSearchParams(location.search).has("pet");
   const searchBinding = useAppShortcuts((state) => state.bindings.search);
-  const searchTitle = `全局搜索（${formatShortcut(searchBinding)} / 双击 Shift）`;
+  const searchTitle = t(
+    "全局搜索（{0} / 双击 Shift）",
+    "Search everywhere ({0} / double Shift)",
+    formatShortcut(searchBinding),
+  );
   const runShortcut = useCallback(
     (id: ShortcutId) => {
       const hub = useHub.getState();
@@ -554,7 +566,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     if (isPet) return;
     let disposed = false;
     void startWorkbench().catch((e) => {
-      if (!disposed) setStartupError(errorText(e) || "读取会话状态失败。");
+      if (!disposed)
+        setStartupError(errorText(e) || t("读取会话状态失败。", "Could not load the chat state."));
     });
     return () => {
       disposed = true;
@@ -600,7 +613,10 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 openSearchTarget({ kind: "settings", target: { tab: "shortcuts" } });
               if (payload === "help")
                 hub.notify(
-                  "从「设置 → 通用 → 开始设置」连接 Agent，或选择「了解功能」查看完整介绍。在「设置 → Agents」管理本地 CLI 或 A2A Agent。",
+                  t(
+                    "从「设置 → 通用 → 开始设置」连接 Agent，或选择「了解功能」查看完整介绍。在「设置 → Agents」管理本地 CLI 或 A2A Agent。",
+                    "Go to Settings → General → Start setup to connect an agent, or choose Explore features for the full tour. Manage local CLIs and A2A agents under Settings → Agents.",
+                  ),
                 );
             },
             { target: "main" },
@@ -624,7 +640,12 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
         }
       })
       .catch((error) => {
-        if (!disposed) useHub.getState().notify(`同步快捷键失败：${errorText(error)}`);
+        if (!disposed)
+          useHub
+            .getState()
+            .notify(
+              t("同步快捷键失败：{0}", "Could not sync keyboard shortcuts: {0}", errorText(error)),
+            );
       });
     return () => {
       disposed = true;
@@ -753,8 +774,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               <>
                 <UiButton
                   className="icon-button"
-                  aria-label="返回上个会话"
-                  title="返回上个会话"
+                  aria-label={t("返回上个会话", "Previous chat")}
+                  title={t("返回上个会话", "Previous chat")}
                   disabled={
                     !allNavigation.sessions.some(
                       (t) => t.id === chatHistory.ids[chatHistory.index - 1],
@@ -766,8 +787,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 </UiButton>
                 <UiButton
                   className="icon-button"
-                  aria-label="前往下个会话"
-                  title="前往下个会话"
+                  aria-label={t("前往下个会话", "Next chat")}
+                  title={t("前往下个会话", "Next chat")}
                   disabled={
                     !allNavigation.sessions.some(
                       (t) => t.id === chatHistory.ids[chatHistory.index + 1],
@@ -782,7 +803,11 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             {chatPage && (
               <UiButton
                 className="icon-button"
-                title={s.sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+                title={
+                  s.sidebarCollapsed
+                    ? t("展开侧边栏", "Show sidebar")
+                    : t("收起侧边栏", "Hide sidebar")
+                }
                 aria-expanded={!s.sidebarCollapsed}
                 onClick={() => s.update({ sidebarCollapsed: !s.sidebarCollapsed })}
               >
@@ -792,7 +817,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             {chatPage && s.sidebarCollapsed && (
               <UiButton
                 className="icon-button"
-                title="新建会话"
+                title={t("新建会话", "New chat")}
                 onClick={() => newComputerSession()}
               >
                 <SquarePen size={17} />
@@ -813,7 +838,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 <span>
                   {remoteTarget
                     ? remoteTitle
-                    : s.sessions.find((t) => t.id === s.activeSession)?.name || "新会话"}
+                    : s.sessions.find((item) => item.id === s.activeSession)?.name ||
+                      t("新会话", "New chat")}
                 </span>
                 {!remoteTarget &&
                   computers.computers.length > 0 &&
@@ -822,7 +848,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                       className="plain computer-session-source"
                       onClick={() => setComputerScope("sessions", "local")}
                     >
-                      本机会话 · 显示所在电脑
+                      {t("本机会话 · 显示所在电脑", "Local chat · Show computer")}
                     </UiButton>
                   )}
               </>
@@ -834,7 +860,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               <UiButton
                 className="icon-button global-search-trigger"
                 title={searchTitle}
-                aria-label="全局搜索"
+                aria-label={t("全局搜索", "Search everywhere")}
                 onClick={openSearch}
               >
                 <Search size={17} />
@@ -846,8 +872,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               (remoteTarget ? remoteTarget.sessionId && remoteCanShare : s.activeSession) && (
                 <UiButton
                   className={`icon-button${activeShare ? " selected" : ""}`}
-                  title="分享会话"
-                  aria-label="分享会话"
+                  title={t("分享会话", "Share chat")}
+                  aria-label={t("分享会话", "Share chat")}
                   aria-pressed={!!activeShare}
                   onClick={() => {
                     if (activeShare) return setShareTarget(undefined);
@@ -881,8 +907,12 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             {chatPage && !remoteTarget && (
               <UiButton
                 className={`icon-button ${floatVisible ? "selected" : ""}`}
-                title={floatVisible ? "收起执行概览" : "展开执行概览"}
-                aria-label="执行概览浮窗"
+                title={
+                  floatVisible
+                    ? t("收起执行概览", "Hide activity overview")
+                    : t("展开执行概览", "Show activity overview")
+                }
+                aria-label={t("执行概览浮窗", "Activity overview")}
                 aria-pressed={floatVisible}
                 onClick={() => {
                   const { compact } = useExecutionFloat.getState();
@@ -896,8 +926,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             {chatPage && !s.tool && (
               <UiButton
                 className="icon-button"
-                title="展开工具面板"
-                aria-label="展开工具面板"
+                title={t("展开工具面板", "Show tools panel")}
+                aria-label={t("展开工具面板", "Show tools panel")}
                 aria-expanded={false}
                 aria-controls="workbench-tools"
                 onClick={() =>
@@ -921,14 +951,14 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           </div>
         </header>
         <div className="app-body">
-          <nav className="navigation-rail" aria-label="主导航">
+          <nav className="navigation-rail" aria-label={t("主导航", "Main navigation")}>
             {[
-              { page: "workbench" as const, label: "会话", icon: Home },
-              { page: "schedules" as const, label: "定时任务", icon: Clock3 },
-              { page: "inbox" as const, label: "任务", icon: Inbox },
+              { page: "workbench" as const, label: t("会话", "Chats"), icon: Home },
+              { page: "schedules" as const, label: t("定时任务", "Schedules"), icon: Clock3 },
+              { page: "inbox" as const, label: t("任务", "Tasks"), icon: Inbox },
               {
                 page: "tools" as const,
-                label: "工具配置",
+                label: t("工具配置", "Tools setup"),
                 icon: SlidersHorizontal,
               },
             ].map((item) => (
@@ -937,12 +967,12 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 className={s.page === item.page ? "active" : ""}
                 title={
                   item.page === "inbox" && inboxCount
-                    ? `${item.label} · ${inboxCount} 项待处理`
+                    ? t("{0} · {1} 项待处理", "{0} · {1} pending", item.label, inboxCount)
                     : item.label
                 }
                 aria-label={
                   item.page === "inbox" && inboxCount
-                    ? `${item.label} · ${inboxCount} 项待处理`
+                    ? t("{0} · {1} 项待处理", "{0} · {1} pending", item.label, inboxCount)
                     : item.label
                 }
                 aria-current={s.page === item.page ? "page" : undefined}
@@ -957,43 +987,50 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               </UiButton>
             ))}
             <span className="navigation-inbox-status" role="status" aria-atomic="true">
-              {inboxCount > 0 ? `任务 · ${inboxCount} 项待处理` : "暂无待处理任务"}
+              {inboxCount > 0
+                ? t("任务 · {0} 项待处理", "Tasks · {0} pending", inboxCount)
+                : t("暂无待处理任务", "No pending tasks")}
             </span>
-            {sidebarPlugins.map((p) => (
-              <UiButton
-                key={`plugin-${p.id}`}
-                className={
-                  s.page === "plugin" && s.pluginSurface === "sidebar" && s.pluginId === p.id
-                    ? "active"
-                    : ""
-                }
-                title={p.manifest.contributes!.sidebar!.label}
-                aria-label={p.manifest.contributes!.sidebar!.label}
-                aria-current={
-                  s.page === "plugin" && s.pluginSurface === "sidebar" && s.pluginId === p.id
-                    ? "page"
-                    : undefined
-                }
-                onClick={() =>
-                  s.update({
-                    page: "plugin",
-                    pluginId: p.id,
-                    pluginSurface: "sidebar",
-                    tool: null,
-                  })
-                }
-              >
-                <PluginIcon plugin={p} size={20} />
-              </UiButton>
-            ))}
+            {sidebarPlugins.map((p) => {
+              const label = officialPluginMetadata(locale, p.id, {
+                name: p.manifest.contributes!.sidebar!.label,
+              }).name;
+              return (
+                <UiButton
+                  key={`plugin-${p.id}`}
+                  className={
+                    s.page === "plugin" && s.pluginSurface === "sidebar" && s.pluginId === p.id
+                      ? "active"
+                      : ""
+                  }
+                  title={label}
+                  aria-label={label}
+                  aria-current={
+                    s.page === "plugin" && s.pluginSurface === "sidebar" && s.pluginId === p.id
+                      ? "page"
+                      : undefined
+                  }
+                  onClick={() =>
+                    s.update({
+                      page: "plugin",
+                      pluginId: p.id,
+                      pluginSurface: "sidebar",
+                      tool: null,
+                    })
+                  }
+                >
+                  <PluginIcon plugin={p} size={20} />
+                </UiButton>
+              );
+            })}
             <span className="rail-spacer" />
             <SkydiveLauncher />
             <ClientUpdateEntry />
             <CheckpointRecovery />
             <UiButton
               ref={feedbackButton}
-              title="问题反馈"
-              aria-label="问题反馈"
+              title={t("问题反馈", "Send feedback")}
+              aria-label={t("问题反馈", "Send feedback")}
               onClick={async () => {
                 await preparePluginOverlay();
                 setFeedback(true);
@@ -1002,8 +1039,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               <MessageCircleQuestion size={19} />
             </UiButton>
             <UiButton
-              title="设置"
-              aria-label="设置"
+              title={t("设置", "Settings")}
+              aria-label={t("设置", "Settings")}
               aria-current={s.page === "settings" ? "page" : undefined}
               className={s.page === "settings" ? "active" : ""}
               onClick={() => s.update({ page: "settings" })}
@@ -1026,7 +1063,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                   <UiButton
                     className="icon-button global-search-trigger"
                     title={searchTitle}
-                    aria-label="全局搜索"
+                    aria-label={t("全局搜索", "Search everywhere")}
                     onClick={openSearch}
                   >
                     <Search size={16} />
@@ -1047,7 +1084,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                   />
                   <UiButton onClick={() => newComputerSession()}>
                     <SquarePen size={16} />
-                    <span>新聊天</span>
+                    <span>{t("新聊天", "New chat")}</span>
                   </UiButton>
                 </div>
                 <ComputerIndexStatus />
@@ -1060,7 +1097,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 />
               </aside>
               <ResizeHandle
-                label="调整会话侧栏宽度"
+                label={t("调整会话侧栏宽度", "Resize chat sidebar")}
                 min={200}
                 max={400}
                 value={s.sidebarWidth || 260}
@@ -1078,7 +1115,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 <div className="settings-back">
                   <UiButton className="plain" onClick={() => s.update({ page: "workbench" })}>
                     <ChevronLeft size={16} />
-                    返回聊天
+                    {t("返回聊天", "Back to chat")}
                   </UiButton>
                 </div>
                 <SettingsPage key={s.page} toolsOnly={s.page === "tools"} />
@@ -1091,7 +1128,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               <RemoteDesk
                 key={desktopDevice.id}
                 device={desktopDevice}
-                returnLabel="返回会话"
+                returnLabel={t("返回会话", "Back to chat")}
                 onClose={() => setDesktopTarget(undefined)}
                 onDisconnect={() =>
                   void devices
@@ -1131,7 +1168,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
         >
           <div className="tool-resize-slot">
             <ResizeHandle
-              label="调整工具面板宽度"
+              label={t("调整工具面板宽度", "Resize tools panel")}
               value={toolWidth}
               min={Math.min(320, maxToolWidth)}
               max={maxToolWidth}

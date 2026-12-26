@@ -1,3 +1,4 @@
+import { connectionMessage, localize, mobileDeviceLabel } from "./mobile-copy";
 import {
   useCallback,
   useEffect,
@@ -27,6 +28,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   positionedScrollCapability,
   remoteScreenTimeout,
+  screenKeyLabel,
   screenKeys,
   type RemoteScreenInput,
   type RemoteWindowFrame,
@@ -229,7 +231,11 @@ function RemoteToolWheel({
         </Animated.View>
       )}
       <ScreenButton
-        label={expanded ? "收起远程工具" : "展开远程工具"}
+        label={
+          expanded
+            ? localize("收起远程工具", "Hide remote controls")
+            : localize("展开远程工具", "Show remote controls")
+        }
         icon={expanded ? "close" : "options-outline"}
         iconOnly
         expanded={expanded}
@@ -265,7 +271,9 @@ export function RemoteWindow({
         target.connectionEpoch !== epoch ||
         (method !== "remote_screen_close" && !canControlDesktop(target))
       )
-        return Promise.reject(Error("当前远程连接已变化"));
+        return Promise.reject(
+          Error(localize("当前远程连接已变化", "The remote connection changed")),
+        );
       return connection.requestToDevice(deviceId, method, args, remoteScreenTimeout(method));
     },
     [deviceId, epoch],
@@ -574,31 +582,34 @@ export function RemoteWindow({
           onResponderTerminate: resetTouches,
         };
   const status = !online
-    ? "连接恢复中"
+    ? localize("连接恢复中", "Reconnecting")
     : secureInput
-      ? "安全输入保护中"
+      ? localize("安全输入保护中", "Secure input in use")
       : !frame && error
-        ? "画面中断"
+        ? localize("画面中断", "Display interrupted")
         : !visible
-          ? "正在连接"
+          ? localize("正在连接", "Connecting")
           : stale
-            ? "等待画面更新"
+            ? localize("等待画面更新", "Waiting for display update")
             : busy
-              ? "操作中…"
+              ? localize("操作中…", "Working…")
               : mode === "drag"
-                ? "按住滑动以拖动"
+                ? localize("按住滑动以拖动", "Press and slide to drag")
                 : mode === "move"
-                  ? "轻点移动指针"
+                  ? localize("轻点移动指针", "Tap to move pointer")
                   : mode === "pan"
-                    ? "滑动平移画面"
+                    ? localize("滑动平移画面", "Swipe to pan")
                     : zoom > 1
-                      ? "双指平移 · 捏合缩小"
-                      : "轻点单击 · 上下滑动滚动";
-  const deviceName =
-    connection.state.devices?.find((item) => item.id === deviceId)?.name || "远程电脑";
+                      ? localize("双指平移 · 捏合缩小", "Pan with two fingers · Pinch to zoom out")
+                      : localize(
+                          "轻点单击 · 上下滑动滚动",
+                          "Tap to click · Swipe up or down to scroll",
+                        );
+  const device = connection.state.devices?.find((item) => item.id === deviceId);
+  const deviceName = device ? mobileDeviceLabel(device) : localize("远程电脑", "Remote computer");
   const tools: RemoteTool[] = [
     {
-      label: zoom > 1 ? "适应屏幕" : "放大",
+      label: zoom > 1 ? localize("适应屏幕", "Fit to screen") : localize("放大", "Zoom in"),
       icon: zoom > 1 ? "contract-outline" : "expand-outline",
       action: () => {
         setZoom(zoom > 1 ? 1 : 1.8);
@@ -607,17 +618,17 @@ export function RemoteWindow({
       },
     },
     {
-      label: "拖动",
+      label: localize("拖动", "Drag"),
       icon: "hand-left-outline",
       action: () => setMode(mode === "drag" ? undefined : "drag"),
     },
     {
-      label: "移动鼠标",
+      label: localize("移动鼠标", "Move pointer"),
       icon: "navigate-outline",
       action: () => setMode(mode === "move" ? undefined : "move"),
     },
     {
-      label: "键盘",
+      label: localize("键盘", "Keyboard"),
       icon: "keypad-outline",
       action: () => {
         setMode(undefined);
@@ -627,7 +638,8 @@ export function RemoteWindow({
   ];
   if (zoom > 1)
     tools.splice(1, 0, {
-      label: mode === "pan" ? "操作桌面" : "平移画面",
+      label:
+        mode === "pan" ? localize("操作桌面", "Control desktop") : localize("平移画面", "Pan view"),
       icon: "move-outline",
       action: () => setMode(mode === "pan" ? undefined : "pan"),
     });
@@ -644,7 +656,7 @@ export function RemoteWindow({
       <Image
         key={slot}
         source={{ uri: item.image }}
-        accessibilityLabel={showing ? "远程电脑桌面" : undefined}
+        accessibilityLabel={showing ? localize("远程电脑桌面", "Remote desktop") : undefined}
         accessibilityElementsHidden={!showing}
         aria-hidden={!showing}
         fadeDuration={0}
@@ -731,7 +743,7 @@ export function RemoteWindow({
             </View>
             {displays.length > 1 && (
               <ScreenButton
-                label="切换显示器"
+                label={localize("切换显示器", "Switch display")}
                 icon="desktop-outline"
                 iconOnly
                 disabled={!live || busy}
@@ -744,7 +756,7 @@ export function RemoteWindow({
               />
             )}
             <ScreenButton
-              label={landscape ? "竖屏" : "横屏"}
+              label={landscape ? localize("竖屏", "Portrait") : localize("横屏", "Landscape")}
               icon={landscape ? "phone-portrait-outline" : "phone-landscape-outline"}
               iconOnly
               onPress={() => {
@@ -754,7 +766,12 @@ export function RemoteWindow({
                 setDisplayMenu(false);
               }}
             />
-            <ScreenButton label="退出全屏" icon="close" iconOnly onPress={onClose} />
+            <ScreenButton
+              label={localize("退出全屏", "Exit full screen")}
+              icon="close"
+              iconOnly
+              onPress={onClose}
+            />
           </View>
           <View
             {...gestures}
@@ -775,11 +792,20 @@ export function RemoteWindow({
               <View style={styles.empty}>
                 <Text style={styles.feedback} accessibilityRole={error ? "alert" : undefined}>
                   {secureInput
-                    ? "被控 Mac 结束安全输入后，桌面会自动恢复。"
-                    : error || (online ? "正在连接电脑桌面…" : "正在重新连接电脑…")}
+                    ? localize(
+                        "被控 Mac 结束安全输入后，桌面会自动恢复。",
+                        "The desktop will automatically resume when the remote Mac leaves secure input.",
+                      )
+                    : error ||
+                      (online
+                        ? localize("正在连接电脑桌面…", "Connecting to the desktop…")
+                        : localize("正在重新连接电脑…", "Reconnecting to the computer…"))}
                 </Text>
                 {online && error && !frame && (
-                  <ScreenButton label="重新打开画面" onPress={() => setRetry(retry + 1)} />
+                  <ScreenButton
+                    label={localize("重新打开画面", "Reopen the display")}
+                    onPress={() => setRetry(retry + 1)}
+                  />
                 )}
               </View>
             )}
@@ -821,7 +847,7 @@ export function RemoteWindow({
           )}
           {error && visible && !stale && (
             <Text style={styles.feedback} accessibilityRole="alert">
-              {error}
+              {connectionMessage(error)}
             </Text>
           )}
           {!keyboard && (
@@ -882,8 +908,8 @@ export function RemoteWindow({
               blurOnSubmit={Platform.OS === "web" ? false : undefined}
               underlineColorAndroid="transparent"
               editable={live}
-              accessibilityLabel="发送到电脑的文字"
-              placeholder="发送到电脑的文字"
+              accessibilityLabel={localize("发送到电脑的文字", "Text to send to the computer")}
+              placeholder={localize("发送到电脑的文字", "Text to send to the computer")}
               placeholderTextColor={tone.muted}
               style={[
                 styles.input,
@@ -899,7 +925,7 @@ export function RemoteWindow({
               onSubmitEditing={() => void sendText()}
             />
             <ScreenButton
-              label="关闭键盘"
+              label={localize("关闭键盘", "Close keyboard")}
               icon="close"
               iconOnly
               onPress={() => setKeyboard(false)}
@@ -912,15 +938,15 @@ export function RemoteWindow({
             style={styles.keyStrip}
             contentContainerStyle={styles.keys}
           >
-            {Object.entries(screenKeys).map(([key, label]) => (
+            {(Object.keys(screenKeys) as (keyof typeof screenKeys)[]).map((key) => (
               <ScreenButton
                 key={key}
-                label={label}
+                label={screenKeyLabel(key, localize)}
                 style={styles.shortcut}
                 disabled={!live || busy}
                 onPress={() => {
                   editor.current?.focus();
-                  void input({ kind: "key", key: key as keyof typeof screenKeys }, visible);
+                  void input({ kind: "key", key }, visible);
                 }}
               />
             ))}

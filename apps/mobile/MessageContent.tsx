@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { ArtifactScope } from "./ArtifactViewer";
 import React, { useState, useEffect, useRef } from "react";
 import { View, Text, Pressable, ActivityIndicator, ScrollView, Platform } from "react-native";
@@ -5,6 +6,7 @@ import Ionicons from "./MobileIcon";
 import {
   activityDetails,
   activityLabel,
+  activityLabelText,
   activityRunning,
   activityFailed,
 } from "@lumo/protocol/activity";
@@ -65,9 +67,21 @@ function ProcessItem({
       ++generation.current;
     };
   }, [sourceKey]);
-  const current = full ? { ...block, text: fullText } : block,
-    label = { ...activityLabel(current), ...(block.summary || {}) };
-  const sections = open ? activityDetails(current) : [];
+  // Older hosts append this marker to the transmitted content. Only localize its display.
+  const truncationMarker = "…[内容已截取]";
+  const truncated = block.text.endsWith(truncationMarker);
+  const text = full
+    ? fullText
+    : truncated
+      ? block.text.slice(0, -truncationMarker.length) +
+        localize(truncationMarker, "…[Content truncated]")
+      : block.text;
+  const current = text === block.text ? block : { ...block, text };
+  const activity = activityLabel(current, localize);
+  const label = block.summary
+    ? { ...activity, ...block.summary, label: activityLabelText(block.summary.label, localize) }
+    : activity;
+  const sections = open ? activityDetails(current, localize) : [];
   const expand = async (retry = false) => {
     if (!retry) {
       const next = !open;
@@ -75,13 +89,7 @@ function ProcessItem({
       if (next) view.expanded.add(expansionKey);
       else view.expanded.delete(expansionKey);
     }
-    if (
-      (!retry && open && block.type !== "text") ||
-      !block.text.endsWith("…[内容已截取]") ||
-      full ||
-      busy
-    )
-      return;
+    if ((!retry && open && block.type !== "text") || !truncated || full || busy) return;
     setBusy(true);
     setError("");
     const stamp = generation.current;
@@ -106,10 +114,17 @@ function ProcessItem({
           text += page.text;
           if (page.nextOffset === null) return text;
           if (!Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset)
-            throw Error("内容读取中断，请重试");
+            throw Error(
+              localize("内容读取中断，请重试", "Content could not be loaded. Try again."),
+            );
           offset = page.nextOffset;
         }
-        throw Error("内容较长，请在电脑端查看完整记录");
+        throw Error(
+          localize(
+            "内容较长，请在电脑端查看完整记录",
+            "This content is too long. Open the full record on your computer.",
+          ),
+        );
       });
       if (stamp === generation.current) setLoaded({ key: sourceKey, text });
     } catch (error) {
@@ -128,7 +143,7 @@ function ProcessItem({
       block.type === "text" &&
       messageStatus !== "thinking" &&
       block.status !== "thinking" &&
-      block.text.endsWith("…[内容已截取]")
+      truncated
     )
       void expand(true);
   }, [sessionId, messageId, block.id, block.text, block.status, messageStatus, full, busy, error]);
@@ -151,7 +166,7 @@ function ProcessItem({
           <View style={styles.lumoQuotedReply}>
             <Ionicons name="arrow-undo-outline" size={13} color={colors.secondary} />
             <Text
-              accessibilityLabel={`引用：${excerpt}`}
+              accessibilityLabel={localize("引用：{1}", "Reference: {1}", excerpt)}
               numberOfLines={2}
               style={[styles.smallMuted, { flex: 1 }]}
             >
@@ -169,12 +184,18 @@ function ProcessItem({
         )}
         {!!error && (
           <Pressable accessibilityRole="button" onPress={() => void expand(true)}>
-            <Text style={styles.smallMuted}>{error} · 重试</Text>
+            <Text style={styles.smallMuted}>
+              {error} {localize("· 重试", "· Retry")}
+            </Text>
           </Pressable>
         )}
-        {!full && !error && block.text.endsWith("…[内容已截取]") && (
+        {!full && !error && truncated && (
           <Pressable accessibilityRole="button" onPress={() => void expand()}>
-            <Text style={styles.smallMuted}>{busy ? "读取完整内容…" : "查看完整内容"}</Text>
+            <Text style={styles.smallMuted}>
+              {busy
+                ? localize("读取完整内容…", "Loading full content…")
+                : localize("查看完整内容", "View full content")}
+            </Text>
           </Pressable>
         )}
       </View>
@@ -198,7 +219,11 @@ function ProcessItem({
         style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8 }}
       >
         {!messageStopped && activityRunning(block) ? (
-          <ActivityIndicator size="small" color={colors.accent} accessibilityLabel="正在执行" />
+          <ActivityIndicator
+            size="small"
+            color={colors.accent}
+            accessibilityLabel={localize("正在执行", "Running")}
+          />
         ) : (
           <Ionicons
             name={activityFailed(block) ? "alert-circle-outline" : "checkmark-circle-outline"}
@@ -225,11 +250,18 @@ function ProcessItem({
         />
       )}
       {open && (
-        <View accessibilityLabel="执行详情">
-          {busy && <ActivityIndicator color={colors.accent} accessibilityLabel="读取完整内容" />}
+        <View accessibilityLabel={localize("执行详情", "Execution details")}>
+          {busy && (
+            <ActivityIndicator
+              color={colors.accent}
+              accessibilityLabel={localize("读取完整内容", "Load full content")}
+            />
+          )}
           {!!error && (
             <Pressable accessibilityRole="button" onPress={() => void expand(true)}>
-              <Text style={styles.smallMuted}>{error} · 重试</Text>
+              <Text style={styles.smallMuted}>
+                {error} {localize("· 重试", "· Retry")}
+              </Text>
             </Pressable>
           )}
           {!block.image &&
@@ -300,7 +332,7 @@ export function MessageContent({
       <View>
         {stopped && (
           <Text role="status" style={styles.smallMuted}>
-            已停止，等待保存记录
+            {localize("已停止，等待保存记录", "Stopped, waiting to save activity")}
             {message.agentHealth?.detail ? ` · ${message.agentHealth.detail}` : ""}
           </Text>
         )}
@@ -349,17 +381,25 @@ export function MessageContent({
             />
             <View style={styles.messageErrorBody}>
               <Text style={styles.messageErrorTitle}>
-                {message.role === "user" ? "发送失败" : "执行异常"}
+                {message.role === "user"
+                  ? localize("发送失败", "Send failed")
+                  : localize("执行异常", "Execution error")}
               </Text>
               <Text selectable style={styles.messageErrorText}>
-                {failure || "执行遇到问题，请检查上方信息后重试。"}
+                {failure ||
+                  localize(
+                    "执行遇到问题，请检查上方信息后重试。",
+                    "Something went wrong. Review the details above and try again.",
+                  )}
               </Text>
             </View>
           </View>
         )}
         {message.role === "user" && message.executionKind && (
           <Text style={styles.smallMuted}>
-            {message.executionKind === "goal" ? "目标执行" : "循环执行"}
+            {message.executionKind === "goal"
+              ? localize("目标执行", "Goal")
+              : localize("循环执行", "Loop")}
           </Text>
         )}
         <MessageChanges message={message} sessionId={sessionId} />
@@ -433,7 +473,11 @@ function ProcessGroup({
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`执行过程，共 ${blocks.length} 项`}
+        accessibilityLabel={localize(
+          "执行过程，共 {1} 项",
+          "Execution activity: {1}",
+          blocks.length,
+        )}
         accessibilityState={{ expanded: open }}
         aria-expanded={open}
         onPress={() => {
@@ -450,7 +494,8 @@ function ProcessGroup({
           <Ionicons name="checkmark-circle-outline" size={16} color={colors.muted} />
         )}
         <Text style={{ color: colors.secondary, flex: 1, fontSize: 13 }}>
-          {running ? "正在执行" : "执行过程"} · {blocks.length} 项
+          {running ? localize("正在执行", "Running") : localize("执行过程", "Execution activity")} ·{" "}
+          {blocks.length} {localize("项", "items")}
         </Text>
         <Ionicons name={open ? "chevron-down" : "chevron-forward"} size={16} color={colors.muted} />
       </Pressable>

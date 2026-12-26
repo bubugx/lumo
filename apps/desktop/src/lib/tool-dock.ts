@@ -64,6 +64,13 @@ export function toolPanelView(kind: ToolKind) {
   return kind === "browser" || kind === "terminal" || kind === "activity" ? kind : "files";
 }
 
+export function isActiveSideChat(sessionId: string) {
+  const { tabs, activeId } = useToolDock.getState();
+  return tabs.some(
+    (tab) => tab.id === activeId && tab.kind === "side-chat" && tab.sideSessionId === sessionId,
+  );
+}
+
 export const useToolDock = create<{
   context: string;
   selected: Record<string, string>;

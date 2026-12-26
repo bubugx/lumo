@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { approvalDetails, lumoApproval } from "@lumo/protocol/approval-details";
 import { Button as UiButton, MessageFeedback } from "@lumo/ui";
 import { useState } from "react";
@@ -40,7 +41,7 @@ export function ApprovalCard({
   const questions: Question[] = raw.length
     ? raw.map((q, i) => ({
         id: String(q.id || q.question || q.header || i),
-        title: String(q.question || q.header || "你的选择"),
+        title: String(q.question || q.header || translate("你的选择", "Your choice.")),
         options: (Array.isArray(q.options) ? q.options : []).map((o) =>
           typeof o === "string" ? { label: o } : (o as Question["options"][0]),
         ),
@@ -75,12 +76,14 @@ export function ApprovalCard({
   const details = approvalDetails(approval.title, input);
   if (lumo) {
     const project = lumo.lumoAction === "projectSetup";
-    const heading = project ? "关联项目工作目录" : "确认团队执行方案";
+    const heading = project
+      ? translate("关联项目工作目录", "Work Directory of Associated Items")
+      : translate("确认团队执行方案", "Identification of the team implementation programme");
     const action = project
       ? lumo.workspaceId
-        ? "关联目录"
-        : "创建项目并关联目录"
-      : "确认并启动团队";
+        ? translate("关联目录", "Association Directory")
+        : translate("创建项目并关联目录", "Create item and associate directory")
+      : translate("确认并启动团队", "Confirm and start the team.");
     const roleName = (id: string) =>
       !project && (lumo.roles.find((role) => role.id === id)?.name || id);
     const configure = async () => {
@@ -108,22 +111,29 @@ export function ApprovalCard({
             <Users size={18} aria-hidden="true" />
           )}
           <strong>{heading}</strong>
-          <span>等待你</span>
+          <span>{translate("等待你", "Waiting for you.")}</span>
         </header>
         {project ? (
           <div className="concierge-approval-body">
             <strong>{lumo.name}</strong>
             <p>
               {onRespond
-                ? "请在任务所在电脑关联工作目录。保存后，管家会接着处理本次请求。"
-                : "为项目选择工作目录。保存后，管家会接着处理本次请求。"}
+                ? translate(
+                    "请在任务所在电脑关联工作目录。保存后，管家会接着处理本次请求。",
+                    "This request will be followed by the housekeeper when it is saved.",
+                  )
+                : translate(
+                    "为项目选择工作目录。保存后，管家会接着处理本次请求。",
+                    "Select a work directory for the project. After saving it, the housekeeper will proceed with the request.",
+                  )}
             </p>
           </div>
         ) : (
           <div className="concierge-approval-body">
             <strong>{lumo.title}</strong>
             <div className="concierge-approval-meta">
-              {lumo.projectName} · {roleName(lumo.coordinatorId)}负责协调
+              {lumo.projectName} · {roleName(lumo.coordinatorId)}
+              {translate("负责协调", " Coordination")}
             </div>
             <p>{lumo.objective}</p>
             <ol className="concierge-plan-steps">
@@ -133,11 +143,17 @@ export function ApprovalCard({
                   <small>
                     {roleName(task.roleId)}
                     {task.dependsOn.length > 0 &&
-                      ` · 等待 ${task.dependsOn.map((id) => lumo.tasks.find((step) => step.id === id)?.title || id).join("、")}`}
+                      translate(
+                        " · 等待 {0}",
+                        " • Waiting for {0}",
+                        task.dependsOn
+                          .map((id) => lumo.tasks.find((step) => step.id === id)?.title || id)
+                          .join("、"),
+                      )}
                   </small>
                   <p>{task.instruction}</p>
                   <p>
-                    <b>交付</b> {task.deliverable}
+                    <b>{translate("交付", "Delivery")}</b> {task.deliverable}
                   </p>
                 </li>
               ))}
@@ -151,7 +167,9 @@ export function ApprovalCard({
             disabled={sending || disabled}
             onClick={() => void respond(false)}
           >
-            {project ? "取消本次配置" : "拒绝方案"}
+            {project
+              ? translate("取消本次配置", "Unconfig this")
+              : translate("拒绝方案", "Reject Scheme")}
           </UiButton>
           {(!project || !onRespond) && (
             <UiButton
@@ -171,12 +189,20 @@ export function ApprovalCard({
   return (
     <section
       className={`approval-card ${approval.question ? "question-card" : ""}`}
-      aria-label={approval.question ? "Agent 需要你的回答" : "操作审批"}
+      aria-label={
+        approval.question
+          ? translate("Agent 需要你的回答", "Agent, I need your answer.")
+          : translate("操作审批", "Operation approval")
+      }
     >
       <header>
         {approval.question ? <MessageCircleQuestion size={19} /> : <Hand size={19} />}
-        <strong>{approval.question ? "需要你补充信息" : "允许此操作吗？"}</strong>
-        <span>等待你</span>
+        <strong>
+          {approval.question
+            ? translate("需要你补充信息", "I need more information.")
+            : translate("允许此操作吗？", "Allow this operation?")}
+        </strong>
+        <span>{translate("等待你", "Waiting for you.")}</span>
       </header>
       {!approval.question && (
         <>
@@ -186,7 +212,7 @@ export function ApprovalCard({
           {details.description && <pre className="approval-command">{details.description}</pre>}
           {details.command && <pre className="approval-command">{details.command}</pre>}
           <details>
-            <summary>操作详情</summary>
+            <summary>{translate("操作详情", "Operational Details")}</summary>
             <pre>{JSON.stringify(approval.input, null, 2)}</pre>
           </details>
         </>
@@ -197,7 +223,8 @@ export function ApprovalCard({
             <section className="agent-question" key={q.id} aria-label={q.title}>
               {questions.length > 1 && (
                 <span className="answer-input-hint">
-                  问题 {index + 1} / {questions.length}
+                  {translate("问题 ", "Problem ")}
+                  {index + 1} / {questions.length}
                 </span>
               )}
               <p className="decision-question">{q.title}</p>
@@ -215,13 +242,17 @@ export function ApprovalCard({
       )}
       {error && <MessageFeedback>{error}</MessageFeedback>}
       <footer className={approval.question ? "decision-footer" : "approval-actions"}>
-        {approval.question && <span className="decision-footer-hint">提交后 Agent 将继续执行</span>}
+        {approval.question && (
+          <span className="decision-footer-hint">
+            {translate("提交后 Agent 将继续执行", "After submission, Agent will continue")}
+          </span>
+        )}
         <UiButton
           className="secondary"
           disabled={sending || disabled}
           onClick={() => void respond(false)}
         >
-          {approval.question ? "取消" : "拒绝"}
+          {approval.question ? translate("取消", "Cancel") : translate("拒绝", "Reject")}
         </UiButton>
         {!approval.question && input.tool === "computer_screenshot" && (
           <UiButton
@@ -229,7 +260,7 @@ export function ApprovalCard({
             disabled={sending || disabled}
             onClick={() => void respond(true, true)}
           >
-            本次任务允许截图
+            {translate("本次任务允许截图", "The task allows for a screenshot")}
           </UiButton>
         )}
         <UiButton
@@ -246,7 +277,11 @@ export function ApprovalCard({
           onClick={() => void respond(true)}
         >
           <Check size={14} />
-          {sending ? "正在提交…" : approval.question ? "提交回答" : "允许此次操作"}
+          {sending
+            ? translate("正在提交…", "Submiting...")
+            : approval.question
+              ? translate("提交回答", "Submission of responses")
+              : translate("允许此次操作", "Allow this operation")}
         </UiButton>
       </footer>
     </section>

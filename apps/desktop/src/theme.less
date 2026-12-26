@@ -419,10 +419,10 @@ a {
   color: var(--text-secondary);
 }
 .modal-shade {
-  z-index: 200;
+  z-index: calc(200 + var(--modal-depth, 0) * 20);
 }
 .modal {
-  z-index: 210;
+  z-index: calc(210 + var(--modal-depth, 0) * 20);
 }
 .popover-content,
 .mention-popup {

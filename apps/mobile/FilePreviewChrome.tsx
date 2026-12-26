@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import React, { type ComponentProps } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -67,7 +68,11 @@ export function FilePreviewNavigation({
             )}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`${previous ? "上" : "下"}一个${fileLabel}`}
+              accessibilityLabel={
+                previous
+                  ? localize("上一个{1}", "Previous {1}", fileLabel)
+                  : localize("下一个{1}", "Next {1}", fileLabel)
+              }
               disabled={disabled}
               onPress={() => onStep(direction)}
               style={[styles.action, disabled && styles.disabled]}

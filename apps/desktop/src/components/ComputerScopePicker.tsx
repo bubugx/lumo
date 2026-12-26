@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { Button, SearchInput } from "@lumo/ui";
 import { Check, ChevronDown, Monitor, RefreshCw } from "lucide-react";
@@ -28,10 +29,11 @@ export function ComputerScopePicker({ section }: { section: ComputerSection }) {
   if (!computers.length) return null;
   const selected =
     scope === "local"
-      ? "这台电脑"
+      ? translate("这台电脑", "This computer.")
       : scope === "all"
-        ? "全部电脑"
-        : computers.find((computer) => computer.id === scope)?.name || "这台电脑";
+        ? translate("全部电脑", "All computers")
+        : computers.find((computer) => computer.id === scope)?.name ||
+          translate("这台电脑", "This computer.");
   return (
     <Dropdown.Root
       onOpenChange={(open) => {
@@ -41,8 +43,8 @@ export function ComputerScopePicker({ section }: { section: ComputerSection }) {
       <Dropdown.Trigger asChild>
         <Button
           className="computer-scope-trigger plain"
-          title={`电脑范围：${selected}`}
-          aria-label={`电脑范围：${selected}`}
+          title={translate("电脑范围：{0}", "Computer Scope: {0}", selected)}
+          aria-label={translate("电脑范围：{0}", "Computer Scope: {0}", selected)}
         >
           <Monitor size={14} aria-hidden="true" />
           <span>{selected}</span>
@@ -59,9 +61,9 @@ export function ComputerScopePicker({ section }: { section: ComputerSection }) {
           {computers.length > 5 && (
             <div className="computer-scope-search">
               <SearchInput
-                aria-label="搜索电脑"
+                aria-label={translate("搜索电脑", "Search for computers")}
                 value={query}
-                placeholder="搜索电脑…"
+                placeholder={translate("搜索电脑…", "Search computer...")}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key !== "Escape" && event.key !== "ArrowDown") event.stopPropagation();
@@ -74,8 +76,8 @@ export function ComputerScopePicker({ section }: { section: ComputerSection }) {
             onValueChange={(value) => setComputerScope(section, value)}
           >
             {[
-              { id: "local", name: "这台电脑", detail: localName },
-              { id: "all", name: "全部电脑", detail: "" },
+              { id: "local", name: translate("这台电脑", "This computer."), detail: localName },
+              { id: "all", name: translate("全部电脑", "All computers"), detail: "" },
               ...computers
                 .filter(
                   (computer) => !query || computer.name.toLowerCase().includes(query.toLowerCase()),
@@ -85,10 +87,10 @@ export function ComputerScopePicker({ section }: { section: ComputerSection }) {
                   name: computer.name,
                   detail:
                     computer.status === "connected"
-                      ? "已连接"
+                      ? translate("已连接", "Connected")
                       : computer.status === "connecting"
-                        ? "连接中"
-                        : "无法连接",
+                        ? translate("连接中", "Connecting")
+                        : translate("无法连接", "Unable to connect"),
                 })),
             ].map((computer) => (
               <Dropdown.RadioItem
@@ -120,16 +122,16 @@ export function ComputerScopePicker({ section }: { section: ComputerSection }) {
                   }}
                 >
                   <RefreshCw size={14} />
-                  重新连接
+                  {translate("重新连接", "Reconnect")}
                 </Dropdown.Item>
               </>
             )}
           <Dropdown.Separator className="menu-separator" />
           <Dropdown.Item className="menu-item" onSelect={() => openComputerSettings(true)}>
-            连接电脑…
+            {translate("连接电脑…", "Connect to Computer...")}
           </Dropdown.Item>
           <Dropdown.Item className="menu-item" onSelect={() => openComputerSettings()}>
-            管理电脑…
+            {translate("管理电脑…", "Manage Computers...")}
           </Dropdown.Item>
         </Dropdown.Content>
       </Dropdown.Portal>
@@ -153,10 +155,18 @@ export function ComputerIndexStatus({ section = "sessions" }: { section?: Comput
   return (
     <div className="computer-index-status" role="status">
       {unavailable.length
-        ? `${unavailable.length} 台电脑未连接，显示上次同步的记录。`
+        ? translate(
+            "{0} 台电脑未连接，显示上次同步的记录。",
+            "The {0} computer is not connected, showing the record of the last sync.",
+            unavailable.length,
+          )
         : failed.length
           ? failed.map((computer) => indexes[computer.id].error).join(" ")
-          : `正在读取 ${initialLoading.map((computer) => computer.name).join("、")} 的会话列表…`}
+          : translate(
+              "正在读取 {0} 的会话列表…",
+              "Reading {0} session list...",
+              initialLoading.map((computer) => computer.name).join("、"),
+            )}
       {!!failed.length && (
         <Button
           className="plain"
@@ -164,7 +174,7 @@ export function ComputerIndexStatus({ section = "sessions" }: { section?: Comput
             for (const computer of failed) void refreshComputerIndex(computer.id, true);
           }}
         >
-          重新读取
+          {translate("重新读取", "Reread")}
         </Button>
       )}
     </div>
@@ -192,11 +202,15 @@ export function useComputerPageStatus(
     initial: selected.some((computer) => !pages[computer.id]?.updated),
     message: [
       waiting.length
-        ? `正在读取 ${waiting.map((computer) => computer.name).join("、")} 的记录…`
+        ? translate(
+            "正在读取 {0} 的记录…",
+            "Reading {0} records...",
+            waiting.map((computer) => computer.name).join("、"),
+          )
         : "",
       ...failed.map(
         (computer) =>
-          `${computer.name}：${computer.status !== "connected" ? "未连接，已有记录保留，连接后可继续操作。" : pages[computer.id].error}`,
+          `${computer.name}：${computer.status !== "connected" ? translate("未连接，已有记录保留，连接后可继续操作。", "Unconnected, records are maintained and can continue to operate after connection.") : pages[computer.id].error}`,
       ),
     ]
       .filter(Boolean)
@@ -231,7 +245,7 @@ export function ComputerPageStatus({
               .finally(() => setRetrying(false));
           }}
         >
-          重新读取
+          {translate("重新读取", "Reread")}
         </Button>
       )}
     </div>

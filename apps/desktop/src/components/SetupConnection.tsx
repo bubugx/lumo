@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button } from "@lumo/ui";
 import { useId, useState } from "react";
 import { Plus } from "lucide-react";
@@ -73,21 +74,25 @@ export function SetupConnection({
         onSelect={(agentId) => onChange({ agentId, profileId: "" })}
       />
       <label>
-        执行工具
+        {translate("执行工具", "Execution tool")}
         <Select
-          label="选择接入的 Agent"
+          label={translate("选择接入的 Agent", "Choose an agent to connect")}
           value={installed ? choice.agentId : ""}
-          placeholder="暂无可选 Agent"
+          placeholder={translate("暂无可选 Agent", "No agents available")}
           disabled={busy || !detected.length}
           options={detected.map(({ agent }) => ({ value: agent.id, label: agent.name }))}
           onValueChange={(agentId) => onChange({ agentId, profileId: "" })}
         />
       </label>
-      <div className="lumo-segmented" role="tablist" aria-label="模型连接方式">
+      <div
+        className="lumo-segmented"
+        role="tablist"
+        aria-label={translate("模型连接方式", "Model connection")}
+      >
         {(
           [
-            ["account", "沿用 Agent 账号"],
-            ["api", "我已有 API Key"],
+            ["account", translate("沿用 Agent 账号", "Use the agent account")],
+            ["api", translate("我已有 API Key", "I have an API key")],
           ] as const
         ).map(([value, label]) => (
           <Button
@@ -127,13 +132,16 @@ export function SetupConnection({
         {api ? (
           <>
             <label>
-              模型配置
+              {translate("模型配置", "Model Configuration")}
               <Select
-                label="选择已有模型配置"
+                label={translate("选择已有模型配置", "Choose an existing model configuration")}
                 value={choice.profileId}
                 disabled={busy}
                 options={[
-                  { value: "__new__", label: "请选择或添加模型" },
+                  {
+                    value: "__new__",
+                    label: translate("请选择或添加模型", "Choose or add a model"),
+                  },
                   ...s.profiles.map((profile) => ({ value: profile.id, label: profile.name })),
                 ]}
                 onValueChange={(profileId) =>
@@ -143,7 +151,9 @@ export function SetupConnection({
             </label>
             <Button className="secondary" disabled={busy} onClick={() => onModel(choice)}>
               <Plus size={14} />
-              {s.profiles.some((p) => p.id === choice.profileId) ? "编辑模型配置" : "添加模型配置"}
+              {s.profiles.some((p) => p.id === choice.profileId)
+                ? translate("编辑模型配置", "Edit model configuration")
+                : translate("添加模型配置", "Add model configuration")}
             </Button>
           </>
         ) : (
@@ -153,7 +163,7 @@ export function SetupConnection({
                 agent={agent}
                 value={choice.providerInstanceId}
                 disabled={busy}
-                label="本次使用的账号"
+                label={translate("本次使用的账号", "Account for this connection")}
                 onChange={(providerInstanceId) =>
                   onChange({ ...choice, providerInstanceId, nativeModel: undefined })
                 }
@@ -162,7 +172,7 @@ export function SetupConnection({
             )}
             {installed && (
               <details onToggle={(event) => setModelsOpen(event.currentTarget.open)}>
-                <summary>选择模型（可选）</summary>
+                <summary>{translate("选择模型（可选）", "Choose a model (optional)")}</summary>
                 {modelsOpen && (
                   <ModelPicker
                     agent={scopedAgent}

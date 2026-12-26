@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 export interface PairingInvitation {
   id: string;
   link: string;
@@ -68,7 +69,12 @@ export function validateInvitation(value: PairingInvitation) {
     value.singleUse !== true ||
     typeof value.targetDeviceName !== "string"
   )
-    throw Error("电脑返回的临时连接邀请无效，请更新电脑端后重试。");
+    throw Error(
+      localize(
+        "电脑返回的临时连接邀请无效，请更新电脑端后重试。",
+        "The computer returned an invalid temporary invitation. Update Lumo on the computer and try again.",
+      ),
+    );
   return value;
 }
 
@@ -80,6 +86,11 @@ export function validateInvitationStatus(value: PairingInvitationStatus, invitat
     !Number.isFinite(value.expiresAt) ||
     !Array.isArray(value.requests)
   )
-    throw Error("连接请求状态无法核实，请重新读取。");
+    throw Error(
+      localize(
+        "连接请求状态无法核实，请重新读取。",
+        "The request status could not be verified. Refresh it.",
+      ),
+    );
   return value;
 }
