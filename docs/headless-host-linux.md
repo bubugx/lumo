@@ -17,6 +17,9 @@ LUMO_PUBLIC_ORIGIN=https://your-lumo-service.example pnpm run package:headless-h
 The build writes one `.deb`, one `.rpm` and one `.AppImage` to
 `work/headless-host-linux-packages`. The Debian and RPM packages install
 `/usr/bin/lumo` and `/usr/lib/systemd/user/lumo-headless-host.service`.
+If the AppImage runtime download is unavailable during packaging, set
+`LDAI_RUNTIME_FILE` to a verified runtime file for the target architecture.
+
 The AppImage runs directly after `chmod +x`. To run it as a background
 Host, use `Lumo.AppImage --headless-host` with the downloaded filename.
 Install Xvfb and xdpyinfo on servers without a desktop session.
