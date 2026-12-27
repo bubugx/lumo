@@ -199,6 +199,13 @@ export function CliManager({
     ...installed.map((a) => a.agentId),
     ...discovered.map((a) => a.agentId),
   ]);
+  // A bundled agent can be used in chat without a standalone CLI to manage.
+  const desktopDetected = (id: string) =>
+    hostSelected &&
+    !present.has(id) &&
+    detections.some(
+      (d) => d.id === id && d.desktopBundle && d.installed && d.readiness !== "unavailable",
+    );
   const shown =
     catalog?.catalog.agents.filter(
       (a) =>
@@ -397,6 +404,8 @@ export function CliManager({
                                 detections.find((d) => d.id === a.id)?.version ||
                                 translate("本机已安装", "This computer is installed")}
                             </>
+                          ) : supported && desktopDetected(a.id) ? (
+                            translate("已识别桌面版", "Desktop detected")
                           ) : supported ? (
                             translate("可安装", "Available")
                           ) : (
@@ -442,6 +451,14 @@ export function CliManager({
                           {translate("官方文档", "Official documentation")}
                         </UiButton>
                       </div>
+                      {view === "available" && methods.length > 0 && desktopDetected(selected) && (
+                        <p className="cli-install-current">
+                          {translate(
+                            "已识别桌面版内置 Agent，可在聊天中选择。如需独立 CLI，可在下方安装。",
+                            "You can select the bundled desktop agent in chat. Install the standalone CLI below if needed.",
+                          )}
+                        </p>
+                      )}
                       {record && (
                         <p className="cli-install-current">
                           {record.managed
@@ -525,7 +542,13 @@ export function CliManager({
                                 value={method}
                                 label={translate("官方安装方式", "Official Installation Method")}
                                 disabled={!!busy}
-                                options={methods.map((m) => ({ value: m.id, label: m.label }))}
+                                options={methods.map((m) => ({
+                                  value: m.id,
+                                  label:
+                                    m.id === "managed-npm"
+                                      ? translate("Lumo 隔离安装", "Lumo Isolated Install")
+                                      : m.label,
+                                }))}
                                 onValueChange={(v) => {
                                   invalidate();
                                   setMethod(v);
