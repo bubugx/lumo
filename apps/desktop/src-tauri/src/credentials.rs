@@ -1,13 +1,22 @@
 //! Application-local credentials. Never accesses the operating-system keychain.
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
 
 const LIMIT: usize = 1024 * 1024;
+
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct Entry {
+    pub(crate) value: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) headers: BTreeMap<String, String>,
+}
+
 fn path(root: &Path, id: &str) -> Result<PathBuf, String> {
     if id.is_empty() || id.len() > 512 {
         return Err("凭据标识无效".into());
@@ -27,6 +36,9 @@ fn reject_link(path: &Path) -> Result<(), String> {
     }
 }
 pub fn read(root: &Path, id: &str) -> Result<Option<String>, String> {
+    Ok(read_entry(root, id)?.map(|entry| entry.value))
+}
+pub(crate) fn read_entry(root: &Path, id: &str) -> Result<Option<Entry>, String> {
     let path = path(root, id)?;
     let meta = match fs::metadata(&path) {
         Ok(meta) => meta,
@@ -36,23 +48,40 @@ pub fn read(root: &Path, id: &str) -> Result<Option<String>, String> {
     if !meta.is_file() || meta.len() > (LIMIT + 1024) as u64 {
         return Err("凭据文件无效".into());
     }
-    let value: Value = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
-        .map_err(|_| "凭据文件格式无效，请重新保存配置")?;
-    value["value"]
-        .as_str()
-        .map(|s| Some(s.into()))
-        .ok_or("凭据内容无效，请重新保存配置".into())
+    serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
+        .map(Some)
+        .map_err(|_| "凭据文件格式无效，请重新保存配置".into())
 }
 pub fn write(root: &Path, id: &str, value: Option<&str>) -> Result<(), String> {
+    write_entry(
+        root,
+        id,
+        value
+            .map(|value| Entry {
+                value: value.into(),
+                ..Entry::default()
+            })
+            .as_ref(),
+    )
+}
+pub(crate) fn write_entry(root: &Path, id: &str, entry: Option<&Entry>) -> Result<(), String> {
     let path = path(root, id)?;
-    let Some(value) = value else {
+    let Some(entry) = entry else {
         return match fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.to_string()),
         };
     };
-    if value.len() > LIMIT {
+    #[derive(Serialize)]
+    struct Document<'a> {
+        version: u8,
+        #[serde(flatten)]
+        entry: &'a Entry,
+    }
+    let bytes = serde_json::to_vec(&Document { version: 1, entry })
+        .map_err(|_| "凭据文件格式无效，请重新保存配置")?;
+    if entry.value.len() > LIMIT || bytes.len() > LIMIT + 1024 {
         return Err("凭据内容超过 1 MiB".into());
     }
     let directory = path.parent().ok_or("凭据目录无效")?;
@@ -73,12 +102,7 @@ pub fn write(root: &Path, id: &str, value: Option<&str>) -> Result<(), String> {
             options.mode(0o600);
         }
         let mut file = options.open(&temporary).map_err(|e| e.to_string())?;
-        file.write_all(
-            serde_json::to_string(&json!({"version":1,"value":value}))
-                .map_err(|e| e.to_string())?
-                .as_bytes(),
-        )
-        .map_err(|e| e.to_string())?;
+        file.write_all(&bytes).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
         fs::rename(&temporary, &path).map_err(|e| e.to_string())
     })();

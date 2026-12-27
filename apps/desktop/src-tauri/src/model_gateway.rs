@@ -5,21 +5,20 @@ use crate::{
     diagnostics::Diagnostics,
     model_formats::{self, Api, Tool},
     model_stream::{Emitter, Reply},
-    types::Profile,
+    types::{model_header_secrets, Profile},
 };
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, OriginalUri, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
+    http::{header::HeaderName, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use futures_util::stream;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     convert::Infallible,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
@@ -40,13 +39,13 @@ struct UpstreamRoute {
 // A successful route is reusable across CLI processes. No prompts,
 // credentials or responses are retained, and failures are never cached.
 fn capability_key(profile: &Profile, key: &str) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(format!(
-            "{}\0{}\0{}\0{}",
-            profile.base_url, profile.model, profile.protocol, key
-        ))
-    )
+    crate::host_store::fingerprint(&json!([
+        profile.base_url,
+        profile.model,
+        profile.protocol,
+        key,
+        profile.headers,
+    ]))
 }
 fn capabilities() -> &'static std::sync::Mutex<HashMap<String, (UpstreamRoute, Instant)>> {
     static CACHE: OnceLock<std::sync::Mutex<HashMap<String, (UpstreamRoute, Instant)>>> =
@@ -98,6 +97,7 @@ fn http_client(base_url: &str) -> Result<reqwest::Client, String> {
 }
 struct Shared {
     profile: Profile,
+    headers: HeaderMap,
     key: String,
     token: String,
     client: reqwest::Client,
@@ -105,6 +105,44 @@ struct Shared {
     stop: watch::Receiver<bool>,
     diagnostics: Option<Diagnostics>,
     thinking_disabled: bool,
+}
+
+pub(crate) fn configured_headers(config: &BTreeMap<String, String>) -> Result<HeaderMap, String> {
+    let mut headers = HeaderMap::new();
+    for (index, (name, value)) in config.iter().enumerate() {
+        let row = index + 1;
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| format!("第 {row} 个请求头的名称无效"))?;
+        if matches!(
+            name.as_str(),
+            // The gateway negotiates uncompressed upstream responses.
+            "accept-encoding"
+                | "connection"
+                | "content-length"
+                | "host"
+                | "http2-settings"
+                | "keep-alive"
+                | "proxy-authenticate"
+                | "proxy-authorization"
+                | "proxy-connection"
+                | "te"
+                | "trailer"
+                | "transfer-encoding"
+                | "upgrade"
+        ) {
+            return Err(format!("请求头 {name} 由模型网关管理，不可自定义"));
+        }
+        if headers.contains_key(&name) {
+            return Err(format!("请求头 {name} 重复"));
+        }
+        let mut value = HeaderValue::from_str(value)
+            .map_err(|_| format!("第 {row} 个请求头的值无效"))?;
+        value.set_sensitive(true);
+        headers
+            .try_insert(name, value)
+            .map_err(|_| "自定义请求头数量过多")?;
+    }
+    Ok(headers)
 }
 
 pub(crate) fn is_official_deepseek(profile: &Profile) -> bool {
@@ -129,6 +167,7 @@ impl Shared {
         crate::engine::validate_profile("", profile)?;
         Ok(Self {
             profile: profile.clone(),
+            headers: configured_headers(&profile.headers)?,
             key: key.into(),
             token,
             client: http_client(&profile.base_url)?,
@@ -345,10 +384,15 @@ fn explicit(profile: &Profile) -> Option<Api> {
 }
 fn scrub(state: &Shared, message: &str) -> String {
     let mut text = message.to_owned();
-    for secret in [&state.key, &state.token] {
-        if !secret.is_empty() {
-            text = text.replace(secret, "[已隐藏]")
-        }
+    let mut secrets = model_header_secrets(Some(&state.profile))
+        .into_iter()
+        .chain([state.key.clone(), state.token.clone()])
+        .filter(|secret| !secret.is_empty())
+        .collect::<Vec<_>>();
+    secrets.sort_unstable_by(|left, right| right.len().cmp(&left.len()).then(left.cmp(right)));
+    secrets.dedup();
+    for secret in secrets {
+        text = text.replace(&secret, "[已隐藏]");
     }
     text.chars().take(2000).collect()
 }
@@ -568,12 +612,17 @@ async fn connect(
             } else {
                 req.header("x-api-key", &state.key)
             };
-            let response = req.send().await.map_err(|_| {
-                (
-                    StatusCode::BAD_GATEWAY,
-                    "无法连接模型供应商，请检查地址与网络".into(),
-                )
-            })?;
+            // An allowed custom header replaces a generated header of the same name.
+            let response = req
+                .headers(state.headers.clone())
+                .send()
+                .await
+                .map_err(|_| {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        "无法连接模型供应商，请检查地址与网络".into(),
+                    )
+                })?;
             let status = response.status();
             #[cfg(test)]
             eprintln!(
@@ -655,10 +704,7 @@ async fn connect(
         }
         let failure = (
             status,
-            scrub(
-                state,
-                &format!("模型供应商返回 HTTP {}：{message}", status.as_u16()),
-            ),
+            format!("模型供应商返回 HTTP {}：{message}", status.as_u16()),
         );
         // A fresh route may issue a missing-auth challenge even after Bearer
         // was sent. Auto mode can check other API paths at this same base URL.
@@ -780,7 +826,7 @@ async fn handle(
                     StatusCode::FORBIDDEN => state.log_auth_failure("model_gateway_upstream_forbidden", started),
                     _ => {}
                 }
-                return error(status, &message);
+                return error(status, &scrub(&state, &message));
             }
         },
         _ = stop.changed() => return error(StatusCode::SERVICE_UNAVAILABLE, "模型任务已结束"),
@@ -827,7 +873,14 @@ async fn handle(
                     message_json_stream(&value),
                 ).into_response(),
                 Ok(value) => Json(value).into_response(),
-                Err(_) => error(StatusCode::BAD_GATEWAY,&format!("模型供应商返回无效响应（HTTP {status}，{content_type}，{} 字节）：{}。请检查接口地址与代理配置",bytes.len(),if bytes.is_empty(){"正文为空"}else{"正文不是 JSON"})),
+                Err(_) => {
+                    let reason = if bytes.is_empty() { "正文为空" } else { "正文不是 JSON" };
+                    let message = format!(
+                        "模型供应商返回无效响应（HTTP {status}，{content_type}，{} 字节）：{reason}。请检查接口地址与代理配置",
+                        bytes.len()
+                    );
+                    error(StatusCode::BAD_GATEWAY, &scrub(&state, &message))
+                }
             };
         }
         let content_type = if sse {
@@ -872,6 +925,10 @@ fn stream_body(
             if passthrough {
                 let mut response = upstream.response;
                 let mut frames = SseFrames::default();
+                // Only relay bytes that belong to complete, validated events.
+                // An upstream error may arrive in several chunks before it can be scrubbed.
+                let mut pending = Vec::new();
+                let mut forwarded = 0;
                 let mut size = 0;
                 while let Some(chunk) = response.chunk().await.map_err(|_| "模型连接中断")? {
                     if size == 0 && !chunk.is_empty() {
@@ -883,6 +940,7 @@ fn stream_body(
                     if size > LIMIT {
                         return Err("模型输出超过 32 MiB 限制".into());
                     }
+                    pending.extend_from_slice(&chunk);
                     let mut ended = false;
                     for data in frames.push(&chunk)? {
                         if data != "[DONE]" {
@@ -895,7 +953,16 @@ fn stream_body(
                     if ended && !reply.ended {
                         return Err("模型连接在完成事件前中断，请重试".into());
                     }
-                    if tx.send(Ok(chunk)).await.is_err() || ended {
+                    let ready = frames.complete_through - forwarded;
+                    let closed = if ready > 0 {
+                        let rest = pending.split_off(ready);
+                        let bytes = std::mem::replace(&mut pending, rest);
+                        forwarded += ready;
+                        tx.send(Ok(Bytes::from(bytes))).await.is_err()
+                    } else {
+                        false
+                    };
+                    if closed || ended {
                         if ended {
                             remember_success(&state, route).await;
                         }
@@ -911,6 +978,9 @@ fn stream_body(
                 }
                 if !reply.ended {
                     return Err("模型流在完成事件前结束，请检查供应商接口与网络连接".into());
+                }
+                if !pending.is_empty() {
+                    let _ = tx.send(Ok(Bytes::from(pending))).await;
                 }
                 remember_success(&state, route).await;
             } else {
@@ -955,6 +1025,8 @@ struct SseFrames {
     event: String,
     seen_line: bool,
     after_cr: bool,
+    consumed: usize,
+    complete_through: usize,
 }
 impl SseFrames {
     fn line(event: &mut String, line: &str, frames: &mut Vec<String>) {
@@ -979,6 +1051,9 @@ impl SseFrames {
             let skip_lf = self.after_cr && byte == b'\n';
             self.after_cr = byte == b'\r';
             if skip_lf {
+                if self.complete_through == self.consumed + end {
+                    self.complete_through += 1;
+                }
                 start = end + 1;
             } else if matches!(byte, b'\r' | b'\n') {
                 let mut line = std::str::from_utf8(&self.pending[start..end])
@@ -988,10 +1063,16 @@ impl SseFrames {
                     self.seen_line = true;
                 }
                 Self::line(&mut self.event, line, &mut frames);
+                if line.is_empty()
+                    || (line.starts_with(':') && self.complete_through == self.consumed + start)
+                {
+                    self.complete_through = self.consumed + end + 1;
+                }
                 start = end + 1;
             }
         }
         self.pending.drain(..start);
+        self.consumed += start;
         Ok(frames)
     }
     fn finish(&mut self) -> Result<Vec<String>, String> {

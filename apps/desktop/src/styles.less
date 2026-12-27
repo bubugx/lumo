@@ -4116,15 +4116,57 @@ html.is-dragging-float iframe {
   overflow-wrap: anywhere;
 }
 .model-advanced {
+  margin-top: 16px;
   color: var(--muted);
   font-size: 12px;
 }
 .model-advanced summary {
   cursor: pointer;
   padding: 4px 0;
+  color: var(--text-secondary);
 }
 .model-advanced[open] summary {
   margin-bottom: 10px;
+}
+.model-key-field,
+.model-protocol-field,
+.model-header-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.model-key-field {
+  margin-bottom: 10px;
+}
+.model-headers {
+  min-inline-size: 0;
+  margin: 14px 0 0;
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+.model-headers legend {
+  padding: 0 8px 0 0;
+  color: var(--text);
+  font-weight: 600;
+}
+.model-header-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 7px;
+  align-items: end;
+  margin-bottom: 8px;
+}
+.model-header-row > .icon-button {
+  margin-bottom: 1px;
+}
+.model-header-error {
+  grid-column: 1 / -1;
+  margin: 0 0 6px;
+  color: var(--danger);
+  font-size: 12px;
 }
 
 .knowledge-name-row input,
@@ -5284,21 +5326,14 @@ html.is-dragging-float iframe {
 }
 
 .secret-input {
-  position: relative;
-  display: flex;
-  align-items: center;
+  padding-inline-end: 2px;
 }
-.secret-input input {
-  padding-right: 42px;
-  width: 100%;
+.secret-input > input.lumo-composite-input {
+  padding-inline: 9px 5px;
 }
 .secret-input > .icon-button {
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   color: var(--muted);
 }
 

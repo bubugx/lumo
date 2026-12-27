@@ -364,8 +364,8 @@ fn workflow_model_files(messages: &mut [Value], args: &Value) -> Result<(), Stri
     Ok(())
 }
 
-async fn stream_messages(root: &Path, profile: Profile, messages: Vec<Value>, mut delta: impl FnMut(&str) -> Result<(), String>) -> Result<Value, String> {
-    let key = crate::storage::get_key(root, &profile.id)
+async fn stream_messages(root: &Path, mut profile: Profile, messages: Vec<Value>, mut delta: impl FnMut(&str) -> Result<(), String>) -> Result<Value, String> {
+    let key = crate::storage::load_model_credentials(root, &mut profile)
         .map_err(|_| "所选模型未配置密钥，请在模型设置中配置")?;
     let gateway = crate::model_gateway::Gateway::start(&profile, &key).await?;
     let response = reqwest::Client::builder()

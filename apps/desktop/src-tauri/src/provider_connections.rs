@@ -98,7 +98,7 @@ pub(crate) fn identity(request: &RunRequest, path: &str, key: Option<&str>, stam
         value.as_object_mut().unwrap().remove(field);
     }
     crate::host_store::fingerprint(
-        &json!({"request":value,"path":path,"key":key,"stateRoot":request.state_root,"configuration":stamp,"generation":generation(&request.agent.id,request.agent.instance_id.as_deref())}),
+        &json!({"request":value,"path":path,"key":key,"headers":request.profile.as_ref().map(|profile| &profile.headers),"stateRoot":request.state_root,"configuration":stamp,"generation":generation(&request.agent.id,request.agent.instance_id.as_deref())}),
     )
 }
 pub(crate) fn slot(request: &RunRequest) -> String {

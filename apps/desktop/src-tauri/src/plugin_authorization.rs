@@ -259,7 +259,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("workspace.json");
         let mut state = json!({"plugins":[{"id":"p","enabled":true,"manifest":{"permissions":["storage"]},"script":"private-js"}],"sessions":[{"id":"s","directory":"/project","messages":[{"text":"private-transcript"}],"archivedAt":42}],"workspaces":[{"path":"/project"}],"resources":[],"activeWorkspace":"w"});
-        state["profiles"] = json!([{"id":"model","name":"Model","protocol":"openai","model":"configured","baseUrl":"https://example.com","apiKey":"private-key"}]);
+        state["profiles"] = json!([{"id":"model","name":"Model","protocol":"openai","model":"configured","baseUrl":"https://example.com","apiKey":"private-key","headers":{"X-Account":"private-header"}}]);
         state["sessions"][0]["profileId"] = json!("model");
         state["plugins"][0]["settings"] = json!({"backgroundOnly":true,"backgroundOnlyRevision":"revision","apiKey":"private-setting"});
         crate::storage::save(&file, &state).unwrap();
@@ -268,6 +268,7 @@ mod tests {
         assert_eq!(first["sessions"][0]["archivedAt"], 42);
         assert_eq!(first["sessions"][0]["profileId"], "model");
         assert_eq!(first["profiles"][0]["model"], "configured");
+        assert!(first["profiles"][0].get("headers").is_none());
         assert_eq!(first["plugins"][0]["enabled"], true);
         assert_eq!(
             first["plugins"][0]["settings"],

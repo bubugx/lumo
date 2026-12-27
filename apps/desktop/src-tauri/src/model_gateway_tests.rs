@@ -109,6 +109,7 @@ fn sse_decoder_accepts_a_fragmented_bom_and_cr_only_frames_before_eof() {
             result.extend(frames.push(&[*byte]).unwrap());
         }
         assert_eq!(result, ["中文", "[DONE]"]);
+        assert_eq!(frames.complete_through, text.len());
         assert!(frames.finish().unwrap().is_empty());
     }
 }
@@ -118,8 +119,11 @@ fn sse_decoder_preserves_fragmented_utf8_crlf_and_multiline_data() {
     let text = ": heartbeat\r\ndata: {\"text\":\"中文\",\r\ndata: \"ok\":true}\r\n\r\ndata: [DONE]";
     let mut frames = SseFrames::default();
     let mut result = vec![];
-    for byte in text.as_bytes() {
+    for (index, byte) in text.as_bytes().iter().enumerate() {
         result.extend(frames.push(&[*byte]).unwrap());
+        if index + 1 == ": heartbeat\r\n".len() {
+            assert_eq!(frames.complete_through, index + 1);
+        }
     }
     result.extend(frames.finish().unwrap());
     assert_eq!(result, vec!["{\"text\":\"中文\",\n\"ok\":true}", "[DONE]"]);
@@ -181,6 +185,7 @@ async fn fixture(api: Api, mode: &str) -> Fixture {
         if mode=="empty" {return (StatusCode::BAD_GATEWAY,"").into_response()}
         if mode=="empty_answer" {return Json(json!({"choices":[{"message":{"content":""},"finish_reason":"length"}]})).into_response()}
         if mode=="soft_auth" {return Json(json!({"error":{"code":"authentication_error","message":"upstream-secret is invalid"}})).into_response()}
+        if mode=="header_error" {return error(StatusCode::FORBIDDEN,"Invalid credentials: fixture-header-secret and fixture-bearer-secret")}
         if mode=="wrong_json" {return Json(json!({"ok":true,"data":[]})).into_response()}
         if mode=="soft_model_missing" {return Json(json!({"error":{"code":"model_not_found","message":"model not found"}})).into_response()}
         if mode=="empty_sse" {return ([("content-type","text/event-stream")],"").into_response()}
@@ -207,6 +212,7 @@ async fn fixture(api: Api, mode: &str) -> Fixture {
             Api::Messages=>{events.push(json!({"type":"message_start","message":{"usage":{"input_tokens":17}}}));events.push(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}));events.push(json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"你好，Lumo"}}));events.push(json!({"type":"content_block_stop","index":0}));if use_tools {events.push(json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_fixture","name":name,"input":{}}}));events.push(json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":args}}));events.push(json!({"type":"content_block_stop","index":1}));}events.push(json!({"type":"message_delta","delta":{"stop_reason":if use_tools{"tool_use"}else{"end_turn"}},"usage":{"output_tokens":9}}));events.push(json!({"type":"message_stop"}));},
             Api::Responses=>{events.push(json!({"type":"response.output_text.delta","delta":"你好，Lumo"}));if use_tools {events.push(json!({"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"call_fixture","name":name,"arguments":""}}));events.push(json!({"type":"response.function_call_arguments.delta","output_index":1,"delta":args}));events.push(json!({"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","call_id":"call_fixture","name":name,"arguments":args}}));}events.push(json!({"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":17,"output_tokens":9}}}));},
         }
+        if mode=="header_stream_error" {events.insert(0,json!({"error":{"message":"Invalid credentials: fixture-header-secret and fixture-bearer-secret"}}));}
         if mode=="truncated" || mode=="done_without_finish" {events.pop();}
         // Frame every byte separately, including multibyte Chinese characters.
         let mut wire=events.iter().map(|e|format!("data: {e}\r\n\r\n")).collect::<String>();
@@ -536,6 +542,7 @@ fn profile(url: &str, protocol: &str) -> Profile {
         base_url: url.into(),
         model: "configured-model".into(),
         has_key: true,
+        headers: BTreeMap::new(),
     }
 }
 fn request(api: Api, streaming: bool) -> Value {
@@ -1164,6 +1171,8 @@ async fn native_api_keeps_vendor_fields_and_uses_only_the_host_credential() {
         status.is_success() && wire.contains("response.completed"),
         "native response {status}: {wire}"
     );
+    let first_event = json!({"type":"response.output_text.delta","delta":"你好，Lumo"});
+    assert!(wire.starts_with(&format!("data: {first_event}\r\n\r\n")), "{wire}");
     let records = server.requests.lock().await;
     let body = &records[0].1;
     assert_eq!(body["tools"], input["tools"]);
@@ -1207,6 +1216,7 @@ async fn anthropic_feature_headers_are_preserved_only_on_native_messages() {
         assert_eq!(records.len(), 1);
         let (_, _, headers) = &records[0];
         assert!(!headers.contains_key("x-client-private"));
+        assert_eq!(headers["content-type"], "application/json");
         if to == Api::Messages {
             assert_eq!(headers["x-api-key"], "upstream-secret");
             assert!(!headers.contains_key("authorization"));
@@ -1233,6 +1243,122 @@ async fn anthropic_feature_headers_are_preserved_only_on_native_messages() {
                 assert!(!headers.contains_key("anthropic-version"));
             }
         }
+    }
+}
+
+#[test]
+fn configured_headers_reject_unsafe_or_invalid_input() {
+    for name in [
+        "Accept-Encoding",
+        "Connection",
+        "CONTENT-LENGTH",
+        "Host",
+        "HTTP2-Settings",
+        "Keep-Alive",
+        "Proxy-Authenticate",
+        "Proxy-Authorization",
+        "Proxy-Connection",
+        "TE",
+        "Trailer",
+        "Transfer-Encoding",
+        "Upgrade",
+    ] {
+        let headers = BTreeMap::from([(name.into(), "fixture-secret".into())]);
+        let error = configured_headers(&headers).unwrap_err();
+        assert!(error.contains("模型网关管理"), "{name}: {error}");
+        assert!(!error.contains("fixture-secret"));
+    }
+    let invalid = [
+        ("invalid name", "fixture-secret"),
+        ("x-token", "fixture-secret\r\nx-forwarded: injected"),
+        ("x-token", "fixture-secret\0"),
+    ];
+    for (name, value) in invalid {
+        let headers = BTreeMap::from([(name.into(), value.into())]);
+        assert!(!configured_headers(&headers).unwrap_err().contains("fixture-secret"));
+    }
+    let duplicates = BTreeMap::from([
+        ("User-Agent".into(), "fixture-one".into()),
+        ("user-agent".into(), "fixture-two".into()),
+    ]);
+    assert!(configured_headers(&duplicates).unwrap_err().contains("重复"));
+
+    let valid = BTreeMap::from([("X-Token".into(), "凭证\tfixture".into())]);
+    let headers = configured_headers(&valid).unwrap();
+    assert_eq!(headers["x-token"].as_bytes(), "凭证\tfixture".as_bytes());
+    assert!(headers["x-token"].is_sensitive());
+}
+
+#[tokio::test]
+async fn configured_headers_override_defaults_in_gateway_and_direct_requests() {
+    let server = fixture(Api::Chat, "normal").await;
+    let mut profile = profile(&server.url, "openai");
+    profile.headers = BTreeMap::from([
+        ("User-Agent".into(), "Fixture Agent".into()),
+        ("X-Workspace".into(), "fixture workspace".into()),
+        ("Authorization".into(), "Bearer fixture-header-token".into()),
+        ("Content-Type".into(), "application/json; charset=utf-8".into()),
+    ]);
+
+    assert_eq!(probe(&profile, "upstream-secret").await.unwrap()["ok"], true);
+    let (_stop, receiver) = watch::channel(false);
+    let direct = Direct::new(&profile, "upstream-secret", receiver).unwrap();
+    direct
+        .complete(&request(Api::Chat, false), &|_| {})
+        .await
+        .unwrap();
+
+    let records = server.requests.lock().await;
+    assert_eq!(records.len(), 2);
+    for (_, _, headers) in records.iter() {
+        assert_eq!(headers["accept-encoding"], "identity");
+        assert_eq!(headers["content-type"], "application/json; charset=utf-8");
+        assert_eq!(headers["x-workspace"], "fixture workspace");
+        assert_eq!(headers["user-agent"], "Fixture Agent");
+        assert_eq!(headers["authorization"], "Bearer fixture-header-token");
+        assert_eq!(headers.get_all("authorization").iter().count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn route_cache_separates_different_header_configurations() {
+    let server = fixture(Api::Chat, "normal").await;
+    let mut profile = profile(&server.url, "auto");
+    profile.headers.insert("X-Workspace".into(), "first".into());
+    probe(&profile, "upstream-secret").await.unwrap();
+    assert!(cached_route(&profile, "upstream-secret").is_some());
+
+    profile.headers.insert("X-Workspace".into(), "second".into());
+    assert!(cached_route(&profile, "upstream-secret").is_none());
+    profile.headers.clear();
+    assert!(cached_route(&profile, "upstream-secret").is_none());
+}
+
+#[tokio::test]
+async fn upstream_errors_scrub_configured_credentials_even_across_stream_chunks() {
+    for (mode, streaming) in [("header_error", false), ("header_stream_error", true)] {
+        let server = fixture(Api::Chat, mode).await;
+        let mut profile = profile(&server.url, "openai");
+        profile.headers = BTreeMap::from([
+            ("x-token".into(), " fixture-header-secret\t".into()),
+            ("authorization".into(), "Bearer fixture-bearer-secret".into()),
+        ]);
+        let gateway = Gateway::start(&profile, "upstream-secret").await.unwrap();
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("{}/chat/completions", gateway.base_url))
+            .bearer_auth(&gateway.token)
+            .json(&request(Api::Chat, streaming))
+            .send()
+            .await
+            .unwrap();
+        let wire = response.text().await.unwrap();
+        assert!(!wire.contains("fixture-header-secret"));
+        assert!(!wire.contains("fixture-bearer-secret"));
+        assert!(wire.contains("Invalid credentials: [已隐藏] and [已隐藏]"), "{wire}");
+        assert_eq!(wire.matches("Invalid credentials").count(), 1, "{wire}");
     }
 }
 

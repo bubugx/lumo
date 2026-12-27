@@ -172,12 +172,12 @@ pub(crate) async fn skydive_prewarm(
         }
         let path = crate::cli_install::managed_path(root, &hub.path);
         let path = crate::prepare_agent_launch(&mut agent, &path).await?;
-        let key = profile.as_ref().map(|profile| crate::storage::get_key(root, &profile.id)).transpose()?;
         let cwd = crate::managed_directory(&hub, "chats", &session_id)?;
         let mut request: RunRequest = serde_json::from_value(json!({
             "runId":uuid::Uuid::new_v4(),"sessionId":session_id,"agent":agent,"cwd":cwd,
             "prompt":"","profile":profile,"nativeModel":native_model,"reasoningEffort":reasoning_effort,
         })).map_err(|e| e.to_string())?;
+        let key = request.profile.as_mut().map(|profile| crate::storage::load_model_credentials(root, profile)).transpose()?;
         request.state_root = Some(root.join("agent-state").to_string_lossy().into());
         let process = launch_context_mode(request, key, path, Arc::new(|_| {}), Some(app.clone()), false, None, LaunchMode::Prewarm).await?;
         let initialized = tokio::select! {

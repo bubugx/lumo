@@ -1265,8 +1265,12 @@ async fn launch_agent(
             let search = if direct_model { String::new() } else {
                 prepare_agent_launch(&mut request.agent, &path).await?
             };
-            let key = request.profile.as_ref().map(|p| storage::get_key(root, &p.id))
-                .transpose().map_err(|_| "无法读取模型密钥，请在模型设置中重新保存 API Key")?;
+            let key = request
+                .profile
+                .as_mut()
+                .map(|profile| storage::load_model_credentials(root, profile))
+                .transpose()
+                .map_err(|_| "无法读取模型密钥，请在模型设置中重新保存 API Key")?;
             (search, key)
         }
     };
@@ -1694,20 +1698,39 @@ async fn respond_approval(
     p.approve_with_screen_capture_scope(&id, allow, answer, allow_screen_capture_for_run.unwrap_or(false)).await
 }
 #[tauri::command]
-fn save_model_key(state: State<Hub>, profile_id: String, key: String) -> Result<(), String> {
-    storage::set_key(
+fn save_model_key(
+    state: State<Hub>,
+    profile_id: String,
+    key: Option<String>,
+    headers: Option<std::collections::BTreeMap<String, String>>,
+) -> Result<(), String> {
+    storage::set_model_credentials(
         state.file.parent().ok_or("应用目录不存在")?,
         &profile_id,
-        &key,
+        key.as_deref(),
+        headers,
     )
 }
 #[tauri::command]
 fn load_model_key(state: State<Hub>, profile_id: String) -> Result<String, String> {
-    storage::get_key(state.file.parent().ok_or("应用目录不存在")?, &profile_id)
+    let root = state.file.parent().ok_or("应用目录不存在")?;
+    Ok(storage::model_credentials(root, &profile_id)?.value)
 }
 #[tauri::command]
-async fn probe_model(state: State<'_, Hub>, profile: Profile) -> Result<Value, String> {
-    let key = storage::get_key(state.file.parent().ok_or("应用目录不存在")?, &profile.id)
+fn load_model_headers(
+    view: tauri::Webview,
+    state: State<Hub>,
+    profile_id: String,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    if view.label() != "main" {
+        return Err("只有主窗口能读取模型请求头".into());
+    }
+    storage::model_headers(state.file.parent().ok_or("应用目录不存在")?, &profile_id)
+}
+#[tauri::command]
+async fn probe_model(state: State<'_, Hub>, mut profile: Profile) -> Result<Value, String> {
+    let root = state.file.parent().ok_or("应用目录不存在")?;
+    let key = storage::load_model_credentials(root, &mut profile)
         .map_err(|_| "没有保存 API Key")?;
     model_gateway::probe(&profile, &key).await
 }
@@ -3544,6 +3567,7 @@ pub fn run() {
             a2a::a2a_save_auth,
             save_model_key,
             load_model_key,
+            load_model_headers,
             probe_model,
             scan_resources,
             read_workspace_file,
