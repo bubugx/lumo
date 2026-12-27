@@ -188,16 +188,23 @@ export async function requireReusableBuild(api, repository, runId) {
   if (!/^[1-9]\d*$/.test(String(runId))) throw Error("Invalid artifact run ID");
   const run = await api(`actions/runs/${runId}`);
   const taggedRun = run.event === "push" && versionTag.test(run.head_branch || "");
+  const recoveryRun =
+    run.path === ".github/workflows/macos-release-recovery.yml" &&
+    run.event === "workflow_dispatch" &&
+    versionTag.test(run.head_branch || "");
   const mainRun =
     run.head_branch === "main" && ["workflow_run", "workflow_dispatch"].includes(run.event);
   if (
     run.head_repository?.full_name !== repository ||
-    run.path !== ".github/workflows/client-release.yml" ||
-    (!taggedRun && !mainRun) ||
+    ![
+      ".github/workflows/client-release.yml",
+      ".github/workflows/macos-release-recovery.yml",
+    ].includes(run.path) ||
+    (!taggedRun && !recoveryRun && !mainRun) ||
     run.status !== "completed"
   )
     throw Error("Artifact reuse requires a completed Client release run from this repository");
-  if (taggedRun) {
+  if (taggedRun || recoveryRun) {
     if ((await tagCommit(api, run.head_branch)) !== run.head_sha)
       throw Error("The original release run no longer matches its tag");
     await requireVerifiedRelease(api, repository, run.head_sha, `release/${run.head_branch}`);
