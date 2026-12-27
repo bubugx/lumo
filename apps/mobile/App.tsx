@@ -1292,6 +1292,7 @@ function Mobile({ locale }: { locale: Locale }) {
   const workspaceId = current?.workspaceId ?? projectWorkspace ?? workspace;
   const workspaceName =
     availableWorkspaces.find((item) => item.id === workspaceId)?.name ||
+    backgroundTask?.project?.name ||
     localize("无项目", "No project");
   const agentName =
     availableAgents.find((item) => item.id === agentId)?.name ||
@@ -1392,8 +1393,9 @@ function Mobile({ locale }: { locale: Locale }) {
     !activeLumoReply &&
     !files.length;
   const supportsComposer =
-    !!state.snapshot.capabilities?.includes("composer_catalog") &&
-    !background &&
+    (background
+      ? !!backgroundCatalog?.composerCatalog && !!workspaceId
+      : !!state.snapshot.capabilities?.includes("composer_catalog")) &&
     !sourceMessageId &&
     !mentions.length;
   const token =
@@ -1411,7 +1413,13 @@ function Mobile({ locale }: { locale: Locale }) {
       : null;
   const catalog = useComposerCatalog(
     supportsComposer && deviceId && agentId
-      ? { deviceId, agentId, workspaceId, sessionId: sessionId || undefined }
+      ? {
+          deviceId,
+          agentId,
+          workspaceId,
+          background,
+          sessionId: background ? undefined : sessionId || undefined,
+        }
       : undefined,
     connected,
     activeSuggestion?.trigger,
@@ -1464,7 +1472,7 @@ function Mobile({ locale }: { locale: Locale }) {
     supportsBackground &&
     selectedMode === "single" &&
     !mentions.length &&
-    !references.length &&
+    (!references.length || (background && !!backgroundCatalog?.composerCatalog)) &&
     !files.length;
   const backgroundReady =
     backgroundEnabled && availableWorkspaces.some((item) => item.id === workspaceId);
@@ -1763,6 +1771,13 @@ function Mobile({ locale }: { locale: Locale }) {
       let turn: OutgoingMessage | undefined;
       let targetSessionId = sessionId;
       try {
+        if (activeSuggestion)
+          throw new Error(
+            localize(
+              "请选择引用或命令，或关闭建议后继续发送。",
+              "Select a reference or command, or close suggestions to send.",
+            ),
+          );
         if (background) {
           if (!backgroundReady || !agentId || !input.trim())
             throw new Error(
@@ -1771,19 +1786,22 @@ function Mobile({ locale }: { locale: Locale }) {
                 "Choose a project and an Agent before sending a background task.",
               ),
             );
-          const key = JSON.stringify([deviceId, workspaceId, agentId, input]);
+          const mentionIds = references.map((item) => item.id);
+          const key = JSON.stringify([deviceId, workspaceId, agentId, input, mentionIds]);
           if (pendingSend.current?.key !== key)
             pendingSend.current = { key, id: Crypto.randomUUID() };
           const result = await connection.request<{
             id: string;
             sessionId: string;
             runId: string;
+            project?: { id: string; name: string } | null;
             accepted: boolean;
           }>("native_run", {
             requestId: pendingSend.current.id,
             workspaceId,
             agentId,
             text: input,
+            ...(mentionIds.length ? { mentionIds } : {}),
           });
           if (!result.accepted || !result.sessionId)
             throw new Error(
@@ -1795,6 +1813,7 @@ function Mobile({ locale }: { locale: Locale }) {
           if (connection.state.activeDeviceId !== deviceId) return;
           addBackground({
             ...result,
+            project: result.project || availableWorkspaces.find((item) => item.id === workspaceId),
             text: input,
             status: "queued",
             approvals: [],
@@ -1808,13 +1827,6 @@ function Mobile({ locale }: { locale: Locale }) {
           void refreshBackground().catch(() => {});
           return true;
         }
-        if (activeSuggestion)
-          throw new Error(
-            localize(
-              "请选择引用或命令，或关闭建议后继续发送。",
-              "Select a reference or command, or close suggestions to send.",
-            ),
-          );
         if (
           mentions.length &&
           (!input.trim() || files.length || current?.busy || current?.deviceTask)

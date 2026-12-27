@@ -109,7 +109,11 @@ lumo host stop
 
 `host status --json` 返回 Host 版本、进程 ID 和协议能力。`run` 会登记尚未加入的本机项目目录，默认等待任务进入完成、失败或待审批等状态，再返回任务记录。读取 `status` 和 `result` 判断结果。加 `--follow false --json` 可立即取得包含 `sessionId`、`runId` 的提交回执。
 
-先在桌面端安装或配置可用 Agent 及其默认模型。CLI 的 `--agent` 选择执行器，省略时使用 Host 返回的首个 Agent。当前 Headless CLI 是命令式入口，模型沿用执行器配置。桌面会话仍可从模型菜单切换会话模型。需要审批的后台任务可在已配对的移动端处理。
+先在桌面端安装或配置 Agent。CLI 的 `--agent` 选择执行器，省略时使用 Host 返回的首个 Agent。模型默认沿用执行器配置，可用 `--model` 指定原生模型 ID，或用 `--profile` 选择已保存的自定义模型。`lumo host catalog` 列出项目、Agent 和自定义模型配置的 ID。
+
+`lumo host composer --workspace PROJECT_ID --agent AGENT_ID` 列出该项目的自定义命令和可引用项。提交任务时可直接输入 `/命令 参数`，重复使用 `--resource` 引用已保存的规则、Skill、知识库或 MCP，也可用 `--role` 指定一个已保存的角色，并沿用该角色的执行器和模型配置。
+
+手机端在「后台执行」选择项目和 Agent 后，输入 `/` 选择项目命令，输入 `@` 引用已保存的资源或单个角色。手机端可以处理由该配对提交的后台任务审批。管家会话、团队协作、文件上传及完整会话历史仍通过桌面会话操作。
 
 ### 在 Linux 服务器上常驻 <!-- systemd -->
 

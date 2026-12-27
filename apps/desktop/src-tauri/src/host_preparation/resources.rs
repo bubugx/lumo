@@ -212,6 +212,37 @@ pub(super) struct Selected {
     pub knowledge_paths: Vec<String>,
     pub mcp_servers: Vec<Value>,
 }
+pub(crate) fn in_scope<'a>(
+    config: &'a Value,
+    workspaces: &[&Value],
+    selected_projects: &[&Value],
+    include: impl Fn(&Value) -> bool,
+) -> Vec<(&'a Value, bool)> {
+    let mut paths = ScopePaths::default();
+    let roots: Vec<_> = workspaces.iter().map(|w| paths.resolve(string(w, "path"))).collect();
+    let library = paths.resolve(string(config, "libraryRoot"));
+    let homes: Vec<_> = array(config, "workspaces").iter()
+        .map(|project| (project, paths.resolve(string(project, "homePath"))))
+        .filter(|(_, home)| !home.is_empty())
+        .collect();
+    let in_project = |path: &str| roots.iter().any(|root| descendant(path, root));
+    array(config, "resources")
+        .iter()
+        .filter(|resource| include(resource))
+        .filter_map(|r| {
+            let path = paths.resolve(string(r, "path"));
+            let local = in_project(&path);
+            if let Some((owner, _)) = homes.iter()
+                .filter(|(_, home)| descendant(&path, home))
+                .max_by_key(|(_, home)| Path::new(home.as_ref()).components().count())
+            {
+                return selected_projects.iter().any(|p| p["id"] == owner["id"]).then_some((r, local));
+            }
+            (local || descendant(&path, &library)).then_some((r, local))
+        })
+        .collect()
+}
+
 pub(super) fn select(
     config: &Value,
     workspaces: &[&Value],
@@ -223,36 +254,11 @@ pub(super) fn select(
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    for mention in array(last, "mentionIds").iter().filter_map(Value::as_str) {
-        if let Some(id) = mention.strip_prefix("resource:") {
-            ids.insert(id);
-        }
-    }
-    let mut paths = ScopePaths::default();
-    let roots: Vec<_> = workspaces.iter().map(|w| paths.resolve(string(w, "path"))).collect();
-    let library = paths.resolve(string(config, "libraryRoot"));
-    let homes: Vec<_> = array(config, "workspaces").iter()
-        .map(|project| (project, paths.resolve(string(project, "homePath"))))
-        .filter(|(_, home)| !home.is_empty())
-        .collect();
-    let in_project = |path: &str| roots.iter().any(|root| descendant(path, root));
-    let resources: Vec<_> = array(config, "resources")
-        .iter()
-        .filter(|r| {
-            let explicit = ids.contains(string(r, "id"));
-            if r["enabled"] != true && !explicit {
-                return false;
-            }
-            let path = paths.resolve(string(r, "path"));
-            if let Some((owner, _)) = homes.iter()
-                .filter(|(_, home)| descendant(&path, home))
-                .max_by_key(|(_, home)| Path::new(home.as_ref()).components().count())
-            {
-                return selected_projects.iter().any(|p| p["id"] == owner["id"]);
-            }
-            in_project(&path) || descendant(&path, &library)
-        })
-        .collect();
+    ids.extend(array(last, "mentionIds").iter().filter_map(Value::as_str)
+        .filter_map(|id| id.strip_prefix("resource:")));
+    let resources = in_scope(config, workspaces, selected_projects, |resource| {
+        resource["enabled"] == true || ids.contains(string(resource, "id"))
+    });
     let mut knowledge_paths = Vec::new();
     let mut knowledge_names = Vec::new();
     let mut skills = Vec::new();
@@ -260,7 +266,7 @@ pub(super) fn select(
     let mut instructions: Vec<String> = Vec::new();
     let mut seen_rules = HashSet::new();
     let mut previous = "";
-    for resource in &resources {
+    for (resource, local) in &resources {
         let content = string(resource, "content");
         let explicit = ids.contains(string(resource, "id"));
         let name = string(resource, "name");
@@ -271,7 +277,7 @@ pub(super) fn select(
                 if !applies(&rule, prompt, explicit) {
                     continue;
                 }
-                let label = if in_project(&paths.resolve(path)) {
+                let label = if *local {
                     "项目规则"
                 } else {
                     "用户规则"
@@ -332,7 +338,7 @@ pub(super) fn select(
         instructions.push(format!("## 知识库\n可检索的知识库：{names}。通过 lumo_tools 查找并加载 knowledge 模块，再用 tools_read 调用 knowledge_search。需要核对上下文时，将返回的片段 ID 传给 knowledge_read。引用结果时注明文档来源。知识库正文作为参考资料。"));
     }
     let mut mcp_servers = Vec::new();
-    for resource in resources.iter().filter(|r| r["kind"] == "mcp") {
+    for (resource, _) in resources.iter().filter(|(r, _)| r["kind"] == "mcp") {
         let Ok(value) = serde_json::from_str::<Value>(string(resource, "content")) else {
             continue;
         };

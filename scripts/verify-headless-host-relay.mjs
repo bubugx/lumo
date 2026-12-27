@@ -1,13 +1,13 @@
 // Production relay and controller, with an isolated on-disk Host profile.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
 import { build } from "esbuild";
 import { WebSocket } from "ws";
 import { createApp } from "../apps/server/src/app.ts";
@@ -89,15 +89,55 @@ async function stop() {
 try {
   await mkdir(join(root, "credentials"), { recursive: true, mode: 0o700 });
   await mkdir(project);
+  await mkdir(join(project, ".agents/commands"), { recursive: true });
+  await writeFile(join(project, ".agents/commands/inspect.md"), "QA_COMMAND_EXPANDED $ARGUMENTS");
   await writeFile(
     join(root, "workspace.json"),
     JSON.stringify({
       version: 1,
       sessions: [],
       workspaces: [],
-      profiles: [],
-      roles: [],
-      resources: [],
+      profiles: [
+        {
+          id: "qa-profile",
+          name: "QA saved model",
+          protocol: "responses",
+          baseUrl: "https://example.invalid/v1",
+          model: "qa-saved-model",
+          hasKey: true,
+        },
+      ],
+      roles: [
+        { id: "qa-role", name: "QA reviewer", agentId: "fixture", identity: "QA_ROLE_IDENTITY" },
+      ],
+      resources: [
+        {
+          id: "qa-skill",
+          kind: "skill",
+          name: "QA skill",
+          path: join(project, ".lumo/skills/qa/SKILL.md"),
+          content: "QA_SKILL_EXPLICIT",
+          enabled: false,
+        },
+        {
+          id: "qa-mcp",
+          kind: "mcp",
+          name: "QA MCP",
+          path: join(project, ".lumo/mcp/qa.json"),
+          content: JSON.stringify({
+            mcpServers: { qa_composer: { command: process.execPath, args: [] } },
+          }),
+          enabled: false,
+        },
+        {
+          id: "qa-foreign",
+          kind: "skill",
+          name: "Other project's skill",
+          path: join(temporary, "other-project/SKILL.md"),
+          content: "QA_FOREIGN_SKILL",
+          enabled: true,
+        },
+      ],
       plugins: [],
       hostEventCursor: 0,
       hostSessionRevision: 0,
@@ -108,7 +148,7 @@ try {
           protocol: "codex",
           command: process.execPath,
           args: [join(repository, "apps/desktop/tests/fixtures/remote-availability-peer.mjs")],
-          env: { LUMO_QA_RUN_LOG: launches },
+          env: { LUMO_QA_RUN_LOG: launches, LUMO_QA_COMPOSER: "1" },
         },
         ...(realCodex
           ? [{ id: "qa-codex", name: "Codex QA", protocol: "codex", command: realCodex, args: [] }]
@@ -120,6 +160,7 @@ try {
   await api.listen({ host: "127.0.0.1", port: 0 });
   const origin = `http://127.0.0.1:${api.server.address().port}`;
   await credential("remote:collaboration-enabled", "enabled-v1");
+  await credential("model:qa-profile", "qa-model-fixture-key");
   const directChannels = [
     `desktop:${randomUUID()}`,
     `mobile:${randomUUID()}`,
@@ -212,6 +253,7 @@ try {
     return value?.status === "completed" && value;
   });
   assert.equal(completed.result.status, "succeeded");
+  assert.deepEqual(completed.project, created);
   assert.match(completed.result.text, /REMOTE_APPROVAL_ACCEPTED/);
   checks.push("Queued Agent executes and retains output when a controller reconnects");
   for (const controller of controllers) controller.disconnect();
@@ -219,8 +261,133 @@ try {
   await launch();
   await connect();
   assert.equal((await task()).result.status, "succeeded");
+  assert.deepEqual((await task()).project, created);
   assert.equal((await readFile(launches, "utf8")).trim().split("\n").length, 1);
   checks.push("Task survives SIGTERM and restart with a single Agent launch");
+  const scope = { workspaceId: created.id, agentId: "fixture" };
+  const catalog = await phone.request("native_composer", scope);
+  assert.deepEqual(catalog.commands, [
+    { id: "command:inspect", name: "inspect", description: "项目自定义命令" },
+  ]);
+  assert.deepEqual(
+    catalog.mentions.map(({ id }) => id),
+    ["qa-role", "resource:qa-skill", "resource:qa-mcp"],
+  );
+  assert.doesNotMatch(JSON.stringify(catalog), /QA_COMMAND_EXPANDED|QA_SKILL_EXPLICIT|mcpServers/);
+  await assert.rejects(
+    phone.request("native_run", {
+      ...scope,
+      requestId: randomUUID(),
+      text: "Verify",
+      mentionIds: ["resource:qa-foreign"],
+    }),
+    /不属于当前项目/,
+  );
+  await assert.rejects(
+    phone.request("native_run", {
+      ...scope,
+      requestId: randomUUID(),
+      text: "Verify",
+      mode: "team",
+    }),
+    /只支持单 Agent/,
+  );
+  checks.push(
+    "Background composer exposes only in-scope metadata and rejects unsupported mode and foreign references",
+  );
+  const submission = await phone.request("native_run", {
+    ...scope,
+    requestId: randomUUID(),
+    text: "/inspect ARGUMENT",
+    mentionIds: ["qa-role", "resource:qa-skill", "resource:qa-mcp"],
+  });
+  await waitFor("background composer task", async () => {
+    const { tasks } = await phone.request("native_tasks");
+    return tasks.some(({ id, result }) => id === submission.id && result?.status === "succeeded");
+  });
+  const trace = async () =>
+    JSON.parse((await readFile(launches, "utf8")).trim().split("\n").at(-1)).composer;
+  const { expanded, skill, role, mcp } = await trace();
+  assert.deepEqual(
+    { expanded, skill, role, mcp },
+    { expanded: true, skill: true, role: true, mcp: true },
+  );
+  checks.push(
+    "Paired background task delivers project command, selected skill, saved role and MCP configuration to the Agent",
+  );
+
+  const cli = (args) =>
+    promisify(execFile)(binary, args, {
+      env: { ...process.env, LUMO_HOST_DATA_ROOT: root },
+      timeout: 20000,
+    });
+  const listed = await cli([
+    "host",
+    "composer",
+    "--workspace",
+    created.id,
+    "--agent",
+    "fixture",
+    "--json",
+  ]);
+  assert.deepEqual(JSON.parse(listed.stdout), catalog);
+  const execution = await cli([
+    "run",
+    "--project",
+    project,
+    "--agent",
+    "fixture",
+    "--model",
+    "qa-native-model",
+    "--resource",
+    "resource:qa-skill",
+    "--json",
+    "/inspect ARGUMENT",
+  ]);
+  assert.equal(JSON.parse(execution.stdout).result.status, "succeeded");
+  assert.deepEqual(await trace(), {
+    expanded: true,
+    skill: true,
+    role: false,
+    mcp: false,
+    model: "qa-native-model",
+  });
+  checks.push(
+    "Local CLI reads the same composer catalog and delivers a native model and resource selection",
+  );
+  const addressed = await cli([
+    "run",
+    "--project",
+    project,
+    "--agent",
+    "fixture",
+    "--role",
+    "qa-role",
+    "--json",
+    "Verify role selection",
+  ]);
+  assert.equal(JSON.parse(addressed.stdout).result.status, "succeeded");
+  assert.equal((await trace()).role, true);
+  checks.push("CLI role selection passes the saved role instructions to the executing Agent");
+  const modelCatalog = JSON.parse((await cli(["host", "catalog", "--json"])).stdout);
+  assert.deepEqual(modelCatalog.profiles, [{ id: "qa-profile", name: "QA saved model" }]);
+  const custom = await cli([
+    "run",
+    "--project",
+    project,
+    "--agent",
+    "fixture",
+    "--profile",
+    "qa-profile",
+    "--json",
+    "Verify custom model selection",
+  ]);
+  const customResult = JSON.parse(custom.stdout).result;
+  assert.equal(customResult.status, "succeeded", customResult.text);
+  assert.equal((await trace()).model, "qa-saved-model");
+  checks.push(
+    "CLI resolves a saved model profile without publishing its endpoint or credentials in the catalog",
+  );
   if (realCodex) {
     const real = await phone.request("native_run", {
       requestId: randomUUID(),

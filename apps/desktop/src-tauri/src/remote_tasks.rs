@@ -1,5 +1,7 @@
 //! Trusted paired phones submit durable work without a renderer. Remote
 //! arguments select saved configuration; they never supply executable paths.
+mod composer;
+
 use crate::{
     host_queue,
     host_queue_runtime::PreparedTurn,
@@ -11,13 +13,44 @@ use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 pub fn initialize(store: &HostStore) -> Result<(), String> {
-    store.connection()?.execute_batch("CREATE TABLE IF NOT EXISTS remote_tasks(id TEXT PRIMARY KEY,room TEXT NOT NULL,fingerprint TEXT NOT NULL,session_id TEXT NOT NULL,message_id TEXT NOT NULL,run_id TEXT NOT NULL,text TEXT NOT NULL,created INTEGER NOT NULL,result TEXT); CREATE INDEX IF NOT EXISTS remote_tasks_room ON remote_tasks(room,created);").map_err(|e|e.to_string())
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS remote_tasks(id TEXT PRIMARY KEY,room TEXT NOT NULL,fingerprint TEXT NOT NULL,session_id TEXT NOT NULL,message_id TEXT NOT NULL,run_id TEXT NOT NULL,text TEXT NOT NULL,created INTEGER NOT NULL,result TEXT,project TEXT); CREATE INDEX IF NOT EXISTS remote_tasks_room ON remote_tasks(room,created);").map_err(|error| error.to_string())?;
+    let has_project: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('remote_tasks') WHERE name='project')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if !has_project {
+        tx.execute("ALTER TABLE remote_tasks ADD COLUMN project TEXT", [])
+            .map_err(|error| error.to_string())?;
+    }
+    tx.commit().map_err(|error| error.to_string())
+}
+
+fn project_data(raw: Option<String>) -> Value {
+    raw.and_then(|value| serde_json::from_str(&value).ok())
+        .unwrap_or(Value::Null)
 }
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     args[key]
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("缺少 {key}"))
+}
+
+fn optional_id<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    args.get(key)
+        .map(|value| {
+            let id = value.as_str().ok_or_else(|| format!("{key} 格式无效"))?;
+            host_store::valid_id(id)?;
+            Ok(id)
+        })
+        .transpose()
 }
 pub(crate) fn submit(
     store: &HostStore,
@@ -33,6 +66,14 @@ pub(crate) fn submit(
     }
     let agent = str_arg(&args, "agentId")?;
     let project = str_arg(&args, "workspaceId")?;
+    if args.get("mode").is_some_and(|mode| mode != "single") {
+        return Err("后台任务入口目前只支持单 Agent 会话".into());
+    }
+    let profile_id = optional_id(&args, "profileId")?;
+    let native_model = optional_id(&args, "nativeModel")?;
+    if profile_id.is_some() && native_model.is_some() {
+        return Err("请选择自定义模型配置或原生模型其中一项".into());
+    }
     let key = host_store::fingerprint(&json!({"room":room,"request":request}));
     let hash = host_store::fingerprint(&args);
     let snapshot = crate::host_snapshot::load(file, store)?;
@@ -41,65 +82,48 @@ pub(crate) fn submit(
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
-    let old: Option<(String, String, String)> = tx
+    let old: Option<(String, String, String, Option<String>)> = tx
         .query_row(
-            "SELECT fingerprint,session_id,run_id FROM remote_tasks WHERE id=?1",
+            "SELECT fingerprint,session_id,run_id,project FROM remote_tasks WHERE id=?1",
             [&key],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    if let Some((old, session, run)) = old {
+    if let Some((old, session, run, project)) = old {
         if old != hash {
             return Err("此请求已用于其他任务，请勿重复提交".into());
         }
         return Ok((
-            json!({"id":key,"sessionId":session,"runId":run,"accepted":true,"replayed":true}),
+            json!({"id":key,"sessionId":session,"runId":run,"accepted":true,"replayed":true,"project":project_data(project)}),
             vec![],
         ));
     }
-    let workspace = snapshot["workspaces"]
-        .as_array()
-        .and_then(|a| a.iter().find(|w| w["id"] == project && w["hidden"] != true))
-        .ok_or("项目已移除，请重新选择")?;
-    let cwd = std::fs::canonicalize(workspace["path"].as_str().ok_or("项目目录不可用")?)
-        .map_err(|_| "项目目录不存在")?;
-    if !cwd.is_dir() {
-        return Err("项目目录不可用".into());
-    }
-    if !snapshot["agents"]
-        .as_array()
-        .is_some_and(|a| a.iter().any(|a| a["id"] == agent))
-    {
-        return Err("Agent 已移除".into());
-    }
+    let workspace = composer::workspace(&snapshot, project)?;
+    let cwd = composer::workspace_directory(workspace)?;
+    let project_info = json!({"id":project,"name":workspace["name"].as_str().unwrap_or_default().chars().take(120).collect::<String>()});
     let session = format!("remote-session-{key}");
     let run = format!("remote-run-{key}");
     let message = format!("remote.message.{key}");
     let time = host_store::now();
-    let base = json!({"id":session,"workspaceId":project,"name":text.chars().take(60).collect::<String>(),"renamed":true,"agentId":agent,"profileId":"","mode":"single","roleIds":[],"permissionMode":"ask","contextIds":[],"status":"idle","messages":[],"nativeIds":{},"created":time});
-    let user = json!({"id":message,"role":"user","name":"你","time":time,"blocks":[{"id":format!("remote.body.{key}"),"type":"text","text":text}],"contextIds":[],"mentionIds":[]});
+    let mut base = json!({"id":session,"workspaceId":project,"name":text.chars().take(60).collect::<String>(),"renamed":true,"agentId":agent,"profileId":profile_id.unwrap_or_default(),"mode":"single","roleIds":[],"permissionMode":"ask","contextIds":[],"status":"idle","messages":[],"nativeIds":{},"created":time});
+    if let Some(model) = native_model {
+        base["nativeModel"] = json!(model);
+    }
+    let mut user = json!({"id":message,"role":"user","name":"你","time":time,"blocks":[{"id":format!("remote.body.{key}"),"type":"text","text":text}],"contextIds":[],"mentionIds":[]});
+    let addressed =
+        composer::prepare_message(&snapshot, workspace, &cwd, agent, &args, text, &mut user)?;
+    if addressed && (profile_id.is_some() || native_model.is_some()) {
+        return Err("指定角色时使用该角色的模型配置".into());
+    }
     let mut logical = base.clone();
     logical["messages"] = json!([user.clone()]);
-    let configuration = Value::Object(
-        [
-            "agents",
-            "profiles",
-            "providerInstances",
-            "roles",
-            "workspaces",
-            "resources",
-            "libraryRoot",
-        ]
-        .into_iter()
-        .map(|k| (k.into(), snapshot[k].clone()))
-        .collect(),
-    );
+    let configuration = crate::host_preparation::execution_configuration(&snapshot);
     let plan = crate::host_preparation::prepare(crate::types::SingleTurnPreparation {
         configuration,
         session: logical,
         agent_id: agent.into(),
-        profile_id: "".into(),
+        profile_id: profile_id.unwrap_or_default().into(),
         cwd: cwd.to_string_lossy().into(),
         run_id: run.clone(),
         assistant_id: format!("remote.assistant.{key}"),
@@ -144,16 +168,16 @@ pub(crate) fn submit(
     if let Some(e) = created.event {
         events.insert(0, e);
     }
-    tx.execute("INSERT INTO remote_tasks(id,room,fingerprint,session_id,message_id,run_id,text,created) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![key,room,hash,session,message,run,text,time as i64]).map_err(|e|e.to_string())?;
+    tx.execute("INSERT INTO remote_tasks(id,room,fingerprint,session_id,message_id,run_id,text,created,project) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![key,room,hash,session,message,run,text,time as i64,project_info.to_string()]).map_err(|e|e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok((
-        json!({"id":key,"sessionId":session,"runId":run,"accepted":true,"replayed":false}),
+        json!({"id":key,"sessionId":session,"runId":run,"accepted":true,"replayed":false,"project":project_info}),
         events,
     ))
 }
 pub(crate) fn list(store: &HostStore, room: &str) -> Result<Value, String> {
     let db = store.connection()?;
-    let mut q=db.prepare("SELECT t.id,t.session_id,t.run_id,t.text,t.created,COALESCE(q.status,'unavailable'),t.result FROM remote_tasks t LEFT JOIN host_queue q ON q.message_id=t.message_id WHERE t.room=?1 ORDER BY t.created DESC LIMIT 30").map_err(|e|e.to_string())?;
+    let mut q=db.prepare("SELECT t.id,t.session_id,t.run_id,t.text,t.created,COALESCE(q.status,'unavailable'),t.result,t.project FROM remote_tasks t LEFT JOIN host_queue q ON q.message_id=t.message_id WHERE t.room=?1 ORDER BY t.created DESC LIMIT 30").map_err(|e|e.to_string())?;
     let rows = q
         .query_map([room], |r| {
             Ok((
@@ -164,6 +188,7 @@ pub(crate) fn list(store: &HostStore, room: &str) -> Result<Value, String> {
                 r.get::<_, i64>(4)?,
                 r.get::<_, String>(5)?,
                 r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
             ))
         })
         .map_err(|e| e.to_string())?
@@ -173,7 +198,7 @@ pub(crate) fn list(store: &HostStore, room: &str) -> Result<Value, String> {
     // The relay accepts 1 MiB frames. Keep plaintext well below that after
     // JSON escaping, encryption and base64, including histories with long output.
     let mut remaining = 300_000usize;
-    for (id, session, run, text, created, status, cached) in rows {
+    for (id, session, run, text, created, status, cached, project) in rows {
         let mut result = if let Some(cached) = cached {
             serde_json::from_str::<Value>(&cached).unwrap_or(Value::Null)
         } else if let Some(result) = store.execution_result(&run)? {
@@ -193,7 +218,7 @@ pub(crate) fn list(store: &HostStore, room: &str) -> Result<Value, String> {
             result["text"] = json!(body);
             result["truncated"] = json!(truncated);
         }
-        tasks.push(json!({"id":id,"sessionId":session,"runId":run,"text":text,"createdAt":created,"status":status,"result":result,"approvals":[]}));
+        tasks.push(json!({"id":id,"sessionId":session,"runId":run,"text":text,"createdAt":created,"status":status,"result":result,"approvals":[],"project":project_data(project)}));
     }
     Ok(json!({"tasks":tasks}))
 }
@@ -294,7 +319,20 @@ pub async fn dispatch(
                         .map(|v| json!({"id":v["id"],"name":v["name"]}))
                         .collect::<Vec<_>>()
                 };
-                Ok(json!({"agents":select("agents"),"workspaces":select("workspaces")}))
+                Ok(json!({"agents":select("agents"),"workspaces":select("workspaces"),"profiles":select("profiles"),"composerCatalog":true}))
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        "native_composer" => {
+            let owner = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let hub = owner.state::<Hub>();
+                let snapshot = {
+                    let _lock = hub.save_lock.blocking_lock();
+                    crate::host_snapshot::load(&hub.file, &hub.host)?
+                };
+                composer::catalog(&snapshot, &args)
             })
             .await
             .map_err(|e| e.to_string())?
@@ -405,7 +443,10 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let store = HostStore::open(&root.join("host")).unwrap();
         host_queue::schema(&store).unwrap();
+        store.connection().unwrap().execute_batch("CREATE TABLE remote_tasks(id TEXT PRIMARY KEY,room TEXT NOT NULL,fingerprint TEXT NOT NULL,session_id TEXT NOT NULL,message_id TEXT NOT NULL,run_id TEXT NOT NULL,text TEXT NOT NULL,created INTEGER NOT NULL,result TEXT); INSERT INTO remote_tasks VALUES('legacy','legacy-room','fingerprint','session','message','run','previous task',0,NULL);").unwrap();
         initialize(&store).unwrap();
+        initialize(&store).unwrap();
+        assert!(list(&store, "legacy-room").unwrap()["tasks"][0]["project"].is_null());
         let source: Value = serde_json::from_str(include_str!(
             "../../../../packages/protocol/fixtures/single-turn-preparation-v1.json"
         ))
@@ -433,6 +474,12 @@ mod tests {
         .unwrap();
         let (two, events) = submit(&store, &file, "room", args.clone()).unwrap();
         assert_eq!(one["id"], two["id"]);
+        assert_eq!(one["project"], json!({"id":"project","name":"QA"}));
+        assert_eq!(two["project"], one["project"]);
+        assert_eq!(
+            list(&store, "room").unwrap()["tasks"][0]["project"],
+            one["project"]
+        );
         assert!(events.is_empty());
         let mut changed = args.clone();
         changed["text"] = json!("different");

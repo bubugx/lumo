@@ -1,7 +1,7 @@
 //! Trusted single-turn preparation, shared by native UI and inbound control.
 //! Turn assembly is pure; native entry points first reconcile task locations.
 mod commands;
-mod resources;
+pub(crate) mod resources;
 mod skill_catalog;
 #[cfg(test)]
 mod tests;
@@ -210,6 +210,14 @@ pub(crate) fn execution_configuration(snapshot: &Value) -> Value {
     )
 }
 
+pub(crate) fn project_resource_roots(project: &Value) -> Vec<Value> {
+    let mut roots = crate::projects::roots(project);
+    if let Some(home) = project["homePath"].as_str() {
+        roots.push(json!({"path":home}));
+    }
+    roots
+}
+
 pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&Path>) -> Result<SingleTurnPlan, String> {
     let config = &input.configuration;
     let session = &input.session;
@@ -310,14 +318,15 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
     } else {
         selected_workspaces.iter().filter(|project| project["roots"].is_array()).flat_map(|project| crate::projects::roots(project)).collect()
     };
-    let mut resource_roots = if session["inboxId"].is_string() && session["projectResourceDirectories"].is_array() {
-        array(session, "projectResourceDirectories").to_vec()
+    let resource_roots = if session["inboxId"].is_string() && session["projectResourceDirectories"].is_array() {
+        let mut roots = array(session, "projectResourceDirectories").to_vec();
+        for project in &selected_workspaces {
+            if let Some(home) = project["homePath"].as_str() { roots.push(json!({"path":home})); }
+        }
+        roots
     } else {
-        selected_workspaces.iter().flat_map(|project| crate::projects::roots(project)).collect()
+        selected_workspaces.iter().flat_map(|project| project_resource_roots(project)).collect()
     };
-    for project in &selected_workspaces {
-        if let Some(home) = project["homePath"].as_str() { resource_roots.push(json!({"path":home})); }
-    }
     let workspaces: Vec<&Value> = resource_roots.iter().collect();
     let additional_directories: Vec<String> = directories.iter()
         .filter_map(|project| project["path"].as_str())

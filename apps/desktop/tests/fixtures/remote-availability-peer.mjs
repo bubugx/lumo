@@ -7,6 +7,7 @@ if (process.argv.includes("--version")) {
 }
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const notify = (method, params) => send({ jsonrpc: "2.0", method, params });
+let preparation;
 for await (const line of createInterface({ input: process.stdin })) {
   const value = JSON.parse(line),
     reply = (result) => send({ jsonrpc: "2.0", id: value.id, result });
@@ -26,12 +27,22 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "thread/start":
     case "thread/resume":
+      preparation = value.params;
       reply({ thread: { id: "recovery-thread" } });
       break;
     case "turn/start": {
       const prompt = value.params.input.map((item) => item.text || "").join("\n");
       const halted = prompt.includes("HALT_NOW");
-      appendFileSync(process.env.LUMO_QA_RUN_LOG, JSON.stringify({ halted }) + "\n");
+      const composer = process.env.LUMO_QA_COMPOSER
+        ? {
+            expanded: prompt.includes("QA_COMMAND_EXPANDED"),
+            skill: preparation?.developerInstructions?.includes("QA_SKILL_EXPLICIT") || false,
+            role: preparation?.developerInstructions?.includes("QA_ROLE_IDENTITY") || false,
+            mcp: Object.hasOwn(preparation?.config?.mcp_servers || {}, "qa_composer"),
+            model: preparation?.model,
+          }
+        : undefined;
+      appendFileSync(process.env.LUMO_QA_RUN_LOG, JSON.stringify({ halted, composer }) + "\n");
       reply({ turn: { id: "recovery-turn" } });
       notify("turn/started", { turn: { id: "recovery-turn" } });
       if (prompt.includes("APPROVE_REMOTE") || prompt.includes("ASK_REMOTE")) {

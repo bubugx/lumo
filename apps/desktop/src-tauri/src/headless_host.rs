@@ -119,7 +119,8 @@ async fn dispatch(app: &AppHandle, method: &str, params: Value) -> Result<Value,
                     "project_create_v1",
                     "remote_tasks_v1",
                     "event_replay_v1",
-                    "background_runs_v1"
+                    "background_runs_v1",
+                    "native_composer_v1"
                 ]
             }))
         }
@@ -134,6 +135,9 @@ async fn dispatch(app: &AppHandle, method: &str, params: Value) -> Result<Value,
         }
         "host.catalog" => {
             remote_tasks::dispatch(app, "local-host", "native_catalog", json!({})).await
+        }
+        "host.composer" => {
+            remote_tasks::dispatch(app, "local-host", "native_composer", params).await
         }
         "project.create" => {
             let mut params = params;

@@ -24,6 +24,7 @@ export type NativeRemoteTask = {
   id: string;
   sessionId: string;
   runId: string;
+  project?: { id: string; name: string } | null;
   text: string;
   createdAt: number;
   status: string;

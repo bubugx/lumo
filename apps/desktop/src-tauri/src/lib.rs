@@ -2166,6 +2166,10 @@ fn project_file_matches(cwd: &str, query: &str, offset: usize, limit: usize) -> 
 }
 #[tauri::command]
 fn agent_commands(cwd: String, protocol: String) -> Vec<Value> {
+    project_commands(&cwd, &protocol, None, true)
+}
+
+fn project_commands(cwd: &str, protocol: &str, selected: Option<&str>, include_prompt: bool) -> Vec<Value> {
     let mut result = vec![];
     let folders = if protocol == "claude" {
         vec![".claude/commands", ".agents/commands"]
@@ -2173,21 +2177,28 @@ fn agent_commands(cwd: String, protocol: String) -> Vec<Value> {
         vec![".codex/prompts", ".agents/commands"]
     };
     for folder in folders {
-        if let Ok(root) = storage::within(&cwd, folder) {
+        if let Ok(root) = storage::within(cwd, folder) {
             if let Ok(entries) = std::fs::read_dir(root) {
                 for entry in entries.flatten().take(100) {
                     if entry.path().extension().and_then(|x| x.to_str()) != Some("md") {
                         continue;
                     }
-                    if let Ok(path) = storage::within(&cwd, &entry.path().to_string_lossy()) {
+                    let path = entry.path();
+                    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                    if selected.is_some_and(|selected| selected != name) {
+                        continue;
+                    }
+                    if let Ok(path) = storage::within(cwd, &path.to_string_lossy()) {
+                        let mut command = json!({"id":format!("command:{name}"),"name":name,"description":"项目自定义命令"});
+                        if !include_prompt {
+                            if std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() <= crate::plugin_contract::contract().limits.asset_bytes as u64) {
+                                result.push(command);
+                            }
+                            continue;
+                        }
                         if let Ok(content) = storage::read_text(&path) {
-                            let name = entry
-                                .path()
-                                .file_stem()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_string();
-                            result.push(json!({"id":format!("command:{name}"),"name":name,"description":"项目自定义命令","prompt":content}));
+                            command["prompt"] = json!(content);
+                            result.push(command);
                         }
                     }
                 }

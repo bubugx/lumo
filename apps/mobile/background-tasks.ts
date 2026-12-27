@@ -4,7 +4,7 @@ import { AppState } from "react-native";
 import type { MobileSession, NativeRemoteTask, Snapshot } from "./connection-types";
 import { connection } from "./connection";
 
-type BackgroundCatalog = Pick<Snapshot, "agents" | "workspaces">;
+type BackgroundCatalog = Pick<Snapshot, "agents" | "workspaces"> & { composerCatalog?: boolean };
 
 export function useBackgroundCatalog(deviceId: string | undefined, enabled: boolean) {
   const [catalog, setCatalog] = useState<BackgroundCatalog>();
@@ -90,7 +90,7 @@ export function backgroundSession(task: NativeRemoteTask): MobileSession {
     mode: "single",
     created: task.createdAt,
     agentId: "",
-    workspaceId: "",
+    workspaceId: task.project?.id || "",
     messages: [
       {
         id: task.id,

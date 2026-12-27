@@ -31,6 +31,23 @@ pub(crate) fn command(group: Command) -> Command {
         )
         .subcommand(Command::new("status").about("Read the local Host health"))
         .subcommand(Command::new("stop").about("Stop the local Host"))
+        .subcommand(Command::new("catalog").about("List projects, agents and saved model profiles"))
+        .subcommand(
+            Command::new("composer")
+                .about("List project commands, resources and roles")
+                .arg(
+                    Arg::new("workspace")
+                        .long("workspace")
+                        .value_name("PROJECT_ID")
+                        .required(true),
+                )
+                .arg(
+                    Arg::new("agent")
+                        .long("agent")
+                        .value_name("AGENT_ID")
+                        .required(true),
+                ),
+        )
 }
 
 pub(crate) fn run(args: &ArgMatches) -> Result<Output, String> {
@@ -60,6 +77,20 @@ pub(crate) fn run(args: &ArgMatches) -> Result<Output, String> {
             let result = cli::block_on(rpc(&endpoint(&root)?, "host.shutdown", json!({})))?;
             Ok(output(result, "Lumo Host 已请求停止"))
         }
+        Some(("catalog", _)) => {
+            let result = cli::block_on(rpc(&endpoint(&root)?, "host.catalog", json!({})))?;
+            let text = serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?;
+            Ok(output(result, &text))
+        }
+        Some(("composer", args)) => {
+            let result = cli::block_on(rpc(
+                &endpoint(&root)?,
+                "host.composer",
+                json!({"workspaceId":args.get_one::<String>("workspace"),"agentId":args.get_one::<String>("agent")}),
+            ))?;
+            let text = serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?;
+            Ok(output(result, &text))
+        }
         _ => unreachable!("clap requires a registered host command"),
     }
 }
@@ -75,6 +106,33 @@ pub(crate) fn run_command(group: Command) -> Command {
                 .required(true),
         )
         .arg(Arg::new("agent").long("agent").value_name("AGENT"))
+        .arg(
+            Arg::new("profile")
+                .long("profile")
+                .value_name("PROFILE_ID")
+                .help("Select a saved model profile")
+                .conflicts_with_all(["model", "role"]),
+        )
+        .arg(
+            Arg::new("model")
+                .long("model")
+                .value_name("MODEL_ID")
+                .help("Select an agent's native model")
+                .conflicts_with("role"),
+        )
+        .arg(
+            Arg::new("role")
+                .long("role")
+                .value_name("ROLE_ID")
+                .help("Address one configured role"),
+        )
+        .arg(
+            Arg::new("resource")
+                .long("resource")
+                .value_name("REFERENCE_ID")
+                .help("Reference a resource from host composer (repeatable)")
+                .action(ArgAction::Append),
+        )
         .arg(
             Arg::new("follow")
                 .long("follow")
@@ -134,21 +192,52 @@ pub(crate) fn run_task(args: &ArgMatches) -> Result<Output, String> {
         })
         .ok_or("Host 上没有可用 Agent，请先在桌面设置中安装或配置 Agent")?;
     let run_id = uuid::Uuid::new_v4().to_string();
-    let accepted = cli::block_on(rpc(
-        &endpoint,
-        "run.submit",
-        json!({
-            "requestId": run_id,
-            "workspaceId": project["id"],
-            "agentId": agent,
-            "text": args.get_one::<String>("prompt").expect("prompt is required"),
-        }),
-    ))?;
+    let mut mentions: Vec<String> = args
+        .get_many::<String>("resource")
+        .into_iter()
+        .flatten()
+        .map(|id| {
+            if id.starts_with("resource:") {
+                id.clone()
+            } else {
+                format!("resource:{id}")
+            }
+        })
+        .collect();
+    mentions.extend(args.get_one::<String>("role").cloned());
+    if catalog["composerCatalog"] != true
+        && (!mentions.is_empty() || args.contains_id("model") || args.contains_id("profile"))
+    {
+        return Err("当前运行的 Host 版本未支持模型或引用选择，请用新版 Lumo 重启 Host".into());
+    }
+    let mut payload = json!({
+        "requestId": run_id,
+        "workspaceId": project["id"],
+        "agentId": agent,
+        "text": args.get_one::<String>("prompt").expect("prompt is required"),
+        "mentionIds": mentions,
+    });
+    for (flag, key) in [("profile", "profileId"), ("model", "nativeModel")] {
+        if let Some(value) = args.get_one::<String>(flag) {
+            payload[key] = json!(value);
+        }
+    }
+    let accepted = cli::block_on(rpc(&endpoint, "run.submit", payload))?;
     if !args.get_one::<bool>("follow").copied().unwrap_or(true) {
         return Ok(output(accepted, "任务已提交"));
     }
     let task = cli::block_on(wait_for_task(&endpoint, &accepted["runId"]))?;
-    Ok(output(task, "任务已完成"))
+    let summary = match task["status"].as_str() {
+        Some("completed") => "任务已完成",
+        Some("approval") => "任务等待审批",
+        Some("cancelled" | "interrupted") => "任务已中断",
+        _ => "任务执行失败",
+    };
+    let text = task["result"]["text"]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map_or_else(|| summary.to_owned(), |body| format!("{summary}\n{body}"));
+    Ok(output(task, &text))
 }
 
 fn output(data: Value, text: &str) -> Output {

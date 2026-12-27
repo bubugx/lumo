@@ -109,7 +109,11 @@ lumo host stop
 
 `host status --json` reports the Host version, process ID, and protocol capabilities. `run` registers the local project directory if necessary. It normally waits until the task reaches an outcome such as completed, failed, or awaiting approval, then returns the task record. Read `status` and `result` to determine the outcome. With `--follow false --json`, the submission immediately returns a receipt with `sessionId` and `runId`.
 
-Use the desktop app to set up an agent and its default model first. The CLI's `--agent` selects the executor. If omitted, the CLI uses the first agent returned by the Host. Headless CLI uses the executor's configured model. You can switch conversation models from the model picker in the desktop app. Use a paired phone to handle approvals for background tasks.
+Use the desktop app to set up an agent first. The CLI's `--agent` selects the executor. If omitted, the CLI uses the first agent returned by the Host. It uses the executor's configured model by default. Pass `--model` to select a native model by ID or `--profile` to select a saved custom model. Run `lumo host catalog` to list project, agent, and profile IDs.
+
+Run `lumo host composer --workspace PROJECT_ID --agent AGENT_ID` to list project commands and references. Submit `/command arguments` to run a project command, repeat `--resource` to reference saved rules, skills, knowledge, or MCP configurations, or pass `--role` to use a saved role with its own executor and model.
+
+On a phone, select a project and agent in **Background** mode. Type `/` to choose a project command or `@` to reference saved resources or one role. A paired phone can respond to approvals for background tasks submitted from that pairing. Use desktop conversations for Assistant conversations, team collaboration, file uploads, and full conversation history.
 
 ### Keep the Host running on Linux <!-- systemd -->
 

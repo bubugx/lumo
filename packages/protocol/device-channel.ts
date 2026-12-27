@@ -81,6 +81,7 @@ const replayableReads = new Set([
   "availability_status",
   "native_tasks",
   "native_catalog",
+  "native_composer",
   "message_history",
   "session_index",
   "workspace_search",
