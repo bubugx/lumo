@@ -170,6 +170,30 @@ fn queued_work_blocks_restore_even_before_any_native_process_starts() {
     )
     .unwrap_err()
     .contains("待执行消息"));
+    #[cfg(windows)]
+    {
+        let check = |path: &std::path::Path| {
+            let mut pending = job.clone();
+            pending["request"]["cwd"] = json!(path);
+            db.execute(
+                "UPDATE host_queue_jobs SET document=?1 WHERE message_id='queued'",
+                [pending.to_string()],
+            )
+            .unwrap();
+            scheduled_work(&r.store, r.project.to_str().unwrap())
+        };
+        let child = r.project.join("queued");
+        r.write("queued/.git", b"not a gitfile");
+        assert!(check(&child).unwrap_err().contains("待执行消息"));
+        r.write("queued/.git", b"gitdir: missing");
+        assert!(check(&child).is_err());
+        let other = r.dir.join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join(".git"), b"gitdir: missing").unwrap();
+        check(&other).unwrap();
+        r.git(&["init", "nested"]);
+        check(&r.project.join("nested")).unwrap();
+    }
     db.execute(
         "UPDATE host_queue SET status='cancelled' WHERE message_id='queued'",
         [],
