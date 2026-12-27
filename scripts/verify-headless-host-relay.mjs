@@ -120,8 +120,14 @@ try {
   await api.listen({ host: "127.0.0.1", port: 0 });
   const origin = `http://127.0.0.1:${api.server.address().port}`;
   await credential("remote:collaboration-enabled", "enabled-v1");
+  const directChannels = [
+    `desktop:${randomUUID()}`,
+    `mobile:${randomUUID()}`,
+    `mobile:${randomUUID()}`,
+  ];
+  await credential("device-controller:incoming-pairings", JSON.stringify(directChannels));
   const links = [];
-  for (const channel of ["desktop", "mobile"]) {
+  for (const channel of ["desktop", "mobile", ...directChannels]) {
     const response = await api.inject({ method: "POST", url: "/v1/pairings" });
     assert.equal(response.statusCode, 200);
     const pairing = {
@@ -132,7 +138,7 @@ try {
       scope: "collaboration",
     };
     await credential(
-      channel === "desktop" ? "remote:pairing" : "remote:pairing:mobile",
+      channel === "desktop" ? "remote:pairing" : `remote:pairing:${channel}`,
       JSON.stringify(pairing),
     );
     links.push(pairingLink(origin, pairing.room, pairing.mobileToken, pairing.key));
@@ -163,9 +169,10 @@ try {
     );
   };
   await connect();
-  checks.push("Host restores distinct desktop and mobile pairings without a window");
-  const [desktop, phone] = controllers;
-  assert.deepEqual(await desktop.request("native_projects"), { projects: [] });
+  checks.push("Host restores legacy and multiple direct desktop/mobile pairings without a window");
+  const [legacyDesktop, legacyPhone, desktop, phone, secondPhone] = controllers;
+  for (const controller of controllers)
+    assert.deepEqual(await controller.request("native_projects"), { projects: [] });
   const request = {
     requestId: randomUUID(),
     name: "Relay test project",
@@ -175,9 +182,10 @@ try {
   const created = await desktop.request("native_project_create", request);
   assert.deepEqual(created, { id: created.id, name: request.name });
   assert.deepEqual(await desktop.request("native_project_create", request), created);
-  assert.deepEqual(await phone.request("native_projects", { includePaths: true }), {
-    projects: [created],
-  });
+  for (const controller of [legacyDesktop, legacyPhone, phone, secondPhone])
+    assert.deepEqual(await controller.request("native_projects", { includePaths: true }), {
+      projects: [created],
+    });
   checks.push("Project creation is idempotent across controllers and returns no Host paths");
   const accepted = await phone.request("native_run", {
     requestId: randomUUID(),
@@ -197,7 +205,7 @@ try {
     allow: true,
   });
   phone.disconnect();
-  await phone.connect(links[1]);
+  await phone.connect(links[3]);
   await waitFor("controller reconnect", () => phone.state.status === "connected");
   const completed = await waitFor("queue completion", async () => {
     const value = await task();

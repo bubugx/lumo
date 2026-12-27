@@ -49,8 +49,31 @@ pub(crate) async fn resume_host_pairings(app: AppHandle) {
     let Some(grant) = app.state::<Relay>().0.lock().await.collaboration_access() else {
         return;
     };
-    for channel in ["desktop", "mobile"] {
-        let Ok(pairing) = transport::saved(&app, channel) else {
+    let mut channels = vec!["desktop".to_owned(), "mobile".to_owned()];
+    let hub = app.state::<crate::Hub>();
+    if let Some(root) = hub.file.parent() {
+        let registered = crate::credentials::read(root, "device-controller:incoming-pairings")
+            .and_then(|value| {
+                value
+                    .map(|value| serde_json::from_str::<Vec<String>>(&value).map_err(|e| e.to_string()))
+                    .transpose()
+            });
+        match registered {
+            Ok(Some(registered)) => {
+                for channel in registered {
+                    if (device_channel(&channel, "desktop") || device_channel(&channel, "mobile"))
+                        && !channels.contains(&channel)
+                    {
+                        channels.push(channel);
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("无法读取 Headless Host 远程配对索引：{error}"),
+        }
+    }
+    for channel in channels {
+        let Ok(pairing) = transport::saved(&app, &channel) else {
             continue;
         };
         if pairing["trusted"] != true
@@ -71,7 +94,7 @@ pub(crate) async fn resume_host_pairings(app: AppHandle) {
             token: token.into(),
             key: Some(key.into()),
             connection_id: uuid::Uuid::new_v4().to_string(),
-            channel: channel.into(),
+            channel,
         }).await {
             eprintln!("无法恢复 Headless Host 远程配对：{error}");
         }
