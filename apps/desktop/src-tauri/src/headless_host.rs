@@ -184,6 +184,13 @@ fn shutdown(app: &AppHandle, code: i32) {
         if let Some(root) = app.state::<Hub>().file.parent() {
             let _ = std::fs::remove_file(endpoint_path(root));
         }
+        #[cfg(windows)]
+        {
+            // The Windows event loop may fail to dispatch an exit with no windows.
+            crate::close_native_runtime(app);
+            std::process::exit(code);
+        }
+        #[cfg(not(windows))]
         app.exit(code);
     }
 }
@@ -217,6 +224,7 @@ async fn handle_connection(mut socket: TcpStream, app: AppHandle, token: Arc<Str
     )
     .await;
     if stop {
+        drop(socket);
         shutdown(&app, 0);
     }
 }

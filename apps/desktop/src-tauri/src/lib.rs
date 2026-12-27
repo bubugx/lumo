@@ -3066,6 +3066,25 @@ fn open_browser(app: AppHandle, url: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     Ok(())
 }
+fn close_native_runtime(app: &AppHandle) {
+    voice::shutdown(app);
+    app.state::<diagnostics::Diagnostics>()
+        .phase("native_exit", std::time::Instant::now());
+    provider_connections::close_all();
+    editor_extensions::close_all(app);
+    let state = app.state::<Hub>();
+    if let Ok(mut terms) = state.terminals.lock() {
+        for (_, mut terminal) in terms.drain() {
+            let _ = terminal.killer.kill();
+        }
+    }
+    if let Ok(runs) = state.runs.try_lock() {
+        for process in runs.values() {
+            let _ = process.cancel.send(true);
+        }
+    };
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let launch_started = std::time::Instant::now();
@@ -3755,21 +3774,7 @@ pub fn run() {
                 let _ = focus_main(app.clone());
             }
             if let tauri::RunEvent::Exit = event {
-                voice::shutdown(app);
-                app.state::<diagnostics::Diagnostics>().phase("native_exit", std::time::Instant::now());
-                provider_connections::close_all();
-                editor_extensions::close_all(app);
-                let state = app.state::<Hub>();
-                if let Ok(mut terms) = state.terminals.lock() {
-                    for (_, mut t) in terms.drain() {
-                        let _ = t.killer.kill();
-                    }
-                }
-                if let Ok(runs) = state.runs.try_lock() {
-                    for p in runs.values() {
-                        let _ = p.cancel.send(true);
-                    }
-                };
+                close_native_runtime(app);
                 // Tauri starts an updater relaunch immediately after this callback.
                 drop(lease.take());
             }
