@@ -1556,7 +1556,10 @@ export const useHub = create<Hub>((set, get) => ({
     if (
       session.mode === "single" &&
       session.execution?.hostManaged &&
-      session.execution.status === "active"
+      (session.execution.status === "active" ||
+        (session.execution.kind === "goal" &&
+          ["paused", "blocked"].includes(session.execution.status) &&
+          !options.editMessageId))
     ) {
       patchSession(id, (t) => ({
         ...t,
@@ -1594,6 +1597,45 @@ export const useHub = create<Hub>((set, get) => ({
           messages: t.messages.map((m) =>
             m.id === user.id ? { ...m, status: "error" as const, sendError: errorText(error) } : m,
           ),
+        }));
+        get().notify(errorText(error));
+      }
+      return;
+    }
+    if (
+      session.mode === "single" &&
+      session.execution?.kind === "goal" &&
+      ["paused", "blocked"].includes(session.execution.status) &&
+      !executionCommand &&
+      !retry &&
+      !options.editMessageId
+    ) {
+      // A clarification is a continuation of the existing goal. Keep its
+      // execution identity and feed the new user turn back into the same
+      // scheduler instead of launching a regular conversation run.
+      cancellations.delete(id);
+      patchSession(id, (t) => ({
+        ...t,
+        messages: [...t.messages, user],
+        status: "thinking",
+        execution: t.execution && {
+          ...t.execution,
+          status: "active",
+          resumedAt: Date.now(),
+          nextRun: undefined,
+          detail: undefined,
+        },
+      }));
+      accept();
+      try {
+        await runExecution(id);
+      } catch (error) {
+        patchSession(id, (t) => ({
+          ...t,
+          status: "error",
+          execution: t.execution
+            ? { ...pausedExecution(t.execution, "error"), detail: errorText(error) }
+            : undefined,
         }));
         get().notify(errorText(error));
       }

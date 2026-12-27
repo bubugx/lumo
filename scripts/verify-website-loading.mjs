@@ -4,6 +4,7 @@ import { resolve, extname } from "node:path";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 const root = resolve(process.env.LUMO_WEB_TEST_DIST || "apps/web/dist");
+let roleCaptureRequests = 0;
 const server = createServer(async (req, res) => {
   try {
     let file = resolve(
@@ -12,6 +13,10 @@ const server = createServer(async (req, res) => {
     );
     if (!file.startsWith(root + "/") && file !== root) throw Error("path");
     if (file === root || !extname(file)) file = resolve(root, "index.html");
+    if (file.startsWith(resolve(root, "captures") + "/")) {
+      res.setHeader("Cache-Control", "no-cache");
+      if (file.startsWith(resolve(root, "captures/roles-"))) roleCaptureRequests++;
+    }
     const data = await readFile(file);
     res.setHeader(
       "Content-Type",
@@ -38,6 +43,57 @@ const checks = [];
 const output = resolve(process.env.LUMO_WEB_TEST_OUTPUT || "work");
 const errors = [];
 try {
+  for (const [width, height, locale, colorScheme, tab] of [
+    [1440, 900, "en", "dark", "Team roles"],
+    [390, 844, "zh-CN", "light", "角色配置"],
+  ]) {
+    const preloadPage = await browser.newPage({
+      viewport: { width, height },
+      locale,
+      colorScheme,
+      reducedMotion: "reduce",
+    });
+    try {
+      if (width === 390) {
+        await preloadPage.addInitScript(() => {
+          window.requestIdleCallback = undefined;
+        });
+      }
+      const before = roleCaptureRequests;
+      await preloadPage.goto(origin);
+      const variant = `${locale}-${colorScheme}`;
+      const warmed = await (
+        await preloadPage.waitForFunction((variant) => {
+          const paths = performance
+            .getEntriesByType("resource")
+            .map(({ name }) => new URL(name).pathname);
+          return (
+            paths.some((path) => path.startsWith(`/captures/new-task-${variant}-`)) &&
+            paths.find((path) => path.startsWith(`/captures/roles-${variant}-`))
+          );
+        }, variant)
+      ).jsonValue();
+      assert.equal(await preloadPage.evaluate(() => scrollY), 0);
+      assert.match(warmed, width === 390 ? /-480\.webp$/ : /-(960|1600)\.webp$/);
+      assert.equal(roleCaptureRequests, before + 1);
+      await preloadPage.getByRole("tab", { name: tab }).click();
+      const capture = preloadPage.locator(
+        '.home-gallery a[data-shot="roles"]:not([data-loading]) img',
+      );
+      assert.equal(await capture.evaluate((image) => new URL(image.currentSrc).pathname), warmed);
+      assert.equal(
+        roleCaptureRequests,
+        before + 1,
+        "Switching tabs should reuse the preloaded image",
+      );
+    } finally {
+      await preloadPage.close();
+    }
+  }
+  checks.push(
+    "Idle preloading warms responsive gallery captures with the current theme and language",
+  );
+
   const page = await browser.newPage({
     viewport: { width: 1440, height: 900 },
     locale: "zh-CN",

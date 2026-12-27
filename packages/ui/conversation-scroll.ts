@@ -31,6 +31,7 @@ export function createConversationScroll(
     rowSelector?: string;
     readingSelector?: string;
     initial?: ConversationScrollPosition;
+    bottomSettleMs?: number;
     onChange?: (position: ConversationScrollPosition) => void;
   } = {},
 ) {
@@ -42,6 +43,8 @@ export function createConversationScroll(
   let viewportHeight = viewport.clientHeight;
   let hidden = !width || !viewportHeight;
   let bottomFrame = 0;
+  let bottomEcho: { previous: number; reported: number } | undefined;
+  let bottomSettleUntil = 0;
   let touch: Touch | undefined;
   const rows = () => content.querySelectorAll<HTMLElement>(options.rowSelector || ".message");
   const endOffset = () => Math.max(0, viewport.scrollHeight - viewport.clientHeight);
@@ -89,6 +92,9 @@ export function createConversationScroll(
     viewport.scrollTop = Math.max(0, next);
     y = viewport.scrollTop;
   };
+  const settleBottom = () => {
+    if (options.bottomSettleMs) bottomSettleUntil = performance.now() + options.bottomSettleMs;
+  };
   const readScroll = (end: number) => {
     const next = readOffset(end);
     const movement = next - y;
@@ -113,6 +119,11 @@ export function createConversationScroll(
     const movement = !follow && !restoring && !clamped ? readScroll(end) : 0;
     if (follow) {
       if (Math.abs(viewport.scrollTop - end) > 0.5) {
+        // Keep both older offsets if an out-of-order scroll event already
+        // replayed one of them while WebKit was settling this bottom write.
+        if (!bottomEcho || Math.abs(y - end) > 0.5)
+          bottomEcho = { previous: y, reported: viewport.scrollTop };
+        settleBottom();
         write(end);
         // WebKit can report a previous offset while its scrolling layer
         // catches up to a layout change or an explicit jump to the bottom.
@@ -120,6 +131,7 @@ export function createConversationScroll(
         bottomFrame = requestAnimationFrame(() => {
           bottomFrame = requestAnimationFrame(() => {
             bottomFrame = 0;
+            bottomEcho = undefined;
             if (follow) reconcile();
           });
         });
@@ -157,14 +169,24 @@ export function createConversationScroll(
       hidden = true;
       return;
     }
-    if (hidden || geometryChanged() || (follow && bottomFrame)) {
+    const top = viewport.scrollTop;
+    const end = endOffset();
+    // Touch momentum can keep reporting intermediate offsets after a bottom write.
+    // A fresh upward touch, wheel or key input calls pause() before it scrolls.
+    const settlingBottom =
+      follow && performance.now() < bottomSettleUntil && Math.abs(top - end) > 0.5;
+    const staleBottomOffset =
+      follow &&
+      bottomEcho &&
+      (Math.abs(top - bottomEcho.previous) <= 0.5 || Math.abs(top - bottomEcho.reported) <= 0.5);
+    if (hidden || geometryChanged() || settlingBottom || staleBottomOffset) {
       reconcile();
       return;
     }
     // Restoring an anchor emits a scroll event too. Re-selecting the first
     // visible row here can lose the original row when a wider layout makes
     // it shorter than its saved negative offset.
-    if (readScroll(endOffset())) {
+    if (readScroll(end)) {
       remember();
       publish();
     }
@@ -172,6 +194,7 @@ export function createConversationScroll(
   const pause = () => {
     if (!follow) return;
     follow = false;
+    bottomSettleUntil = 0;
     y = readOffset(endOffset());
     remember();
     publish();
@@ -239,6 +262,7 @@ export function createConversationScroll(
   // The saved position is a restoration target, not a scroll the reader made
   // in this newly mounted viewport.
   y = viewport.scrollTop;
+  if (follow) settleBottom();
   reconcile();
   return {
     reconcile,
@@ -247,6 +271,8 @@ export function createConversationScroll(
     bottom() {
       follow = true;
       anchor = undefined;
+      touch = undefined;
+      settleBottom();
       // The reader may have moved since the last scroll event. This command
       // supersedes that movement and keeps following appends during loading.
       y = readOffset(endOffset());

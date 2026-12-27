@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseMarkdown } from "../src/lib/markdown-parser";
 import { renderParsedMarkdown } from "../src/components/MessageMarkdown";
-import { MarkdownCache } from "../src/lib/markdown-cache";
+import { MarkdownCache, markdownCache } from "../src/lib/markdown-cache";
 import { MessageMarkdown } from "../src/components/MessageMarkdown";
 import { createElement } from "react";
 
@@ -19,6 +19,22 @@ it("formats completed local and remote history on the first render without waiti
     expect(html).toContain('class="language-ts"');
     expect(html).not.toContain("# 首次切换");
   }
+});
+
+it("keeps cold Markdown readable during a synchronous history commit while reusing warm formatting", () => {
+  const cold = "**Cold formatted content**";
+  const warm = "**Warm formatted content**";
+  const render = (text: string) => renderToStaticMarkup(createElement(MessageMarkdown, { text }));
+  expect(render(warm)).toContain("<strong>Warm formatted content</strong>");
+
+  let coldHtml = "";
+  markdownCache.deferSynchronousParse(() => {
+    coldHtml = render(cold);
+    expect(render(warm)).toContain("<strong>Warm formatted content</strong>");
+  });
+  expect(coldHtml).toContain(cold);
+  expect(coldHtml).not.toContain("<strong>");
+  expect(render(cold)).toContain("<strong>Cold formatted content</strong>");
 });
 
 it("completed history uses its exact text and shares its bounded parse cache with streaming", () => {

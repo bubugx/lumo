@@ -1,5 +1,5 @@
+import { Button, Empty, TableRow, TableCell } from "@lumo/web-shared/primitives";
 import { useWebsiteLanguage } from "@lumo/web-shared/language";
-import { Button, Empty } from "@lumo/web-shared/primitives";
 import { LoaderCircle } from "lucide-react";
 import { Component, Suspense, useState, type ReactNode } from "react";
 
@@ -109,13 +109,13 @@ export function TableLoadingRows({ columns = 5 }) {
   return (
     <>
       {Array.from({ length: 4 }, (_, row) => (
-        <tr className="skeleton-row" key={row} aria-hidden="true">
+        <TableRow className="skeleton-row" key={row} aria-hidden="true">
           {Array.from({ length: columns }, (_, column) => (
-            <td key={column}>
+            <TableCell key={column}>
               <span className="skeleton" />
-            </td>
+            </TableCell>
           ))}
-        </tr>
+        </TableRow>
       ))}
     </>
   );

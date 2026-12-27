@@ -1,3 +1,4 @@
+import { DataTable } from "./DataTable";
 import { adminError } from "./errors";
 import { useWebsiteLanguage, getWebsiteLocale } from "@lumo/web-shared/language";
 import {
@@ -6,6 +7,10 @@ import {
   ErrorState,
   MessageFeedback,
   Select,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   Textarea as UiTextarea,
 } from "@lumo/web-shared/primitives";
 import React, { useEffect, useRef, useState } from "react";
@@ -171,120 +176,130 @@ export function Feedback({ request }) {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+  const columns = [
+    {
+      id: "summary",
+      header: t("反馈内容", "Feedback"),
+      render: (i) => (
+        <>
+          <UiButton className="feedback-summary" onClick={() => setSelected(i.id)}>
+            {i.summary || t("未填写问题描述", "No description provided")}
+          </UiButton>
+          <small>
+            {t("编号", "ID")} {i.id}
+          </small>
+        </>
+      ),
+    },
+    {
+      id: "status",
+      header: t("状态", "Status"),
+      render: (i) => (
+        <>
+          <span className={`feedback-status ${i.status}`}>{states[i.status]}</span>
+        </>
+      ),
+    },
+    {
+      id: "platform",
+      header: t("平台 / 版本", "Platform / version"),
+      render: (i) => (
+        <>
+          {i.platform}
+          <small>v{i.version}</small>
+        </>
+      ),
+    },
+    { id: "created", header: t("提交时间", "Submitted"), render: (i) => time(i.created) },
+    {
+      id: "actions",
+      header: t("操作", "Actions"),
+      render: (i) => (
+        <>
+          <UiButton size="sm" onClick={() => setSelected(i.id)}>
+            {t("查看详情", "Details")}
+          </UiButton>
+        </>
+      ),
+      className: "table-actions",
+    },
+  ];
   return (
     <div className="admin-feedback">
-      <section className="card feedback-inbox">
-        <div className="table-toolbar">
-          <h2>
-            {t("用户反馈", "User reports")} <small>{data.total}</small>
-          </h2>
-          <UiButton
-            className="button"
-            aria-label={t("刷新反馈", "Refresh feedback")}
-            loading={loading}
-            onClick={() => setRevision((r) => r + 1)}
-          >
-            <RefreshCw size={15} />
-          </UiButton>
-        </div>
-        <div
-          className="status-tabs"
-          role="group"
-          aria-label={t("反馈状态筛选", "Filter by status")}
+      <section className="feedback-inbox">
+        <Tabs
+          value={filter}
+          onValueChange={(key) => {
+            setFilter(key);
+            setCursor({ page: 1, pageSize });
+            setSelected("");
+          }}
         >
-          {[["all", t("全部", "All")], ...Object.entries(states)].map(([key, label]) => (
-            <UiButton
-              key={key}
-              disabled={loading}
-              aria-pressed={filter === key}
-              onClick={() => {
-                setFilter(key);
-                setCursor({ page: 1, pageSize });
-                setSelected("");
-              }}
+          <div className="table-toolbar">
+            <TabsList
+              className="admin-tabs-list"
+              aria-label={t("反馈状态筛选", "Filter by status")}
             >
-              {label}
-            </UiButton>
-          ))}
-        </div>
-        {loading && (
-          <span className="sr-only" role="status">
-            {t("正在读取反馈…", "Loading feedback…")}
-          </span>
-        )}
-        <div className="table-scroll" aria-busy={loading}>
-          <table className="feedback-table">
-            <thead>
-              <tr>
-                <th>{t("反馈内容", "Feedback")}</th>
-                <th>{t("状态", "Status")}</th>
-                <th>{t("平台 / 版本", "Platform / version")}</th>
-                <th>{t("提交时间", "Submitted")}</th>
-                <th>{t("操作", "Actions")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading && !data.issues.length && <TableLoadingRows />}
-              {data.issues.map((i) => (
-                <tr
-                  key={i.id}
-                  onClick={() => {
-                    if (!busy) setSelected(i.id);
-                  }}
-                >
-                  <td>
-                    <UiButton className="feedback-summary" onClick={() => setSelected(i.id)}>
-                      {i.summary || t("未填写问题描述", "No description provided")}
-                    </UiButton>
-                    <small>
-                      {t("编号", "ID")} {i.id}
-                    </small>
-                  </td>
-                  <td>
-                    <span className={`feedback-status ${i.status}`}>{states[i.status]}</span>
-                  </td>
-                  <td>
-                    {i.platform}
-                    <small>v{i.version}</small>
-                  </td>
-                  <td>{time(i.created)}</td>
-                  <td>
-                    <UiButton className="button" onClick={() => setSelected(i.id)}>
-                      {t("查看详情", "Details")}
-                    </UiButton>
-                  </td>
-                </tr>
+              {[["all", t("全部", "All")], ...Object.entries(states)].map(([key, label]) => (
+                <TabsTrigger key={key} value={key} disabled={loading}>
+                  {label}
+                </TabsTrigger>
               ))}
-            </tbody>
-          </table>
-        </div>
-        {error && !selected && (
-          <ErrorState
-            error={adminError(error)}
-            title={t("暂时无法读取反馈", "Could not load feedback")}
-          >
-            <UiButton className="button" onClick={() => setRevision((r) => r + 1)}>
-              {t("重试", "Retry")}
+            </TabsList>
+            <UiButton
+              variant="outline"
+              size="sm"
+              aria-label={t("刷新反馈", "Refresh feedback")}
+              loading={loading}
+              onClick={() => setRevision((r) => r + 1)}
+            >
+              {!loading && <RefreshCw size={15} aria-hidden="true" />}
+              {t("刷新", "Refresh")}
             </UiButton>
-          </ErrorState>
-        )}
-        {!loading && !error && !data.total && (
-          <Empty title={t("暂无反馈", "No feedback yet")} size="compact" />
-        )}
-        <AdminPagination
-          total={data.total}
-          page={data.page}
-          pageSize={data.pageSize}
-          onChange={(nextPage, nextSize) => setCursor({ page: nextPage, pageSize: nextSize })}
-          disabled={loading}
-          label={t("问题反馈分页", "Feedback pages")}
-        />
-        <p className="muted">
-          {t(
-            "反馈和附件保留 90 天，仅管理员可查看。",
-            "Feedback and attachments are available to administrators for 90 days.",
-          )}
-        </p>
+          </div>
+          <TabsContent value={filter}>
+            {loading && (
+              <span className="sr-only" role="status">
+                {t("正在读取反馈…", "Loading feedback…")}
+              </span>
+            )}
+            <DataTable
+              className="feedback-table"
+              label={t("反馈列表", "Feedback list")}
+              columns={columns}
+              data={data.issues}
+              getRowId={(issue) => issue.id}
+              busy={loading}
+              emptyRows={loading ? <TableLoadingRows /> : undefined}
+              rowProps={({ original }) => ({
+                onClick: () => {
+                  if (!busy) setSelected(original.id);
+                },
+              })}
+            />
+            {error && !selected && (
+              <ErrorState
+                error={adminError(error)}
+                title={t("暂时无法读取反馈", "Could not load feedback")}
+              >
+                <UiButton className="button" onClick={() => setRevision((r) => r + 1)}>
+                  {t("重试", "Retry")}
+                </UiButton>
+              </ErrorState>
+            )}
+            {!loading && !error && !data.total && (
+              <Empty title={t("暂无反馈", "No feedback yet")} size="compact" />
+            )}
+            <AdminPagination
+              total={data.total}
+              page={data.page}
+              pageSize={data.pageSize}
+              onChange={(nextPage, nextSize) => setCursor({ page: nextPage, pageSize: nextSize })}
+              disabled={loading}
+              label={t("问题反馈分页", "Feedback pages")}
+            />
+          </TabsContent>
+        </Tabs>
       </section>
       {selected && (
         <Modal

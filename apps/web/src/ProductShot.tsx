@@ -27,6 +27,37 @@ export type ShotName =
   | "new-task"
   | "a2a-agent";
 
+export function isPortraitShot(name: ShotName) {
+  return name === "mobile" || name === "pairing";
+}
+
+export function getProductShotSource(
+  name: ShotName,
+  locale: ReturnType<typeof useWebsiteLanguage>["locale"],
+  theme: ReturnType<typeof useResolvedTheme>,
+) {
+  const prefix = `/captures/${name}-${locale}-${theme}`;
+  const portrait = isPortraitShot(name);
+  const src = `${prefix}.webp`;
+  const [width, height] = portrait
+    ? [780, 1688]
+    : name === "team-console" || name === "handoffs"
+      ? [2880, 1880]
+      : name === "workflow-progress" || name === "workflow-handoff"
+        ? [2160, 1125]
+        : [2720, 1760];
+
+  return {
+    src,
+    srcSet: portrait
+      ? `${prefix}-480.webp 480w, ${src} ${width}w`
+      : `${prefix}-480.webp 480w, ${prefix}-960.webp 960w, ${prefix}-1600.webp 1600w, ${src} ${width}w`,
+    width,
+    height,
+    sizes: portrait ? "(max-width: 420px) 72vw, 320px" : "(max-width: 768px) 100vw, 880px",
+  };
+}
+
 type ProductShotProps = {
   name: ShotName;
   alt: string;
@@ -39,8 +70,8 @@ type ProductShotProps = {
 export function ProductShot(props: ProductShotProps) {
   const theme = useResolvedTheme();
   const { locale } = useWebsiteLanguage();
-  const prefix = `/captures/${props.name}-${locale}-${theme}`;
-  return <ShotImage key={prefix} {...props} prefix={prefix} />;
+  const source = getProductShotSource(props.name, locale, theme);
+  return <ShotImage key={source.src} {...props} source={source} />;
 }
 
 function ShotImage({
@@ -48,27 +79,17 @@ function ShotImage({
   alt,
   eager = false,
   loading = "lazy",
-  sizes,
+  source,
+  sizes = source.sizes,
   onSettled,
-  prefix,
-}: ProductShotProps & { prefix: string }) {
+}: ProductShotProps & { source: ReturnType<typeof getProductShotSource> }) {
   const { t } = useWebsiteLanguage();
   const [request, setRequest] = useState({ originalOnly: false, attempt: 0 });
   const [status, setStatus] = useState<"loading" | "ready" | "failed" | "retrying">("loading");
   const retryButton = useRef<HTMLButtonElement>(null);
   const focusLink = useRef(false);
-  const phone = name === "mobile" || name === "pairing";
-  const original = prefix + ".webp";
+  const { src: original, srcSet, width, height } = source;
   const imageLoading = eager || request.originalOnly ? "eager" : loading;
-  const displaySizes =
-    sizes ?? (phone ? "(max-width: 420px) 72vw, 320px" : "(max-width: 768px) 100vw, 880px");
-  const [width, height] = phone
-    ? [780, 1688]
-    : name === "team-console" || name === "handoffs"
-      ? [2880, 1880]
-      : name === "workflow-progress" || name === "workflow-handoff"
-        ? [2160, 1125]
-        : [2720, 1760];
 
   const image = (
     <img
@@ -77,14 +98,8 @@ function ShotImage({
       width={width}
       height={height}
       src={request.attempt ? `${original}?retry=${request.attempt}` : original}
-      srcSet={
-        request.originalOnly
-          ? undefined
-          : phone
-            ? `${prefix}-480.webp 480w, ${original} ${width}w`
-            : `${prefix}-480.webp 480w, ${prefix}-960.webp 960w, ${prefix}-1600.webp 1600w, ${original} ${width}w`
-      }
-      sizes={request.originalOnly ? undefined : displaySizes}
+      srcSet={request.originalOnly ? undefined : srcSet}
+      sizes={request.originalOnly ? undefined : sizes}
       fetchPriority={eager ? "high" : undefined}
       loading={imageLoading}
       decoding="async"

@@ -79,6 +79,49 @@ fn bytes(meta: &fs::Metadata) -> u64 {
     crate::storage_inventory::allocated(meta)
 }
 
+/// Measure one cleanup scope with the same directory accounting as the
+/// inventory scanner. Hard-linked files are reported as unreliable because
+/// another link outside the scope may still own the allocated blocks.
+pub(crate) fn measure_tree(path: &Path) -> Option<u64> {
+    let mut pending = vec![path.to_owned()];
+    let mut total = 0;
+    while let Some(entry) = pending.pop() {
+        let meta = match fs::symlink_metadata(&entry) {
+            Ok(meta) => meta,
+            Err(error) if entry == path && error.kind() == io::ErrorKind::NotFound => return Some(0),
+            Err(_) => return None,
+        };
+        if meta.file_type().is_symlink() {
+            if entry == path {
+                return None;
+            }
+            continue;
+        }
+        #[cfg(windows)]
+        if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+            return None;
+        }
+        if meta.is_dir() {
+            total += crate::storage_inventory::allocated(&meta);
+            let children = fs::read_dir(&entry)
+                .ok()?
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            pending.extend(children.into_iter().map(|child| child.path()));
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::nlink(&meta) > 1 {
+            return None;
+        }
+        total += crate::storage_inventory::allocated(&meta);
+    }
+    Some(total)
+}
+
 pub(crate) fn clear_files(dir: &Path, keep: impl Fn(&Path) -> bool, report: &mut Report) {
     if !directory(dir) {
         return;
@@ -244,6 +287,24 @@ pub(crate) async fn clear_storage_directory(
                 }
             }
         }
+        let measured = match target {
+            Target::Scratch => Some(crate::data_paths::scratch_root()),
+            Target::Logs => Some(root.join("logs")),
+            // These targets require a full inventory to update session history.
+            Target::Traces | Target::AgentCache => None,
+            Target::Cache => Some(root.join("cache")),
+            Target::Speech => app
+                .path()
+                .app_cache_dir()
+                .ok()
+                .map(|path| path.join("system-speech")),
+            Target::Backups => Some(root.join("backups")),
+            Target::StorageBackups => Some(root.join("storage-backups")),
+            Target::ResourceTrash => Some(root.join("trash")),
+        };
+        if report.errors.is_empty() {
+            report.bytes_after = measured.as_deref().and_then(measure_tree);
+        }
         Ok(report)
     })
     .await
@@ -321,6 +382,25 @@ mod tests {
         assert!(root.join("workspace.json").is_file());
         assert!(external.join("outside").is_file());
         assert!(!cache.join("nested").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn measured_scope_matches_remaining_directory_allocation_and_rejects_hard_links() {
+        let root = std::env::temp_dir().join(format!("lumo-measure-{}", uuid::Uuid::new_v4()));
+        let scope = root.join("cache");
+        fs::create_dir_all(scope.join("nested")).unwrap();
+        fs::write(scope.join("nested/data"), "cache").unwrap();
+        let expected = [scope.clone(), scope.join("nested"), scope.join("nested/data")]
+            .into_iter()
+            .map(|path| crate::storage_inventory::allocated(&fs::symlink_metadata(path).unwrap()))
+            .sum::<u64>();
+        assert_eq!(measure_tree(&scope), Some(expected));
+
+        #[cfg(unix)]
+        std::fs::hard_link(scope.join("nested/data"), scope.join("nested/alias")).unwrap();
+        #[cfg(unix)]
+        assert_eq!(measure_tree(&scope), None);
         fs::remove_dir_all(root).unwrap();
     }
 }

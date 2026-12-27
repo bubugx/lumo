@@ -1122,7 +1122,7 @@ pub(crate) fn storage_inventory(
 
 #[cfg(target_os = "macos")]
 #[tauri::command]
-pub(crate) async fn clear_storage_web_cache(view: Webview) -> Result<(), String> {
+pub(crate) async fn clear_storage_web_cache(view: Webview) -> Result<Option<u64>, String> {
     use objc2::{class, msg_send, runtime::AnyObject};
     use objc2_foundation::NSString;
 
@@ -1149,12 +1149,24 @@ pub(crate) async fn clear_storage_web_cache(view: Webview) -> Result<(), String>
     tokio::time::timeout(Duration::from_secs(30), done)
         .await
         .map_err(|_| "WebKit 未在规定时间内完成缓存清理")?
-        .map_err(|_| "WebKit 缓存清理未完成".into())
+        .map_err(|_| "WebKit 缓存清理未完成".to_owned())?;
+    let Some(cache) = view
+        .app_handle()
+        .path()
+        .app_cache_dir()
+        .ok()
+        .map(|path| path.join("WebKit/NetworkCache"))
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || crate::storage_cleanup::measure_tree(&cache))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(not(target_os = "macos"))]
 #[tauri::command]
-pub(crate) async fn clear_storage_web_cache() -> Result<(), String> {
+pub(crate) async fn clear_storage_web_cache() -> Result<Option<u64>, String> {
     Err("此平台暂不支持单独清理网页磁盘缓存".into())
 }
 

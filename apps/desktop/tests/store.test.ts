@@ -1406,6 +1406,80 @@ describe("Agent execution lifecycle", () => {
     expect(requests[0][1].request.goal.origin).toBe("user");
     expect(requests[1][1].request.goal.origin).toBe("automatic");
   });
+  it("resumes a blocked goal clarification in the same execution session", async () => {
+    const executionId = "blocked-goal";
+    const requests: Record<string, unknown>[] = [];
+    useHub.setState({
+      sessions: [
+        {
+          ...session(),
+          status: "completed",
+          execution: {
+            id: executionId,
+            kind: "goal",
+            objective: "继续完成并验证目标",
+            status: "blocked",
+            detail: "需要补充信息或外部条件，处理后继续。",
+            createdAt: 0,
+            elapsedMs: 100,
+            iterations: 1,
+          },
+        },
+      ],
+    });
+    mock.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== "run_agent") return;
+      const request = args!.request as Record<string, unknown>;
+      requests.push(request);
+      complete(request, "澄清已收到并完成验证\n<lumo-goal>complete</lumo-goal>");
+    });
+
+    await useHub.getState().send("澄清：可以使用现有 Docker 环境继续验证");
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0].sessionId).toBe("task");
+    expect(String(requests[0].prompt)).toContain("可以使用现有 Docker 环境继续验证");
+    expect(useHub.getState().sessions[0].execution).toBeUndefined();
+    expect(useHub.getState().sessions[0].messages.filter((m) => m.role === "user")).toHaveLength(1);
+    expect(
+      useHub.getState().sessions[0].messages.find((m) => m.role === "assistant")?.executionId,
+    ).toBe(executionId);
+  });
+  it.each([
+    { kind: "loop", status: "paused", editMessageId: undefined },
+    { kind: "goal", status: "blocked", editMessageId: "original" },
+  ] as const)("does not restart a $status $kind when sending an ordinary turn", async (test) => {
+    useHub.setState({
+      sessions: [
+        {
+          ...session(),
+          messages: [
+            {
+              id: "original",
+              role: "user",
+              name: "你",
+              time: 1,
+              blocks: [{ id: "original-text", type: "text", text: "旧消息" }],
+            },
+          ],
+          execution: {
+            id: "workflow",
+            kind: test.kind,
+            status: test.status,
+            hostManaged: true,
+            objective: "验证工作流",
+            createdAt: 0,
+            elapsedMs: 100,
+            iterations: 1,
+          },
+        },
+      ],
+    });
+    await useHub.getState().send("普通会话消息", undefined, { editMessageId: test.editMessageId });
+    expect(mock.call.mock.calls.map(([command]) => command)).not.toContain("host_execution_guide");
+    expect(mock.call.mock.calls.map(([command]) => command)).toContain("run_agent");
+    if (!test.editMessageId) expect(useHub.getState().sessions[0].execution?.status).toBe("paused");
+  });
   it("retries a failed goal as a fresh goal generation and removes its failure bar after completion", async () => {
     let turns = 0;
     const requests: Record<string, unknown>[] = [];

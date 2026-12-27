@@ -1964,7 +1964,10 @@ verification: try {
   for (let i = 0; i < 5; i++) {
     const first = await historyViewport.evaluate((node) => {
       const first = node.querySelector('[id^="conversation-message-"]')?.id;
-      if (first !== "conversation-message-page-history-0") node.scrollTop = 0;
+      if (first !== "conversation-message-page-history-0") {
+        node.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+        node.scrollTop = 0;
+      }
       return first;
     });
     if (first === "conversation-message-page-history-0") break;
@@ -2003,6 +2006,8 @@ verification: try {
       )
         scroller = scroller.parentElement;
       if (!scroller) throw Error("Missing conversation scroll container");
+      if (scroller.scrollTop > 1000)
+        scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
       scroller.scrollTop = 1000;
       scroller.dataset.historyScroller = "true";
       return scroller.scrollTop;

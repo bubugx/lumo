@@ -29,7 +29,7 @@ const diagram = `flowchart LR
   I --> E`;
 const source = `
 import React,{useState}from'react';import{createRoot}from'react-dom/client';
-import{MessageMarkdown}from'./components/MessageMarkdown';import{MermaidDiagram}from'@lumo/ui/mermaid';
+import{MessageMarkdown}from'./components/MessageMarkdown';import{ArtifactPreview}from'./components/ArtifactPreview';import{MermaidDiagram}from'@lumo/ui/mermaid';
 import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
 const source=${JSON.stringify(diagram)};
 window.mermaidQA={source};
@@ -37,6 +37,7 @@ function App(){const[extra,setExtra]=useState(false),[text,setText]=useState(sou
 <div style={{display:'flex',gap:16}}><button onClick={()=>document.documentElement.dataset.theme=document.documentElement.dataset.theme==='dark'?'light':'dark'}>切换主题</button><button onClick={()=>setExtra(v=>!v)}>第二张图</button><button onClick={()=>setText('flowchart LR; Updated[更新后的开始] --> End[完成]')}>更新消息</button><button onClick={()=>setText('flowchart LR; A[未闭合')}>无效消息</button></div>
 <button onClick={()=>setText('%%{init: {"htmlLabels": true}}%%\\n'+source)}>HTML 标签</button>
 <h2>流程图会话</h2><MessageMarkdown text={'说明：同步、适配和发布流程。\\n\\n\x60\x60\x60mermaid\\n'+text+'\\n\x60\x60\x60'}/>
+<section aria-label="Markdown 文件预览"><ArtifactPreview cwd="" path="architecture.md" content={'\x60\x60\x60mermaid\\n'+text+'\\n\x60\x60\x60\\n\\n\x60\x60\x60js\\nconst answer = 42;\\n\x60\x60\x60'}/></section>
 {extra&&<MermaidDiagram source={'sequenceDiagram\\nAlice->>Bob: 中文消息\\nBob-->>Alice: 已收到'}/>}
 </main>};createRoot(document.getElementById('root')).render(<App/>);
 `;
@@ -99,6 +100,15 @@ else {
     await page.goto(vite.resolvedUrls.local[0]);
     const diagram = page.getByRole("img", { name: "Mermaid 流程图" }).first();
     await diagram.waitFor();
+    const preview = page.getByRole("region", { name: "Markdown 文件预览" });
+    const fileDiagram = preview.getByRole("img", { name: "Mermaid 流程图" });
+    await fileDiagram.waitFor();
+    assert.equal(await fileDiagram.locator(".node").count(), 9);
+    checks.push("Markdown file preview renders Mermaid flowcharts with the same diagram component");
+    const fileCode = preview.locator("pre:has(code.language-js)");
+    assert.equal((await fileCode.textContent()).trim(), "const answer = 42;");
+    assert.equal(await fileCode.getAttribute("node"), null);
+    checks.push("Markdown files keep ordinary code fences as plain code blocks");
     const status = await diagram.evaluate((element) => ({
       parserErrors: element.querySelectorAll("parsererror").length,
       nodes: element.querySelectorAll(".node").length,
@@ -193,7 +203,12 @@ else {
       }
       checks.push("theme changes and phone/desktop widths keep diagram and actions readable");
       await page.getByRole("button", { name: "第二张图", exact: true }).click();
-      await page.getByRole("img", { name: "Mermaid 流程图" }).nth(1).locator("svg").waitFor();
+      await page
+        .getByRole("img", { name: "Mermaid 流程图" })
+        .nth(2)
+        .locator("svg .actor")
+        .first()
+        .waitFor();
       const references = await page.evaluate(() => {
         const ids = [...document.querySelectorAll('figure [role="img"] svg [id]')].map((n) => n.id);
         const invalid = [...document.querySelectorAll("figure [marker-end]")].filter((n) => {

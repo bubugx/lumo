@@ -14,7 +14,7 @@ import {
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useWebsiteLanguage } from "./language";
-import { ProductShot, type ShotName } from "./ProductShot";
+import { getProductShotSource, isPortraitShot, ProductShot, type ShotName } from "./ProductShot";
 
 type Copy = readonly [zh: string, en: string];
 type Scene = {
@@ -23,6 +23,12 @@ type Scene = {
 };
 const sceneDuration = 4500;
 const sceneLoadTimeout = 12_000;
+
+function galleryShotSizes(shot: ShotName) {
+  return isPortraitShot(shot)
+    ? "(max-width: 660px) max(132px, 26vw), min(340px, max(112px, calc(46.2svh - 125px)))"
+    : "(max-width: 660px) 84vw, min(84vw, 1120px, max(369px, calc(153.5svh - 414px)))";
+}
 
 const features = [
   {
@@ -166,6 +172,8 @@ export function HomeGallery() {
   const theme = useResolvedTheme();
   const gallery = useRef<HTMLDivElement>(null);
   const preview = useRef<HTMLDivElement>(null);
+  // Keep the requested images in memory until the language or theme changes.
+  const preloaded = useRef<HTMLImageElement[]>([]);
   const screenId = useId();
   const [selection, setSelection] = useState({ feature: 0, scene: 0 });
   const [visible, setVisible] = useState(false);
@@ -178,8 +186,9 @@ export function HomeGallery() {
   const feature = features[selection.feature];
   const scene: Scene = feature.scenes[selection.scene];
   const sceneKey = `${scene.shot}-${locale}-${theme}`;
+  const readyToPreload = settled?.endsWith(`-${locale}-${theme}`) ?? false;
   const playing = playback ?? !reducedMotion;
-  const portrait = scene.shot === "pairing" || scene.shot === "mobile";
+  const portrait = isPortraitShot(scene.shot);
   const progress = (selection.feature + 1) / features.length;
   const playbackLabel = playing ? t("暂停演示", "Pause preview") : t("播放演示", "Play preview");
 
@@ -202,6 +211,36 @@ export function HomeGallery() {
       document.removeEventListener("visibilitychange", syncVisibility);
     };
   }, []);
+
+  useEffect(() => {
+    if (!readyToPreload) return;
+
+    const preload = () => {
+      const activeShot = preview.current?.querySelector<HTMLElement>(".gallery-screen [data-shot]")
+        ?.dataset.shot;
+      for (const { scenes } of features) {
+        for (const { shot } of scenes) {
+          if (shot === activeShot) continue;
+          const { srcSet } = getProductShotSource(shot, locale, theme);
+          const image = new Image();
+          image.fetchPriority = "low";
+          image.sizes = galleryShotSizes(shot);
+          image.srcset = srcSet;
+          preloaded.current.push(image);
+        }
+      }
+    };
+
+    const supportsIdle = typeof window.requestIdleCallback === "function";
+    const handle = supportsIdle
+      ? window.requestIdleCallback(preload, { timeout: 1500 })
+      : window.setTimeout(preload, 200);
+    return () => {
+      if (supportsIdle) window.cancelIdleCallback(handle);
+      else window.clearTimeout(handle);
+      preloaded.current = [];
+    };
+  }, [locale, readyToPreload, theme]);
 
   useEffect(() => {
     if (!playing || !visible || !pageVisible) return;
@@ -292,11 +331,7 @@ export function HomeGallery() {
                     alt={t(...scene.alt)}
                     eager={scene.shot === "workbench-preview"}
                     loading={visible ? "eager" : "lazy"}
-                    sizes={
-                      portrait
-                        ? "(max-width: 660px) max(132px, 26vw), min(340px, max(112px, calc(46.2svh - 125px)))"
-                        : "(max-width: 660px) 84vw, min(84vw, 1120px, max(369px, calc(153.5svh - 414px)))"
-                    }
+                    sizes={galleryShotSizes(scene.shot)}
                     onSettled={() => setSettled(sceneKey)}
                   />
                 </div>

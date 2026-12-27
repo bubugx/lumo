@@ -6,101 +6,36 @@
   --recommendation-danger-soft: var(--web-danger-soft);
   --recommendation-enabled-text: var(--web-good);
   --recommendation-enabled-bg: var(--web-good-soft);
-
-  > .recommendation-bar {
-    margin-block: 0 12px;
-
-    h2 {
-      margin: 0;
-    }
-  }
-}
-
-.recommendation-tabs {
-  display: flex;
-  gap: 20px;
-  border-bottom: 1px solid var(--border);
-
-  button {
-    position: relative;
-    min-width: 44px;
-    min-height: 44px;
-    padding: 0 4px;
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    transition: color var(--motion-fast);
-
-    &:hover,
-    &[aria-selected="true"] {
-      color: var(--recommendation-accent-text);
-    }
-
-    &[aria-selected="true"] {
-      font-weight: 600;
-
-      &::after {
-        position: absolute;
-        right: 0;
-        bottom: -1px;
-        left: 0;
-        height: 2px;
-        border-radius: 2px 2px 0 0;
-        background: var(--accent);
-        content: "";
-      }
-    }
-
-    &:focus-visible {
-      outline-offset: -3px;
-    }
-  }
 }
 
 .recommendation-settings {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px 24px;
-  margin-block: 20px;
-  padding: 12px 14px;
-  border-radius: var(--radius);
-  background: var(--admin-rail);
-  border: 1px solid var(--border);
-}
+  gap: 6px 8px;
+  margin: 0 0 12px;
 
-.recommendation-settings-copy {
   label {
-    color: var(--text);
-    font-weight: 600;
-  }
-
-  p {
-    margin: 3px 0 0;
-    line-height: 1.5;
+    color: var(--foreground);
+    font-weight: 550;
   }
 }
 
-.recommendation-settings-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.recommendation-settings #recommendation-limit {
+  width: 4.5rem;
+  min-height: 32px;
+  height: 32px;
+  padding: 4px 8px;
+  font-variant-numeric: tabular-nums;
+}
 
-  input {
-    --ui-field-border: color-mix(in srgb, var(--lumo-muted) 75%, var(--border));
-    --ui-field-background: var(--surface);
-
-    width: 5.5rem;
-    height: 32px;
-    padding: 4px 8px;
-    font-variant-numeric: tabular-nums;
-  }
+.recommendation-list .recommendation-actions {
+  flex-wrap: nowrap;
+  gap: 2px;
 }
 
 .recommendations
   :is(
-    .recommendation-tabs button,
     .recommendation-grip,
     .recommendation-action,
     .recommendation-switch,
@@ -117,25 +52,6 @@
 }
 
 .recommendation-list {
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
-
-  thead th {
-    color: var(--muted);
-    background: var(--soft);
-    font-weight: 600;
-    text-align: left;
-
-    &:first-child {
-      border-radius: 7px 0 0 7px;
-    }
-
-    &:last-child {
-      border-radius: 0 7px 7px 0;
-    }
-  }
-
   .recommendation-grip-cell {
     width: 1%;
     padding-inline: 8px;
@@ -147,13 +63,9 @@
     }
   }
 
-  td {
-    background: var(--surface);
-
-    &:not(.recommendation-item-copy) {
-      width: 1%;
-      white-space: nowrap;
-    }
+  td:not(.recommendation-item-copy) {
+    width: 1%;
+    white-space: nowrap;
   }
 
   tbody tr {
@@ -319,7 +231,7 @@ button.recommendation-grip {
 .recommendation-action {
   gap: 5px;
   padding-inline: 7px;
-  color: var(--recommendation-accent-text);
+  color: var(--foreground);
   font-weight: 500;
   transition:
     color var(--motion-fast),
@@ -359,9 +271,7 @@ button.recommendation-grip {
       grid-template-columns: auto auto minmax(0, 1fr);
       align-items: center;
       gap: 2px 6px;
-      padding: 8px 0;
-      border-top: 1px solid var(--border);
-      background: var(--surface);
+      padding: 8px 10px;
 
       &[data-dragging] {
         background: var(--lumo-brand-soft);

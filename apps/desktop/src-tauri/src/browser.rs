@@ -78,11 +78,27 @@ fn event(app: &AppHandle, name: &str, tab: &Option<String>, mut data: Value) {
     data["tabId"] = json!(tab);
     let _ = app.emit_to("main", name, data);
 }
+fn browser_favicon_urls(data: &Value) -> Vec<&str> {
+    data.as_array()
+        .into_iter()
+        .flatten()
+        .take(4)
+        .filter_map(Value::as_str)
+        .filter(|url| {
+            url.len() <= 16 * 1024
+                && (url
+                    .get(..11)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"))
+                    || http_url(url).is_ok())
+        })
+        .collect()
+}
+
 fn sync_browser_state(app: &AppHandle, view: &tauri::Webview, tab: Option<String>) -> Result<(), String> {
     let app = app.clone();
     let id = view.label().to_string();
     // This evaluates only in the real main frame; pages receive no native IPC.
-    view.eval_with_callback("JSON.stringify({url:location.href,title:document.title.slice(0,512),loading:document.readyState!=='complete',events:window.__lumoBrowserEvents?.drain()||[]})", move |raw| {
+    view.eval_with_callback("JSON.stringify({url:location.href,title:document.title.slice(0,512),loading:document.readyState!=='complete',faviconUrls:window.__lumoBrowserEvents?.faviconUrls(),events:window.__lumoBrowserEvents?.drain()||[]})", move |raw| {
         if raw.len() > 256 * 1024 { return; }
         let Ok(Value::String(text)) = serde_json::from_str::<Value>(&raw) else { return; };
         let Ok(data) = serde_json::from_str::<Value>(&text) else { return; };
@@ -102,7 +118,10 @@ fn sync_browser_state(app: &AppHandle, view: &tauri::Webview, tab: Option<String
                 }
             }
         }
-        event(&app, "browser-state", &tab, json!({"url":url,"title":data["title"],"loading":data["loading"]}));
+        event(&app, "browser-state", &tab, json!({
+            "url":url,"title":data["title"],"loading":data["loading"],
+            "faviconUrls":browser_favicon_urls(&data["faviconUrls"])
+        }));
         if let Some(events) = data["events"].as_array() {
             for item in events.iter().take(8) {
                 if item.to_string().len() > 32000 || !item["payload"].is_object() { continue; }
@@ -438,6 +457,17 @@ mod tests {
     fn urls_reject_credentials() {
         assert!(http_url("https://user:password@example.com").is_err());
         assert!(http_url("http://127.0.0.1:1430/").is_ok());
+    }
+    #[test]
+    fn favicon_urls_only_keep_images_and_http_addresses() {
+        let input = json!([
+            "data:IMAGE/png;base64,AAAA",
+            "https://example.com/favicon.svg",
+            "javascript:alert(1)",
+            "https://user:password@example.com/favicon.ico",
+        ]);
+        let urls = browser_favicon_urls(&input);
+        assert_eq!(urls, ["data:IMAGE/png;base64,AAAA", "https://example.com/favicon.svg"]);
     }
     #[test]
     fn agent_open_readiness_tracks_the_request_without_requiring_the_redirect_target_to_match() {

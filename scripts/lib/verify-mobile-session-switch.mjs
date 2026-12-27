@@ -82,6 +82,9 @@ export async function verifyMobileSessionSwitch({
   };
   const button = (name) => page.getByRole("button", { name, exact: true });
   const history = page.getByTestId("conversation-message-history");
+  const latest = button("回到最新消息");
+  const bottomGap = () =>
+    history.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
   const open = async (name) => {
     await button("切换会话").click();
     await button(`打开会话：${name}`).click();
@@ -120,8 +123,10 @@ export async function verifyMobileSessionSwitch({
       assert.equal(await page.getByText("会话 A 已完整显示", { exact: true }).count(), 0);
       await page.getByText("会话 A 已完整显示", { exact: true }).waitFor();
       await page.getByText("长正文完整结尾", { exact: true }).waitFor();
+      assert(Math.abs(await bottomGap()) < 3, "newly loaded history must start at the bottom");
       const group = button("执行过程，共 1 项");
       assert.equal(await group.count(), 1);
+      await history.dispatchEvent("wheel", { deltaY: -1 });
       await group.click();
       const tool = page.getByRole("button", { name: /运行工具|执行命令|工具调用|verify/ }).first();
       const fullReads = fixture.requests.filter(
@@ -259,8 +264,15 @@ export async function verifyMobileSessionSwitch({
       }
       pass("移动端会话停在底部时改变宽度和可视高度，继续保持底部");
 
-      const latest = button("回到最新消息");
       await history.evaluate((node) => {
+        for (const [type, touches] of [
+          ["touchstart", [{ clientX: 100, clientY: 200 }]],
+          ["touchmove", [{ clientX: 100, clientY: 224 }]],
+        ]) {
+          const event = new Event(type);
+          Object.defineProperty(event, "touches", { value: touches });
+          node.dispatchEvent(event);
+        }
         node.scrollTop -= 24;
       });
       await latest.waitFor();
@@ -289,12 +301,29 @@ export async function verifyMobileSessionSwitch({
       assert.equal(readingNewOutput.id, nearBottom.id);
       assert(Math.abs(readingNewOutput.offset - nearBottom.offset) < 3);
       await latest.evaluate((control) => {
-        // The new offset is visible to layout before the browser dispatches scroll.
-        document.querySelector('[data-testid="conversation-message-history"]').scrollTop -= 120;
-        control.click();
+        control.addEventListener(
+          "click",
+          () => {
+            const node = document.querySelector('[data-testid="conversation-message-history"]');
+            node.scrollTop -= 120;
+            // Safari can continue reporting different momentum offsets after the jump.
+            for (const [delay, offset] of [
+              [40, 210],
+              [100, 265],
+            ]) {
+              setTimeout(() => {
+                node.scrollTop = node.scrollHeight - node.clientHeight - offset;
+                node.dispatchEvent(new Event("scroll"));
+              }, delay);
+            }
+          },
+          { once: true },
+        );
       });
+      await latest.tap();
+      await page.waitForTimeout(180);
+      assert(Math.abs(await bottomGap()) < 3, "one press must reach the bottom after momentum");
       await latest.waitFor({ state: "hidden" });
-      assert(Math.abs((await measure()).end) < 3, "one press must reach the latest message");
       await appendOutput("回底后的后续输出");
       const following = await measure();
       assert(Math.abs(following.end) < 3, JSON.stringify(following));
@@ -303,6 +332,7 @@ export async function verifyMobileSessionSwitch({
         followingGap: following.end,
       });
 
+      await history.dispatchEvent("wheel", { deltaY: -1 });
       await history.evaluate((node) => {
         const row = node.querySelector("#conversation-message-a-history-28");
         node.scrollTop += row.getBoundingClientRect().top - node.getBoundingClientRect().top - 40;
@@ -355,6 +385,7 @@ export async function verifyMobileSessionSwitch({
       ]);
       await push();
       await anchor.waitFor();
+      await history.dispatchEvent("wheel", { deltaY: -1 });
       await anchor.evaluate((paragraph) => {
         const node = paragraph.closest('[data-testid="conversation-message-history"]');
         node.scrollTop +=

@@ -14,6 +14,7 @@ import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Modal, type useAccount } from "@lumo/web-shared";
 import { GripVertical, ListOrdered, Pencil, Plus, Trash2 } from "lucide-react";
+import { DataTable, type DataColumn } from "./DataTable";
 import { LoadingState } from "./LoadingState";
 import { AdminPagination, useListPagination } from "./AdminPagination";
 import { useRecommendationDrag } from "./useRecommendationDrag";
@@ -244,21 +245,137 @@ export function Recommendations({
     }
   }
 
-  return (
-    <section className="card recommendations" aria-labelledby="recommendations-heading">
-      <div className="recommendation-bar">
-        <h2 id="recommendations-heading">{t("客户端推荐", "Client recommendations")}</h2>
-        <Button
-          className="button primary"
-          disabled={disabled}
-          onClick={() =>
-            edit({ placement, title: "", description: "", url: "", logoUrl: "", modelSetup: null })
-          }
+  const columns: DataColumn<Item>[] = [
+    {
+      id: "order",
+      header: (
+        <span
+          className="recommendation-order-label"
+          title={t("拖动手柄调整顺序", "Drag to reorder")}
         >
-          <Plus size={15} aria-hidden="true" />
-          {t("新增推荐", "New recommendation")}
-        </Button>
-      </div>
+          <ListOrdered size={15} aria-hidden="true" />
+          <span className="sr-only">{t("排序", "Order")}</span>
+        </span>
+      ),
+      className: "recommendation-grip-cell",
+      render: (row, index) => {
+        const rank = pageOffset + index;
+        return (
+          <Button
+            id={`recommendation-drag-${row.id}`}
+            type="button"
+            className="recommendation-grip"
+            aria-label={t(
+              `调整「${row.title}」的顺序，当前第 ${rank + 1} 位`,
+              `Reorder “${row.title}”, currently at position ${rank + 1}`,
+            )}
+            aria-describedby="recommendation-drag-help"
+            aria-disabled={disabled || visibleRows.length < 2}
+            title={t("拖动排序，点击指定位置", "Drag to reorder or select to enter a position")}
+            onPointerDown={(event) => {
+              if (visibleRows.length > 1) drag.onPointerDown(event, row.id);
+            }}
+            onPointerMove={drag.onPointerMove}
+            onPointerUp={(event) => drag.onPointerUp(event, move)}
+            onPointerCancel={drag.cancelPointer}
+            onLostPointerCapture={drag.cancelPointer}
+            onKeyDown={(event) => {
+              if (disabled || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+              event.preventDefault();
+              const target = visibleRows[rank + (event.key === "ArrowUp" ? -1 : 1)];
+              if (target) void move(row.id, target.id, true);
+            }}
+            onClick={(event) => {
+              if (disabled || visibleRows.length < 2 || !drag.canOpenMove(event.detail)) return;
+              setError("");
+              setMoving({ item: row, position: String(rank + 1) });
+            }}
+          >
+            <GripVertical size={16} aria-hidden="true" />
+          </Button>
+        );
+      },
+    },
+    {
+      id: "title",
+      header: t("推荐内容", "Recommendation"),
+      className: "recommendation-item-copy",
+      render: (row) => (
+        <>
+          <div className="recommendation-item-title">
+            <strong>{row.title}</strong>
+            <span>{new URL(row.url).hostname}</span>
+          </div>
+          {row.description && <div className="muted">{row.description}</div>}
+        </>
+      ),
+    },
+    {
+      id: "status",
+      header: t("状态", "Status"),
+      render: (row) => {
+        const enabled = Boolean(row.enabled);
+        return (
+          <span className="recommendation-tag" data-enabled={enabled}>
+            {enabled ? t("已启用", "Enabled") : t("已停用", "Disabled")}
+          </span>
+        );
+      },
+    },
+    {
+      id: "enabled",
+      header: t("启用", "Enable"),
+      render: (row) => {
+        const enabled = Boolean(row.enabled);
+        return (
+          <Button
+            type="button"
+            className="recommendation-switch"
+            role="switch"
+            aria-checked={enabled}
+            aria-label={t(`启用「${row.title}」`, `Enable “${row.title}”`)}
+            aria-disabled={disabled}
+            aria-busy={pending === `state-${row.id}`}
+            onClick={() => {
+              if (!disabled) void toggle(row);
+            }}
+          >
+            <span aria-hidden="true" />
+          </Button>
+        );
+      },
+    },
+    {
+      id: "actions",
+      header: t("操作", "Actions"),
+      className: "table-actions",
+      render: (row) => (
+        <div className="recommendation-actions">
+          <Button
+            size="sm"
+            className="recommendation-action"
+            aria-label={t(`编辑「${row.title}」`, `Edit “${row.title}”`)}
+            disabled={disabled}
+            onClick={() => edit(row)}
+          >
+            <Pencil size={14} aria-hidden="true" /> {t("编辑", "Edit")}
+          </Button>
+          <Button
+            size="sm"
+            className="recommendation-action recommendation-action-delete"
+            aria-label={t(`删除「${row.title}」`, `Delete “${row.title}”`)}
+            disabled={disabled}
+            onClick={() => edit(row, true)}
+          >
+            <Trash2 size={14} aria-hidden="true" /> {t("删除", "Delete")}
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <section className="recommendations" aria-label={t("客户端推荐", "Client recommendations")}>
       <Tabs
         value={placement}
         onValueChange={(value) => {
@@ -267,16 +384,35 @@ export function Recommendations({
           setPlacement(value as Placement);
         }}
       >
-        <TabsList
-          className="recommendation-tabs"
-          aria-label={t("推荐分类", "Recommendation categories")}
-        >
-          {placements.map(({ value, label }) => (
-            <TabsTrigger key={value} value={value}>
-              {label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
+        <div className="table-toolbar">
+          <TabsList
+            className="admin-tabs-list"
+            aria-label={t("推荐分类", "Recommendation categories")}
+          >
+            {placements.map(({ value, label }) => (
+              <TabsTrigger key={value} value={value}>
+                {label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <Button
+            variant="default"
+            disabled={disabled}
+            onClick={() =>
+              edit({
+                placement,
+                title: "",
+                description: "",
+                url: "",
+                logoUrl: "",
+                modelSetup: null,
+              })
+            }
+          >
+            <Plus size={15} aria-hidden="true" />
+            {t("新增推荐", "New recommendation")}
+          </Button>
+        </div>
         <TabsContent value={placement}>
           <form
             className="recommendation-settings"
@@ -285,41 +421,33 @@ export function Recommendations({
               void saveLimit();
             }}
           >
-            <div className="recommendation-settings-copy">
-              <label htmlFor="recommendation-limit">
-                {t("默认展示数量", "Visible by default")}
-              </label>
-              <p className="muted" id="recommendation-limit-help">
-                {t(
-                  "按顺序展示已启用的推荐，其余折叠。设为 0 时全部折叠。",
-                  "Show enabled entries in order and collapse the rest. Set to 0 to collapse all entries.",
-                )}
-              </p>
-            </div>
-            <div className="recommendation-settings-controls">
-              <Input
-                id="recommendation-limit"
-                type="number"
-                inputMode="numeric"
-                min={0}
-                max={Number.MAX_SAFE_INTEGER}
-                aria-describedby="recommendation-limit-help"
-                required
-                value={limit}
-                onChange={(event) =>
-                  setLimitDrafts({ ...limitDrafts, [placement]: event.target.value })
-                }
-                disabled={disabled}
-              />
-              <Button
-                type="submit"
-                className="button"
-                loading={pending === "/visibility"}
-                disabled={disabled || limit === String(savedLimits[placement])}
-              >
-                {t("保存数量", "Save count")}
-              </Button>
-            </div>
+            <label htmlFor="recommendation-limit">{t("默认展示数量", "Visible by default")}</label>
+            <Input
+              id="recommendation-limit"
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={Number.MAX_SAFE_INTEGER}
+              aria-describedby="recommendation-limit-help"
+              required
+              value={limit}
+              onChange={(event) =>
+                setLimitDrafts({ ...limitDrafts, [placement]: event.target.value })
+              }
+              disabled={disabled}
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="outline"
+              loading={pending === "/visibility"}
+              disabled={disabled || limit === String(savedLimits[placement])}
+            >
+              {t("保存数量", "Save count")}
+            </Button>
+            <span className="muted" id="recommendation-limit-help">
+              {t("0 表示全部折叠", "0 collapses all entries")}
+            </span>
           </form>
           {notice && (
             <p className="success" role="status">
@@ -358,122 +486,15 @@ export function Recommendations({
                   "Drag the handle or use arrow keys to reorder. Select the handle to enter a position.",
                 )}
               </p>
-              <table className="recommendation-list" ref={drag.table} role="table">
-                <thead role="rowgroup">
-                  <tr role="row">
-                    <th scope="col" className="recommendation-grip-cell">
-                      <span title={t("拖动手柄调整顺序", "Drag to reorder")}>
-                        <ListOrdered size={15} aria-hidden="true" />
-                        <span className="sr-only">{t("排序", "Order")}</span>
-                      </span>
-                    </th>
-                    <th scope="col">{t("推荐内容", "Recommendation")}</th>
-                    <th scope="col">{t("状态", "Status")}</th>
-                    <th scope="col">{t("启用", "Enable")}</th>
-                    <th scope="col">{t("操作", "Actions")}</th>
-                  </tr>
-                </thead>
-                <tbody role="rowgroup">
-                  {items.map((row, index) => {
-                    const rank = pageOffset + index;
-                    const enabled = Boolean(row.enabled);
-                    return (
-                      <tr key={row.id} data-item-id={row.id} role="row">
-                        <td className="recommendation-grip-cell" role="cell">
-                          <Button
-                            id={`recommendation-drag-${row.id}`}
-                            type="button"
-                            className="recommendation-grip"
-                            aria-label={t(
-                              `调整「${row.title}」的顺序，当前第 ${rank + 1} 位`,
-                              `Reorder “${row.title}”, currently at position ${rank + 1}`,
-                            )}
-                            aria-describedby="recommendation-drag-help"
-                            aria-disabled={disabled || visibleRows.length < 2}
-                            title={t(
-                              "拖动排序，点击指定位置",
-                              "Drag to reorder or select to enter a position",
-                            )}
-                            onPointerDown={(event) => {
-                              if (visibleRows.length > 1) drag.onPointerDown(event, row.id);
-                            }}
-                            onPointerMove={drag.onPointerMove}
-                            onPointerUp={(event) => drag.onPointerUp(event, move)}
-                            onPointerCancel={drag.cancelPointer}
-                            onLostPointerCapture={drag.cancelPointer}
-                            onKeyDown={(event) => {
-                              if (disabled || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
-                              event.preventDefault();
-                              const target = visibleRows[rank + (event.key === "ArrowUp" ? -1 : 1)];
-                              if (target) void move(row.id, target.id, true);
-                            }}
-                            onClick={(event) => {
-                              if (
-                                disabled ||
-                                visibleRows.length < 2 ||
-                                !drag.canOpenMove(event.detail)
-                              )
-                                return;
-                              setError("");
-                              setMoving({ item: row, position: String(rank + 1) });
-                            }}
-                          >
-                            <GripVertical size={16} aria-hidden="true" />
-                          </Button>
-                        </td>
-                        <td className="recommendation-item-copy" role="cell">
-                          <div className="recommendation-item-title">
-                            <strong>{row.title}</strong>
-                            <span>{new URL(row.url).hostname}</span>
-                          </div>
-                          {row.description && <div className="muted">{row.description}</div>}
-                        </td>
-                        <td role="cell">
-                          <span className="recommendation-tag" data-enabled={enabled}>
-                            {enabled ? t("已启用", "Enabled") : t("已停用", "Disabled")}
-                          </span>
-                        </td>
-                        <td role="cell">
-                          <Button
-                            type="button"
-                            className="recommendation-switch"
-                            role="switch"
-                            aria-checked={enabled}
-                            aria-label={t(`启用「${row.title}」`, `Enable “${row.title}”`)}
-                            aria-disabled={disabled}
-                            aria-busy={pending === `state-${row.id}`}
-                            onClick={() => {
-                              if (!disabled) void toggle(row);
-                            }}
-                          >
-                            <span aria-hidden="true" />
-                          </Button>
-                        </td>
-                        <td role="cell">
-                          <div className="recommendation-actions">
-                            <Button
-                              className="recommendation-action"
-                              aria-label={t(`编辑「${row.title}」`, `Edit “${row.title}”`)}
-                              disabled={disabled}
-                              onClick={() => edit(row)}
-                            >
-                              <Pencil size={14} aria-hidden="true" /> {t("编辑", "Edit")}
-                            </Button>
-                            <Button
-                              className="recommendation-action recommendation-action-delete"
-                              aria-label={t(`删除「${row.title}」`, `Delete “${row.title}”`)}
-                              disabled={disabled}
-                              onClick={() => edit(row, true)}
-                            >
-                              <Trash2 size={14} aria-hidden="true" /> {t("删除", "Delete")}
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <DataTable
+                className="recommendation-list"
+                label={t("客户端推荐", "Client recommendations")}
+                tableRef={drag.table}
+                columns={columns}
+                data={items}
+                getRowId={(row) => String(row.id)}
+                rowProps={({ original }) => ({ "data-item-id": original.id })}
+              />
             </>
           )}
           <AdminPagination

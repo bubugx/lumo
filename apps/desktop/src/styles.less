@@ -5184,8 +5184,12 @@ html.is-dragging-float iframe {
   color: inherit;
   font-size: 12px;
 }
-.dock-tab [role="tab"] svg {
+.dock-tab [role="tab"] svg,
+.dock-tab-favicon {
   flex-shrink: 0;
+}
+.dock-tab-favicon {
+  object-fit: contain;
 }
 .dock-tab [role="tab"] span {
   overflow: hidden;

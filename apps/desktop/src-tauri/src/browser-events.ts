@@ -3,6 +3,20 @@
 (() => {
   const pending = [];
   window.__lumoBrowserEvents = {
+    faviconUrls() {
+      const icons = new Set<string>();
+      const links = document.head?.querySelectorAll<HTMLLinkElement>('link[rel~="icon" i][href]');
+      // When multiple declarations match, the last one takes precedence.
+      for (const link of Array.from(links ?? []).reverse()) {
+        if (icons.size === 3) break;
+        if (!link.getAttribute("href")?.trim() || (link.media && !matchMedia(link.media).matches))
+          continue;
+        const url = link.href;
+        if (url.length <= 16 * 1024) icons.add(url);
+      }
+      icons.add(new URL("/favicon.ico", location.href).href);
+      return [...icons];
+    },
     report(type, payload) {
       if (!["lumo-route", "lumo-pick", "lumo-cancel"].includes(type)) return;
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;

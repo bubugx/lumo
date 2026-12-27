@@ -1,3 +1,4 @@
+import { DataTable } from "./DataTable";
 import { adminError } from "./errors";
 import { useWebsiteLanguage } from "@lumo/web-shared/language";
 import {
@@ -7,6 +8,10 @@ import {
   Input,
   MessageFeedback,
   Select,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   Textarea,
 } from "@lumo/web-shared/primitives";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
@@ -44,31 +49,26 @@ type SponsorManagementProps = {
 
 export function Sponsors(props: SponsorManagementProps) {
   const { t } = useWebsiteLanguage();
-  const [view, setView] = useState<"directory" | "analytics">("directory");
   return (
-    <>
-      <div
-        className="status-tabs"
-        role="group"
+    <Tabs defaultValue="directory">
+      <TabsList
+        className="admin-tabs-list sponsor-tabs"
         aria-label={t("赞助管理视图", "Sponsor management views")}
       >
-        <Button aria-pressed={view === "directory"} onClick={() => setView("directory")}>
-          {t("官网名单", "Directory")}
-        </Button>
-        <Button aria-pressed={view === "analytics"} onClick={() => setView("analytics")}>
-          {t("点击统计", "Click analytics")}
-        </Button>
-      </div>
-      {view === "directory" ? (
+        <TabsTrigger value="directory">{t("官网名单", "Directory")}</TabsTrigger>
+        <TabsTrigger value="analytics">{t("点击统计", "Click analytics")}</TabsTrigger>
+      </TabsList>
+      <TabsContent value="directory">
         <SponsorDirectory {...props} />
-      ) : (
+      </TabsContent>
+      <TabsContent value="analytics">
         <Suspense
           fallback={<LoadingState label={t("正在加载赞助统计图表…", "Loading sponsor charts…")} />}
         >
           <SponsorAnalytics {...props} />
         </Suspense>
-      )}
-    </>
+      </TabsContent>
+    </Tabs>
   );
 }
 
@@ -136,108 +136,117 @@ function SponsorDirectory({ request, revision }: SponsorManagementProps) {
     setDialog({ ...dialog, entry: { ...dialog.entry, ...fields } });
   }
   const draft = dialog?.entry;
+  const columns = [
+    {
+      id: "name",
+      header: t("名称", "Name"),
+      render: (entry) => (
+        <>
+          {entry.url ? (
+            <a href={entry.url} target="_blank" rel="noreferrer">
+              <strong>{entry.name}</strong> <ArrowUpRight size={12} />
+            </a>
+          ) : (
+            <strong>{entry.name}</strong>
+          )}
+          {entry.description && <div className="muted">{entry.description}</div>}
+        </>
+      ),
+      className: "recommendation-copy",
+    },
+    {
+      id: "kind",
+      header: t("分类", "Category"),
+      render: (entry) => kinds[entry.kind],
+      mobileLabel: t("分类", "Category"),
+    },
+    {
+      id: "position",
+      header: t("排序", "Order"),
+      render: (entry) => entry.position,
+      mobileLabel: t("排序", "Order"),
+    },
+    {
+      id: "enabled",
+      header: t("官网展示", "Website visibility"),
+      render: (entry) => (
+        <>
+          <span className={`release-status ${entry.enabled ? "published" : "withdrawn"}`}>
+            {entry.enabled ? t("已启用", "Enabled") : t("已停用", "Disabled")}
+          </span>
+        </>
+      ),
+      mobileLabel: t("官网展示", "Website visibility"),
+    },
+    {
+      id: "actions",
+      header: t("操作", "Actions"),
+      render: (entry) => (
+        <>
+          <div className="recommendation-actions">
+            <Button size="sm" disabled={loading || busy} onClick={() => open(entry)}>
+              {t("编辑", "Edit")}
+            </Button>
+            <Button size="sm" disabled={loading || busy} onClick={() => open(entry, true)}>
+              {t("删除", "Delete")}
+            </Button>
+          </div>
+        </>
+      ),
+      className: "table-actions",
+    },
+  ];
   return (
-    <section className="card" aria-busy={loading}>
-      <div className="recommendation-bar">
-        <h2>{t("官网赞助名单", "Website directory")}</h2>
-        <Button
-          className="button primary"
-          disabled={loading || busy}
-          onClick={() => open({ ...defaultEntry, kind: filter === "all" ? "sponsor" : filter })}
-        >
-          <Plus size={15} /> {t("新增条目", "Add entry")}
-        </Button>
-      </div>
-      <p className="muted sponsor-admin-note">
-        {t(
-          "启用的条目按排序值从小到大显示在官网赞助页。赞助者名单为空时，官网隐藏该区。",
-          "Enabled entries appear in ascending order. The supporters section stays hidden until it has entries.",
-        )}
-      </p>
-      <div
-        className="status-tabs"
-        role="group"
-        aria-label={t("赞助名单分类", "Directory category")}
-      >
-        {(["all", "sponsor", "supporter"] as const).map((kind) => (
-          <Button key={kind} aria-pressed={kind === filter} onClick={() => setFilter(kind)}>
-            {kind === "all" ? t("全部", "All") : kinds[kind]}
+    <section aria-busy={loading}>
+      <Tabs value={filter} onValueChange={(value) => setFilter(value as typeof filter)}>
+        <div className="table-toolbar">
+          <TabsList
+            className="admin-tabs-list"
+            aria-label={t("赞助名单分类", "Directory category")}
+          >
+            {(["all", "sponsor", "supporter"] as const).map((kind) => (
+              <TabsTrigger key={kind} value={kind}>
+                {kind === "all" ? t("全部", "All") : kinds[kind]}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <Button
+            variant="default"
+            disabled={loading || busy}
+            onClick={() => open({ ...defaultEntry, kind: filter === "all" ? "sponsor" : filter })}
+          >
+            <Plus size={15} /> {t("新增条目", "Add entry")}
           </Button>
-        ))}
-      </div>
-      {loadError && <MessageFeedback>{adminError(loadError)}</MessageFeedback>}
-      {notice && (
-        <p className="success" role="status">
-          {notice}
-        </p>
-      )}
-      {items.length > 0 ? (
-        <div className="table-scroll">
-          <table className="recommendation-table">
-            <thead>
-              <tr>
-                <th>{t("名称", "Name")}</th>
-                <th>{t("分类", "Category")}</th>
-                <th>{t("排序", "Order")}</th>
-                <th>{t("官网展示", "Website visibility")}</th>
-                <th>{t("操作", "Actions")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((entry) => (
-                <tr key={entry.id}>
-                  <td className="recommendation-copy">
-                    {entry.url ? (
-                      <a href={entry.url} target="_blank" rel="noreferrer">
-                        <strong>{entry.name}</strong> <ArrowUpRight size={12} />
-                      </a>
-                    ) : (
-                      <strong>{entry.name}</strong>
-                    )}
-                    {entry.description && <div className="muted">{entry.description}</div>}
-                  </td>
-                  <td data-label={t("分类", "Category")}>{kinds[entry.kind]}</td>
-                  <td data-label={t("排序", "Order")}>{entry.position}</td>
-                  <td data-label={t("官网展示", "Website visibility")}>
-                    <span className={`release-status ${entry.enabled ? "published" : "withdrawn"}`}>
-                      {entry.enabled ? t("已启用", "Enabled") : t("已停用", "Disabled")}
-                    </span>
-                  </td>
-                  <td>
-                    <div className="recommendation-actions">
-                      <Button
-                        className="button"
-                        disabled={loading || busy}
-                        onClick={() => open(entry)}
-                      >
-                        {t("编辑", "Edit")}
-                      </Button>
-                      <Button
-                        className="button"
-                        disabled={loading || busy}
-                        onClick={() => open(entry, true)}
-                      >
-                        {t("删除", "Delete")}
-                      </Button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
         </div>
-      ) : loading ? (
-        <LoadingState label={t("正在读取赞助名单…", "Loading directory…")} />
-      ) : (
-        !loadError && (
-          <Empty title={t("该分类暂无条目", "No entries in this category")} size="compact" />
-        )
-      )}
-      <AdminPagination
-        {...pagination}
-        disabled={loading || busy}
-        label={t("赞助名单分页", "Directory pages")}
-      />
+        <TabsContent value={filter}>
+          {loadError && <MessageFeedback>{adminError(loadError)}</MessageFeedback>}
+          {notice && (
+            <p className="success" role="status">
+              {notice}
+            </p>
+          )}
+          {items.length > 0 ? (
+            <DataTable
+              className="recommendation-table"
+              label={t("官网赞助名单", "Website directory")}
+              columns={columns}
+              data={items}
+              getRowId={(entry) => String(entry.id)}
+            />
+          ) : loading ? (
+            <LoadingState label={t("正在读取赞助名单…", "Loading directory…")} />
+          ) : (
+            !loadError && (
+              <Empty title={t("该分类暂无条目", "No entries in this category")} size="compact" />
+            )
+          )}
+          <AdminPagination
+            {...pagination}
+            disabled={loading || busy}
+            label={t("赞助名单分页", "Directory pages")}
+          />
+        </TabsContent>
+      </Tabs>
       {draft && (
         <Modal
           title={

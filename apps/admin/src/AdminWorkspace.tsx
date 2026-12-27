@@ -1,3 +1,4 @@
+import { DataTable } from "./DataTable";
 import { adminError } from "./errors";
 import { useWebsiteLanguage, getWebsiteLocale } from "@lumo/web-shared/language";
 import {
@@ -6,6 +7,10 @@ import {
   MessageFeedback,
   SearchInput,
   Select,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   Textarea as UiTextarea,
 } from "@lumo/web-shared/primitives";
 import { AdminPagination, DEFAULT_PAGE_SIZE, useListPagination } from "./AdminPagination";
@@ -51,61 +56,36 @@ export default function AdminWorkspace({ account }: { account: ReturnType<typeof
     {
       id: "overview",
       label: t("数据概览", "Overview"),
-      description: t(
-        "查看匿名汇总的客户端、Agent 和插件使用情况。",
-        "Anonymous usage across clients, agents and plugins.",
-      ),
       icon: BarChart3,
     },
     {
       id: "plugins",
       label: t("插件管理", "Plugins"),
-      description: t(
-        "审核提交版本，维护插件市场的发布状态。",
-        "Review submitted releases and manage marketplace visibility.",
-      ),
       icon: Puzzle,
     },
     {
       id: "feedback",
       label: t("问题反馈", "Feedback"),
-      description: t(
-        "查看反馈并记录处理进度。",
-        "Track user reports and document how you resolve them.",
-      ),
       icon: MessageSquare,
     },
     {
       id: "clients",
       label: t("客户端版本", "Client releases"),
-      description: t("管理桌面客户端的签名更新包。", "Manage signed updates for desktop clients."),
       icon: Download,
     },
     {
       id: "recommendations",
       label: t("推荐管理", "Recommendations"),
-      description: t(
-        "配置客户端推荐内容和展示顺序。",
-        "Choose what clients recommend and in which order.",
-      ),
       icon: Megaphone,
     },
     {
       id: "sponsors",
       label: t("赞助管理", "Sponsors"),
-      description: t(
-        "维护官网赞助名单，查看访问数据。",
-        "Manage the public directory and review clicks.",
-      ),
       icon: HeartHandshake,
     },
     {
       id: "audit",
       label: t("操作记录", "Audit log"),
-      description: t(
-        "按时间查阅后台管理操作。",
-        "Review administrative actions in chronological order.",
-      ),
       icon: ShieldCheck,
     },
   ] as const;
@@ -287,6 +267,148 @@ export default function AdminWorkspace({ account }: { account: ReturnType<typeof
       <LogOut size={17} />
     </UiButton>
   );
+  const pluginColumns = [
+    {
+      id: "plugin",
+      header: t("插件 / 最近提交", "Plugin / last submission"),
+      render: (p) => (
+        <>
+          <strong>{p.manifest.name}</strong>
+          {p.official && <span className="official">{t("官方", "Official")}</span>}
+          <small>{p.packageName}</small>
+          <small>{time(p.submittedAt)}</small>
+        </>
+      ),
+    },
+    {
+      id: "publisher",
+      header: t("发布者", "Publisher"),
+      render: (p) => (
+        <>
+          <span className="plugin-mobile-label" aria-hidden="true">
+            {t("发布者", "Publisher")}
+          </span>
+          {p.author}
+        </>
+      ),
+    },
+    {
+      id: "version",
+      header: t("最新版本 / 发布记录", "Latest version / history"),
+      render: (p) => (
+        <>
+          <span className="plugin-mobile-label" aria-hidden="true">
+            {t("最新版本", "Latest version")}
+          </span>
+          {p.version}
+          <small>
+            {p.releases.length} {t("次发布", "releases")}{" "}
+            {p.releases.some((r) => r.releaseStatus === "pending")
+              ? t(" · 有待审核版本", " · Pending review")
+              : ""}
+          </small>
+        </>
+      ),
+    },
+    {
+      id: "status",
+      header: t("状态", "Status"),
+      render: (p) => (
+        <>
+          <span className={`release-status ${p.releaseStatus}`}>{statuses[p.releaseStatus]}</span>
+        </>
+      ),
+    },
+    {
+      id: "actions",
+      header: t("操作", "Actions"),
+      render: (p) => (
+        <>
+          <div className="row-actions">
+            <UiButton
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setPluginDetail(p.id);
+              }}
+            >
+              {t("查看详情", "Details")}
+            </UiButton>
+            <UiButton
+              size="sm"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError("");
+                try {
+                  await account.request(`/v1/admin/plugins/${p.id}/official`, {
+                    method: "POST",
+                    body: JSON.stringify({
+                      official: !p.official,
+                    }),
+                  });
+                  setSuccess(
+                    t(
+                      `${p.manifest.name}：${p.official ? "已取消官方标记" : "已标记为官方"}`,
+                      `${p.manifest.name} · ${p.official ? "Official label removed" : "Marked as official"}`,
+                    ),
+                  );
+                  await load();
+                } catch (e) {
+                  setError(e.message);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {p.official
+                ? t("取消官方", "Remove official label")
+                : t("设为官方", "Mark as official")}
+            </UiButton>
+          </div>
+        </>
+      ),
+      className: "table-actions",
+    },
+  ];
+  const releaseColumns = [
+    { id: "version", header: t("版本", "Version"), render: (release) => release.version },
+    {
+      id: "status",
+      header: t("状态", "Status"),
+      render: (release) => (
+        <>
+          <span className={`release-status ${release.releaseStatus}`}>
+            {statuses[release.releaseStatus]}
+          </span>
+        </>
+      ),
+    },
+    {
+      id: "submitted",
+      header: t("提交时间", "Submitted"),
+      render: (release) => time(release.submittedAt),
+    },
+    {
+      id: "actions",
+      header: t("操作", "Actions"),
+      render: (release) => (
+        <>
+          <UiButton
+            size="sm"
+            onClick={() => {
+              setReview(release);
+              setNote(release.reviewNotes || "");
+              setReviewError("");
+            }}
+          >
+            {t("查看 / 审核", "Review")}
+          </UiButton>
+        </>
+      ),
+      className: "table-actions",
+    },
+  ];
   const displayName = user.name === "管理员" ? t("管理员", "Admin") : user.name;
   return (
     <div className="admin-shell" data-compact={compact}>
@@ -313,21 +435,11 @@ export default function AdminWorkspace({ account }: { account: ReturnType<typeof
                   type="button"
                   title={label}
                   aria-current={tab === id ? "page" : undefined}
-                  className={tab === id ? "active" : ""}
+                  data-active={tab === id}
                   onClick={() => openSection(id)}
                 >
                   <Icon size={17} aria-hidden="true" />
                   <span>{label}</span>
-                  {id === "plugins" && pending > 0 && (
-                    <i
-                      aria-label={t(
-                        `${pending} 个版本待审核`,
-                        `${pending} releases pending review`,
-                      )}
-                    >
-                      {pending}
-                    </i>
-                  )}
                 </UiButton>
               ))}
             </div>
@@ -381,10 +493,7 @@ export default function AdminWorkspace({ account }: { account: ReturnType<typeof
       </header>
       <main className="admin-main" id="admin-content" tabIndex={-1}>
         <header>
-          <div>
-            <h1>{currentSection.label}</h1>
-            <p>{currentSection.description}</p>
-          </div>
+          <h1>{currentSection.label}</h1>
           {!(tab === "feedback" || tab === "clients") && (
             <UiButton
               variant="outline"
@@ -451,165 +560,66 @@ export default function AdminWorkspace({ account }: { account: ReturnType<typeof
               </Suspense>
             )}
             {tab === "plugins" && (
-              <section className="card plugin-table">
-                <div className="table-toolbar">
-                  <h2>
-                    {t("插件", "Plugins")} <small>{grouped.length}</small>
-                  </h2>
-                  <SearchInput
-                    className="admin-search"
-                    aria-label={t(
-                      "搜索插件、包名或发布者",
-                      "Search plugins, packages or publishers",
+              <section className="plugin-table">
+                <Tabs value={filter} onValueChange={setFilter}>
+                  <div className="table-toolbar">
+                    <TabsList
+                      className="admin-tabs-list"
+                      aria-label={t("筛选审核状态", "Filter by review status")}
+                    >
+                      {[["all", t("全部", "All")], ...Object.entries(statuses)].map(
+                        ([id, label]) => (
+                          <TabsTrigger key={id} value={id}>
+                            {label}
+                          </TabsTrigger>
+                        ),
+                      )}
+                    </TabsList>
+                    <SearchInput
+                      className="admin-search"
+                      aria-label={t(
+                        "搜索插件、包名或发布者",
+                        "Search plugins, packages or publishers",
+                      )}
+                      placeholder={t(
+                        "搜索插件、包名或发布者…",
+                        "Search plugins, packages or publishers…",
+                      )}
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                    />
+                  </div>
+                  <TabsContent value={filter}>
+                    <DataTable
+                      className="plugin-catalog"
+                      label={t("插件列表", "Plugin list")}
+                      columns={pluginColumns}
+                      data={pluginPages.items}
+                      getRowId={(plugin) => plugin.id}
+                    />
+                    <AdminPagination
+                      {...pluginPages.pagination}
+                      label={t("插件分页", "Plugin pages")}
+                    />
+                    {!shown.length && (
+                      <Empty
+                        title={
+                          plugins.length
+                            ? t("没有匹配的插件", "No matching plugins")
+                            : t("尚无插件提交", "No submissions yet")
+                        }
+                        description={
+                          plugins.length
+                            ? t("试试调整筛选条件。", "Try another filter.")
+                            : t(
+                                "新版本提交后会在这里等待审核。",
+                                "Submitted releases will appear here for review.",
+                              )
+                        }
+                      />
                     )}
-                    placeholder={t(
-                      "搜索插件、包名或发布者…",
-                      "Search plugins, packages or publishers…",
-                    )}
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                  />
-                </div>
-                <div
-                  className="status-tabs"
-                  role="group"
-                  aria-label={t("筛选审核状态", "Filter by review status")}
-                >
-                  {[["all", t("全部", "All")], ...Object.entries(statuses)].map(([id, label]) => (
-                    <UiButton key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>
-                      {label}
-                    </UiButton>
-                  ))}
-                </div>
-                <div className="table-scroll">
-                  <table
-                    className="plugin-catalog"
-                    role="table"
-                    aria-label={t("插件列表", "Plugin list")}
-                  >
-                    <thead role="rowgroup">
-                      <tr role="row">
-                        <th role="columnheader" scope="col">
-                          {t("插件 / 最近提交", "Plugin / last submission")}
-                        </th>
-                        <th role="columnheader" scope="col">
-                          {t("发布者", "Publisher")}
-                        </th>
-                        <th role="columnheader" scope="col">
-                          {t("最新版本 / 发布记录", "Latest version / history")}
-                        </th>
-                        <th role="columnheader" scope="col">
-                          {t("状态", "Status")}
-                        </th>
-                        <th role="columnheader" scope="col">
-                          {t("操作", "Actions")}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody role="rowgroup">
-                      {pluginPages.items.map((p) => (
-                        <tr key={p.id} role="row">
-                          <td role="cell">
-                            <strong>{p.manifest.name}</strong>
-                            {p.official && (
-                              <span className="official">{t("官方", "Official")}</span>
-                            )}
-                            <small>{p.packageName}</small>
-                            <small>{time(p.submittedAt)}</small>
-                          </td>
-                          <td role="cell">
-                            <span className="plugin-mobile-label" aria-hidden="true">
-                              {t("发布者", "Publisher")}
-                            </span>
-                            {p.author}
-                          </td>
-                          <td role="cell">
-                            <span className="plugin-mobile-label" aria-hidden="true">
-                              {t("最新版本", "Latest version")}
-                            </span>
-                            {p.version}
-                            <small>
-                              {p.releases.length} {t("次发布", "releases")}{" "}
-                              {p.releases.some((r) => r.releaseStatus === "pending")
-                                ? t(" · 有待审核版本", " · Pending review")
-                                : ""}
-                            </small>
-                          </td>
-                          <td role="cell">
-                            <span className={`release-status ${p.releaseStatus}`}>
-                              {statuses[p.releaseStatus]}
-                            </span>
-                          </td>
-                          <td role="cell">
-                            <div className="row-actions">
-                              <UiButton
-                                className="button"
-                                disabled={busy}
-                                onClick={() => {
-                                  setPluginDetail(p.id);
-                                }}
-                              >
-                                {t("查看详情", "Details")}
-                              </UiButton>
-                              <UiButton
-                                className="button"
-                                disabled={busy}
-                                onClick={async () => {
-                                  setBusy(true);
-                                  setError("");
-                                  try {
-                                    await account.request(`/v1/admin/plugins/${p.id}/official`, {
-                                      method: "POST",
-                                      body: JSON.stringify({
-                                        official: !p.official,
-                                      }),
-                                    });
-                                    setSuccess(
-                                      t(
-                                        `${p.manifest.name}：${p.official ? "已取消官方标记" : "已标记为官方"}`,
-                                        `${p.manifest.name} · ${p.official ? "Official label removed" : "Marked as official"}`,
-                                      ),
-                                    );
-                                    await load();
-                                  } catch (e) {
-                                    setError(e.message);
-                                  } finally {
-                                    setBusy(false);
-                                  }
-                                }}
-                              >
-                                {p.official
-                                  ? t("取消官方", "Remove official label")
-                                  : t("设为官方", "Mark as official")}
-                              </UiButton>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <AdminPagination
-                  {...pluginPages.pagination}
-                  label={t("插件分页", "Plugin pages")}
-                />
-                {!shown.length && (
-                  <Empty
-                    title={
-                      plugins.length
-                        ? t("没有匹配的插件", "No matching plugins")
-                        : t("尚无插件提交", "No submissions yet")
-                    }
-                    description={
-                      plugins.length
-                        ? t("试试调整筛选条件。", "Try another filter.")
-                        : t(
-                            "新版本提交后会在这里等待审核。",
-                            "Submitted releases will appear here for review.",
-                          )
-                    }
-                  />
-                )}
+                  </TabsContent>
+                </Tabs>
               </section>
             )}
             {tab === "feedback" && <Feedback request={account.request} />}
@@ -646,43 +656,12 @@ export default function AdminWorkspace({ account }: { account: ReturnType<typeof
               `Release history (${detailPlugin.releases.length})`,
             )}
           </h3>
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>{t("版本", "Version")}</th>
-                  <th>{t("状态", "Status")}</th>
-                  <th>{t("提交时间", "Submitted")}</th>
-                  <th>{t("操作", "Actions")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {releasePages.items.map((release) => (
-                  <tr key={release.version}>
-                    <td>{release.version}</td>
-                    <td>
-                      <span className={`release-status ${release.releaseStatus}`}>
-                        {statuses[release.releaseStatus]}
-                      </span>
-                    </td>
-                    <td>{time(release.submittedAt)}</td>
-                    <td>
-                      <UiButton
-                        className="button"
-                        onClick={() => {
-                          setReview(release);
-                          setNote(release.reviewNotes || "");
-                          setReviewError("");
-                        }}
-                      >
-                        {t("查看 / 审核", "Review")}
-                      </UiButton>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            label={t("发布记录", "Release history")}
+            columns={releaseColumns}
+            data={releasePages.items}
+            getRowId={(release) => release.version}
+          />
           <AdminPagination
             {...releasePages.pagination}
             label={t("插件发布记录分页", "Release history pages")}
@@ -840,39 +819,32 @@ function Audit({ request, revision, retention }) {
       active = false;
     };
   }, [page, pageSize, revision]);
+  const columns = [
+    {
+      id: "action",
+      header: t("操作", "Action"),
+      render: (entry) => actionNames[entry.action] || entry.action,
+    },
+    { id: "actor", header: t("操作者", "Actor"), render: (entry) => entry.actor || "—" },
+    { id: "target", header: t("目标", "Target"), render: (entry) => entry.target },
+    { id: "time", header: t("时间", "Time"), render: (entry) => time(entry.created) },
+  ];
   return (
-    <section className="card" aria-busy={loading}>
-      <div className="recommendation-bar">
-        <h2>{t("管理操作", "Admin activity")}</h2>
-        <span className="muted">{t(`保留 ${retention} 天`, `Retained for ${retention} days`)}</span>
-      </div>
+    <section aria-busy={loading}>
+      <p className="admin-retention muted">
+        {t(`保留 ${retention} 天`, `Retained for ${retention} days`)}
+      </p>
       {error && <p role="alert">{adminError(error)}</p>}
       {loading && !data && <p role="status">{t("正在加载记录…", "Loading activity…")}</p>}
       {data &&
         (data.total ? (
           <>
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>{t("操作", "Actions")}</th>
-                    <th>{t("操作者", "Actor")}</th>
-                    <th>{t("目标", "Target")}</th>
-                    <th>{t("时间", "Time")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.entries.map((a) => (
-                    <tr key={a.id}>
-                      <td>{actionNames[a.action] || a.action}</td>
-                      <td>{a.actor || "—"}</td>
-                      <td>{a.target}</td>
-                      <td>{time(a.created)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              label={t("操作记录", "Audit log")}
+              columns={columns}
+              data={data.entries}
+              getRowId={(entry) => String(entry.id)}
+            />
 
             <AdminPagination
               total={data.total}

@@ -357,7 +357,7 @@ try {
       body: JSON.stringify({ message: "isolated QA failure" }),
     }),
   );
-  await page.getByRole("button", { name: "已解决", exact: true }).click();
+  await page.getByRole("tab", { name: "已解决", exact: true }).click();
   await page.getByText("暂时无法读取反馈", { exact: true }).waitFor();
   assert.equal(await page.getByText("暂无反馈", { exact: true }).count(), 0);
   await page.unroute("**/v1/admin/feedback?*");
@@ -443,7 +443,46 @@ try {
   await page.getByText("Recommendation saved", { exact: true }).waitFor();
   await page.reload();
   await page.getByText("QA recommendation", { exact: true }).waitFor();
+  const recommendations = page.getByRole("table", { name: "Client recommendations" });
+  const recommendationTabs = page.getByRole("tablist", { name: "Recommendation categories" });
+  await button("New recommendation").click();
+  await dialog.getByLabel("Name", { exact: true }).fill("QA second recommendation");
+  await dialog.getByLabel("Destination URL").fill("https://example.org");
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await recommendations.getByText("QA second recommendation", { exact: true }).waitFor();
+  const firstHandle = recommendations.getByRole("button", { name: /Reorder “QA recommendation”/ });
+  const secondHandle = recommendations.getByRole("button", {
+    name: /Reorder “QA second recommendation”/,
+  });
+  const firstGrip = await firstHandle.boundingBox();
+  const secondGrip = await secondHandle.boundingBox();
+  await page.mouse.move(firstGrip.x + firstGrip.width / 2, firstGrip.y + firstGrip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(
+    secondGrip.x + secondGrip.width / 2,
+    secondGrip.y + secondGrip.height / 2 + 8,
+    {
+      steps: 5,
+    },
+  );
+  await page.mouse.up();
+  await page.getByRole("status").filter({ hasText: "to position 2" }).waitFor();
+  await firstHandle.press("ArrowUp");
+  await page.getByRole("status").filter({ hasText: "to position 1" }).waitFor();
+  assert.equal(await firstHandle.evaluate((handle) => handle === document.activeElement), true);
+  await page.reload();
+  assert.match(await recommendations.locator("tbody tr").first().innerText(), /QA recommendation/);
   for (const width of [320, 390, 901, 1440]) await fits("recommendations", width);
+  const titleBox = await page
+    .getByRole("heading", { name: "Recommendations", exact: true })
+    .boundingBox();
+  const tabsBox = await recommendationTabs.boundingBox();
+  const tableBox = await recommendations.boundingBox();
+  assert.equal(tabsBox.x, titleBox.x);
+  assert(Math.abs(tableBox.x - titleBox.x) <= 1);
+  assert(tabsBox.width < tableBox.width / 2);
+  assert((await page.getByLabel("Visible by default").boundingBox()).width < 100);
+  await image("recommendations");
   await section("Sponsors");
   await button("Add entry").click();
   await dialog.getByLabel("Name", { exact: true }).fill("QA sponsor");
@@ -453,7 +492,7 @@ try {
   await page.reload();
   await page.getByText("QA sponsor", { exact: true }).waitFor();
   await fits("sponsors", 320);
-  await button("Click analytics").click();
+  await page.getByRole("tab", { name: "Click analytics", exact: true }).click();
   await page.getByRole("heading", { name: "Sponsor clicks", exact: true }).waitFor();
   await page
     .getByRole("region", { name: "Sponsor clicks" })
@@ -463,7 +502,10 @@ try {
   await fits("sponsor analytics", 1440);
   await section("Audit log");
   await page.getByText("Add sponsor entry", { exact: true }).waitFor();
-  await page.getByText("New recommendation", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("cell", { name: "New recommendation", exact: true }).count(),
+    2,
+  );
   await fits("audit log", 320);
   await button("Sign out").click();
   await page.getByRole("heading", { name: "Admin sign in" }).waitFor();

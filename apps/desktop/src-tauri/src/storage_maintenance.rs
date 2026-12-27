@@ -19,6 +19,8 @@ pub struct Report {
     pub reclaimed_bytes: u64,
     pub log_bytes: u64,
     pub wal_reclaimed_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_after: Option<u64>,
     #[serde(skip_serializing_if = "is_zero")]
     pub in_use: u64,
     pub errors: Vec<String>,
@@ -104,6 +106,8 @@ fn stale_workspace_files(root: &Path, published: SystemTime, now: SystemTime, re
 pub(crate) struct DatabaseCompaction {
     pub reclaimed_bytes: u64,
     pub wal_pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_after: Option<u64>,
 }
 
 fn compact_database(path: &Path) -> Result<DatabaseCompaction, String> {
@@ -149,7 +153,14 @@ fn compact_database(path: &Path) -> Result<DatabaseCompaction, String> {
         db.progress_handler(0, None::<fn() -> bool>).map_err(|error| error.to_string())?;
     }
     let wal_pending = checkpoint(&db).unwrap_or(1) != 0;
-    Ok(DatabaseCompaction { reclaimed_bytes: before.saturating_sub(size(path) + size(&wal)), wal_pending })
+    drop(db);
+    Ok(DatabaseCompaction {
+        reclaimed_bytes: before.saturating_sub(size(path) + size(&wal)),
+        wal_pending,
+        bytes_after: path
+            .parent()
+            .and_then(crate::storage_cleanup::measure_tree),
+    })
 }
 
 #[tauri::command]
