@@ -143,7 +143,7 @@ impl Git {
         }
         Ok(data)
     }
-    fn optional_text(&self, args: &[&str]) -> Result<Option<String>, String> {
+    pub(super) fn optional_text(&self, args: &[&str]) -> Result<Option<String>, String> {
         let bytes = self.output_inner(args, &[], MAX_OUTPUT, true)?;
         let text = String::from_utf8(bytes).map_err(failure)?;
         let text = text.trim_end_matches(['\r', '\n']);
