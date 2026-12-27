@@ -208,6 +208,15 @@ async fn activate_directory(stage: &Path, active: &Path) -> Result<(), String> {
     unreachable!()
 }
 async fn dependency(name: &str, minimum: Option<&str>, path: &str, plan: &mut Plan) {
+    dependency_with_version_check(name, minimum, path, plan, version_at_least).await
+}
+async fn dependency_with_version_check(
+    name: &str,
+    minimum: Option<&str>,
+    path: &str,
+    plan: &mut Plan,
+    accepts: fn(&str, &str) -> bool,
+) {
     let Some(program) = crate::resolve_command(name, path) else {
         plan.blockers.push(format!(
             "请先安装 {name}{}，然后重新检查。",
@@ -231,7 +240,7 @@ async fn dependency(name: &str, minimum: Option<&str>, path: &str, plan: &mut Pl
             // Node/pnpm/bun print a bare version. git/brew versions are only
             // informational; no misleading numeric check on their text.
             if let Some(min) = minimum {
-                if !version_at_least(&version, min) {
+                if !accepts(&version, min) {
                     plan.blockers.push(format!(
                         "{name} 需要 {min} 或更高版本，当前为 {}。",
                         version.chars().take(80).collect::<String>()
