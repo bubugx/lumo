@@ -249,7 +249,7 @@ pub async fn task_checkpoint_restore(
             let store_for_context = store.clone();
             let sid = session_id.clone();
             let run = run_id.clone();
-            let (request, boundary) = tauri::async_runtime::spawn_blocking(move || {
+            let (mut request, boundary) = tauri::async_runtime::spawn_blocking(move || {
                 context::load(&store_for_context, &run, &sid)
             })
             .await
@@ -257,14 +257,15 @@ pub async fn task_checkpoint_restore(
             let root = state.file.parent().ok_or("应用目录不存在")?;
             let key = request
                 .profile
-                .as_ref()
-                .map(|p| crate::storage::get_key(root, &p.id))
+                .as_mut()
+                .map(|profile| crate::storage::load_model_credentials(root, profile))
                 .transpose()
                 .map_err(|_| "无法读取原任务模型密钥，请检查模型设置")?;
             // The recorded request already contains the exact resolved CLI.
             // Do not replace it using the current edited Agent configuration.
             let path = crate::cli_install::managed_path(root, &state.path);
             let mut secrets = key.clone().into_iter().collect::<Vec<_>>();
+            secrets.extend(crate::types::model_header_secrets(request.profile.as_ref()));
             secrets.extend(
                 request
                     .agent
@@ -278,6 +279,7 @@ pub async fn task_checkpoint_restore(
                     })
                     .map(|(_, value)| value.clone()),
             );
+            secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
             let fork = crate::engine::context::prepare(request, key, path, boundary)
                 .await
                 .map_err(|mut error| {

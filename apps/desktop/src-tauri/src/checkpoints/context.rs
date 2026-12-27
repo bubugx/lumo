@@ -199,23 +199,21 @@ fn load_checked(
 /// alone cannot prove that the original credential still belongs to that task.
 pub(super) fn validate_identity(store: &HostStore, run: &str, session: &str) -> Result<(), String> {
     let (document, _) = load_checked(store, run, session)?;
-    let request = document.request;
+    let mut request = document.request;
     let identity = document
         .identity
         .ok_or("此旧任务未记录账号与 CLI 身份，不能安全联合恢复。")?;
-    let key = request
-        .profile
-        .as_ref()
-        .map(|profile| {
-            let root = request
-                .state_root
-                .as_ref()
-                .and_then(|p| std::path::Path::new(p).parent())
-                .ok_or("原任务缺少模型凭据目录")?;
-            crate::storage::get_key(root, &profile.id)
-                .map_err(|_| "原任务的模型密钥不可用，未执行恢复。".to_string())
-        })
-        .transpose()?;
+    let key = if let Some(profile) = request.profile.as_mut() {
+        let root = request
+            .state_root
+            .as_ref()
+            .and_then(|p| std::path::Path::new(p).parent())
+            .ok_or("原任务缺少模型凭据目录")?;
+        Some(crate::storage::load_model_credentials(root, profile)
+            .map_err(|_| "原任务的模型密钥不可用，未执行恢复。")?)
+    } else {
+        None
+    };
     identity::verify(&identity, &request, key.as_deref())
 }
 

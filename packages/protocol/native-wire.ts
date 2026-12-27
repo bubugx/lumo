@@ -24,6 +24,7 @@ export interface Profile {
   baseUrl: string;
   model: string;
   hasKey?: boolean;
+  headers?: Record<string, string>;
 }
 export interface RunRequest {
   runId: string;

@@ -1,18 +1,60 @@
-use crate::types::Resource;
+use crate::{
+    credentials,
+    types::{Profile, Resource},
+};
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
-pub fn get_key(root: &Path, id: &str) -> Result<String, String> {
-    crate::credentials::read(root, &format!("model:{id}"))?.ok_or("没有保存 API Key".into())
+pub(crate) fn model_credentials(root: &Path, id: &str) -> Result<credentials::Entry, String> {
+    credentials::read_entry(root, &format!("model:{id}"))?.ok_or("没有保存 API Key".into())
 }
+pub(crate) fn load_model_credentials(root: &Path, profile: &mut Profile) -> Result<String, String> {
+    let entry = model_credentials(root, &profile.id)?;
+    profile.headers = entry.headers;
+    Ok(entry.value)
+}
+#[cfg(test)]
 pub fn set_key(root: &Path, id: &str, key: &str) -> Result<(), String> {
-    crate::credentials::write(
-        root,
-        &format!("model:{id}"),
-        if key.is_empty() { None } else { Some(key) },
-    )
+    set_model_credentials(root, id, Some(key), None)
+}
+pub(crate) fn model_headers(root: &Path, id: &str) -> Result<BTreeMap<String, String>, String> {
+    Ok(credentials::read_entry(root, &format!("model:{id}"))?
+        .map(|entry| entry.headers)
+        .unwrap_or_default())
+}
+pub(crate) fn set_model_credentials(
+    root: &Path,
+    id: &str,
+    key: Option<&str>,
+    headers: Option<BTreeMap<String, String>>,
+) -> Result<(), String> {
+    static WRITES: Mutex<()> = Mutex::new(());
+    let _write = WRITES.lock().map_err(|_| "模型凭据存储不可用")?;
+    let id = format!("model:{id}");
+    if key == Some("") {
+        return credentials::write_entry(root, &id, None);
+    }
+    let mut entry = if key.is_some() && headers.is_some() {
+        // A complete replacement can also repair a damaged credential file.
+        credentials::Entry::default()
+    } else {
+        credentials::read_entry(root, &id)?.unwrap_or_default()
+    };
+    if let Some(key) = key {
+        entry.value = key.into();
+    }
+    if let Some(headers) = headers {
+        crate::model_gateway::configured_headers(&headers)?;
+        entry.headers = headers;
+    }
+    if entry.value.is_empty() {
+        return Err("没有保存 API Key".into());
+    }
+    credentials::write_entry(root, &id, Some(&entry))
 }
 pub fn save(path: &Path, value: &Value) -> Result<(), String> {
     prepare_save(path, value)?.commit(value)
@@ -561,6 +603,57 @@ pub(crate) fn validate_plugin_compatibility(manifest: &Value) -> Result<(), Stri
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn model_headers_are_private_and_survive_credential_updates() {
+        let root = std::env::temp_dir().join(format!("lumo-model-headers-{}", uuid::Uuid::new_v4()));
+        let mut profile: Profile = serde_json::from_value(json!({
+            "id":"model","name":"Model","protocol":"openai","model":"test",
+            "baseUrl":"https://example.test/v1","hasKey":true
+        })).unwrap();
+        assert!(profile.headers.is_empty());
+        assert!(model_headers(&root, &profile.id).unwrap().is_empty());
+        credentials::write(&root, "model:model", Some("legacy-key")).unwrap();
+        assert_eq!(load_model_credentials(&root, &mut profile).unwrap(), "legacy-key");
+        assert!(profile.headers.is_empty());
+
+        let configured = BTreeMap::from([
+            ("X-Api-Key".into(), "fixture-private-header".into()),
+            ("User-Agent".into(), "fixture-user-agent".into()),
+        ]);
+        set_model_credentials(&root, &profile.id, None, Some(configured.clone())).unwrap();
+        assert_eq!(load_model_credentials(&root, &mut profile).unwrap(), "legacy-key");
+        assert_eq!(profile.headers, configured);
+        assert_eq!(model_headers(&root, &profile.id).unwrap(), configured);
+        assert_eq!(credentials::read(&root, "model:model").unwrap().as_deref(), Some("legacy-key"));
+        let wire = serde_json::to_value(&profile).unwrap();
+        let round_trip: Profile = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(round_trip.headers, configured);
+        assert!(!format!("{profile:?}").contains("fixture-private-header"));
+
+        let execution: crate::types::RunRequest = serde_json::from_value(json!({
+            "runId":"run","sessionId":"session","cwd":"/tmp","prompt":"test",
+            "agent":{"id":"codex","name":"Codex","command":"codex","args":[],"protocol":"codex"},
+            "profile":wire,
+        })).unwrap();
+        let snapshot = serde_json::to_value(&execution).unwrap();
+        assert!(snapshot["profile"].get("headers").is_none());
+        assert_eq!(snapshot["profile"]["id"], "model");
+        assert!(set_model_credentials(&root, &profile.id, Some("new-key"), Some(BTreeMap::from([
+            ("invalid header name".into(), "hidden-value".into())
+        ]))).is_err());
+        assert_eq!(load_model_credentials(&root, &mut profile).unwrap(), "legacy-key");
+        assert_eq!(profile.headers, configured);
+
+        set_model_credentials(&root, &profile.id, Some("new-key"), Some(BTreeMap::new())).unwrap();
+        assert_eq!(load_model_credentials(&root, &mut profile).unwrap(), "new-key");
+        assert!(profile.headers.is_empty());
+        set_model_credentials(&root, &profile.id, None, Some(configured)).unwrap();
+        set_model_credentials(&root, &profile.id, Some(""), None).unwrap();
+        assert!(model_credentials(&root, &profile.id).is_err());
+        assert!(model_headers(&root, &profile.id).unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn finds_nested_project_skills_and_standard_mcp_locations() {
         let root = std::env::temp_dir().join(format!("lumo-resource-scan-{}", uuid::Uuid::new_v4()));

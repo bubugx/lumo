@@ -218,10 +218,6 @@ async fn summarize(
             .map_err(error)?,
         )
     };
-    let key = profile
-        .as_ref()
-        .map(|p| crate::storage::get_key(root, &p.id))
-        .transpose()?;
     let path = crate::cli_install::managed_path(root, &hub.path);
     let path = crate::prepare_agent_launch(&mut agent, &path).await?;
     let run_id = uuid::Uuid::new_v4().to_string();
@@ -241,6 +237,9 @@ async fn summarize(
         "action":"textDraft","nativeModel":if profile.is_none() {session["nativeModel"].clone()} else {Value::Null},
         "profile":profile,"permissionMode":"ask","resourceInstallation":false
     })).map_err(error)?;
+    let key = request.profile.as_mut()
+        .map(|profile| crate::storage::load_model_credentials(root, profile))
+        .transpose()?;
     request.state_root = Some(root.join("agent-state").to_string_lossy().into_owned());
     if *cancel.borrow() {
         return Err("已取消任务总结".into());

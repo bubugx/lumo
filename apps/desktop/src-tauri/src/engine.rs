@@ -105,6 +105,7 @@ pub struct Process {
     pub permission_mode: Mutex<PermissionMode>,
     sink: EventSink,
     secrets: Vec<String>,
+    model_header_secrets: Vec<String>,
     finishing: AtomicBool,
     finalizer: Mutex<Option<tokio::task::JoinHandle<()>>>,
     driver_started: AtomicBool,
@@ -240,6 +241,22 @@ impl Process {
         if let Some(output) = output {
             for secret in &self.secrets {
                 redact(output, secret);
+            }
+        }
+        let model_output = match kind {
+            "log" => data.get_mut("text"),
+            "done" => data.get_mut("error"),
+            "error" | "notice" => Some(&mut data),
+            _ => None,
+        };
+        if let Some(output) = model_output {
+            for secret in &self.model_header_secrets {
+                redact(output, secret);
+            }
+        }
+        if kind == "log" {
+            if let Some(text) = data["text"].as_str() {
+                data["text"] = json!(text.chars().take(4000).collect::<String>());
             }
         }
         let event = AgentEvent {
@@ -1176,10 +1193,7 @@ async fn launch_context_mode(
                 }
             }
             if let Some(p) = link.active() {
-                p.emit(
-                    "log",
-                    json!({"text":line.chars().take(4000).collect::<String>()}),
-                );
+                p.emit("log", json!({"text":line}));
             }
         }
     });
@@ -1300,6 +1314,8 @@ fn make_process(
             }
         }
     }
+    let mut model_header_secrets = crate::types::model_header_secrets(req.profile.as_ref());
+    model_header_secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     let proc = Arc::new(Process {
         history_capture: Default::default(),
         adapter,
@@ -1318,6 +1334,7 @@ fn make_process(
         request: req,
         sink,
         secrets,
+        model_header_secrets,
         connection: connection.clone(),
         reused_thread,
         connection_reused: reused_connection,

@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "customRustDebug": ["Profile"],
   "enums": {
     "PermissionMode": {
       "values": ["ask", "auto", "full"],
@@ -80,6 +81,11 @@
         "name": "has_key",
         "type": "bool",
         "serde": ["#[serde(default)]"]
+      },
+      {
+        "name": "headers",
+        "type": "BTreeMap<String, String>",
+        "serde": ["#[serde(default)]", "#[serde(skip_serializing_if = \"BTreeMap::is_empty\")]"]
       }
     ],
     "RunRequest": [
@@ -130,7 +136,8 @@
       },
       {
         "name": "profile",
-        "type": "Option<Profile>"
+        "type": "Option<Profile>",
+        "serde": ["#[serde(serialize_with = \"serialize_execution_profile\")]"]
       },
       {
         "name": "resume_id",

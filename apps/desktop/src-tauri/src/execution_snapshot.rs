@@ -332,7 +332,7 @@ mod tests {
     }
     #[test]
     fn catalog_keeps_lumo_identity_and_strips_message_bodies_and_credentials() {
-        let snapshot = json!({"profiles":[{"apiKey":"SECRET"}],"sessions":[{"id":"s","name":"我的项目","agentId":"codex","created":100,"nativeIds":{"codex":"external-thread"},"messages":[{"id":"m","role":"assistant","agentId":"kiro","runId":"r","time":200,"status":"completed","blocks":[{"id":"b","type":"text","text":"PRIVATE_REPLY"},{"id":"c","type":"thought","text":"PRIVATE_THOUGHT"},{"id":"t","type":"tool","text":"{\"name\":\"Read\",\"input\":{\"file_path\":\"/tmp/a\",\"apiKey\":\"SECRET\"},\"output\":\"PRIVATE_OUTPUT\"}"}]}]}]});
+        let snapshot = json!({"profiles":[{"apiKey":"SECRET","headers":{"X-Account":"PRIVATE_HEADER"}}],"sessions":[{"id":"s","name":"我的项目","agentId":"codex","created":100,"nativeIds":{"codex":"external-thread"},"messages":[{"id":"m","role":"assistant","agentId":"kiro","runId":"r","time":200,"status":"completed","blocks":[{"id":"b","type":"text","text":"PRIVATE_REPLY"},{"id":"c","type":"thought","text":"PRIVATE_THOUGHT"},{"id":"t","type":"tool","text":"{\"name\":\"Read\",\"input\":{\"file_path\":\"/tmp/a\",\"apiKey\":\"SECRET\"},\"output\":\"PRIVATE_OUTPUT\"}"}]}]}]});
         let value = serde_json::to_value(
             inline_catalog(&serde_json::to_vec(&snapshot).unwrap(), None).unwrap(),
         )

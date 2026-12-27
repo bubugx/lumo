@@ -1689,6 +1689,10 @@ async fn configured_peer(
                 base_url: "http://127.0.0.1:1/v1".into(),
                 model: "fixture".into(),
                 has_key: true,
+                headers: std::collections::BTreeMap::from([
+                    ("X-Model-Credential".into(), "fixture-header-secret".into()),
+                    ("X-Protocol-Version".into(), "1".into()),
+                ]),
             })
         } else {
             None
@@ -2015,10 +2019,16 @@ async fn crashes_are_errors_and_cancellation_settles_pending_rpc() {
 #[tokio::test]
 async fn codex_custom_profile_is_passed_to_child_without_global_config_changes() {
     let (p, rx) = peer("codex", "profile", None).await;
-    assert_eq!(
-        collect(&p, rx, true).await.last().unwrap().data["status"],
-        "completed"
-    );
+    p.emit("notice", json!({"message":"Credential fixture-header-secret rejected"}));
+    p.emit("log", json!({"text":format!("{}fixture-header-secret", "x".repeat(3991))}));
+    p.emit("text", json!({"id":"header-test", "text":"Step 1", "delta":false}));
+    let events = collect(&p, rx, true).await;
+    assert_eq!(events.last().unwrap().data["status"], "completed");
+    assert!(events.iter().any(|event| event.kind == "notice"
+        && event.data["message"] == "Credential [redacted] rejected"));
+    assert!(events.iter().any(|event| event.kind == "log"
+        && event.data["text"].as_str().is_some_and(|line| line.len() == 4000 && !line.contains("fixture-"))));
+    assert!(events.iter().any(|event| event.kind == "text" && event.data["text"] == "Step 1"));
 }
 
 #[tokio::test]
