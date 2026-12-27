@@ -1,4 +1,5 @@
 //! Bounded Git object capture. Real index, branches and files are read only.
+mod publish;
 #[cfg(windows)]
 mod windows;
 use super::{
@@ -14,6 +15,7 @@ use std::{
     process::{Command, Stdio},
     time::Instant,
 };
+const TIMEOUT: &str = "检查点保存超时，工作区未被修改";
 pub(super) struct Git {
     pub(super) cwd: PathBuf,
     pub(super) deadline: Instant,
@@ -76,7 +78,7 @@ impl Git {
         allow_absent: bool,
     ) -> Result<Vec<u8>, String> {
         if Instant::now() >= self.deadline {
-            return Err("检查点保存超时，工作区未被修改".into());
+            return Err(TIMEOUT.into());
         }
         #[cfg(windows)]
         let (mut child, mut job) = windows::spawn(self.command(args))?;
@@ -113,9 +115,7 @@ impl Git {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
                 Err(_) => break Err("无法读取 Git 检查点进程".to_string()),
-                Ok(None) if Instant::now() >= self.deadline => {
-                    break Err("检查点保存超时，工作区未被修改".to_string())
-                }
+                Ok(None) if Instant::now() >= self.deadline => break Err(TIMEOUT.to_string()),
                 Ok(None) => std::thread::sleep(std::time::Duration::from_millis(2)),
             }
         };
@@ -123,10 +123,8 @@ impl Git {
             let _ = child.kill();
             let _ = child.wait();
         }
-        // On Windows success includes both pipe threads. A failed wait may
-        // leave a worker between I/O calls in a restricted host. Never let an
-        // unbounded join hide that failure or extend the caller's deadline.
-        #[cfg(windows)]
+        // A timed-out launcher can leave descendants holding a pipe. Never
+        // let an unbounded join consume the time reserved for confirmation.
         let status = status?;
         let write = writer.join().map_err(|_| "Git 输入线程退出")?;
         let data = reader
@@ -136,8 +134,6 @@ impl Git {
         if data.len() as u64 > limit {
             return Err("检查点文件列表超过处理上限".into());
         }
-        #[cfg(not(windows))]
-        let status = status?;
         if (!status.success() && !(allow_absent && status.code() == Some(1))) || write.is_err() {
             return Err("Git 无法完成检查点操作；请检查仓库状态、对象完整性和磁盘空间".into());
         }
@@ -926,6 +922,7 @@ pub(super) fn snapshot(cwd: &str, id: &str, namespace: &str) -> Result<Captured,
     for entry in &entries {
         worktree.insert(entry)?;
     }
+    let reference = format!("refs/lumo/checkpoints/{namespace}/{id}");
     let verify = || -> Result<Manifest, String> {
         // Leave initial reads at four workers. Only widen the second pass
         // when we know the retained file contents fit in one file budget.
@@ -943,6 +940,9 @@ pub(super) fn snapshot(cwd: &str, id: &str, namespace: &str) -> Result<Captured,
             let head =
                 scope.spawn(|| git.optional_text(&["rev-parse", "--verify", "--quiet", "HEAD"]));
             let branch = scope.spawn(|| git.optional_text(&["symbolic-ref", "-q", "HEAD"]));
+            // An all-zero old OID alone permits replacing a dangling symref.
+            let direct = scope.spawn(|| publish::reject_symbolic_ref(&git, &reference));
+            direct.join().map_err(|_| "Git 引用核验线程退出")??;
             Ok::<_, String>((
                 head.join().map_err(|_| "Git 分支核验线程退出")??,
                 branch.join().map_err(|_| "Git 分支核验线程退出")??,
@@ -1010,17 +1010,9 @@ pub(super) fn snapshot(cwd: &str, id: &str, namespace: &str) -> Result<Captured,
     .map_err(failure)?
     .trim()
     .to_string();
-    let reference = format!("refs/lumo/checkpoints/{namespace}/{id}");
-    git.output(
-        &[
-            "update-ref",
-            "--create-reflog",
-            &reference,
-            &commit,
-            &"0".repeat(if manifest.format == "sha256" { 64 } else { 40 }),
-        ],
-        &[],
-    )?;
+    publish::create(&git, &reference, &commit, |writer, args| {
+        writer.output(args, &[])
+    })?;
     Ok(Captured {
         manifest,
         commit,
