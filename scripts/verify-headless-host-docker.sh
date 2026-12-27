@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repository_root="$(cd "$(dirname "$0")/.." && pwd)"
+docker_image="${LUMO_HEADLESS_DOCKER_IMAGE:-ubuntu:24.04}"
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "docker command not found" >&2
+  exit 127
+fi
+
+docker info >/dev/null
+
+docker run --rm \
+  --volume "$repository_root:/workspace" \
+  --workdir /workspace \
+  --env DEBIAN_FRONTEND=noninteractive \
+  "$docker_image" \
+  bash -lc '
+    set -euo pipefail
+    apt-get update
+    apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      xz-utils \
+      build-essential \
+      pkg-config \
+      libwebkit2gtk-4.1-dev \
+      libgtk-3-dev \
+      libayatana-appindicator3-dev \
+      librsvg2-dev \
+      patchelf
+
+    node_version=22.13.0
+    node_archive="node-v${node_version}-linux-x64"
+    curl --fail --silent --show-error --location \
+      "https://nodejs.org/dist/v${node_version}/${node_archive}.tar.xz" \
+      --output "/tmp/${node_archive}.tar.xz"
+    tar -xJf "/tmp/${node_archive}.tar.xz" --directory /opt
+    export PATH="/opt/${node_archive}/bin:${PATH}"
+    corepack enable
+
+    rustup_url=https://sh.rustup.rs
+    curl --fail --silent --show-error --location "$rustup_url" | sh -s -- -y --profile minimal
+    export PATH="/root/.cargo/bin:${PATH}"
+
+    pnpm install --frozen-lockfile
+    export CARGO_TARGET_DIR=/tmp/lumo-headless-target
+    cargo build --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --bin lumo
+    LUMO_HEADLESS_BINARY="$CARGO_TARGET_DIR/debug/lumo" \
+      node scripts/verify-headless-host.mjs \
+      --output work/headless-host-linux-docker.json
+  '

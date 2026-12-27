@@ -32,6 +32,7 @@
     "plugin:register": "node --experimental-strip-types scripts/register-official-plugins.mjs",
     "check:server": "pnpm --filter @lumo/server run test",
     "verify:headless-host": "node scripts/verify-headless-host.mjs",
+    "verify:headless-host:docker": "scripts/verify-headless-host-docker.sh",
     "mascot": "pnpm --filter @lumo/desktop run mascot",
     "mobile:android": "node --experimental-strip-types scripts/mobile-android.mjs",
     "client:update:publish": "node --experimental-strip-types scripts/publish-client-update.mjs",
