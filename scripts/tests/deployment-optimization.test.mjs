@@ -263,7 +263,7 @@ test("a version-only release push reuses the verified main parent and rejects ot
   }
 });
 
-test("the actual Verified shell gate rejects failed classification, workspace and native checks", async () => {
+test("the actual Verified shell gate rejects failed classification, workspace, native and headless checks", async () => {
   const workflow = await readFile(
     resolve(import.meta.dirname, "../../.github/workflows/verify.yml"),
     "utf8",
@@ -279,6 +279,7 @@ test("the actual Verified shell gate rejects failed classification, workspace an
   const base = {
     CHANGES: "success",
     WORKSPACE: "success",
+    HEADLESS_LINUX: "success",
     NATIVE_REQUIRED: "true",
     NATIVE: "success",
   };
@@ -287,6 +288,9 @@ test("the actual Verified shell gate rejects failed classification, workspace an
     [{ NATIVE_REQUIRED: "false", NATIVE: "skipped" }, true],
     [{ CHANGES: "failure", NATIVE_REQUIRED: "false", NATIVE: "skipped" }, false],
     [{ WORKSPACE: "failure" }, false],
+    [{ HEADLESS_LINUX: "failure" }, false],
+    [{ HEADLESS_LINUX: "cancelled" }, false],
+    [{ HEADLESS_LINUX: "skipped", NATIVE_REQUIRED: "false", NATIVE: "skipped" }, false],
     [{ NATIVE: "failure" }, false],
     [{ NATIVE: "cancelled" }, false],
     [{ NATIVE: "skipped" }, false],
