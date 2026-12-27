@@ -191,7 +191,7 @@ export async function requireReusableBuild(api, repository, runId) {
   const recoveryRun =
     run.path === ".github/workflows/macos-release-recovery.yml" &&
     run.event === "workflow_dispatch" &&
-    versionTag.test(run.head_branch || "");
+    (versionTag.test(run.head_branch || "") || run.head_branch === "main");
   const mainRun =
     run.head_branch === "main" && ["workflow_run", "workflow_dispatch"].includes(run.event);
   if (
@@ -204,7 +204,7 @@ export async function requireReusableBuild(api, repository, runId) {
     run.status !== "completed"
   )
     throw Error("Artifact reuse requires a completed Client release run from this repository");
-  if (taggedRun || recoveryRun) {
+  if (taggedRun || (recoveryRun && versionTag.test(run.head_branch || ""))) {
     if ((await tagCommit(api, run.head_branch)) !== run.head_sha)
       throw Error("The original release run no longer matches its tag");
     await requireVerifiedRelease(api, repository, run.head_sha, `release/${run.head_branch}`);
