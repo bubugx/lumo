@@ -1,22 +1,25 @@
-import type { Session } from "./types";
-import { visibleTeamText } from "./team";
+import type { Message, Session } from "./types";
+import { visibleTeamBlocks } from "./team";
+
+function teamMessageText(message: Message) {
+  // Strip assistant controls across chunk boundaries before inserting presentation newlines.
+  const blocks = message.role === "user" ? message.blocks : visibleTeamBlocks(message.blocks);
+  return blocks
+    .filter((b) => b.type === "text")
+    .map((b) => b.text)
+    .join("\n");
+}
+
 export function teamSharedContext(session: Session) {
   const index = session.messages.findIndex((m) => m.id === session.teamRun?.userMessageId);
-  const text = (m: Session["messages"][number]) =>
-    visibleTeamText(
-      m.blocks
-        .filter((b) => b.type === "text")
-        .map((b) => b.text)
-        .join("\n"),
-    );
   const objective =
     index >= 0 ? session.messages[index] : session.messages.filter((m) => m.role === "user").at(-1);
   return {
-    objective: objective ? text(objective) : "",
+    objective: objective ? teamMessageText(objective) : "",
     history: session.messages
       .slice(0, Math.max(0, index))
       .filter((m) => m.role === "user" || m.role === "assistant")
-      .map((m) => `${m.name || m.role} [${m.id}]：${text(m)}`)
+      .map((m) => `${m.name || m.role} [${m.id}]：${teamMessageText(m)}`)
       .join("\n\n"),
   };
 }
@@ -27,19 +30,14 @@ export function teamObjectiveContext(session: Session): string {
   const index = session.messages.findIndex((m) => m.id === session.teamRun?.userMessageId);
   const objective =
     index >= 0 ? session.messages[index] : session.messages.filter((m) => m.role === "user").at(-1);
-  const text = (m: Session["messages"][number]) =>
-    m.blocks
-      .filter((b) => b.type === "text")
-      .map((b) => b.text)
-      .join("\n");
   const history = session.messages
     .slice(0, Math.max(0, index))
     .filter((m) => m.role === "user" || m.role === "assistant")
-    .map((m) => `${m.role === "user" ? "用户" : "成员已公开结果"}：${visibleTeamText(text(m))}`)
+    .map((m) => `${m.role === "user" ? "用户" : "成员已公开结果"}：${teamMessageText(m)}`)
     .join("\n\n")
     .slice(-12000);
   return [
-    objective ? `## 原始目标（完整）\n${text(objective)}` : "",
+    objective ? `## 原始目标（完整）\n${teamMessageText(objective)}` : "",
     history ? `## 此前公开对话背景\n${history}` : "",
   ]
     .filter(Boolean)
@@ -71,12 +69,7 @@ export function teamTaskContext(session: Session, task: import("./types").TeamTa
   const results: string[] = [];
   for (const message of candidates) {
     if (remaining <= 200) break;
-    const publicText = visibleTeamText(
-      message.blocks
-        .filter((b) => b.type === "text")
-        .map((b) => b.text)
-        .join("\n"),
-    );
+    const publicText = teamMessageText(message);
     const paths = message.fileChanges?.map((file) => file.path).join("\n") || "";
     const record = `${message.name}: ${publicText}${paths ? "\n交付文件：\n" + paths : ""}\n[原消息 ${message.id}]`;
     const bounded = excerpt(record, Math.min(remaining - 50, priority(message) < 2 ? 6000 : 2400));
