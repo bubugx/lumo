@@ -113,7 +113,14 @@ pub(super) fn same_worktree(cwd: &str, root: &Path) -> Result<bool, String> {
         // A failed Git probe can still admit a writer under a conservative
         // lease. Match that scope for pending work as well. Do not let an
         // unrelated project's broken Git metadata block this restore.
-        if !fs::canonicalize(cwd).map_err(failure)?.starts_with(root) {
+        let path = match fs::canonicalize(cwd) {
+            Ok(path) => path,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return platform::missing_worktree(Path::new(cwd), root);
+            }
+            Err(e) => return Err(failure(e)),
+        };
+        if !path.starts_with(root) {
             return Ok(false);
         }
         Ok(writer_scope(cwd)?.is_some_and(|entry| entry.scope.root == root))

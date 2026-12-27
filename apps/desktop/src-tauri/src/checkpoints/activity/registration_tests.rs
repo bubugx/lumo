@@ -245,4 +245,9 @@ fn windows_missing_git_child() {
     assert!(cleanup(root.to_str().unwrap()).is_err());
     assert!(registration_scope(&cwd).is_err());
     assert!(terminal(root.join("nested").to_str().unwrap(), "ambiguous").is_err());
+    assert!(same_worktree(
+        root.join("nested/missing").to_str().unwrap(),
+        &fs::canonicalize(root).unwrap()
+    )
+    .unwrap());
 }

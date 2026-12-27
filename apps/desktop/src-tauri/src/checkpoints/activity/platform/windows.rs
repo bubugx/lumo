@@ -121,6 +121,82 @@ fn ordinary_marker(path: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
+// A queued cwd can outlive a rename. Ignore it only if the nearest live
+// ancestor is outside this worktree and the next component is still missing.
+// Pin the original path so a junction or concurrent replacement cannot be
+// mistaken for a deleted directory.
+pub(in crate::checkpoints::activity) fn missing_worktree(
+    path: &Path,
+    root: &Path,
+) -> Result<bool, String> {
+    use crate::checkpoints::windows::{valid_component, Anchor, Lookup};
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(UNKNOWN.into());
+    }
+    let _worktree = Anchor::open(root)?;
+    for missing in path.ancestors() {
+        let parent = missing.parent().ok_or(UNKNOWN)?;
+        let name = missing
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(UNKNOWN)?;
+        valid_component(name)?;
+        let resolved = match fs::canonicalize(parent) {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(failure(e)),
+        };
+        let pinned = Anchor::open(parent)?;
+        if !local_ntfs(&resolved)?
+            || pinned.identity()? != Anchor::open(&resolved)?.identity()?
+            || !matches!(pinned.try_clone()?.lookup(name)?, Lookup::Missing)
+        {
+            return Err(UNKNOWN.into());
+        }
+        if !resolved.starts_with(root) {
+            return Ok(false);
+        }
+        // Only a surviving, independent nested repository can exempt a
+        // missing child inside root. No Git process for ordinary paths.
+        for nested in resolved.ancestors().take_while(|p| *p != root) {
+            let marker = nested.join(".git");
+            match fs::symlink_metadata(&marker) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(failure(e)),
+                Ok(_) => (),
+            }
+            let _git = Anchor::open(&marker)?;
+            if !ordinary_marker(&marker)? {
+                return Ok(true);
+            }
+            let probe = git::Git {
+                cwd: resolved.clone(),
+                deadline: Instant::now() + TIME_LIMIT,
+            };
+            let Ok(paths) = probe.text(&["rev-parse", "--show-toplevel", "--absolute-git-dir"])
+            else {
+                return Ok(true);
+            };
+            let mut lines = paths.lines();
+            let (Some(top), Some(git_dir), None) = (lines.next(), lines.next(), lines.next())
+            else {
+                return Ok(true);
+            };
+            // Keep the parent and .git pinned through the probe and recheck
+            // the missing component before allowing the outer restore.
+            return Ok(fs::canonicalize(top).map_err(failure)? != nested
+                || fs::canonicalize(git_dir).map_err(failure)? != marker
+                || !matches!(pinned.lookup(name)?, Lookup::Missing));
+        }
+        return Ok(true);
+    }
+    Err(UNKNOWN.into())
+}
+
 // Unsupported storage remains usable for chat, but cannot supply restore
 // evidence. Once a scope is admitted all errors from the lock remain fatal.
 pub(in crate::checkpoints::activity) fn writer_scope(
