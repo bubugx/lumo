@@ -158,12 +158,6 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
       - name: Prepare Rust
         if: matrix.target != ''
         shell: bash
@@ -174,22 +168,39 @@ jobs:
           rustup toolchain install stable --profile minimal --target "$TARGET"
           rustup default stable
       - uses: Swatinem/rust-cache@v2
+        id: rust-cache
         if: matrix.target != ''
         with:
           workspaces: apps/desktop/src-tauri -> target
           key: release-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Record Rust cache result
+        if: matrix.target != ''
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: printf 'Rust release cache for `%s` (exact hit `%s`)\n' "$TARGET" "${CACHE_HIT:-false}" >> "$GITHUB_STEP_SUMMARY"
+      - uses: pnpm/action-setup@v4
+        if: github.event_name != 'schedule' || (matrix.target != '' && steps.rust-cache.outputs.cache-hit != 'true')
+      - uses: actions/setup-node@v4
+        if: github.event_name != 'schedule' || (matrix.target != '' && steps.rust-cache.outputs.cache-hit != 'true')
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+        if: github.event_name != 'schedule' || (matrix.target != '' && steps.rust-cache.outputs.cache-hit != 'true')
       - uses: actions/setup-java@v5
-        if: matrix.platform == 'android'
+        if: github.event_name != 'schedule' && matrix.platform == 'android'
         with:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v3
-        if: matrix.platform == 'android'
+        if: github.event_name != 'schedule' && matrix.platform == 'android'
         with:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v4
-        if: matrix.platform == 'android'
+        if: github.event_name != 'schedule' && matrix.platform == 'android'
         with:
           gradle-home-cache-includes: |
             caches
@@ -198,11 +209,14 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
           add-job-summary: on-failure
       - name: Install Android build tools
-        if: matrix.platform == 'android'
+        if: github.event_name != 'schedule' && matrix.platform == 'android'
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
       - name: Build client and record the pinned source
+        id: compile
+        if: github.event_name != 'schedule' || (matrix.target != '' && steps.rust-cache.outputs.cache-hit != 'true')
         shell: bash
         env:
+          LUMO_CARGO_TIMINGS: "1"
           NODE_OPTIONS: --max-old-space-size=8192
           PLATFORM: ${{ matrix.platform }}
           MODE: ${{ inputs.mode }}
@@ -230,7 +244,7 @@ jobs:
             pnpm run client:build "$PLATFORM"
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: startsWith(matrix.platform, 'mac-') && inputs.mode != 'check'
+        if: github.event_name != 'schedule' && startsWith(matrix.platform, 'mac-') && inputs.mode != 'check'
         with:
           name: prepared-${{ matrix.platform }}
           path: work/macos-prepared/Lumo.app.zip
@@ -239,7 +253,7 @@ jobs:
           retention-days: 5
           overwrite: true
       - uses: actions/upload-artifact@v4
-        if: inputs.mode == 'check' || !startsWith(matrix.platform, 'mac-')
+        if: github.event_name != 'schedule' && (inputs.mode == 'check' || !startsWith(matrix.platform, 'mac-'))
         with:
           name: client-${{ matrix.platform }}
           path: work/client-output/
@@ -247,6 +261,15 @@ jobs:
           retention-days: 14
           compression-level: 0
           overwrite: true
+      - name: Upload Cargo timing report
+        if: ${{ !cancelled() && matrix.target != '' && steps.compile.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-timings-${{ matrix.platform }}
+          path: apps/desktop/src-tauri/target/cargo-timings/*.html
+          if-no-files-found: warn
+          retention-days: 14
 
   sign-macos:
     needs: [publication, build]
