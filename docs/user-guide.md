@@ -72,9 +72,9 @@ Headless Host 在后台运行 Lumo 的项目和任务队列。你可以用终端
 
 - **macOS** 将 Lumo 安装到「应用程序」，打开一次以注册 `~/.local/bin/lumo`，然后重新打开终端。也可直接运行 `/Applications/Lumo.app/Contents/MacOS/lumo`。
 - **Windows** 安装包包含 `lumo.exe`。在 PowerShell 用 `& "$env:LOCALAPPDATA\Lumo\lumo.exe" host status --json`，或将实际安装目录加入用户 PATH。
-- **Linux** 在[下载页](/download?platform=linux-x64)按 `uname -m` 的结果选 x86-64 或 ARM64。DEB / RPM 安装后命令位于 `/usr/bin/lumo`。
+- **Linux** 在[下载页](https://lumo.org.cn/download?platform=linux-x64)按 `uname -m` 的结果选 x86-64 或 ARM64。DEB / RPM 安装后命令位于 `/usr/bin/lumo`。
 
-在支持 WebKitGTK 4.1 的 Ubuntu 或 Debian 上安装 DEB，在 Fedora 上安装 RPM。将示例中的文件名替换为实际下载的文件。
+Linux 安装包以 Ubuntu 24.04 为构建基线。Ubuntu 或兼容的 Debian 系统用 DEB，Fedora 用 RPM，系统需提供 WebKitGTK 4.1。将示例中的文件名替换为实际下载的文件。
 
 ```sh
 sudo apt install ./Lumo.deb   # Ubuntu / Debian
@@ -89,6 +89,8 @@ chmod +x ./Lumo.AppImage
 # 在另一个终端查看状态
 ./Lumo.AppImage host status --json
 ```
+
+如果系统没有 FUSE，可用 `APPIMAGE_EXTRACT_AND_RUN=1 ./Lumo.AppImage --headless-host` 启动。
 
 ### 启动、提交任务与查看状态 <!-- commands -->
 
@@ -126,12 +128,12 @@ journalctl --user -u lumo-headless-host.service -f
 
 首次配对时，在执行电脑打开「设置 → 设备与协作」，开启「允许远程协作」。手机扫描「移动端连接」中的二维码。另一台电脑可在「电脑连接与协作 → 电脑配对」复制目标端配对串，再到操作端点「添加电脑」粘贴。两种方式都需要在执行电脑上确认首次配对。
 
-配对后，在执行电脑退出桌面端，启动 Headless Host。Host 会从同一份配置恢复已授权的连接。手机端可在新建会话中选「后台执行」，选择执行电脑上的项目和 Agent，随后查看结果和处理审批。桌面控制端可看到已添加设备和连接状态，完整桌面会话、桌面协作界面及远程屏幕依赖执行端桌面应用或图形环境。
+配对后，在执行电脑退出桌面端，启动 Headless Host。Host 会从同一份配置恢复已授权的连接，客户端通过配置的 Lumo 中继接入。手机端可在新建会话中选「后台执行」，选择执行电脑上的项目和 Agent，随后查看结果和处理审批。桌面控制端可看到已添加设备和连接状态，完整桌面会话、桌面协作界面及远程屏幕依赖执行端桌面应用或图形环境。
 
 此前从未配对的服务器需要先通过桌面端完成授权。CLI 暂无配对码生成、模型切换或交互式 TUI 命令。
 
-- [手机和电脑配对](/docs/guide/mobile)
-- [多电脑协作](/docs/guide/multi-computer)
+- [手机和电脑配对](https://lumo.org.cn/docs/guide/mobile)
+- [多电脑协作](https://lumo.org.cn/docs/guide/multi-computer)
 
 <!-- chapter: workbench -->
 ## 项目、会话与成果

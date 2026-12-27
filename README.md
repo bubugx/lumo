@@ -59,10 +59,10 @@ Sources: [Orca README](https://github.com/stablyai/orca#features) · [Orca docs]
 
 ## 🚀 Get started
 
-1. [Download Lumo](https://lumo.org.cn/download) for macOS Apple Silicon / Intel
-   or Windows x64. Android is available as a preview; iPhone and iPad can use
-   the [mobile web app](https://lumo.org.cn/mobile/). Follow the download page
-   for current platform availability and installation instructions.
+1. The download page lists installers for macOS, Windows, and Linux as they
+   become available. For a server or terminal setup, use the Headless CLI guide.
+   Android is available as a preview, and iPhone and iPad can use the mobile web app.
+   [Downloads](https://lumo.org.cn/download) · [Headless CLI guide](https://lumo.org.cn/docs/guide/headless) · [Mobile web app](https://lumo.org.cn/mobile/)
 2. On first launch, detect and choose your Agent, account, and model. Open the
    installation manager if needed, or connect a compatible executor with your API
    key. Use **从其他 Agent 导入** to preview and migrate MCP servers, Skills,

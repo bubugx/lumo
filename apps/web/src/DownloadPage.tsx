@@ -405,8 +405,8 @@ export default function DownloadPage({ mobileOnly = false }) {
               <p>
                 {linuxPackage.id === "deb"
                   ? t(
-                      "在使用 WebKitGTK 4.1 的 Ubuntu 或 Debian 上，用 apt 安装下载的 DEB。",
-                      "On Ubuntu or Debian with WebKitGTK 4.1, install the DEB with apt.",
+                      "Ubuntu 24.04 或兼容的 Debian 系统可用 apt 安装 DEB。",
+                      "Install the DEB with apt on Ubuntu 24.04 or a compatible Debian system.",
                     )
                   : linuxPackage.id === "rpm"
                     ? t("Fedora 使用 dnf 安装下载的 RPM。", "On Fedora, install the RPM with dnf.")

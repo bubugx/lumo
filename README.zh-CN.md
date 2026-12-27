@@ -62,7 +62,7 @@
 
 ### 1. 安装并连接 Agent
 
-前往 [官网下载页](https://lumo.org.cn/download)，选择 **macOS Apple Silicon / Intel** 或 **Windows x64**。移动端提供 Android 预览版，以及支持添加到主屏幕的 [iPhone / iPad 移动网页版](https://lumo.org.cn/mobile/)。发布状态与安装步骤以下载页为准；macOS 如遇系统拦截，可按说明在「系统设置 → 隐私与安全性」确认打开。
+官网下载页按发布状态列出 macOS、Windows 和 Linux 安装包。服务器和终端使用方式见 Headless CLI 指南。移动端提供 Android 预览版和可添加到主屏幕的 iPhone / iPad 网页版。macOS 如遇系统拦截，可在「系统设置 → 隐私与安全性」中确认打开。[官网下载](https://lumo.org.cn/download) · [Headless CLI 指南](https://lumo.org.cn/docs/guide/headless) · [移动网页版](https://lumo.org.cn/mobile/)
 
 首次打开会检测已有工具与配置。确认要使用的 Agent、账号和模型；缺少工具时可进入安装管理，只有 API Key 时按引导连接兼容的执行器。已有其他 Agent 的配置与积累时，可直接点「从其他 Agent 导入」，预览并选择 MCP、Skills、规则和历史会话。也可以暂时跳过，之后从「设置 → 通用 → 开始设置」继续。内置接入包括 **Codex、Claude Code、Gemini CLI、OpenCode、Cursor、Kimi、Qwen Code、Kiro CLI、Pi** 等；A2A 服务可从「其他连接方式」接入。[连接与配置说明](docs/user-guide.md#安装与连接-agent)
 

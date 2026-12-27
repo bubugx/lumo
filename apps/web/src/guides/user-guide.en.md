@@ -72,9 +72,9 @@ Headless Host runs Lumo projects and its task queue in the background. Submit ta
 
 - **macOS** Install Lumo in Applications and open it once to register `~/.local/bin/lumo`. Reopen your terminal, or run `/Applications/Lumo.app/Contents/MacOS/lumo` directly.
 - **Windows** The installer includes `lumo.exe`. In PowerShell, run `& "$env:LOCALAPPDATA\Lumo\lumo.exe" host status --json`, or add the actual installation directory to your user PATH.
-- **Linux** Check `uname -m` and select x86-64 or ARM64 on the [download page](/download?platform=linux-x64). The DEB and RPM installers put the command at `/usr/bin/lumo`.
+- **Linux** Check `uname -m` and select x86-64 or ARM64 on the [download page](https://lumo.org.cn/download?platform=linux-x64). The DEB and RPM installers put the command at `/usr/bin/lumo`.
 
-Use the DEB on Ubuntu or Debian with WebKitGTK 4.1, or the RPM on Fedora. Replace the example filenames with the ones you downloaded.
+The Linux installers are built on Ubuntu 24.04 and require WebKitGTK 4.1. Use the DEB on Ubuntu or a compatible Debian system, or the RPM on Fedora. Replace the example filenames with the ones you downloaded.
 
 ```sh
 sudo apt install ./Lumo.deb   # Ubuntu / Debian
@@ -89,6 +89,8 @@ chmod +x ./Lumo.AppImage
 # Check status from another terminal
 ./Lumo.AppImage host status --json
 ```
+
+If the system has no FUSE, start the Host with `APPIMAGE_EXTRACT_AND_RUN=1 ./Lumo.AppImage --headless-host`.
 
 ### Start the Host and run a task <!-- commands -->
 
@@ -126,12 +128,12 @@ To start at boot and continue running after SSH logout, have an administrator ru
 
 Before the first connection, open **Settings → Devices & collaboration** on the executing computer and enable **Allow remote collaboration**. On a phone, scan the QR code under **Mobile connection**. On another computer, use **Computer pairing** on the target to copy the pairing string, then **Add Computer** on the controlling computer to paste it. Confirm the initial pairing on the executing computer.
 
-After pairing, quit the desktop app on the executing computer and start the Host. It restores authorized connections from the same configuration. On a phone, choose **Run in background** in a new conversation, select a project and agent from the executing computer, and check the result or respond to approvals. A desktop controller can see saved devices and their connection status. The full remote workbench and desktop collaboration views require the desktop app on the executing computer, and remote screen control requires a graphical session.
+After pairing, quit the desktop app on the executing computer and start the Host. It restores authorized connections from the same configuration, and clients connect through the configured Lumo relay. On a phone, choose **Run in background** in a new conversation, select a project and agent from the executing computer, and check the result or respond to approvals. A desktop controller can see saved devices and their connection status. The full remote workbench and desktop collaboration views require the desktop app on the executing computer, and remote screen control requires a graphical session.
 
 Use the desktop app for initial pairing. The CLI currently offers command-based use with no pairing generator, model switch, or interactive TUI.
 
-- [Pair a phone with a computer](/docs/guide/mobile)
-- [Work across computers](/docs/guide/multi-computer)
+- [Pair a phone with a computer](https://lumo.org.cn/docs/guide/mobile)
+- [Work across computers](https://lumo.org.cn/docs/guide/multi-computer)
 
 <!-- chapter: workbench -->
 ## Projects, chats, and files
