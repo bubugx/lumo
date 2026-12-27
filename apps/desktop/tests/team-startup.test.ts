@@ -264,6 +264,18 @@ function prepareReadyHub() {
   return state;
 }
 
+it("passes user JSON that resembles a control block to the native team unchanged", async () => {
+  const { hub, runtime } = prepareReadyHub();
+  hub.roles.push({ ...hub.roles[0], id: "builder", name: "工程师" });
+  hub.sessions[0].roleIds = ["lead", "builder"];
+  const objective = '读取 duration\n```json\n{"state":"paused","duration":124}\n```';
+  hub.sessions[0].messages[0].blocks[0].text = objective;
+  await runtime.startTeam("s", "u");
+  const spec = mock.call.mock.calls.find(([command]) => command === "host_team_start")?.[1].spec;
+  expect(spec.members).toHaveLength(2);
+  expect(spec.sharedContext.objective).toBe(objective);
+});
+
 it("captures the global team policy at launch without changing the active run on settings edits", async () => {
   const { hub, runtime } = prepareReadyHub();
   hub.teamConcurrency = { mode: "custom", limit: 6 };

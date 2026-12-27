@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
 };
 
 const GUIDE: &str = "请更新 OpenCode 桌面版，或在安装管理中安装独立 OpenCode CLI。";
@@ -26,9 +27,49 @@ pub(crate) fn is_gui(p: &Path) -> bool {
             .is_some_and(|dir| dir.join("resources/app.asar").is_file())
 }
 
+#[derive(PartialEq)]
 struct Bundle {
     program: String,
     version: String,
+    binary: (u64, Option<SystemTime>),
+}
+
+struct FailedProbe {
+    bundle: Bundle,
+    retry_at: Option<Instant>,
+}
+
+// The inbox can run before the UI starts a scan. Exclude only a known bad
+// runtime, without probing from the synchronous candidate loop.
+#[derive(Default)]
+struct ProbeHistory {
+    generation: u64,
+    failed: Option<FailedProbe>,
+}
+
+impl ProbeHistory {
+    fn begin(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    fn finish(&mut self, generation: u64, failure: Option<FailedProbe>) {
+        if generation == self.generation {
+            self.failed = failure;
+        }
+    }
+
+    fn allows(&self, current: &Bundle, now: Instant) -> bool {
+        self.failed.as_ref().is_none_or(|failed| {
+            current != &failed.bundle || failed.retry_at.is_some_and(|at| now >= at)
+        })
+    }
+}
+
+fn history() -> std::sync::MutexGuard<'static, ProbeHistory> {
+    use std::sync::{LazyLock, Mutex};
+    static STATE: LazyLock<Mutex<ProbeHistory>> = LazyLock::new(Default::default);
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn root() -> Option<PathBuf> {
@@ -48,11 +89,12 @@ fn bundle(dir: &Path) -> Option<Bundle> {
     }
     let file = |name: &str| {
         let p = base.join(name);
-        (p.is_file() && dunce::canonicalize(&p).ok()? == p).then_some(p)
+        let metadata = p.metadata().ok()?;
+        (metadata.is_file() && dunce::canonicalize(&p).ok()? == p).then_some((p, metadata))
     };
     let small = |name: &str, max: u64| {
-        let p = file(name)?;
-        if p.metadata().ok()?.len() > max {
+        let (p, metadata) = file(name)?;
+        if metadata.len() > max {
             return None;
         }
         fs::read_to_string(p).ok()
@@ -68,9 +110,11 @@ fn bundle(dir: &Path) -> Option<Bundle> {
         return None;
     }
     let version = semver::Version::parse(small("opencode-cli.version", 80)?.trim()).ok()?;
+    let (program, metadata) = file("opencode-cli.exe")?;
     Some(Bundle {
-        program: file("opencode-cli.exe")?.to_str()?.to_owned(),
+        program: program.to_str()?.to_owned(),
         version: version.to_string(),
+        binary: (metadata.len(), metadata.modified().ok()),
     })
 }
 
@@ -82,14 +126,28 @@ pub(crate) fn command(search: &str) -> Result<String, String> {
     resolve(search, root().as_deref()).ok_or_else(|| GUIDE.into())
 }
 
+pub(crate) fn launchable(search: &str) -> bool {
+    crate::resolve_command("opencode", search).is_some()
+        || root()
+            .and_then(|dir| bundle(&dir))
+            .is_some_and(|current| history().allows(&current, Instant::now()))
+}
+
 pub(crate) async fn detect(search: &str) -> Value {
+    let generation = history().begin();
+    let (detection, failure) = probe(search).await;
+    history().finish(generation, failure);
+    detection
+}
+
+async fn probe(search: &str) -> (Value, Option<FailedProbe>) {
     let Some(dir) = root().filter(|d| d.join("opencode-desktop.exe").is_file()) else {
-        return json!({"id":"opencode","installed":false});
+        return (json!({"id":"opencode","installed":false}), None);
     };
     let unavailable =
         || json!({"id":"opencode","installed":false,"desktopBundle":true,"detail":GUIDE});
     let Some(b) = bundle(&dir) else {
-        return unavailable();
+        return (unavailable(), None);
     };
     let result = crate::cli_install::probe::verify(
         &b.program,
@@ -99,11 +157,28 @@ pub(crate) async fn detect(search: &str) -> Value {
         None,
     )
     .await;
-    if result.as_deref().ok() != Some(b.version.as_str()) {
-        return unavailable();
+    if bundle(&dir).as_ref() != Some(&b) {
+        return (unavailable(), None);
     }
-    json!({"id":"opencode","installed":true,"desktopBundle":true,
-        "path":b.program,"version":b.version,"readiness":"unknown"})
+    if result.as_deref().ok() != Some(b.version.as_str()) {
+        // A confirmed version mismatch lasts until a rescan or update. A
+        // transient startup failure must not disable an unattended agent forever.
+        let retry_at = result
+            .is_err()
+            .then(|| Instant::now() + Duration::from_secs(60));
+        return (
+            unavailable(),
+            Some(FailedProbe {
+                bundle: b,
+                retry_at,
+            }),
+        );
+    }
+    (
+        json!({"id":"opencode","installed":true,"desktopBundle":true,
+        "path":b.program,"version":b.version,"readiness":"unknown"}),
+        None,
+    )
 }
 
 #[cfg(test)]
@@ -155,6 +230,43 @@ mod tests {
         fs::write(root.join("opencode-cli.version"), "2.6.7\r\n").unwrap();
         fs::write(root.join("install.json"),json!({"app":"opencode","app_id":"ai.opencode.desktop","artifact":"desktop","channel":"stable","root":"C:/untrusted"}).to_string()).unwrap();
         Fixture(dir)
+    }
+
+    #[test]
+    fn automatic_selection_skips_only_the_last_failed_runtime() {
+        let f = fixture();
+        let root = f.0.join("ai.opencode.desktop");
+        let current = || bundle(&root).unwrap();
+        let failure = |retry_at| {
+            Some(FailedProbe {
+                bundle: current(),
+                retry_at,
+            })
+        };
+        let mut state = ProbeHistory::default();
+        let now = Instant::now();
+        assert!(state.allows(&current(), now));
+        let old = state.begin();
+        let newer = state.begin();
+        state.finish(newer, None);
+        state.finish(old, failure(None));
+        assert!(state.allows(&current(), now));
+
+        let failed = state.begin();
+        state.finish(failed, failure(None));
+        state.finish(newer, None);
+        assert!(!state.allows(&current(), now));
+        fs::write(root.join("opencode-cli.exe"), b"repaired runtime").unwrap();
+        assert!(state.allows(&current(), now));
+
+        let retry = state.begin();
+        let later = now + Duration::from_secs(60);
+        state.finish(retry, failure(Some(later)));
+        assert!(!state.allows(&current(), now));
+        assert!(state.allows(&current(), later));
+        let success = state.begin();
+        state.finish(success, None);
+        assert!(state.allows(&current(), now));
     }
 
     #[test]
