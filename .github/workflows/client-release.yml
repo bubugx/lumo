@@ -118,7 +118,7 @@ jobs:
     if: needs.plan.outputs.build == 'true' || needs.plan.outputs.sync == 'true'
     permissions:
       contents: write
-      actions: read
+      actions: write
       issues: write
       pull-requests: read
     uses: ./.github/workflows/client-release-build.yml

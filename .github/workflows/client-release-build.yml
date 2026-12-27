@@ -60,7 +60,7 @@ on:
 
 permissions:
   contents: read
-  actions: read
+  actions: write
 
 # Only real releases enter the ordered pipeline. Ordinary Verify completions
 # finish in the caller without waiting for compilation or replacing a pending release.
@@ -99,6 +99,9 @@ jobs:
 
   preflight:
     needs: publication
+    permissions:
+      contents: read
+      actions: read
     if: inputs.build && inputs.source == 'build' && inputs.artifact_run_id == '' && inputs.mode != 'check' && needs.publication.outputs.published != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -123,6 +126,9 @@ jobs:
 
   build:
     needs: [publication, preflight]
+    permissions:
+      contents: read
+      actions: read
     if: >-
       always() && !cancelled() &&
       (needs.publication.result == 'success' || needs.publication.result == 'skipped') &&
@@ -173,7 +179,9 @@ jobs:
         with:
           workspaces: apps/desktop/src-tauri -> target
           key: release-${{ matrix.target }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Release tags also populate this target-specific cache, so a cold
+          # release does not force the next release to compile every crate again.
+          save-if: true
       - name: Record Rust cache result
         if: matrix.target != ''
         shell: bash
@@ -337,6 +345,9 @@ jobs:
 
   hosted:
     needs: publication
+    permissions:
+      contents: read
+      actions: read
     if: inputs.build && inputs.source == 'archive' && needs.publication.outputs.published != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -355,12 +366,69 @@ jobs:
           compression-level: 0
           overwrite: true
 
+  recover-macos:
+    needs: [publication, build, sign-macos]
+    if: >-
+      always() && !cancelled() &&
+      inputs.build && inputs.mode != 'check' && inputs.source == 'build' &&
+      inputs.artifact_run_id == '' &&
+      needs.publication.result == 'success' &&
+      needs.build.result == 'success' &&
+      needs.sign-macos.result == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      run_id: ${{ steps.dispatch.outputs.run_id }}
+    steps:
+      - name: Dispatch the direct macOS recovery workflow
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          SOURCE_SHA: ${{ inputs.sha }}
+          SOURCE_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          started=$(date -u +%s)
+          gh workflow run macos-release-recovery.yml \
+            --repo "$REPOSITORY" --ref main \
+            --field source_run_id="$SOURCE_RUN_ID" \
+            --field tag="$TAG" \
+            --field sha="$SOURCE_SHA"
+          recovery_run=
+          for attempt in {1..30}; do
+            recovery_run=$(gh api "repos/$REPOSITORY/actions/workflows/macos-release-recovery.yml/runs?branch=main&event=workflow_dispatch&per_page=10" \
+              | jq -r --argjson started "$started" '.workflow_runs[] | select((.created_at | fromdateiso8601) >= $started) | .id' \
+              | head -n1 || true)
+            [[ -n "$recovery_run" ]] && break
+            sleep 2
+          done
+          : "${recovery_run:?The macOS recovery workflow did not start}"
+          for attempt in {1..180}; do
+            state=$(gh api "repos/$REPOSITORY/actions/runs/$recovery_run" \
+              --jq '[.status, (.conclusion // "")] | join(" ")')
+            case "$state" in
+              completed\ success) echo "run_id=$recovery_run" >> "$GITHUB_OUTPUT"; exit 0 ;;
+              completed\ *) echo "macOS recovery concluded: $state" >&2; exit 1 ;;
+            esac
+            sleep 5
+          done
+          echo "Timed out waiting for macOS recovery run $recovery_run" >&2
+          exit 1
+
   verify-macos-import:
-    needs: [publication, hosted]
+    needs: [publication, hosted, recover-macos]
+    permissions:
+      contents: read
+      actions: read
     if: >-
       always() && !cancelled() && needs.publication.result == 'success' &&
       needs.publication.outputs.published != 'true' &&
-      (inputs.artifact_run_id != '' || (inputs.source == 'archive' && needs.hosted.result == 'success'))
+      (inputs.artifact_run_id != '' || needs.recover-macos.result == 'success' || (inputs.source == 'archive' && needs.hosted.result == 'success'))
     runs-on: ${{ vars.LUMO_MACOS_INTEL_RUNNER || 'macos-26-intel' }}
     timeout-minutes: 10
     steps:
@@ -375,7 +443,7 @@ jobs:
         with:
           pattern: client-*
           path: work/downloaded
-          run-id: ${{ inputs.artifact_run_id || github.run_id }}
+          run-id: ${{ inputs.artifact_run_id || needs.recover-macos.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
       - name: Check both imported macOS platforms with Apple tools
         env:
@@ -391,13 +459,13 @@ jobs:
           done
 
   release:
-    needs: [publication, build, sign-macos, hosted, verify-macos-import]
+    needs: [publication, build, sign-macos, recover-macos, hosted, verify-macos-import]
     if: >-
       always() && !cancelled() && needs.publication.result == 'success' &&
       needs.publication.outputs.published != 'true' &&
       inputs.build && inputs.mode != 'check' &&
       ((inputs.source == 'build' && inputs.artifact_run_id == '' &&
-      needs.build.result == 'success' && needs.sign-macos.result == 'success') ||
+      needs.build.result == 'success' && (needs.sign-macos.result == 'success' || needs.recover-macos.result == 'success')) ||
       ((inputs.artifact_run_id != '' || inputs.source == 'archive') &&
       needs.verify-macos-import.result == 'success'))
     runs-on: ubuntu-24.04
@@ -431,7 +499,7 @@ jobs:
         with:
           pattern: client-*
           path: work/downloaded
-          run-id: ${{ inputs.artifact_run_id || github.run_id }}
+          run-id: ${{ inputs.artifact_run_id || needs.recover-macos.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
       - name: Assemble and verify all platforms from the same source
         env:
