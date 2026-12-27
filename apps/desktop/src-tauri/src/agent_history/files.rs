@@ -131,10 +131,22 @@ pub(super) fn discover(
     agent: &Agent,
     directory: Option<&str>,
 ) -> Result<(Vec<Candidate>, Vec<String>), String> {
-    let home = crate::user_home::directory()?;
+    discover_from_home(agent, directory, &crate::user_home::directory()?)
+}
+
+pub(super) fn discover_from_home(
+    agent: &Agent,
+    directory: Option<&str>,
+    home: &Path,
+) -> Result<(Vec<Candidate>, Vec<String>), String> {
     let locations = directory
         .map(|s| vec![PathBuf::from(s)])
-        .unwrap_or_else(|| roots(agent, &home));
+        .unwrap_or_else(|| roots(agent, home));
+    // An empty successful scan would fall back to an ACP probe launched in
+    // the user's home, which may have a different profile with the same name.
+    if agent.id == "qwen" && locations.first().is_none_or(|root| !root.is_absolute()) {
+        return Err(crate::agent_storage::QWEN_HOME_GUIDANCE.into());
+    }
     let mut paths = Vec::new();
     let mut warnings = Vec::new();
     let mut seen = HashSet::new();

@@ -336,9 +336,13 @@ fn sync_external_login(source: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Qwen's history probe runs in the user's home. Keep automatic resource
-/// discovery on the same profile, independent of the desktop process cwd.
-pub(crate) fn qwen_home(agent: &crate::types::Agent, home: &Path) -> Option<PathBuf> {
+pub(crate) const QWEN_HOME_GUIDANCE: &str =
+    "无法确定 QWEN_HOME 的相对路径基准。请手动选择 Qwen Code 配置目录，或将 QWEN_HOME 设为绝对路径。";
+
+/// Qwen resolves ordinary relative values against the CLI session's cwd.
+/// Neither global importer has that cwd. Return the unresolved setting in
+/// Err only for recognizing an explicitly selected profile, never for I/O.
+pub(crate) fn qwen_home(agent: &crate::types::Agent, home: &Path) -> Result<PathBuf, PathBuf> {
     use std::path::Component;
 
     let key = "QWEN_HOME";
@@ -355,13 +359,13 @@ pub(crate) fn qwen_home(agent: &crate::types::Agent, home: &Path) -> Option<Path
         .or_else(|| std::env::var_os(key).map(PathBuf::from))
         .unwrap_or_default();
     let relative = match value.to_str() {
-        Some("") => return Some(home.join(".qwen")),
-        Some("~") => return Some(home.to_owned()),
+        Some("") => return Ok(home.join(".qwen")),
+        Some("~") => return Ok(home.to_owned()),
         Some(s) if s.starts_with("~/") || s.starts_with("~\\") => {
             PathBuf::from(format!("./{}", s[2..].replace('\\', "/")))
         }
-        _ if value.has_root() => return Some(home.join(value)),
-        _ => value,
+        _ if value.is_absolute() => return Ok(value),
+        _ => return Err(value),
     };
     // Qwen's path.join/resolve collapses '..' before looking up any symlinks.
     let mut dir = home.to_owned();
@@ -376,11 +380,10 @@ pub(crate) fn qwen_home(agent: &crate::types::Agent, home: &Path) -> Option<Path
                 dir.push("");
                 dir.as_mut_os_string().push(name);
             }
-            // A drive-relative value like C:profile requires an unknown cwd.
-            _ => return None,
+            _ => return Err(value),
         }
     }
-    Some(dir)
+    Ok(dir)
 }
 
 pub fn prepare(
