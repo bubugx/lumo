@@ -26,7 +26,7 @@ on:
         type: string
         default: ""
       artifact_run_id:
-        description: Reuse four successful platform builds from a completed release run
+        description: Reuse successful platform builds from a completed release run
         type: string
         default: ""
 
@@ -230,6 +230,12 @@ jobs:
           - platform: windows-x64
             runner: windows-2025
             target: x86_64-pc-windows-msvc
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
           - platform: android
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
@@ -276,6 +282,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
         if: github.event_name != 'schedule' || (matrix.target != '' && steps.rust-cache.outputs.cache-hit != 'true')
+      - name: Install Linux packaging dependencies
+        if: startsWith(matrix.platform, 'linux-') && (github.event_name != 'schedule' || steps.rust-cache.outputs.cache-hit != 'true')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev xvfb x11-utils libfuse2t64 patchelf rpm squashfs-tools file
       - uses: actions/setup-java@v5
         if: github.event_name != 'schedule' && matrix.platform == 'android'
         with:
@@ -303,6 +314,7 @@ jobs:
         shell: bash
         env:
           LUMO_CARGO_TIMINGS: "1"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
           NODE_OPTIONS: --max-old-space-size=8192
           PLATFORM: ${{ matrix.platform }}
           MODE: ${{ needs.plan.outputs.mode }}
@@ -318,7 +330,7 @@ jobs:
             export LUMO_MACOS_CHECK_BUILD=1
             export LUMO_RELEASE_CHECK=1
             export LUMO_PUBLIC_ORIGIN="${LUMO_PUBLIC_ORIGIN:-https://lumo.example.com}"
-            if [[ "$PLATFORM" != android ]]; then
+            if [[ "$PLATFORM" == mac-* || "$PLATFORM" == windows-* ]]; then
               pnpm --dir apps/desktop exec tauri signer generate --ci --write-keys "$RUNNER_TEMP/check.key" > /dev/null
               export TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/check.key")"
               export LUMO_UPDATER_PUBLIC_KEY="$(cat "$RUNNER_TEMP/check.key.pub")"
@@ -529,7 +541,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p work/release-builds
-          for platform in mac-arm64 mac-x64 windows-x64 android; do
+          for platform in mac-arm64 mac-x64 windows-x64 android linux-x64 linux-arm64; do
             if [[ "$SOURCE" == archive ]]; then
               mv "work/downloaded/client-hosted/$platform" "work/release-builds/$platform"
             else

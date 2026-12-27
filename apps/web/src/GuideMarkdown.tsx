@@ -7,6 +7,7 @@ import remarkGfm from "remark-gfm";
 import type { GuideChapter } from "./guide-content";
 import { ProductShot, type ShotName } from "./ProductShot";
 import { useWebsiteLanguage } from "./language";
+import headlessCLI from "../../../docs/assets/user-guide/headless-cli.png";
 
 // Only show paired screenshots from the actual clients. The manuals also contain
 // standalone light captures and development fixtures which aren't website assets.
@@ -60,14 +61,19 @@ function isCapture(name: string): name is keyof typeof captures {
 }
 
 function imageLines(source: string, forClipboard = false) {
-  return source.replace(/^\[?!\[(.*?)\]\((.*?\.webp)\).*$/gm, (_, _alt, path: string) => {
-    const id = path
-      .split("/")
-      .pop()
-      .replace(/(?:-(?:en|zh-CN)-light)?\.webp$/, "");
-    const capture = id === "team-console" ? "handoffs" : id;
-    return !forClipboard && isCapture(capture) ? `![](${capture})` : "";
-  });
+  return source.replace(
+    /^\[?!\[(.*?)\]\(([^)]+\.webp|[^)]+\/headless-cli\.png)\).*$/gm,
+    (_, alt, path: string) => {
+      if (path.endsWith("/headless-cli.png"))
+        return forClipboard ? "" : `![${alt}](headless-cli.png)`;
+      const id = path
+        .split("/")
+        .pop()
+        .replace(/(?:-(?:en|zh-CN)-light)?\.webp$/, "");
+      const capture = id === "team-console" ? "handoffs" : id;
+      return !forClipboard && isCapture(capture) ? `![](${capture})` : "";
+    },
+  );
 }
 
 export function CopyButton({ value, markdown = false }: { value: string; markdown?: boolean }) {
@@ -168,7 +174,13 @@ export const GuideMarkdown = memo(function GuideMarkdown({ chapter }: { chapter:
           ) : (
             <a href={href}>{children}</a>
           ),
-        img: ({ src }) => {
+        img: ({ src, alt }) => {
+          if (src === "headless-cli.png")
+            return (
+              <span className="product-shot">
+                <img src={headlessCLI} alt={alt ?? ""} loading="lazy" />
+              </span>
+            );
           if (typeof src !== "string" || !isCapture(src)) return null;
           if (src === "device-pairing")
             return (

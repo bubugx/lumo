@@ -4,6 +4,8 @@ Lumo uses the same binary for the desktop app, CLI, and background Host. A
 background Host can start with an empty project list. It restores previously
 authorized desktop and mobile pairings when remote collaboration is enabled.
 
+Install a release package from the [Linux download page](https://lumo.org.cn/download?platform=linux-x64), or follow the [Headless CLI guide](https://lumo.org.cn/docs/guide/headless) for installation, task submission and remote pairing.
+
 ## Build the installers
 
 Build on the target Linux architecture with Node, pnpm, Rust, and Tauri's

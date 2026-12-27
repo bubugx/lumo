@@ -107,10 +107,16 @@
   padding: 6%;
   border-radius: 18px;
 }
-.download-art .product-shot {
+.download-art .product-shot,
+.download-terminal {
   border-radius: 10px;
   overflow: hidden;
   box-shadow: 0 16px 44px #0003;
+}
+.download-terminal {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 .download-qr {
   display: flex;
@@ -188,6 +194,7 @@
   padding-top: 24px;
 }
 .download-bottom a,
+.download-installation a,
 .pairing-guide a:not(.product-shot) {
   display: inline-flex;
   align-items: center;
@@ -196,6 +203,7 @@
   font-size: 15px;
 }
 .download-bottom a:hover,
+.download-installation a:hover,
 .pairing-guide a:not(.product-shot):hover {
   text-decoration: underline;
 }

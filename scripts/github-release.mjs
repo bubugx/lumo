@@ -6,7 +6,11 @@ import { githubDownloadURL, clientDownloadURL } from "../packages/protocol/clien
 import { verifyUpdateSignature } from "./update-signature.mjs";
 import { validateClientRelease } from "../apps/server/src/client-updates.ts";
 import { validateReleaseSource } from "./release-source.mjs";
-import { platforms } from "./lib/release-platforms.mjs";
+import {
+  installerExtensions,
+  platforms,
+  validReleasePlatformSet,
+} from "./lib/release-platforms.mjs";
 import { serviceOrigin } from "./deployment-environment.mjs";
 import { releaseBase } from "./lib/release-location.mjs";
 
@@ -38,29 +42,32 @@ export async function verifyBytes(item, stream) {
     throw Error("Release asset size or SHA-256 mismatch");
 }
 
-export function validateManifests(latest, updates, base, tag) {
+export function validateManifests(latest, updates, base, tag, { allowLegacy = false } = {}) {
   const artifacts = latest.artifacts;
+  if (!Array.isArray(artifacts)) throw Error("Missing release installers");
+  const buildPlatforms = Object.keys(installerExtensions).filter((platform) =>
+    artifacts.some((item) => Object.hasOwn(installerExtensions[platform], item.platform)),
+  );
+  const expected = Object.assign(
+    {},
+    ...buildPlatforms.map((platform) => installerExtensions[platform]),
+  );
   if (
-    !Array.isArray(artifacts) ||
-    artifacts.length !== Object.keys(platforms).length ||
+    !validReleasePlatformSet(buildPlatforms, { allowLegacy }) ||
+    artifacts.length !== Object.keys(expected).length ||
     new Set(artifacts.map((item) => item.platform)).size !== artifacts.length
   )
-    throw Error("A release must contain one installer per platform");
+    throw Error("A release must contain every required installer exactly once");
   const version = tag.slice(1);
   for (const item of artifacts) {
     if (
-      !Object.hasOwn(platforms, item.platform) ||
+      !Object.hasOwn(expected, item.platform) ||
       !/^\d+\.\d+\.\d+$/.test(item.version) ||
       (item.platform !== "android" && item.version !== version)
     )
       throw Error("Invalid installer platform or version");
     const url = checkAsset(item, base, clientDownloadURL(item));
-    const extension = item.platform.startsWith("mac-")
-      ? ".zip"
-      : item.platform === "android"
-        ? ".apk"
-        : ".exe";
-    if (!url.endsWith(extension)) throw Error("Invalid installer extension");
+    if (!url.endsWith(expected[item.platform])) throw Error("Invalid installer extension");
   }
   if (
     updates.version !== version ||
@@ -108,11 +115,14 @@ export async function assembleRelease(
       publicOrigin,
     });
     const local = JSON.parse(await readFile(resolve(directory, "latest.json"), "utf8"));
-    const installer = local.artifacts.find((item) => item.platform === platform);
-    if (!installer) throw Error(`Missing installer for ${platform}`);
-    if (installer.version !== (platform === "android" ? mobileVersion : tag.slice(1)))
-      throw Error(`Installer version does not match source: ${platform}`);
-    const manifests = [installer];
+    const installers = Object.keys(installerExtensions[platform]).map((id) => {
+      const installer = local.artifacts.find((item) => item.platform === id);
+      if (!installer) throw Error(`Missing installer for ${id}`);
+      if (installer.version !== (platform === "android" ? mobileVersion : tag.slice(1)))
+        throw Error(`Installer version does not match source: ${id}`);
+      return installer;
+    });
+    const manifests = [...installers];
     if (target) {
       const signed = JSON.parse(await readFile(resolve(directory, "updates.json"), "utf8"));
       const update = signed.artifacts.find((item) => item.target === target);
@@ -132,7 +142,7 @@ export async function assembleRelease(
       const url = checkAsset(item, base, base + filename);
       await verifyBytes(item, createReadStream(source));
       await copyFile(source, resolve(output, filename));
-      if (item === installer) latest.artifacts.push({ ...item, downloadUrl: url });
+      if (installers.includes(item)) latest.artifacts.push({ ...item, downloadUrl: url });
       else {
         verifyUpdateSignature(key, item, updates.version, await readFile(source));
         updates.artifacts.push({ ...item, url });

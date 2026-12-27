@@ -86,6 +86,22 @@ export const platforms = [
     ],
   },
   {
+    id: "linux",
+    name: "Linux",
+    variants: [
+      {
+        id: "linux-x64",
+        label: ["x86-64", "x86-64"],
+        requirement: ["64 位 Linux · x86_64 处理器", "64-bit Linux · x86_64 processor"],
+      },
+      {
+        id: "linux-arm64",
+        label: ["ARM64", "ARM64"],
+        requirement: ["64 位 Linux · aarch64 处理器", "64-bit Linux · aarch64 processor"],
+      },
+    ],
+  },
+  {
     id: "ios",
     name: "iOS",
     variants: [
@@ -118,5 +134,6 @@ export const platforms = [
 export function suggestedVariant(detected) {
   if (detected.os === "mac") return detected.arch === "x64" ? "mac-x64" : "mac-arm64";
   if (detected.os === "windows") return "windows-x64";
+  if (detected.os === "linux") return detected.arch === "arm64" ? "linux-arm64" : "linux-x64";
   return ["ios", "android"].includes(detected.os) ? detected.os : "mac-arm64";
 }

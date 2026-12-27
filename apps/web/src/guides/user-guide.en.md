@@ -62,6 +62,77 @@ By the end, you will have a checklist you can open and know where to find progre
 
 Check the content and where the file was saved. Ask for changes in the same chat. The example offers **Open output** and **Open containing folder** when it finishes. Starting a task uses your provider's allowance.
 
+<!-- chapter: headless -->
+## Headless Host and CLI
+<!-- keywords: Linux install Headless Host CLI terminal systemd Ubuntu Debian Fedora AppImage model remote pairing -->
+
+Headless Host runs Lumo projects and its task queue in the background. Submit tasks from a terminal or a paired phone. The executing Host holds the agents, model credentials, and project directories.
+
+### Install the CLI <!-- install-cli -->
+
+- **macOS** Install Lumo in Applications and open it once to register `~/.local/bin/lumo`. Reopen your terminal, or run `/Applications/Lumo.app/Contents/MacOS/lumo` directly.
+- **Windows** The installer includes `lumo.exe`. In PowerShell, run `& "$env:LOCALAPPDATA\Lumo\lumo.exe" host status --json`, or add the actual installation directory to your user PATH.
+- **Linux** Check `uname -m` and select x86-64 or ARM64 on the [download page](/download?platform=linux-x64). The DEB and RPM installers put the command at `/usr/bin/lumo`.
+
+Use the DEB on Ubuntu or Debian with WebKitGTK 4.1, or the RPM on Fedora. Replace the example filenames with the ones you downloaded.
+
+```sh
+sudo apt install ./Lumo.deb   # Ubuntu / Debian
+sudo dnf install ./Lumo.rpm   # Fedora
+```
+
+Make the AppImage executable and use its file path. A server without a graphical session needs Xvfb and xdpyinfo. The DEB and RPM packages declare these dependencies, while AppImage relies on the host system.
+
+```sh
+chmod +x ./Lumo.AppImage
+./Lumo.AppImage --headless-host
+# Check status from another terminal
+./Lumo.AppImage host status --json
+```
+
+### Start the Host and run a task <!-- commands -->
+
+Quit the Lumo desktop app before starting a background Host under the same account. Both modes use `~/.lumo`, with one writer at a time.
+
+```sh
+lumo --help
+lumo host start
+lumo host status --json
+lumo run --help
+lumo run --project /srv/repos/app --agent codex --json "Summarize the project README"
+lumo host stop
+```
+
+![Recorded terminal output for starting, checking, and stopping Headless Host](../../../../docs/assets/user-guide/headless-cli.png)
+
+`host status --json` reports the Host version, process ID, and protocol capabilities. `run` registers the local project directory if necessary. It normally waits until the task reaches an outcome such as completed, failed, or awaiting approval, then returns the task record. Read `status` and `result` to determine the outcome. With `--follow false --json`, the submission immediately returns a receipt with `sessionId` and `runId`.
+
+Use the desktop app to set up an agent and its default model first. The CLI's `--agent` selects the executor. If omitted, the CLI uses the first agent returned by the Host. Headless CLI uses the executor's configured model. You can switch conversation models from the model picker in the desktop app. Use a paired phone to handle approvals for background tasks.
+
+### Keep the Host running on Linux <!-- systemd -->
+
+After installing the DEB or RPM, run the commands as the user who owns the projects and agent settings. Use `systemctl --user stop lumo-headless-host.service` to stop the service.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now lumo-headless-host.service
+lumo host status --json
+journalctl --user -u lumo-headless-host.service -f
+```
+
+To start at boot and continue running after SSH logout, have an administrator run `sudo loginctl enable-linger USER` for that account.
+
+### Connect a client to the background Host <!-- remote -->
+
+Before the first connection, open **Settings → Devices & collaboration** on the executing computer and enable **Allow remote collaboration**. On a phone, scan the QR code under **Mobile connection**. On another computer, use **Computer pairing** on the target to copy the pairing string, then **Add Computer** on the controlling computer to paste it. Confirm the initial pairing on the executing computer.
+
+After pairing, quit the desktop app on the executing computer and start the Host. It restores authorized connections from the same configuration. On a phone, choose **Run in background** in a new conversation, select a project and agent from the executing computer, and check the result or respond to approvals. A desktop controller can see saved devices and their connection status. The full remote workbench and desktop collaboration views require the desktop app on the executing computer, and remote screen control requires a graphical session.
+
+Use the desktop app for initial pairing. The CLI currently offers command-based use with no pairing generator, model switch, or interactive TUI.
+
+- [Pair a phone with a computer](/docs/guide/mobile)
+- [Work across computers](/docs/guide/multi-computer)
+
 <!-- chapter: workbench -->
 ## Projects, chats, and files
 <!-- keywords: workbench workspace folder attachments file viewer Office Word Excel PPT PDF terminal browser memory storage disk rollback undo -->

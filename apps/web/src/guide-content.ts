@@ -3,7 +3,7 @@ export const guideRoot = "/docs/guide";
 export const guideGroups = [
   {
     name: ["快速入门", "Get started"],
-    chapters: ["install", "first-task"],
+    chapters: ["install", "first-task", "headless"],
   },
   {
     name: ["日常工作", "Everyday work"],

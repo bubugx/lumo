@@ -3,10 +3,13 @@ import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { tagCommit } from "./release-github.mjs";
 import { releaseBase } from "./release-location.mjs";
-import { platforms } from "./release-platforms.mjs";
+import { validReleasePlatformSet } from "./release-platforms.mjs";
 import { serviceOrigin } from "../deployment-environment.mjs";
 
-export function validateProvenance(provenance, { repository, tag, sourceSha }) {
+export function validateProvenance(
+  provenance,
+  { repository, tag, sourceSha, allowLegacy = false },
+) {
   releaseBase(repository, tag);
   serviceOrigin(provenance.publicOrigin, "release publicOrigin");
   if (
@@ -19,11 +22,7 @@ export function validateProvenance(provenance, { repository, tag, sourceSha }) {
     !/^\d+\.\d+\.\d+$/.test(provenance.mobileVersion || "")
   )
     throw Error("Release provenance does not match its source, tag or repository");
-  const expected = Object.keys(platforms).sort();
-  if (
-    !Array.isArray(provenance.platforms) ||
-    JSON.stringify([...provenance.platforms].sort()) !== JSON.stringify(expected)
-  )
+  if (!validReleasePlatformSet(provenance.platforms, { allowLegacy }))
     throw Error("Release provenance must cover every platform exactly once");
   if (
     !Array.isArray(provenance.assets) ||

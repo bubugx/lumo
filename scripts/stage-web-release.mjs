@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { resolve, extname } from "node:path";
 import { platforms } from "../apps/web/src/platform.ts";
+import { installerExtensions } from "./lib/release-platforms.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -24,10 +25,24 @@ if (
     "用法：pnpm run web:release --file <安装包> --platform mac-arm64 --version 0.1.0 --preview",
   );
 }
-if (!platforms.some((item) => item.variants.some((variant) => variant.id === values.platform)))
+const linuxFormats = Object.entries(installerExtensions)
+  .filter(([platform]) => platform.startsWith("linux-"))
+  .map(([, formats]) => formats)
+  .find((formats) => Object.hasOwn(formats, values.platform));
+if (
+  !linuxFormats &&
+  !platforms.some(
+    (item) =>
+      item.id !== "linux" && item.variants.some((variant) => variant.id === values.platform),
+  )
+)
   throw new Error("不支持的平台标识");
 const extension = extname(values.file).toLowerCase();
-if (![".zip", ".dmg", ".exe", ".msi", ".deb", ".appimage", ".apk", ".ipa"].includes(extension))
+if (
+  linuxFormats
+    ? linuxFormats[values.platform] !== extension
+    : ![".zip", ".dmg", ".exe", ".msi", ".deb", ".appimage", ".apk", ".ipa"].includes(extension)
+)
   throw new Error("请提供客户端安装包");
 const source = resolve(values.file);
 const bytes = (await stat(source)).size;

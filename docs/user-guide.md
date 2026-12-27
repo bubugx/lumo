@@ -62,6 +62,77 @@
 
 核对文件内容和保存位置，需要改动时在原会话告诉 Agent 要改哪些条目。体验示例可直接点「打开成果」或「打开所在目录」。点击开始后会使用所选供应商的额度。
 
+<!-- chapter: headless -->
+## Headless Host 与命令行
+<!-- keywords: Linux 安装 Headless Host CLI 终端 无界面 systemd Ubuntu Debian Fedora AppImage 命令 模型切换 远程配对 -->
+
+Headless Host 在后台运行 Lumo 的项目和任务队列。你可以用终端提交任务，也可以从已配对的手机发起后台任务。Agent、模型凭据和项目目录都在执行 Host 上。
+
+### 安装 CLI <!-- install-cli -->
+
+- **macOS** 将 Lumo 安装到「应用程序」，打开一次以注册 `~/.local/bin/lumo`，然后重新打开终端。也可直接运行 `/Applications/Lumo.app/Contents/MacOS/lumo`。
+- **Windows** 安装包包含 `lumo.exe`。在 PowerShell 用 `& "$env:LOCALAPPDATA\Lumo\lumo.exe" host status --json`，或将实际安装目录加入用户 PATH。
+- **Linux** 在[下载页](/download?platform=linux-x64)按 `uname -m` 的结果选 x86-64 或 ARM64。DEB / RPM 安装后命令位于 `/usr/bin/lumo`。
+
+在支持 WebKitGTK 4.1 的 Ubuntu 或 Debian 上安装 DEB，在 Fedora 上安装 RPM。将示例中的文件名替换为实际下载的文件。
+
+```sh
+sudo apt install ./Lumo.deb   # Ubuntu / Debian
+sudo dnf install ./Lumo.rpm   # Fedora
+```
+
+使用 AppImage 时，为文件添加执行权限，然后通过文件路径启动。无图形会话的服务器需要 Xvfb 和 xdpyinfo，DEB / RPM 安装器会声明相应依赖。AppImage 的运行依赖由系统提供。
+
+```sh
+chmod +x ./Lumo.AppImage
+./Lumo.AppImage --headless-host
+# 在另一个终端查看状态
+./Lumo.AppImage host status --json
+```
+
+### 启动、提交任务与查看状态 <!-- commands -->
+
+在同一账户下完全退出 Lumo 桌面应用，再启动 Host。两种模式共用 `~/.lumo`，同一时间由一个实例写入。
+
+```sh
+lumo --help
+lumo host start
+lumo host status --json
+lumo run --help
+lumo run --project /srv/repos/app --agent codex --json "总结项目 README"
+lumo host stop
+```
+
+![终端实测的 Headless Host 启动、状态与停止命令](assets/user-guide/headless-cli.png)
+
+`host status --json` 返回 Host 版本、进程 ID 和协议能力。`run` 会登记尚未加入的本机项目目录，默认等待任务进入完成、失败或待审批等状态，再返回任务记录。读取 `status` 和 `result` 判断结果。加 `--follow false --json` 可立即取得包含 `sessionId`、`runId` 的提交回执。
+
+先在桌面端安装或配置可用 Agent 及其默认模型。CLI 的 `--agent` 选择执行器，省略时使用 Host 返回的首个 Agent。当前 Headless CLI 是命令式入口，模型沿用执行器配置。桌面会话仍可从模型菜单切换会话模型。需要审批的后台任务可在已配对的移动端处理。
+
+### 在 Linux 服务器上常驻 <!-- systemd -->
+
+通过 DEB 或 RPM 安装后，以拥有项目和 Agent 配置的普通用户运行以下命令。使用 `systemctl --user stop lumo-headless-host.service` 停止服务。
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now lumo-headless-host.service
+lumo host status --json
+journalctl --user -u lumo-headless-host.service -f
+```
+
+如需在退出 SSH 后继续运行，并随系统启动，请让管理员为该账户执行 `sudo loginctl enable-linger 用户名`。
+
+### 从客户端连接后台 Host <!-- remote -->
+
+首次配对时，在执行电脑打开「设置 → 设备与协作」，开启「允许远程协作」。手机扫描「移动端连接」中的二维码。另一台电脑可在「电脑连接与协作 → 电脑配对」复制目标端配对串，再到操作端点「添加电脑」粘贴。两种方式都需要在执行电脑上确认首次配对。
+
+配对后，在执行电脑退出桌面端，启动 Headless Host。Host 会从同一份配置恢复已授权的连接。手机端可在新建会话中选「后台执行」，选择执行电脑上的项目和 Agent，随后查看结果和处理审批。桌面控制端可看到已添加设备和连接状态，完整桌面会话、桌面协作界面及远程屏幕依赖执行端桌面应用或图形环境。
+
+此前从未配对的服务器需要先通过桌面端完成授权。CLI 暂无配对码生成、模型切换或交互式 TUI 命令。
+
+- [手机和电脑配对](/docs/guide/mobile)
+- [多电脑协作](/docs/guide/multi-computer)
+
 <!-- chapter: workbench -->
 ## 项目、会话与成果
 <!-- keywords: 工作台 目录 文件 导入 历史 附件 预览 Office Word Excel PPT PDF 终端 浏览器 记忆 回退 撤销 -->

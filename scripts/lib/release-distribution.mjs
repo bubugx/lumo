@@ -5,6 +5,7 @@ import { verifyUpdateSignature } from "../update-signature.mjs";
 import { assetMatches, validateProvenance } from "./release-publication.mjs";
 import { tagCommit } from "./release-github.mjs";
 import { mapConcurrent, readWithRetry } from "./release-io.mjs";
+import { installerExtensions } from "./release-platforms.mjs";
 
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -34,14 +35,27 @@ export async function publishedRelease({
     return JSON.parse(bytes);
   };
   const [latest, updates] = await Promise.all([metadata("latest.json"), metadata("updates.json")]);
-  validateManifests(latest, updates, base, tag);
+  validateManifests(latest, updates, base, tag, { allowLegacy: true });
   let provenance;
   if (assets.has("release-provenance.json")) {
     provenance = validateProvenance(await metadata("release-provenance.json"), {
       repository,
       tag,
       sourceSha,
+      allowLegacy: true,
     });
+    if (
+      provenance.platforms.some((platform) =>
+        Object.keys(installerExtensions[platform]).some(
+          (id) => !latest.artifacts.some((item) => item.platform === id),
+        ),
+      ) ||
+      provenance.platforms.reduce(
+        (count, platform) => count + Object.keys(installerExtensions[platform]).length,
+        0,
+      ) !== latest.artifacts.length
+    )
+      throw Error("Published installers differ from release provenance");
     if (expectedOrigin && provenance.publicOrigin !== expectedOrigin)
       throw Error("Published clients were built for a different public origin");
     if (

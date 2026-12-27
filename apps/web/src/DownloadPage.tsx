@@ -5,8 +5,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Download, Monitor, Smartphone, Check, ArrowRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import { detectPlatform, platforms, suggestedVariant } from "./platform.ts";
-import { clientDownloadURL } from "@lumo/protocol/client-download";
+import { clientDownloadURL, linuxDownloadFormats } from "@lumo/protocol/client-download";
 import { useWebsiteLanguage } from "./language";
+import headlessCLI from "../../../docs/assets/user-guide/headless-cli.png";
 import "./download.less";
 
 // A phone scanning a local preview cannot open the developer machine’s loopback address.
@@ -25,6 +26,7 @@ export default function DownloadPage({ mobileOnly = false }) {
     return platforms.some((p) => p.variants.some((v) => v.id === selected)) ? selected : null;
   });
   const [qr, setQr] = useState<{ url: string; image: string } | null>(null);
+  const [linuxFormat, setLinuxFormat] = useState("deb");
   const [release, setRelease] = useState(null);
   const [loadError, setLoadError] = useState(false);
   useEffect(() => {
@@ -75,7 +77,17 @@ export default function DownloadPage({ mobileOnly = false }) {
   const platform = platforms.find((item) => item.variants.some((v) => v.id === selected));
   const variant = platform.variants.find((item) => item.id === selected);
   const variantLabel = t(variant.label[0], variant.label[1]);
-  const artifact = release?.find((item) => item.platform === selected);
+  const linux = platform.id === "linux";
+  const linuxFormats = linux
+    ? Object.entries(linuxDownloadFormats).flatMap(([id, label]) => {
+        const artifact = release?.find((item) => item.platform === `${selected}-${id}`);
+        return artifact ? [{ id, label, artifact }] : [];
+      })
+    : [];
+  const linuxPackage = linuxFormats.find(({ id }) => id === linuxFormat) ?? linuxFormats[0];
+  const artifact = linux
+    ? linuxPackage?.artifact
+    : release?.find((item) => item.platform === selected);
   const mobile = ["ios", "android"].includes(platform.id);
   const previousMobile = useRef(mobile);
   useLayoutEffect(() => {
@@ -140,10 +152,15 @@ export default function DownloadPage({ mobileOnly = false }) {
                     "在手机上继续对话、查看任务进度、确认授权。执行任务时，保持电脑端在线。",
                     "Continue conversations, check tasks and approve requests on your phone. Keep your computer online while it works.",
                   )
-                : t(
-                    "安装桌面客户端，连接你已有的 Agent 和本地项目。无需注册 Lumo 账户。",
-                    "Connect your existing agents and local projects in the desktop app. No Lumo account required.",
-                  )}
+                : linux
+                  ? t(
+                      "在 Linux 桌面使用 Lumo，或在服务器上启动 Headless Host，从终端和已配对的设备运行任务。",
+                      "Use Lumo on a Linux desktop or start a Headless Host on a server and run tasks from the terminal or a paired device.",
+                    )
+                  : t(
+                      "安装桌面客户端，连接你已有的 Agent 和本地项目。无需注册 Lumo 账户。",
+                      "Connect your existing agents and local projects in the desktop app. No Lumo account required.",
+                    )}
             </p>
             <div
               className="download-platforms"
@@ -195,7 +212,30 @@ export default function DownloadPage({ mobileOnly = false }) {
                 )}
                 {platform.id === "mac" &&
                   t("可在苹果菜单 → 关于本机中查看。", " Check Apple menu → About This Mac.")}
+                {linux && (
+                  <>
+                    {" "}
+                    {t("使用", "Run")} <code>uname -m</code> {t("确认。", "to check.")}
+                  </>
+                )}
               </p>
+            )}
+            {linuxFormats.length > 1 && (
+              <div
+                className="download-architectures"
+                role="group"
+                aria-label={t("安装包格式", "Package format")}
+              >
+                {linuxFormats.map(({ id, label }) => (
+                  <UiButton
+                    key={id}
+                    aria-pressed={linuxPackage.id === id}
+                    onClick={() => setLinuxFormat(id)}
+                  >
+                    {label}
+                  </UiButton>
+                ))}
+              </div>
             )}
             {iosWeb ? (
               <UiButton asChild variant="default" size="lg" className="download-action">
@@ -210,6 +250,7 @@ export default function DownloadPage({ mobileOnly = false }) {
                     <Download size={17} />
                     {t(`下载 ${platform.name} 版`, `Download for ${platform.name}`)}
                     {variantLabel !== platform.name && ` · ${variantLabel}`}
+                    {linuxPackage && ` · ${linuxPackage.label}`}
                   </a>
                 </UiButton>
                 <div className="download-file-meta">
@@ -218,7 +259,7 @@ export default function DownloadPage({ mobileOnly = false }) {
                     minimumFractionDigits: 1,
                     maximumFractionDigits: 1,
                   }).format(artifact.bytes / 1048576)}{" "}
-                  MB · {artifact.url.split(".").pop().toUpperCase()}
+                  MB · {linuxPackage?.label ?? artifact.url.split(".").pop().toUpperCase()}
                 </div>
               </>
             ) : (
@@ -291,6 +332,15 @@ export default function DownloadPage({ mobileOnly = false }) {
                   "Project conversation and agent reply on a paired phone",
                 )}
               />
+            ) : linux ? (
+              <img
+                className="download-terminal"
+                src={headlessCLI}
+                alt={t(
+                  "终端中的 Headless Host 启动、状态与停止命令",
+                  "Headless Host start, status, and stop commands in a terminal",
+                )}
+              />
             ) : (
               <ProductShot
                 name="first-start"
@@ -348,34 +398,63 @@ export default function DownloadPage({ mobileOnly = false }) {
             <code>{artifact.sha256}</code>
           </details>
         )}
-        {!mobile && artifact && (
+        {linux ? (
           <div className="download-installation">
-            <h2>{t("安装与开始", "Install and get started")}</h2>
-            <ol>
-              <li>
-                {platform.id === "mac"
-                  ? artifact.url.toLowerCase().endsWith(".dmg")
-                    ? t(
-                        "打开下载的 DMG，将 Lumo 拖入右侧的「应用程序」。",
-                        "Open the downloaded DMG and drag Lumo into Applications.",
-                      )
+            <h2>{t("安装与启动", "Install and start")}</h2>
+            {linuxPackage && (
+              <p>
+                {linuxPackage.id === "deb"
+                  ? t(
+                      "在使用 WebKitGTK 4.1 的 Ubuntu 或 Debian 上，用 apt 安装下载的 DEB。",
+                      "On Ubuntu or Debian with WebKitGTK 4.1, install the DEB with apt.",
+                    )
+                  : linuxPackage.id === "rpm"
+                    ? t("Fedora 使用 dnf 安装下载的 RPM。", "On Fedora, install the RPM with dnf.")
                     : t(
-                        "下载并解压 ZIP，将 Lumo 拖入「应用程序」。",
-                        "Download and unzip the ZIP file, then drag Lumo into Applications.",
-                      )
-                  : t(
-                      "下载对应系统的安装包，并按系统提示完成安装。",
-                      "Download the installer for your system and follow the installation prompts.",
-                    )}
-              </li>
-              <li>
-                {t(
-                  "打开 Lumo，连接本机已有的 Agent，即可开始对话。",
-                  "Open Lumo, connect an agent installed on your computer, and start a conversation.",
-                )}
-              </li>
-            </ol>
+                        "为 AppImage 添加执行权限后，可用文件路径直接启动。",
+                        "Make the AppImage executable and launch it by its file path.",
+                      )}
+              </p>
+            )}
+            <Link to="/docs/guide/headless">
+              {t(
+                "查看 Linux 安装与 Headless CLI 指南",
+                "Read the Linux installation and Headless CLI guide",
+              )}
+              <ArrowRight size={15} />
+            </Link>
           </div>
+        ) : (
+          !mobile &&
+          artifact && (
+            <div className="download-installation">
+              <h2>{t("安装与开始", "Install and get started")}</h2>
+              <ol>
+                <li>
+                  {platform.id === "mac"
+                    ? artifact.url.toLowerCase().endsWith(".dmg")
+                      ? t(
+                          "打开下载的 DMG，将 Lumo 拖入右侧的「应用程序」。",
+                          "Open the downloaded DMG and drag Lumo into Applications.",
+                        )
+                      : t(
+                          "下载并解压 ZIP，将 Lumo 拖入「应用程序」。",
+                          "Download and unzip the ZIP file, then drag Lumo into Applications.",
+                        )
+                    : t(
+                        "下载对应系统的安装包，并按系统提示完成安装。",
+                        "Download the installer for your system and follow the installation prompts.",
+                      )}
+                </li>
+                <li>
+                  {t(
+                    "打开 Lumo，连接本机已有的 Agent，即可开始对话。",
+                    "Open Lumo, connect an agent installed on your computer, and start a conversation.",
+                  )}
+                </li>
+              </ol>
+            </div>
+          )
         )}
       </section>
       <div className="download-bottom">

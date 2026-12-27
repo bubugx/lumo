@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { desktopReleaseVersion, releaseNotes } from "../desktop-release-version.mjs";
-import { assembleRelease, platforms, releaseBase } from "../github-release.mjs";
+import { assembleRelease, platforms, releaseBase, validateManifests } from "../github-release.mjs";
+import { installerExtensions } from "../lib/release-platforms.mjs";
 import { validateReleaseSource } from "../release-source.mjs";
 import {
   githubClient,
@@ -147,18 +148,20 @@ async function artifacts(t) {
   const signing = signer();
   for (const [platform, target] of Object.entries(platforms)) {
     const dir = join(input, platform);
-    const installer = Buffer.from("installer " + platform);
-    const filename = `Lumo-${platform}${platform.startsWith("mac-") ? ".zip" : platform === "android" ? ".apk" : ".exe"}`;
-    const entry = {
-      platform,
-      version: platform === "android" ? mobileVersion : version,
-      url: "/downloads/" + filename,
-      bytes: installer.length,
-      sha256: hash(installer),
-      preview: true,
-    };
-    await put(dir, filename, installer);
-    await put(dir, "latest.json", json({ artifacts: [entry] }));
+    const installers = [];
+    for (const [id, extension] of Object.entries(installerExtensions[platform])) {
+      const installer = Buffer.from("installer " + id);
+      const filename = `Lumo-${id}${extension}`;
+      await put(dir, filename, installer);
+      installers.push({
+        platform: id,
+        version: platform === "android" ? mobileVersion : version,
+        url: "/downloads/" + filename,
+        bytes: installer.length,
+        sha256: hash(installer),
+      });
+    }
+    await put(dir, "latest.json", json({ artifacts: installers }));
     await put(
       dir,
       "release-source.json",
@@ -210,9 +213,36 @@ test("assembles and verifies all platforms, signatures, source commits and an as
   const provenance = JSON.parse(await readFile(join(fixture.output, "release-provenance.json")));
   validateProvenance(provenance, { repository, tag, sourceSha: sha });
   assert.equal(provenance.assets.length + 1, (await readdir(fixture.output)).length);
+  const latest = JSON.parse(await readFile(join(fixture.output, "latest.json")));
+  assert.deepEqual(
+    latest.artifacts
+      .filter((item) => item.platform.startsWith("linux-"))
+      .map((item) => item.platform),
+    [
+      "linux-x64-deb",
+      "linux-x64-rpm",
+      "linux-x64-appimage",
+      "linux-arm64-deb",
+      "linux-arm64-rpm",
+      "linux-arm64-appimage",
+    ],
+  );
   const updates = JSON.parse(await readFile(join(fixture.output, "updates.json")));
   assert.equal(updates.artifacts.length, 3);
   assert.ok(updates.artifacts.every((a) => a.url.startsWith(releaseBase(repository, tag))));
+  const base = releaseBase(repository, tag);
+  const legacy = {
+    artifacts: latest.artifacts.filter((item) => !item.platform.startsWith("linux-")),
+  };
+  assert.doesNotThrow(() => validateManifests(legacy, updates, base, tag, { allowLegacy: true }));
+  assert.throws(() => validateManifests(legacy, updates, base, tag), /required installer/);
+  const partial = {
+    artifacts: latest.artifacts.filter((item) => item.platform !== "linux-arm64-rpm"),
+  };
+  assert.throws(
+    () => validateManifests(partial, updates, base, tag, { allowLegacy: true }),
+    /required installer/,
+  );
 });
 
 for (const [field, value] of [
@@ -681,7 +711,7 @@ test("artifact recovery accepts publication failures only after all trusted plat
   await assert.rejects(requireReusableBuild(api, repository, "41"), /unexpired client-mac-arm64/);
   artifacts[0].expired = false;
   const missingArtifact = artifacts.pop();
-  await assert.rejects(requireReusableBuild(api, repository, "41"), /unexpired client-android/);
+  await assert.rejects(requireReusableBuild(api, repository, "41"), /unexpired client-linux-arm64/);
   artifacts.push(missingArtifact);
   for (changes of [
     { head_repository: { full_name: "fork/lumo" } },
