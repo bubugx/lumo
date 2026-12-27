@@ -34,6 +34,11 @@ permissions:
   contents: read
   actions: read
 
+# Keep check builds independent of the serialized publication and back-merge.
+concurrency:
+  group: ${{ (github.event_name == 'schedule' || inputs.mode == 'check') && format('client-check-{0}', inputs.ref || github.sha) || 'client-release' }}
+  cancel-in-progress: false
+
 jobs:
   plan:
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
@@ -113,38 +118,515 @@ jobs:
             `Release plan: ${action}\n\nVersion: ${plan.tag}\n\nSource: ${plan.sha}\n\nTools: ${plan.tooling_sha}\n`);
           JS
 
-  clients:
+  publication:
     needs: plan
-    if: needs.plan.outputs.build == 'true' || needs.plan.outputs.sync == 'true'
+    if: needs.plan.outputs.build == 'true' && needs.plan.outputs.mode != 'check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      published: ${{ steps.prepare.outputs.published }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tooling_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify tag and private draft writes before allocating builders
+        id: prepare
+        env:
+          GH_TOKEN: ${{ secrets.LUMO_RELEASE_TOKEN || github.token }}
+          LUMO_PUBLICATION_CREDENTIAL: ${{ secrets.LUMO_RELEASE_TOKEN != '' && 'LUMO_RELEASE_TOKEN' || 'GITHUB_TOKEN' }}
+          LUMO_RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          LUMO_RELEASE_BRANCH: ${{ needs.plan.outputs.release_branch }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          MODE: ${{ needs.plan.outputs.mode }}
+        run: node scripts/prepare-github-release.mjs
+
+  preflight:
+    needs: [plan, publication]
+    if: needs.plan.outputs.build == 'true' && needs.plan.outputs.source == 'build' && needs.plan.outputs.artifact_run_id == '' && needs.plan.outputs.mode != 'check' && needs.publication.outputs.published != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.plan.outputs.tooling_sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Validate the updater signing key before compilation
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
+          LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+        run: node scripts/release-preflight.mjs --updater-only
+
+  apple-preflight:
+    needs: [plan, publication]
+    if: >-
+      needs.plan.outputs.build == 'true' && needs.plan.outputs.mode != 'check' &&
+      needs.plan.outputs.source == 'build' && needs.plan.outputs.artifact_run_id == '' &&
+      needs.publication.outputs.published != 'true'
+    environment: macos-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Validate the configured Developer ID identity
+        env:
+          LUMO_DEVELOPER_ID_P12: ${{ secrets.LUMO_DEVELOPER_ID_P12 }}
+          LUMO_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.LUMO_DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$LUMO_DEVELOPER_ID_P12_PASSWORD" || ! "$LUMO_DEVELOPER_ID_P12" =~ ^[A-Za-z0-9+/]+={0,2}$ ]]; then
+            echo "::error::Configure the Developer ID P12 and its password in the macos-release environment."
+            exit 1
+          fi
+          if ! printf '%s' "$LUMO_DEVELOPER_ID_P12" | base64 --decode | openssl pkcs12 -legacy -noout -passin env:LUMO_DEVELOPER_ID_P12_PASSWORD >/dev/null 2>&1; then
+            echo "::error::The configured Developer ID P12 could not be opened with its password."
+            exit 1
+          fi
+      - name: Check Apple notarization configuration
+        env:
+          LUMO_NOTARY_APPLE_ID: ${{ secrets.LUMO_NOTARY_APPLE_ID }}
+          LUMO_NOTARY_APP_PASSWORD: ${{ secrets.LUMO_NOTARY_APP_PASSWORD }}
+        run: |
+          if [[ ! "$LUMO_NOTARY_APPLE_ID" == *@* || ! "$LUMO_NOTARY_APP_PASSWORD" =~ ^[a-z]{4}(-[a-z]{4}){3}$ ]]; then
+            echo "::error::Configure the Apple account and its app-specific password in the macos-release environment."
+            exit 1
+          fi
+
+  build:
+    needs: [plan, publication, preflight, apple-preflight]
+    if: >-
+      always() && !cancelled() && needs.plan.result == 'success' &&
+      (needs.publication.result == 'success' || needs.publication.result == 'skipped') &&
+      needs.publication.outputs.published != 'true' &&
+      (needs.preflight.result == 'success' || needs.preflight.result == 'skipped') &&
+      (needs.plan.outputs.mode == 'check' || needs.apple-preflight.result == 'success') &&
+      needs.plan.outputs.build == 'true' && needs.plan.outputs.source == 'build' && needs.plan.outputs.artifact_run_id == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: mac-arm64
+            # ARM hosted capacity is not available to every repository. Use the
+            # proven Intel host until a native runner has been verified here.
+            runner: ${{ vars.LUMO_MACOS_ARM64_RUNNER || vars.LUMO_MACOS_INTEL_RUNNER || 'macos-26-intel' }}
+            target: aarch64-apple-darwin
+          - platform: mac-x64
+            runner: ${{ vars.LUMO_MACOS_INTEL_RUNNER || 'macos-26-intel' }}
+            target: x86_64-apple-darwin
+          - platform: windows-x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - platform: android
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    # A cold aarch64 cross-build on the Intel runner can exceed one hour.
+    timeout-minutes: ${{ matrix.platform == 'mac-arm64' && 100 || 60 }}
+    env:
+      CARGO_INCREMENTAL: "0"
+      GRADLE_USER_HOME: ${{ github.workspace }}/.tools/gradle
+      LUMO_GRADLE_BUILD_CACHE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Prepare Rust
+        if: matrix.target != ''
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mv .cargo/config.toml .cargo/config.local-toml
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        id: rust-cache
+        if: matrix.target != ''
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+          key: release-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Record Rust cache result
+        if: matrix.target != ''
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: printf 'Rust release cache for `%s` (exact hit `%s`)\n' "$TARGET" "${CACHE_HIT:-false}" >> "$GITHUB_STEP_SUMMARY"
+      - uses: pnpm/action-setup@v4
+        if: github.event_name != 'schedule' || (matrix.target != '' && steps.rust-cache.outputs.cache-hit != 'true')
+      - uses: actions/setup-node@v4
+        if: github.event_name != 'schedule' || (matrix.target != '' && steps.rust-cache.outputs.cache-hit != 'true')
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+        if: github.event_name != 'schedule' || (matrix.target != '' && steps.rust-cache.outputs.cache-hit != 'true')
+      - uses: actions/setup-java@v5
+        if: github.event_name != 'schedule' && matrix.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        if: github.event_name != 'schedule' && matrix.platform == 'android'
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+        if: github.event_name != 'schedule' && matrix.platform == 'android'
+        with:
+          gradle-home-cache-includes: |
+            caches
+            notifications
+            wrapper
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          add-job-summary: on-failure
+      - name: Install Android build tools
+        if: github.event_name != 'schedule' && matrix.platform == 'android'
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+      - name: Build client and record the pinned source
+        id: compile
+        if: github.event_name != 'schedule' || (matrix.target != '' && steps.rust-cache.outputs.cache-hit != 'true')
+        shell: bash
+        env:
+          LUMO_CARGO_TIMINGS: "1"
+          NODE_OPTIONS: --max-old-space-size=8192
+          PLATFORM: ${{ matrix.platform }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          LUMO_RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+          LUMO_CLIENT_OUTPUT: ${{ github.workspace }}/work/client-output
+          LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.mode != 'check' && matrix.platform == 'windows-x64' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.mode != 'check' && matrix.platform == 'windows-x64' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" == check ]]; then
+            export LUMO_MACOS_CHECK_BUILD=1
+            export LUMO_RELEASE_CHECK=1
+            export LUMO_PUBLIC_ORIGIN="${LUMO_PUBLIC_ORIGIN:-https://lumo.example.com}"
+            if [[ "$PLATFORM" != android ]]; then
+              pnpm --dir apps/desktop exec tauri signer generate --ci --write-keys "$RUNNER_TEMP/check.key" > /dev/null
+              export TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/check.key")"
+              export LUMO_UPDATER_PUBLIC_KEY="$(cat "$RUNNER_TEMP/check.key.pub")"
+            fi
+          fi
+          if [[ "$MODE" != check && "$PLATFORM" == mac-* ]]; then
+            pnpm run client:build "$PLATFORM" --prepare-macos
+          else
+            pnpm run client:build "$PLATFORM"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name != 'schedule' && startsWith(matrix.platform, 'mac-') && needs.plan.outputs.mode != 'check'
+        with:
+          name: prepared-${{ matrix.platform }}
+          path: work/macos-prepared/Lumo.app.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'schedule' && (needs.plan.outputs.mode == 'check' || !startsWith(matrix.platform, 'mac-'))
+        with:
+          name: client-${{ matrix.platform }}
+          path: work/client-output/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          overwrite: true
+      - name: Upload Cargo timing report
+        if: ${{ !cancelled() && matrix.target != '' && steps.compile.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-timings-${{ matrix.platform }}
+          path: apps/desktop/src-tauri/target/cargo-timings/*.html
+          if-no-files-found: warn
+          retention-days: 14
+
+  sign-macos:
+    needs: [plan, publication, build]
+    if: >-
+      needs.plan.outputs.mode != 'check' && needs.plan.outputs.source == 'build' && needs.plan.outputs.artifact_run_id == '' &&
+      needs.publication.outputs.published != 'true' && needs.build.result == 'success' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'push' && github.ref == format('refs/tags/{0}', needs.plan.outputs.tag)))
+    environment: macos-release
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [mac-arm64, mac-x64]
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+      LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
+      LUMO_RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+      LUMO_CLIENT_OUTPUT: ${{ github.workspace }}/work/client-output
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: prepared-${{ matrix.platform }}
+          path: work/macos-prepared
+      - name: Extract the prepared application
+        run: ditto -x -k work/macos-prepared/Lumo.app.zip work/macos-release
+      - name: Sign using Apple Developer ID
+        env:
+          LUMO_DEVELOPER_ID_P12: ${{ secrets.LUMO_DEVELOPER_ID_P12 }}
+          LUMO_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.LUMO_DEVELOPER_ID_P12_PASSWORD }}
+        run: node scripts/macos-release.mjs sign "$PLATFORM"
+      - name: Notarize and staple the ticket
+        env:
+          LUMO_NOTARY_APPLE_ID: ${{ secrets.LUMO_NOTARY_APPLE_ID }}
+          LUMO_NOTARY_APP_PASSWORD: ${{ secrets.LUMO_NOTARY_APP_PASSWORD }}
+        run: node scripts/macos-release.mjs notarize "$PLATFORM"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - run: pnpm install --frozen-lockfile --ignore-scripts --filter @lumo/desktop...
+      - name: Stage notarized installer and sign the final updater archive
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm run client:build "$PLATFORM" --stage-macos
+      - name: Verify final app in both distribution archives
+        run: node scripts/macos-release.mjs verify "$PLATFORM" work/client-output
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: client-${{ matrix.platform }}
+          path: work/client-output/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          overwrite: true
+
+  hosted:
+    needs: [plan, publication]
+    if: needs.plan.outputs.build == 'true' && needs.plan.outputs.source == 'archive' && needs.publication.outputs.published != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.artifact_ref }}
+          path: work/client-output
+          persist-credentials: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-hosted
+          path: work/client-output/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          overwrite: true
+
+  verify-macos-import:
+    needs: [plan, publication, hosted]
+    if: >-
+      always() && !cancelled() && needs.plan.result == 'success' && needs.publication.result == 'success' &&
+      needs.publication.outputs.published != 'true' &&
+      (needs.plan.outputs.artifact_run_id != '' || (needs.plan.outputs.source == 'archive' && needs.hosted.result == 'success'))
+    runs-on: ${{ vars.LUMO_MACOS_INTEL_RUNNER || 'macos-26-intel' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: client-*
+          path: work/downloaded
+          run-id: ${{ needs.plan.outputs.artifact_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Check both imported macOS platforms with Apple tools
+        env:
+          SOURCE: ${{ needs.plan.outputs.source }}
+        run: |
+          for platform in mac-arm64 mac-x64; do
+            if [[ "$SOURCE" == archive ]]; then
+              path="work/downloaded/client-hosted/$platform"
+            else
+              path="work/downloaded/client-$platform"
+            fi
+            node scripts/macos-release.mjs verify "$platform" "$path"
+          done
+
+  release:
+    needs: [plan, publication, build, sign-macos, hosted, verify-macos-import]
+    if: >-
+      always() && !cancelled() && needs.plan.result == 'success' && needs.publication.result == 'success' &&
+      needs.publication.outputs.published != 'true' &&
+      needs.plan.outputs.build == 'true' && needs.plan.outputs.mode != 'check' &&
+      ((needs.plan.outputs.source == 'build' && needs.plan.outputs.artifact_run_id == '' &&
+      needs.build.result == 'success' && needs.sign-macos.result == 'success') ||
+      ((needs.plan.outputs.artifact_run_id != '' || needs.plan.outputs.source == 'archive') &&
+      needs.verify-macos-import.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: write
       actions: read
       issues: write
       pull-requests: read
-    uses: ./.github/workflows/client-release-build.yml
-    with:
-      sha: ${{ needs.plan.outputs.sha }}
-      tooling_sha: ${{ needs.plan.outputs.tooling_sha }}
-      tag: ${{ needs.plan.outputs.tag }}
-      release_branch: ${{ needs.plan.outputs.release_branch }}
-      mode: ${{ needs.plan.outputs.mode }}
-      source: ${{ needs.plan.outputs.source }}
-      build: ${{ needs.plan.outputs.build == 'true' }}
-      sync: ${{ needs.plan.outputs.sync == 'true' }}
-      artifact_ref: ${{ inputs.artifact_ref || '' }}
-      artifact_run_id: ${{ needs.plan.outputs.artifact_run_id }}
-    secrets:
-      LUMO_RELEASE_TOKEN: ${{ secrets.LUMO_RELEASE_TOKEN }}
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      LUMO_DEPLOY_SSH_KEY: ${{ secrets.LUMO_DEPLOY_SSH_KEY }}
-      LUMO_DEPLOY_KNOWN_HOSTS: ${{ secrets.LUMO_DEPLOY_KNOWN_HOSTS }}
-      LUMO_DEPLOY_HOST: ${{ secrets.LUMO_DEPLOY_HOST }}
-      LUMO_DEPLOY_ADMIN: ${{ secrets.LUMO_DEPLOY_ADMIN }}
+    env:
+      RELEASE_TOOLS: work/release-tooling
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Check out the verified publication tools
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tooling_sha }}
+          path: work/release-tooling
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install only distribution dependencies
+        run: pnpm --filter @lumo/server... install --prod --frozen-lockfile --ignore-scripts --config.node-linker=isolated
+        working-directory: ${{ env.RELEASE_TOOLS }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: client-*
+          path: work/downloaded
+          run-id: ${{ needs.plan.outputs.artifact_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Assemble and verify all platforms from the same source
+        env:
+          LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
+          LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+          LUMO_RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          SOURCE: ${{ needs.plan.outputs.source }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p work/release-builds
+          for platform in mac-arm64 mac-x64 windows-x64 android; do
+            if [[ "$SOURCE" == archive ]]; then
+              mv "work/downloaded/client-hosted/$platform" "work/release-builds/$platform"
+            else
+              mv "work/downloaded/client-$platform" "work/release-builds/$platform"
+            fi
+          done
+          node --experimental-strip-types "$RELEASE_TOOLS/scripts/assemble-github-release.mjs" "$TAG" "$GITHUB_REPOSITORY"
+      - name: Create the source tag and publish without overwriting public assets
+        env:
+          GH_TOKEN: ${{ secrets.LUMO_RELEASE_TOKEN || github.token }}
+          LUMO_RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          MODE: ${{ needs.plan.outputs.mode }}
+        run: node --experimental-strip-types "$RELEASE_TOOLS/scripts/publish-github-release.mjs"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-metadata
+          path: |
+            work/release-assets/*.json
+            work/github-release-notes.md
+          if-no-files-found: ignore
+          retention-days: 90
+          overwrite: true
+
+  sync:
+    needs: [plan, publication, release]
+    if: >-
+      always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.sync == 'true' &&
+      (needs.release.result == 'success' || needs.plan.outputs.build != 'true' ||
+      (needs.publication.result == 'success' && needs.publication.outputs.published == 'true'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    env:
+      RELEASE_TOOLS: work/release-tooling
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Check out the verified distribution tools
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.tooling_sha }}
+          path: work/release-tooling
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install only distribution dependencies
+        run: pnpm --filter @lumo/server... install --prod --frozen-lockfile --ignore-scripts --config.node-linker=isolated
+        working-directory: ${{ env.RELEASE_TOOLS }}
+      - name: Configure the deployment SSH identity and pinned host keys
+        env:
+          DEPLOY_KEY: ${{ secrets.LUMO_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.LUMO_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_KEY:?Set LUMO_DEPLOY_SSH_KEY}"
+          : "${KNOWN_HOSTS:?Set LUMO_DEPLOY_KNOWN_HOSTS}"
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_KEY" > "$HOME/.ssh/id_ed25519"
+          chmod 600 "$HOME/.ssh/id_ed25519"
+          printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          printf 'Host *\n  BatchMode yes\n  StrictHostKeyChecking yes\n  ConnectTimeout 15\n  ServerAliveInterval 15\n  ServerAliveCountMax 3\n' > "$HOME/.ssh/config"
+      - name: Register downloads and signed updates, then verify public distribution
+        working-directory: ${{ env.RELEASE_TOOLS }}
+        env:
+          GH_TOKEN: ${{ secrets.LUMO_RELEASE_TOKEN || github.token }}
+          LUMO_GITHUB_REPOSITORY: ${{ github.repository }}
+          LUMO_RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          LUMO_DEPLOY_HOST: ${{ secrets.LUMO_DEPLOY_HOST }}
+          LUMO_DEPLOY_ADMIN: ${{ secrets.LUMO_DEPLOY_ADMIN }}
+          LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+          LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
+          LUMO_CLIENT_OUTPUT: ${{ github.workspace }}/work/published-release
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: pnpm run release --tag "$TAG" --verify
+      - name: Remove the deployment identity
+        if: always()
+        run: rm -f "$HOME/.ssh/id_ed25519"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: distribution-verification
+          path: work/published-release/*.json
+          if-no-files-found: ignore
+          retention-days: 90
+          overwrite: true
 
   merge:
-    needs: [plan, clients]
-    if: needs.plan.outputs.sync == 'true' && needs.plan.outputs.release_branch != ''
+    needs: [plan, sync]
+    if: needs.sync.result == 'success' && needs.plan.outputs.release_branch != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

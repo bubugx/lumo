@@ -96,7 +96,7 @@ flowchart TD
 | `LUMO_NOTARY_APPLE_ID` | 可访问 Apple Developer Team `F26KA296D2` 的 Apple 账户邮箱 |
 | `LUMO_NOTARY_APP_PASSWORD` | 该 Apple 账户生成的 CI 专用 App 密码 |
 
-macOS 编译阶段只上传待签应用。独立发布 job 使用固定 SHA-256 的 `rcodesign` 完成 Developer ID 签名，签名凭据仅传入签名步骤和权限受限的临时目录。公证步骤单独读取 Apple 账户和 App 专用密码，Apple 返回 `Accepted` 后才贴票据并评估 Gatekeeper。Tauri 更新签名应用于贴票据后重新生成的最终 `.app.tar.gz`，安装包和更新包均复核票据和签名身份后才进入发布汇总。CI 用一次性的钥匙串提交公证。公开 Actions 仅显示每个架构的验收状态；团队维护者可以凭本机钥匙串配置运行 `xcrun notarytool history --keychain-profile lumo-notary`，在 Apple 公证服务中查看提交详情。历史归档和复用产物也须通过 Mac 签名与票据检查。
+编译前，`Client release` 直接绑定 `macos-release` 环境检查 P12 是否能用配置的密码打开，并检查 Apple 公证配置的格式。macOS 编译阶段只上传待签应用。独立签名 job 同样直接绑定该环境，使用固定 SHA-256 的 `rcodesign` 完成 Developer ID 签名。Apple 凭据按步骤传入预检、签名和公证，临时文件仅保存在 runner 的受限目录。公证步骤单独读取 Apple 账户和 App 专用密码，Apple 返回 `Accepted` 后才贴票据并评估 Gatekeeper。Tauri 更新签名应用于贴票据后重新生成的最终 `.app.tar.gz`，安装包和更新包均复核票据和签名身份后才进入发布汇总。CI 用一次性的钥匙串提交公证。公开 Actions 仅显示每个架构的验收状态；团队维护者可以凭本机钥匙串配置运行 `xcrun notarytool history --keychain-profile lumo-notary`，在 Apple 公证服务中查看提交详情。历史归档和复用产物也须通过 Mac 签名与票据检查。
 
 首次切换 Developer ID 时，已安装的旧自签名 macOS 客户端需要从官网下载公证版并覆盖安装一次。新版继续使用原来的更新签名公钥，并检查后续候选应用的 Apple Developer ID Team 和 Bundle ID。
 
@@ -131,11 +131,14 @@ macOS 编译阶段只上传待签应用。独立发布 job 使用固定 SHA-256 
 | tag / 草稿写入预检 | 根据完整 GitHub 错误修复发布凭据，再重跑失败任务 | 尚未开始签名或编译 |
 | 签名预检 | 恢复原 P12、对应密码或更新密钥后重跑失败 job | 预检成功后才开始 |
 | 某个平台构建 | 原运行 Re-run failed jobs | 只重跑失败平台 |
+| macOS 正式签名或公证 | 原运行 Re-run failed jobs | 复用已构建的待签归档 |
 | 汇总、GitHub API 或上传 | 原运行重跑失败 job；发布工具已修复时使用 `artifact_run_id` | 复用成功归档 |
 | 公开 Release 后官网同步或回合 PR | 重跑失败 job，或用 `mode=sync`、`ref=v<version>` | 否；无需旧构建归档 |
 | 归档已过期或缺失 | 从同一已验证源码重新构建 | 是；不能跳过来源和签名校验 |
 
-复用归档时，计划阶段要求旧运行为本仓库已经完成的 Client release，并且 tag 或主分支来源通过 Verify，四个平台均有成功构建记录，并且四份 `client-<platform>` 归档未过期。支持改造前的直接构建 job 和改造后的可复用工作流 job。下载后仍重新核对产品来源、版本、哈希和签名。同步一个已经公开的版本时，不要求保留这些构建归档。
+当 macOS 签名或公证失败时，在原运行选择 **Re-run failed jobs**，可使用已有的 `prepared-mac-*` 归档。旧版工作流需要恢复时，可从 `main` 运行 **Client release macOS recovery**，填写原构建运行 ID、原标签及其提交，然后将恢复运行 ID 填到 **Client release** 的 `artifact_run_id`。
+
+复用归档时，计划阶段要求旧运行为本仓库已经完成的 Client release，并且 tag 或主分支来源通过 Verify，四个平台均有成功构建记录，并且四份 `client-<platform>` 归档未过期。支持直接构建 job、历史可复用工作流 job 和独立 macOS 恢复工作流。下载后仍重新核对产品来源、版本、哈希和签名。同步一个已经公开的版本时，不要求保留这些构建归档。
 
 GitHub 读取请求遇到网络错误、429、部分 5xx 或明确限流的 403 时，最多尝试三次，单次重试等待不超过 5 秒。普通权限 403、404、较长限流直接失败，错误保留 HTTP 状态、GitHub request ID、结构化错误消息和要求的权限；凭据与控制字符会被过滤。POST、PATCH 和上传不做盲目重试；重跑发布步骤时先读取既有草稿和附件，再补齐缺失内容。
 
@@ -156,7 +159,7 @@ Intel macOS runner 可通过仓库变量 `LUMO_MACOS_INTEL_RUNNER` 统一选择�
 
 Node 堆上限继续为 8 GiB，避免已经发生过的 Vite 默认堆内存溢出。pnpm 使用冻结 lockfile 和 store 缓存。Rust 禁用 release 增量编译；缓存按系统、架构、目标和依赖区分，不合并 Verify 的测试 profile 与 release profile。正式安装包、更新归档和 APK 已经压缩，Actions 上传使用 `compression-level: 0`，避免再次压缩消耗 CPU。
 
-`Client release` 每周在通过 Verify 的 `main` 上，以 `check` 模式补齐桌面 Rust release 缓存。精确命中的目标跳过编译。手动在 `main` 运行 `mode=check` 也会补齐缓存，并执行完整四平台检查构建。正式 tag 仍从固定源码构建和签名，读取 `main` 缓存。每个桌面任务记录精确命中状态，并提供独立的 `build-timings-<platform>` Cargo 报告，便于对照冷、热构建。
+`Client release` 每周在通过 Verify 的 `main` 上，以 `check` 模式补齐桌面 Rust release 缓存。精确命中的目标跳过编译。手动在 `main` 运行 `mode=check` 也会补齐缓存，并执行完整四平台检查构建。正式 tag 仍从固定源码构建和签名，读取默认分支 `main` 的缓存。release 缓存只在 `main` 保存，以便后续标签使用同一份缓存。每个桌面任务记录精确命中状态，并提供独立的 `build-timings-<platform>` Cargo 报告，便于对照冷、热构建。
 
 版本计划和 tag / 私有草稿预检仅使用 Node 内置模块，不安装工作区依赖。汇总与官网同步使用隔离 linker，只安装 `@lumo/server...` 的生产依赖；实际的客户端与签名预检继续使用完整冻结依赖。这样避免在每个元数据 job 恢复约 263 MB 的完整 pnpm store、安装 Expo、编辑器和插件构建工具。最小安装回归已在不含其他 app、插件和根开发依赖的临时目录中通过：78 项依赖条目，离线 store 安装及模块加载共 1.07 秒；这不是 GitHub 冷网络耗时的承诺。
 
