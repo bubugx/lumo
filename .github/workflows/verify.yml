@@ -115,7 +115,11 @@ jobs:
 
   headless-linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -125,6 +129,8 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - name: Use the upstream Rust registry in hosted CI
+        run: mv .cargo/config.toml .cargo/config.local-toml
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -139,16 +145,40 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             xvfb \
-            patchelf
+            x11-utils \
+            libfuse2t64 \
+            patchelf \
+            rpm \
+            squashfs-tools \
+            file
       - run: pnpm install --frozen-lockfile
-      - name: Build the headless Host binary
-        run: cargo build --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --bin lumo
-      - name: Verify the Linux headless Host contract
-        run: node scripts/verify-headless-host.mjs --output work/headless-host-linux-contract.json
+      - name: Run the Linux Rust library suite
+        run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
+      - name: Check the desktop TypeScript projects
+        run: pnpm --filter @lumo/desktop run check
+      - name: Build Linux Headless Host packages
+        env:
+          VITE_LUMO_API: https://lumo.example.com
+          LUMO_UPDATE_SERVICE: https://lumo.example.com
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: pnpm run package:headless-host:linux
+      - name: Verify the packaged Linux Host binary
+        env:
+          LUMO_HEADLESS_BINARY: apps/desktop/src-tauri/target/release/lumo
+        run: |
+          node scripts/verify-headless-host.mjs --output work/headless-host-linux-contract.json
+          node --experimental-strip-types scripts/verify-headless-host-relay.mjs --output work/headless-host-linux-relay.json
       - uses: actions/upload-artifact@v4
         with:
           name: headless-host-linux-contract
-          path: work/headless-host-linux-contract.json
+          path: |
+            work/headless-host-linux-contract.json
+            work/headless-host-linux-relay.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: headless-host-linux-packages
+          path: work/headless-host-linux-packages/*
           if-no-files-found: error
 
   verified:

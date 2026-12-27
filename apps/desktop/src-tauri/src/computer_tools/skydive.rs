@@ -114,9 +114,8 @@ impl Policy {
     }
 }
 
-// Reuse the small authorization projection, bound to the exact file generation
-// (including Unix ctime). Every call and pre-write check re-stats the file; no
-// TTL is involved, and same-size/mtime in-place revocations invalidate it too.
+// Use the same authorization projection as other plugin operations. Each
+// pre-write check sees the current configuration.
 pub(crate) fn enabled_at(file: &std::path::Path) -> bool {
     policy_at(file).is_ok_and(|policy| policy.enabled)
 }

@@ -100,26 +100,36 @@ pub(crate) fn stamp(meta: &std::fs::Metadata) -> Result<Stamp, String> {
 }
 static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Stamp, Value)>>> = OnceLock::new();
 pub(crate) fn read(file: &Path) -> Result<Value, String> {
-    let mut cache = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| "插件授权缓存不可用")?;
-    // ctime also invalidates same-size in-place writes with restored mtime.
-    // Atomic workspace replacement changes the file identity. Re-stat every
-    // call so revocations, removals and external saves invalidate immediately.
+    // Linux can report identical ctime for writes in the same clock tick.
+    // Re-read permissions here so restoring mtime cannot keep a revoked grant cached.
+    let mut cache = if cfg!(target_os = "linux") {
+        None
+    } else {
+        Some(
+            CACHE
+                .get_or_init(Default::default)
+                .lock()
+                .map_err(|_| "插件授权缓存不可用")?,
+        )
+    };
+    // Atomic workspace replacement changes the file identity.
     for _ in 0..3 {
-        let current = stamp(&std::fs::metadata(file).map_err(|e| e.to_string())?)?;
-        if let Some((old, value)) = cache.get(file) {
-            if *old == current {
-                return Ok(value.clone());
+        if let Some(entries) = &cache {
+            let current = stamp(&std::fs::metadata(file).map_err(|e| e.to_string())?)?;
+            if let Some((old, value)) = entries.get(file) {
+                if *old == current {
+                    return Ok(value.clone());
+                }
             }
         }
         let handle = File::open(file).map_err(|e| e.to_string())?;
         if let Some((opened, value)) = read_current_projection(file, handle)? {
-            if cache.len() >= 16 {
-                cache.clear();
+            if let Some(entries) = &mut cache {
+                if entries.len() >= 16 {
+                    entries.clear();
+                }
+                entries.insert(file.to_path_buf(), (opened, value.clone()));
             }
-            cache.insert(file.to_path_buf(), (opened, value.clone()));
             return Ok(value);
         }
     }
@@ -145,7 +155,7 @@ fn read_current_projection(file: &Path, handle: File) -> Result<Option<(Stamp, V
 /// already has parsed data. Bind it to that exact file generation, never a
 /// later writer's metadata. This keeps streaming saves off the read hot path.
 pub(crate) fn remember(file: &Path, metadata: &std::fs::Metadata, snapshot: &Value) {
-    if file.file_name().and_then(|n| n.to_str()) != Some("workspace.json") {
+    if cfg!(target_os = "linux") || file.file_name().and_then(|n| n.to_str()) != Some("workspace.json") {
         return;
     }
     let Ok(written) = stamp(metadata) else { return };
@@ -216,17 +226,20 @@ mod tests {
         let file = dir.join("workspace.json");
         let state = serde_json::json!({"plugins":[{"id":"p","enabled":true,"manifest":{}}],"sessions":[],"workspaces":[],"resources":[]});
         crate::storage::save(&file, &state).unwrap();
-        let expected = stamp(&std::fs::metadata(&file).unwrap()).unwrap();
-        assert!(
-            CACHE
-                .get()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .get(&file)
-                .is_some_and(|(saved, _)| *saved == expected),
-            "owned atomic saves seed the exact post-rename generation"
-        );
+        #[cfg(not(target_os = "linux"))]
+        {
+            let expected = stamp(&std::fs::metadata(&file).unwrap()).unwrap();
+            assert!(
+                CACHE
+                    .get()
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .get(&file)
+                    .is_some_and(|(saved, _)| *saved == expected),
+                "owned atomic saves seed the exact post-rename generation"
+            );
+        }
         let original = std::fs::read_to_string(&file)
             .unwrap()
             .replace("true", "true ");

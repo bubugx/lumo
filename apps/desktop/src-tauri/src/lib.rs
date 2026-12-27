@@ -3184,7 +3184,10 @@ pub fn run() {
                 macos::align_titlebar(app.handle());
             }
             let previous = app.path().app_data_dir()?;
-            let previous = if !previous.join("workspace.json").exists()
+            let previous = if headless && std::env::var_os("LUMO_HOST_DATA_ROOT").is_some() {
+                // An explicitly selected service profile must not import desktop data.
+                destination.clone()
+            } else if !previous.join("workspace.json").exists()
                 && app.config().identifier == "studio.lumo.desktop"
             {
                 previous
@@ -3318,7 +3321,7 @@ pub fn run() {
             host_queue_runtime::start_all(app.handle().clone());
             if headless {
                 let owner = app.handle().clone();
-                tauri::async_runtime::spawn(async move { remote::resume_host_pairing(owner).await });
+                tauri::async_runtime::spawn(async move { remote::resume_host_pairings(owner).await });
                 headless_host::start(app.handle().clone(), destination.clone());
             }
             task_inbox::automation::start(app.handle().clone());

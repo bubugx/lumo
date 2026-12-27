@@ -24,22 +24,29 @@ docker run --rm \
       curl \
       xz-utils \
       build-essential \
+      git \
       pkg-config \
       libwebkit2gtk-4.1-dev \
       libgtk-3-dev \
       libayatana-appindicator3-dev \
       librsvg2-dev \
       xvfb \
+      x11-utils \
       patchelf
 
-    node_version=22.13.0
-    node_archive="node-v${node_version}-linux-x64"
+    case "$(uname -m)" in
+      x86_64) node_arch=x64 ;;
+      aarch64) node_arch=arm64 ;;
+      *) echo "Unsupported Linux architecture" >&2; exit 1 ;;
+    esac
+    node_version=22.22.3
+    node_archive="node-v${node_version}-linux-${node_arch}"
     curl --fail --silent --show-error --location \
       "https://nodejs.org/dist/v${node_version}/${node_archive}.tar.xz" \
       --output "/tmp/${node_archive}.tar.xz"
     tar -xJf "/tmp/${node_archive}.tar.xz" --directory /opt
     export PATH="/opt/${node_archive}/bin:${PATH}"
-    corepack enable
+    npm install --global "$(node -p "require(\"./package.json\").packageManager")"
 
     rustup_url=https://sh.rustup.rs
     curl --fail --silent --show-error --location "$rustup_url" | sh -s -- -y --profile minimal

@@ -174,15 +174,17 @@ async fn dispatch(app: &AppHandle, method: &str, params: Value) -> Result<Value,
             let id = params["id"].as_str().ok_or("缺少任务标识")?;
             remote_tasks::dispatch(app, "local-host", "native_stop", json!({"id":id})).await
         }
-        "host.shutdown" => {
-            EXIT_ALLOWED.store(true, Ordering::Release);
-            if let Some(root) = app.state::<Hub>().file.parent().map(Path::to_path_buf) {
-                let _ = std::fs::remove_file(endpoint_path(&root));
-            }
-            app.exit(0);
-            Ok(json!({"ok":true}))
-        }
+        "host.shutdown" => Ok(json!({"ok":true})),
         _ => Err("Host 操作不存在".into()),
+    }
+}
+
+fn shutdown(app: &AppHandle, code: i32) {
+    if !EXIT_ALLOWED.swap(true, Ordering::AcqRel) {
+        if let Some(root) = app.state::<Hub>().file.parent() {
+            let _ = std::fs::remove_file(endpoint_path(root));
+        }
+        app.exit(code);
     }
 }
 
@@ -192,6 +194,7 @@ async fn handle_connection(mut socket: TcpStream, app: AppHandle, token: Arc<Str
         _ => return,
     };
     let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let method = request["method"].as_str().unwrap_or_default();
     let result = if request["token"].as_str() != Some(token.as_str()) {
         Err("Host 身份验证失败".into())
     } else if !request
@@ -202,24 +205,39 @@ async fn handle_connection(mut socket: TcpStream, app: AppHandle, token: Arc<Str
     } else {
         dispatch(
             &app,
-            request["method"].as_str().unwrap_or_default(),
+            method,
             request.get("params").cloned().unwrap_or_else(|| json!({})),
         )
         .await
     };
+    let stop = method == "host.shutdown" && result.is_ok();
     let _ = timeout(
         Duration::from_secs(30),
         write_frame(&mut socket, &response(&id, result)),
     )
     .await;
+    if stop {
+        shutdown(&app, 0);
+    }
 }
 
 pub fn start(app: AppHandle, root: PathBuf) {
     tauri::async_runtime::spawn(async move {
+        #[cfg(unix)]
+        let mut terminate =
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(signal) => signal,
+                Err(error) => {
+                    eprintln!("无法监听 Host 退出信号：{error}");
+                    shutdown(&app, 1);
+                    return;
+                }
+            };
         let listener = match TcpListener::bind(("127.0.0.1", 0)).await {
             Ok(listener) => listener,
             Err(error) => {
                 eprintln!("无法启动 Headless Host RPC：{error}");
+                shutdown(&app, 1);
                 return;
             }
         };
@@ -227,6 +245,7 @@ pub fn start(app: AppHandle, root: PathBuf) {
             Ok(address) => address.port(),
             Err(error) => {
                 eprintln!("无法读取 Headless Host 端口：{error}");
+                shutdown(&app, 1);
                 return;
             }
         };
@@ -242,7 +261,16 @@ pub fn start(app: AppHandle, root: PathBuf) {
         };
         if let Err(error) = write_endpoint(&root, &endpoint_record) {
             eprintln!("无法写入 Headless Host 端点：{error}");
+            shutdown(&app, 1);
             return;
+        }
+        #[cfg(unix)]
+        {
+            let owner = app.clone();
+            tauri::async_runtime::spawn(async move {
+                terminate.recv().await;
+                shutdown(&owner, 0);
+            });
         }
         loop {
             let Ok((socket, _)) = listener.accept().await else {
@@ -252,7 +280,7 @@ pub fn start(app: AppHandle, root: PathBuf) {
             let token = token.clone();
             tauri::async_runtime::spawn(handle_connection(socket, app, token));
         }
-        let _ = std::fs::remove_file(endpoint_path(&root));
+        shutdown(&app, 1);
     });
 }
 

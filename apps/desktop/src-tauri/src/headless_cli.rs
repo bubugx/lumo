@@ -38,9 +38,12 @@ pub(crate) fn run(args: &ArgMatches) -> Result<Output, String> {
     let root = headless_host::data_root(&home, "studio.lumo.desktop");
     match args.subcommand() {
         Some(("start", args)) => {
-            let endpoint = ensure_host(&root, args.get_flag("foreground"))?;
+            let mut status = ensure_host(&root, args.get_flag("foreground"))?;
+            if let Some(fields) = status.as_object_mut() {
+                fields.remove("token");
+            }
             Ok(output(
-                endpoint,
+                status,
                 if args.get_flag("foreground") {
                     "Lumo Host 已停止"
                 } else {
@@ -192,6 +195,9 @@ fn ensure_host(root: &Path, foreground: bool) -> Result<Value, String> {
         .map_err(|error| format!("无法启动 Lumo Host：{error}"))?;
     if foreground {
         let status = child.wait().map_err(|error| error.to_string())?;
+        if !status.success() {
+            return Err(format!("Lumo Host 启动失败：{status}"));
+        }
         return Ok(json!({
             "stopped": true,
             "exitCode": status.code(),

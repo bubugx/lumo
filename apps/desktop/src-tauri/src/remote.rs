@@ -37,48 +37,37 @@ fn remote_channel(channel: Option<String>) -> Result<String, String> {
     Ok(channel)
 }
 
-/// A headless Host has no renderer to reconnect a trusted desktop pairing.
-/// Restore that one long-lived relay session after native state is ready.
-pub(crate) async fn resume_host_pairing(app: AppHandle) {
-    if app
-        .state::<Relay>()
-        .0
-        .lock()
-        .await
-        .collaboration_access()
-        .is_none()
-    {
+/// Reconnect the saved pairings without a desktop renderer.
+pub(crate) async fn resume_host_pairings(app: AppHandle) {
+    let Some(grant) = app.state::<Relay>().0.lock().await.collaboration_access() else {
         return;
-    }
-    let pairing = match transport::saved(&app, "desktop") {
-        Ok(value) if value["trusted"] == true && value["revokePending"] != true => value,
-        _ => return,
     };
-    let required = |key: &str| {
-        pairing[key]
-            .as_str()
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| format!("配对记录缺少 {key}"))
-    };
-    let config = match (
-        required("server"),
-        required("room"),
-        required("desktopToken"),
-        required("key"),
-    ) {
-        (Ok(server), Ok(room), Ok(token), Ok(key)) => transport::Config {
-            server,
-            room,
-            token,
-            key: Some(key),
-            connection_id: format!("headless-{}", uuid::Uuid::new_v4()),
-            channel: "desktop".into(),
-        },
-        _ => return,
-    };
-    if let Err(error) = transport::connect(app, None, config).await {
-        eprintln!("无法恢复 Headless Host 远程配对：{error}");
+    for channel in ["desktop", "mobile"] {
+        let Ok(pairing) = transport::saved(&app, channel) else {
+            continue;
+        };
+        if pairing["trusted"] != true
+            || pairing["revokePending"] == true
+            || !matches!(pairing["scope"].as_str(), None | Some("collaboration" | "collaboration_screen"))
+        {
+            continue;
+        }
+        let field = |name: &str| pairing[name].as_str().filter(|value| !value.is_empty());
+        let (Some(server), Some(room), Some(token), Some(key)) = (
+            field("server"), field("room"), field("desktopToken"), field("key"),
+        ) else {
+            continue;
+        };
+        if let Err(error) = transport::connect(app.clone(), Some(&grant.info.id), transport::Config {
+            server: server.into(),
+            room: room.into(),
+            token: token.into(),
+            key: Some(key.into()),
+            connection_id: uuid::Uuid::new_v4().to_string(),
+            channel: channel.into(),
+        }).await {
+            eprintln!("无法恢复 Headless Host 远程配对：{error}");
+        }
     }
 }
 

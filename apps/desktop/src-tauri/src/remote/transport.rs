@@ -151,7 +151,14 @@ async fn native(
     } else if method == "desktop_ping" {
         Ok(json!({"ok":true}))
     } else if method.starts_with("native_") {
-        crate::remote_tasks::dispatch(app, &c.room, method, args()).await
+        let mut params = args();
+        if matches!(method, "native_projects" | "native_project_create") {
+            if let Some(params) = params.as_object_mut() {
+                params.remove("includePaths");
+                params.remove("includePath");
+            }
+        }
+        crate::remote_tasks::dispatch(app, &c.room, method, params).await
     } else {
         crate::remote_availability::dispatch(app, method, args()).await
     };

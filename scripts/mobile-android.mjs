@@ -55,6 +55,7 @@ const run = (command, args, cwd) =>
       code === 0 ? done() : fail(Error(`${command} 退出：${code ?? signal}`)),
     );
   });
+await run(process.execPath, ["scripts/prepare-mermaid.mjs"], mobile);
 await run(
   process.platform === "win32" ? "pnpm.cmd" : "pnpm",
   ["exec", "expo", "prebuild", "--platform", "android", "--no-install"],
