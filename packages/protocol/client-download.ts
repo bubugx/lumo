@@ -2,9 +2,6 @@ const legacyPath = /^\/downloads\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const releasePath =
   /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/releases\/download\/[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-export const linuxDownloadPlatforms = ["linux-x64", "linux-arm64"] as const;
-export const linuxDownloadFormats = { deb: "DEB", rpm: "RPM", appimage: "AppImage" } as const;
-
 export function githubDownloadURL(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   try {

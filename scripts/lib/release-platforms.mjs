@@ -1,8 +1,3 @@
-import {
-  linuxDownloadFormats,
-  linuxDownloadPlatforms,
-} from "../../packages/protocol/client-download.ts";
-
 const existingPlatforms = {
   "mac-arm64": "darwin-aarch64",
   "mac-x64": "darwin-x86_64",
@@ -10,9 +5,12 @@ const existingPlatforms = {
   android: null,
 };
 
+const linuxPlatforms = ["linux-x64", "linux-arm64"];
+const linuxFormats = ["deb", "rpm", "appimage"];
+
 export const platforms = {
   ...existingPlatforms,
-  ...Object.fromEntries(linuxDownloadPlatforms.map((platform) => [platform, null])),
+  ...Object.fromEntries(linuxPlatforms.map((platform) => [platform, null])),
 };
 
 export const installerExtensions = {
@@ -21,11 +19,9 @@ export const installerExtensions = {
   "windows-x64": { "windows-x64": ".exe" },
   android: { android: ".apk" },
   ...Object.fromEntries(
-    linuxDownloadPlatforms.map((platform) => [
+    linuxPlatforms.map((platform) => [
       platform,
-      Object.fromEntries(
-        Object.keys(linuxDownloadFormats).map((format) => [`${platform}-${format}`, `.${format}`]),
-      ),
+      Object.fromEntries(linuxFormats.map((format) => [`${platform}-${format}`, `.${format}`])),
     ]),
   ),
 };
