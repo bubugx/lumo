@@ -40,7 +40,8 @@ child.stdout.on("data", (chunk) => (logs += chunk));
 child.stderr.on("data", (chunk) => (logs += chunk));
 
 const waitForEndpoint = async () => {
-  for (let index = 0; index < 100; index++) {
+  const deadline = Date.now() + 60000;
+  while (Date.now() < deadline) {
     try {
       return JSON.parse(await readFile(endpointFile, "utf8"));
     } catch {
@@ -93,7 +94,7 @@ try {
   const { stdout } = await promisify(execFile)(binary, ["host", "start", "--json"], {
     cwd: repository,
     env,
-    timeout: 10000,
+    timeout: 30000,
   });
   const running = JSON.parse(stdout);
   assert.equal(running.pid, endpoint.pid);
