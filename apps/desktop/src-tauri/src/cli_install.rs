@@ -157,6 +157,16 @@ pub fn managed_path(root: &Path, base: &str) -> String {
         .into_owned()
 }
 fn version_at_least(actual: &str, required: &str) -> bool {
+    // Disjoint Node.js ranges exclude unsupported intermediate releases.
+    // Keep the numeric minimum check for existing catalog entries.
+    if required.contains("||") {
+        let Ok(version) = semver::Version::parse(actual.trim().trim_start_matches('v')) else {
+            return false;
+        };
+        return required.split("||").any(|part| {
+            semver::VersionReq::parse(part.trim()).is_ok_and(|range| range.matches(&version))
+        });
+    }
     let parse = |s: &str| {
         s.trim()
             .trim_start_matches('v')

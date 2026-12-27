@@ -24,6 +24,30 @@ fn plan() -> Plan {
 }
 
 #[test]
+fn harness_checks_both_supported_node_lines() {
+    let catalog = Catalog::bundled().unwrap();
+    let (_, method) = catalog
+        .select("dsh", "managed-npm", "windows", "x86_64")
+        .unwrap();
+    let requirement = method.node.as_deref().unwrap();
+    for version in [
+        "v24.9.0",
+        "24.22.2",
+        "25.1.0",
+        "26.13.0",
+        "26.13.1-rc.1",
+        "invalid",
+    ] {
+        assert!(!version_at_least(version, requirement), "{version}");
+    }
+    for version in ["v24.22.3", "24.24.0", "26.13.1", "27.0.0"] {
+        assert!(version_at_least(version, requirement), "{version}");
+    }
+    assert!(version_at_least("v24.10.0", "24.9"));
+    assert!(!version_at_least("v22.9.0", "22.19"));
+}
+
+#[test]
 fn official_runtime_covers_platforms_and_catalog_requirements() {
     for os in ["macos", "windows", "linux"] {
         for arch in ["aarch64", "x86_64"] {
