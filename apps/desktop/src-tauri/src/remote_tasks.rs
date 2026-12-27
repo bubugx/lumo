@@ -299,6 +299,44 @@ pub async fn dispatch(
             .await
             .map_err(|e| e.to_string())?
         }
+        "native_projects" => {
+            let owner = app.clone();
+            let include_paths = args["includePaths"] == true;
+            tauri::async_runtime::spawn_blocking(move || {
+                let hub = owner.state::<Hub>();
+                let _lock = hub.save_lock.blocking_lock();
+                crate::remote_projects::list_host(&hub.file, &hub.host, include_paths)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        "native_project_create" => {
+            let request_id = str_arg(&args, "requestId")?.to_owned();
+            let name = str_arg(&args, "name")?.to_owned();
+            let path = str_arg(&args, "path")?.to_owned();
+            let owner = app.clone();
+            let room = room.to_owned();
+            let (project, events) = tauri::async_runtime::spawn_blocking(move || {
+                let hub = owner.state::<Hub>();
+                let _lock = hub.save_lock.blocking_lock();
+                crate::remote_projects::create_host(
+                    &hub.file,
+                    &hub.host,
+                    &room,
+                    &request_id,
+                    &name,
+                    &path,
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            crate::host_execution::publish(app, events);
+            if args["includePath"] == true {
+                Ok(project)
+            } else {
+                Ok(json!({"id":project["id"],"name":project["name"]}))
+            }
+        }
         "native_stop" | "native_approval" => {
             let id = str_arg(&args, "id")?.to_owned();
             let key = room.to_owned();

@@ -1,3 +1,4 @@
+use rusqlite::TransactionBehavior;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 fn home() -> Result<PathBuf, String> {
@@ -75,6 +76,113 @@ pub fn target(path: &Path) -> Result<Value, String> {
         Err("请选择普通文件或文件夹".into())
     }
 }
+
+fn project_name(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().count() > 120 || value.chars().any(char::is_control) {
+        return Err("项目名称无效".into());
+    }
+    Ok(value.to_owned())
+}
+
+fn project_path(value: &str) -> Result<PathBuf, String> {
+    let path = std::fs::canonicalize(value).map_err(|_| "项目目录不存在")?;
+    if !path.is_dir() {
+        return Err("项目路径必须是文件夹".into());
+    }
+    Ok(path)
+}
+
+/// Lists projects from the host-owned projection. Callers must not read
+/// workspace.json directly because structural changes may still be in the
+/// SQLite event journal awaiting projection rebase.
+pub(crate) fn list_host(
+    file: &Path,
+    store: &crate::host_store::HostStore,
+    include_paths: bool,
+) -> Result<Value, String> {
+    let snapshot = crate::host_snapshot::load(file, store)?;
+    let projects = snapshot["workspaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|project| project["hidden"] != true)
+        .map(|project| {
+            if include_paths {
+                project.clone()
+            } else {
+                json!({"id":project["id"],"name":project["name"]})
+            }
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "projects": projects,
+    }))
+}
+
+/// Atomically adds a project to the host projection and event journal. The
+/// request ID is the command identity, so retrying a lost response is safe.
+pub(crate) fn create_host(
+    file: &Path,
+    store: &crate::host_store::HostStore,
+    room: &str,
+    request_id: &str,
+    name: &str,
+    path: &str,
+) -> Result<(Value, Vec<crate::host_store::StoredEvent>), String> {
+    crate::host_store::valid_id(request_id)?;
+    crate::host_store::valid_id(room)?;
+    let name = project_name(name)?;
+    let path = project_path(path)?;
+    let snapshot = crate::host_snapshot::load(file, store)?;
+    let project_id = format!("remote-project-{}", &crate::host_store::fingerprint(
+        &json!({"room": room, "requestId": request_id}),
+    )[..24]);
+    let existing = snapshot["workspaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|project| project["id"] == project_id)
+        .cloned();
+    if let Some(project) = existing {
+        if project["name"] == name && project["path"] == path.to_string_lossy().as_ref() {
+            return Ok((project, vec![]));
+        }
+        return Err("该项目请求标识已用于其他项目".into());
+    }
+    let project = json!({
+        "id": project_id,
+        "name": name,
+        "path": path,
+        "homePath": path,
+        "roots": [],
+    });
+    let command = format!(
+        "remote.project-{}",
+        &crate::host_store::fingerprint(&json!({"room": room, "requestId": request_id}))[..48]
+    );
+    let session = format!(
+        "remote-project-{}",
+        &crate::host_store::fingerprint(&json!({"room": room}))[..24]
+    );
+    let mut db = store.connection()?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    let committed = crate::host_sessions::commit_change(
+        &tx,
+        &command,
+        &session,
+        &snapshot,
+        crate::host_sessions::Change {
+            collection: crate::host_sessions::Collection::Workspaces,
+            id: project_id,
+            value: project.clone(),
+        },
+    )?;
+    tx.commit().map_err(|error| error.to_string())?;
+    Ok((project, committed.event.into_iter().collect()))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +209,43 @@ mod tests {
             std::os::unix::fs::symlink(root.parent().unwrap(), root.join("escape")).unwrap();
             assert!(validate(&root, root.join("escape").to_str().unwrap()).is_err());
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn host_project_creation_is_idempotent_and_publishes_one_event() {
+        let root = std::env::temp_dir().join(format!("lumo-host-project-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = crate::host_store::HostStore::open(&root.join("host-runtime")).unwrap();
+        let file = root.join("workspace.json");
+        std::fs::write(
+            &file,
+            serde_json::json!({
+                "version": 1,
+                "sessions": [],
+                "workspaces": [],
+                "agents": [],
+                "profiles": [],
+                "roles": [],
+                "resources": [],
+                "plugins": [],
+                "hostEventCursor": 0,
+                "hostSessionRevision": 0,
+                "activeSession": "",
+                "activeWorkspace": ""
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (first, events) = create_host(&file, &store, "room", "request", "Project", "/tmp").unwrap();
+        assert_eq!(events.len(), 1);
+        let (second, replayed) = create_host(&file, &store, "room", "request", "Project", "/tmp").unwrap();
+        assert_eq!(first, second);
+        assert!(replayed.is_empty());
+        assert!(create_host(&file, &store, "room", "request", "Different", "/tmp").is_err());
+        assert_eq!(store.replay(0, None, 10).unwrap().events.len(), 1);
+        let remote_view = list_host(&file, &store, false).unwrap();
+        assert!(remote_view["projects"][0].get("path").is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

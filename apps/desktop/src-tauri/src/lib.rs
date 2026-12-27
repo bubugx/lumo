@@ -47,6 +47,8 @@ mod clipboard_staging;
 mod host_authority;
 mod host_events;
 mod host_execution;
+mod headless_cli;
+mod headless_host;
 mod host_preparation;
 mod host_queue;
 mod host_queue_runtime;
@@ -2985,7 +2987,11 @@ fn open_browser(app: AppHandle, url: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let launch_started = std::time::Instant::now();
-    let context = tauri::generate_context!();
+    let headless = std::env::args().any(|arg| arg == "--headless-host");
+    let mut context = tauri::generate_context!();
+    if headless {
+        context.config_mut().app.windows.clear();
+    }
     #[cfg(target_os = "macos")]
     macos::enable_overlay_scrollbars();
     #[cfg(windows)]
@@ -2997,7 +3003,11 @@ pub fn run() {
         context
     };
     let home = user_home::directory().expect("Lumo 无法读取用户目录");
-    let destination = data_home::root(&home, &context.config().identifier);
+    let destination = if headless {
+        headless_host::data_root(&home, &context.config().identifier)
+    } else {
+        data_home::root(&home, &context.config().identifier)
+    };
     // Startup recovery owns every interrupted receipt in this data root.
     let Some(lease) = data_home::try_lease(&destination).expect("Lumo 无法锁定客户端数据目录") else {
         #[cfg(windows)]
@@ -3102,6 +3112,26 @@ pub fn run() {
             };
             let file =
                 data_home::initialize(&destination, &previous).map_err(std::io::Error::other)?;
+            if headless && !file.is_file() {
+                storage::save(
+                    &file,
+                    &json!({
+                        "version": 1,
+                        "sessions": [],
+                        "workspaces": [],
+                        "agents": [],
+                        "profiles": [],
+                        "roles": [],
+                        "resources": [],
+                        "plugins": [],
+                        "hostEventCursor": 0,
+                        "hostSessionRevision": 0,
+                        "activeSession": "",
+                        "activeWorkspace": ""
+                    }),
+                )
+                .map_err(std::io::Error::other)?;
+            }
             // The bundled tool instructions remain available even if the
             // user's shared library cannot currently accept new files.
             if let Err(error) = skills::online::install_builtin(&destination.to_string_lossy()) {
@@ -3202,6 +3232,9 @@ pub fn run() {
                 if let Some(window) = app.get_webview_window("main") { let _ = window.hide(); }
             }
             host_queue_runtime::start_all(app.handle().clone());
+            if headless {
+                headless_host::start(app.handle().clone(), destination.clone());
+            }
             task_inbox::automation::start(app.handle().clone());
             task_inbox::concierge::runtime::start(app.handle().clone());
             notifications::wechat::start(app.handle().clone());
@@ -3620,6 +3653,14 @@ pub fn run() {
         .build(context)
         .expect("Lumo 无法启动")
         .run(move |app, event| {
+            if headless {
+                if let tauri::RunEvent::ExitRequested { api, .. } = &event {
+                    if !headless_host::exit_allowed() {
+                        api.prevent_exit();
+                        return;
+                    }
+                }
+            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = &event {
                 let _ = focus_main(app.clone());

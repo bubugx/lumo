@@ -182,6 +182,7 @@ try {
     turns: turns.map((t) => ({ task: t.task, pid: t.pid })),
     checkedAt: new Date().toISOString(),
   };
+  await mkdir("work/agent-install-research", { recursive: true });
   await writeFile(
     "work/agent-install-research/host-queue-native-result.json",
     JSON.stringify(evidence, null, 2),

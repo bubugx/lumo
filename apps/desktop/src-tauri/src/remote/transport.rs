@@ -121,6 +121,8 @@ async fn native(
             | "native_run"
             | "native_tasks"
             | "native_catalog"
+            | "native_projects"
+            | "native_project_create"
             | "native_stop"
             | "native_approval"
     ) {
@@ -250,7 +252,7 @@ pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Resu
                                             let response=match native(&owner,&c,&access,&body,peer.subscribe()).await {Ok(Some(v))=>v,Ok(None)=>continue,Err(e)=>json!({"type":"response","id":body["id"],"error":e})};
                                             transmit_peer(&write,packet(&c,response)?)?;continue;
                                         }
-                                        if method.starts_with("remote_screen_") || matches!(method,"availability_status"|"availability_update"|"wake_device"|"native_run"|"native_tasks"|"native_catalog"|"native_stop"|"native_approval"){
+                                        if method.starts_with("remote_screen_") || matches!(method,"availability_status"|"availability_update"|"wake_device"|"native_run"|"native_tasks"|"native_catalog"|"native_projects"|"native_project_create"|"native_stop"|"native_approval"){
                                             if requests.len()>=16 {
                                                 write.peer(packet(&c,json!({"type":"response","id":body["id"],"error":"电脑正在处理较多请求，请稍后核对原操作"}))?,false)?;
                                             } else {

@@ -19,6 +19,16 @@ struct CommandGroup {
 
 const COMMAND_GROUPS: &[CommandGroup] = &[
     CommandGroup {
+        name: "host",
+        configure: crate::headless_cli::command,
+        run: crate::headless_cli::run,
+    },
+    CommandGroup {
+        name: "run",
+        configure: crate::headless_cli::run_command,
+        run: crate::headless_cli::run_task,
+    },
+    CommandGroup {
         name: "skill",
         configure: crate::skills::cli::command,
         run: crate::skills::cli::run,
