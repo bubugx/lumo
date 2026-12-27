@@ -3,6 +3,8 @@ name: Client release
 on:
   push:
     tags: ["v*"]
+  schedule:
+    - cron: "37 3 * * 2"
   workflow_dispatch:
     inputs:
       ref:
@@ -97,13 +99,16 @@ jobs:
       - name: Explain the release plan
         env:
           RELEASE_PLAN: ${{ toJSON(steps.plan.outputs) }}
+          EVENT: ${{ github.event_name }}
         run: |
           node --input-type=module <<'JS'
           import { appendFileSync } from 'node:fs';
           const plan = JSON.parse(process.env.RELEASE_PLAN);
-          const action = plan.build === 'true'
-            ? (plan.artifact_run_id ? `Reuse artifacts from run ${plan.artifact_run_id}` : `Build clients (${plan.source})`)
-            : plan.sync === 'true' ? 'Synchronize the published release' : 'No version change; no release needed';
+          const action = process.env.EVENT === 'schedule'
+            ? (plan.build === 'true' ? 'Warm release build caches on verified main' : 'Cache warming skipped: main Verify has not passed')
+            : plan.build === 'true'
+              ? (plan.artifact_run_id ? `Reuse artifacts from run ${plan.artifact_run_id}` : `Build clients (${plan.source})`)
+              : plan.sync === 'true' ? 'Synchronize the published release' : 'No version change; no release needed';
           appendFileSync(process.env.GITHUB_STEP_SUMMARY,
             `Release plan: ${action}\n\nVersion: ${plan.tag}\n\nSource: ${plan.sha}\n\nTools: ${plan.tooling_sha}\n`);
           JS

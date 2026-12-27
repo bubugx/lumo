@@ -88,6 +88,7 @@ if (platform in targets) {
   ];
   if (platform === "windows-x64" && process.platform !== "win32")
     args.push("--runner", "cargo-xwin");
+  if (env.LUMO_CARGO_TIMINGS === "1") args.push("--", "--timings");
   if (!stageMacos) await run("pnpm", args);
   const bundle = resolve(root, "apps/desktop/src-tauri/target", target, "release/bundle");
   if (platform.startsWith("mac-")) {
