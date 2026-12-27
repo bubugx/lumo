@@ -6,7 +6,7 @@ use clap::{value_parser, Arg, ArgAction, ArgMatches, Command};
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
-    process::{Command as ProcessCommand, Stdio},
+    process::{Command as ProcessCommand, ExitStatus, Stdio},
     time::Duration,
 };
 use tokio::{
@@ -176,25 +176,12 @@ fn ensure_host(root: &Path, foreground: bool) -> Result<Value, String> {
         }
     }
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut child = ProcessCommand::new(executable);
-    child
-        .arg("--headless-host")
-        .stdin(Stdio::null())
-        .stdout(if foreground {
-            Stdio::inherit()
-        } else {
-            Stdio::null()
-        })
-        .stderr(if foreground {
-            Stdio::inherit()
-        } else {
-            Stdio::null()
-        });
-    let mut child = child
-        .spawn()
-        .map_err(|error| format!("无法启动 Lumo Host：{error}"))?;
     if foreground {
-        let status = child.wait().map_err(|error| error.to_string())?;
+        let status = ProcessCommand::new(&executable)
+            .arg("--headless-host")
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|error| format!("无法运行 Lumo Host：{error}"))?;
         if !status.success() {
             return Err(format!("Lumo Host 启动失败：{status}"));
         }
@@ -203,18 +190,97 @@ fn ensure_host(root: &Path, foreground: bool) -> Result<Value, String> {
             "exitCode": status.code(),
         }));
     }
+    let mut try_wait = start_background_host(&executable)
+        .map_err(|error| format!("无法启动 Lumo Host：{error}"))?;
     for _ in 0..50 {
         if let Ok(endpoint) = endpoint(root) {
             if cli::block_on(rpc(&endpoint, "host.ping", json!({}))).is_ok() {
                 return Ok(endpoint);
             }
         }
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+        if let Some(status) = try_wait().map_err(|error| error.to_string())? {
             return Err(format!("Lumo Host 启动失败：{status}"));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     Err("等待 Lumo Host 启动超时".into())
+}
+
+#[cfg(not(windows))]
+fn start_background_host(
+    executable: &Path,
+) -> std::io::Result<impl FnMut() -> std::io::Result<Option<ExitStatus>>> {
+    let mut child = ProcessCommand::new(executable)
+        .arg("--headless-host")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(move || child.try_wait())
+}
+
+#[cfg(windows)]
+fn start_background_host(
+    executable: &Path,
+) -> std::io::Result<impl FnMut() -> std::io::Result<Option<ExitStatus>>> {
+    use std::{
+        io,
+        os::windows::{
+            ffi::OsStrExt,
+            io::{AsRawHandle, FromRawHandle, OwnedHandle},
+            process::ExitStatusExt,
+        },
+        ptr,
+    };
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{
+            CreateProcessW, GetExitCodeProcess, WaitForSingleObject, CREATE_NO_WINDOW,
+            PROCESS_INFORMATION, STARTUPINFOW,
+        },
+    };
+
+    let application: Vec<_> = executable.as_os_str().encode_wide().chain([0]).collect();
+    let mut command_line: Vec<_> = "lumo --headless-host".encode_utf16().chain([0]).collect();
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut info = PROCESS_INFORMATION::default();
+    // Start without inherited handles. Redirecting stdio alone on Windows can
+    // leave the terminal's pipeline open until the background Host exits.
+    let created = unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            command_line.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            CREATE_NO_WINDOW,
+            ptr::null(),
+            ptr::null(),
+            &startup,
+            &mut info,
+        )
+    };
+    if created == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
+    drop(unsafe { OwnedHandle::from_raw_handle(info.hThread) });
+    Ok(
+        move || match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+            WAIT_TIMEOUT => Ok(None),
+            WAIT_OBJECT_0 => {
+                let mut exit_code = 0;
+                if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut exit_code) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(Some(ExitStatus::from_raw(exit_code)))
+            }
+            _ => Err(io::Error::last_os_error()),
+        },
+    )
 }
 
 async fn rpc(endpoint: &Value, method: &str, params: Value) -> Result<Value, String> {

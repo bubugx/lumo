@@ -3,7 +3,7 @@
 use std::{
     os::windows::{
         io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
-        process::{ChildExt, CommandExt},
+        process::CommandExt,
     },
     process::{Child, Command, ExitStatus},
     ptr,
@@ -12,10 +12,16 @@ use std::{
     time::Instant,
 };
 use windows_sys::Win32::{
-    Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+        },
         JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject},
-        Threading::{ResumeThread, WaitForMultipleObjects, CREATE_NO_WINDOW, CREATE_SUSPENDED},
+        Threading::{
+            OpenThread, ResumeThread, WaitForMultipleObjects, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+            THREAD_SUSPEND_RESUME,
+        },
         IO::CancelIoEx,
     },
 };
@@ -50,6 +56,34 @@ pub(super) fn spawn(command: Command) -> Result<(Child, Job), String> {
     spawn_with(command, assign)
 }
 
+fn resume_suspended_child(child: &Child) -> bool {
+    // The child has not executed yet. Find its initial thread without relying
+    // on the unstable std::os::windows::process::ChildExt API.
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if raw == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut entry = THREADENTRY32 {
+        dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let mut found = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) };
+    while found != 0 {
+        if entry.th32OwnerProcessID == child.id() {
+            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+            if thread.is_null() {
+                return false;
+            }
+            let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+            return unsafe { ResumeThread(thread.as_raw_handle()) } == 1;
+        }
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        found = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) };
+    }
+    false
+}
+
 fn spawn_with(
     mut command: Command,
     assign_job: impl FnOnce(&Child) -> Option<OwnedHandle>,
@@ -65,8 +99,7 @@ fn spawn_with(
         handle: assign_job(&child),
         pipes: Vec::new(),
     };
-    // SAFETY: the child's main thread was created suspended and is still owned.
-    if unsafe { ResumeThread(child.main_thread_handle().as_raw_handle()) } != 1 {
+    if !resume_suspended_child(&child) {
         let _ = child.kill();
         let _ = child.wait();
         return Err("无法运行 Git 检查点进程".into());

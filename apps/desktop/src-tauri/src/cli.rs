@@ -215,6 +215,14 @@ pub(crate) fn terminal_path(path: String) -> String {
     let Some(directory) = executable.parent() else {
         return path;
     };
+    #[cfg(windows)]
+    let console = directory.join("cli");
+    #[cfg(windows)]
+    let directory = if console.join("lumo.exe").is_file() {
+        console.as_path()
+    } else {
+        directory
+    };
     std::env::join_paths(std::iter::once(directory.to_owned()).chain(std::env::split_paths(&path)))
         .ok()
         .and_then(|combined| combined.into_string().ok())

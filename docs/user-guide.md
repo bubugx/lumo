@@ -71,7 +71,7 @@ Headless Host 在后台运行 Lumo 的项目和任务队列。你可以用终端
 ### 安装 CLI <!-- install-cli -->
 
 - **macOS** 将 Lumo 安装到「应用程序」，打开一次以注册 `~/.local/bin/lumo`，然后重新打开终端。也可直接运行 `/Applications/Lumo.app/Contents/MacOS/lumo`。
-- **Windows** 安装包包含 `lumo.exe`。在 PowerShell 用 `& "$env:LOCALAPPDATA\Lumo\lumo.exe" host status --json`，或将实际安装目录加入用户 PATH。
+- **Windows** 安装器会自动为当前用户注册 `lumo`。安装完成后，关闭已打开的终端，从开始菜单重新打开 PowerShell 或命令提示符，再运行 `lumo --help` 或 `lumo host start`。
 - **Linux** 在[下载页](https://lumo.org.cn/download?platform=linux-x64)按 `uname -m` 的结果选 x86-64 或 ARM64。DEB / RPM 安装后命令位于 `/usr/bin/lumo`。
 
 Linux 安装包以 Ubuntu 24.04 为构建基线。Ubuntu 或兼容的 Debian 系统用 DEB，Fedora 用 RPM，系统需提供 WebKitGTK 4.1。将示例中的文件名替换为实际下载的文件。

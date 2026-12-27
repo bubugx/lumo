@@ -71,7 +71,7 @@ Headless Host runs Lumo projects and its task queue in the background. Submit ta
 ### Install the CLI <!-- install-cli -->
 
 - **macOS** Install Lumo in Applications and open it once to register `~/.local/bin/lumo`. Reopen your terminal, or run `/Applications/Lumo.app/Contents/MacOS/lumo` directly.
-- **Windows** The installer includes `lumo.exe`. In PowerShell, run `& "$env:LOCALAPPDATA\Lumo\lumo.exe" host status --json`, or add the actual installation directory to your user PATH.
+- **Windows** The installer registers `lumo` for your Windows user account. After installing, close any open terminals, open PowerShell or Command Prompt from the Start menu, and run `lumo --help` or `lumo host start`.
 - **Linux** Check `uname -m` and select x86-64 or ARM64 on the [download page](https://lumo.org.cn/download?platform=linux-x64). The DEB and RPM installers put the command at `/usr/bin/lumo`.
 
 The Linux installers are built on Ubuntu 24.04 and require WebKitGTK 4.1. Use the DEB on Ubuntu or a compatible Debian system, or the RPM on Fedora. Replace the example filenames with the ones you downloaded.
