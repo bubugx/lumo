@@ -28,7 +28,11 @@ export async function verifyMobileSessionRecovery({
         const row = viewport.querySelector(`#conversation-message-${id}`);
         if (!row) return null;
         const top = () => row.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
-        if (scroll) viewport.scrollTop += top() - 36;
+        if (scroll) {
+          const deltaY = top() - 36;
+          viewport.dispatchEvent(new WheelEvent("wheel", { deltaY }));
+          viewport.scrollTop += deltaY;
+        }
         return top();
       },
       { id, scroll },
@@ -63,7 +67,8 @@ export async function verifyMobileSessionRecovery({
   try {
     await open("会话 A 结构缓存");
     await page.getByText("会话 A 已完整显示", { exact: true }).waitFor();
-    await page.getByTestId("conversation-message-history").evaluate((node) => {
+    await history.evaluate((node) => {
+      node.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
       node.scrollTop = 0;
     });
     await until(() => fixture.pendingHistory.length > 0);

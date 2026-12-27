@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Text, View } from "react-native";
 import type {
@@ -7,8 +8,8 @@ import type {
 } from "@lumo/protocol/remote-types";
 import { mentionGroup, mentionMatches } from "@lumo/ui/mention-suggestions";
 import { connection } from "./connection";
-import { colors } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 import { Pressable } from "./MobileControls";
 import {
   composerScopeKey,
@@ -85,6 +86,8 @@ export function ComposerSuggestions({
   onDismiss: () => void;
   onRefresh: () => void;
 }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const [limit, setLimit] = useState(20);
   useEffect(() => setLimit(20), [token.trigger, token.query]);
   const items = (token.trigger === "@" ? catalog?.mentions : catalog?.commands) || [];
@@ -96,7 +99,11 @@ export function ComposerSuggestions({
   );
   return (
     <View
-      accessibilityLabel={token.trigger === "@" ? "引用内容建议" : "命令建议"}
+      accessibilityLabel={
+        token.trigger === "@"
+          ? localize("引用内容建议", "Reference suggestions")
+          : localize("命令建议", "Command suggestions")
+      }
       style={{
         borderTopWidth: 1,
         borderColor: colors.border,
@@ -106,25 +113,27 @@ export function ComposerSuggestions({
     >
       <View style={{ flexDirection: "row", alignItems: "center", minHeight: 40, gap: 8 }}>
         <Text style={[styles.smallMuted, { flex: 1 }]}>
-          {token.trigger === "@" ? "引用内容" : "命令"}
-          {loading ? " · 正在更新…" : ""}
+          {token.trigger === "@"
+            ? localize("引用内容", "Reference content")
+            : localize("命令", "Command")}
+          {loading ? localize(" · 正在更新…", " · Updating…") : ""}
         </Text>
         {loading && <ActivityIndicator size="small" color={colors.accent} />}
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="刷新引用和命令"
+          accessibilityLabel={localize("刷新引用和命令", "Refresh references and commands")}
           onPress={onRefresh}
           style={{ minWidth: 44, minHeight: 44, justifyContent: "center" }}
         >
-          <Text style={styles.smallMuted}>刷新</Text>
+          <Text style={styles.smallMuted}>{localize("刷新", "Refresh")}</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="关闭输入建议"
+          accessibilityLabel={localize("关闭输入建议", "Close input suggestions")}
           onPress={onDismiss}
           style={{ minWidth: 44, minHeight: 44, justifyContent: "center" }}
         >
-          <Text style={styles.smallMuted}>关闭</Text>
+          <Text style={styles.smallMuted}>{localize("关闭", "Close")}</Text>
         </Pressable>
       </View>
       <View>
@@ -132,7 +141,12 @@ export function ComposerSuggestions({
           <Pressable
             key={item.id}
             accessibilityRole="button"
-            accessibilityLabel={`选择${token.trigger === "@" ? "引用" : "命令"}：${item.name}`}
+            accessibilityLabel={localize(
+              "选择{1}：{2}",
+              "Select {1}: {2}",
+              token.trigger === "@" ? localize("引用", "reference") : localize("命令", "Command"),
+              item.name,
+            )}
             onPress={() => onSelect(item)}
             style={{
               minHeight: 48,
@@ -155,17 +169,26 @@ export function ComposerSuggestions({
               )}
             </View>
             <Text style={styles.smallMuted}>
-              {token.trigger === "@" ? mentionGroup(item) : "命令"}
+              {token.trigger === "@" ? mentionGroup(item) : localize("命令", "Command")}
             </Text>
           </Pressable>
         ))}
         {!matches.length && (
           <Text accessibilityLiveRegion="polite" style={[styles.smallMuted, { padding: 8 }]}>
             {loading && !catalog
-              ? "正在读取电脑上的引用和命令…"
+              ? localize(
+                  "正在读取电脑上的引用和命令…",
+                  "Loading references and commands from your computer…",
+                )
               : error && !catalog
-                ? "暂时无法读取，请重试或关闭建议继续输入。"
-                : "没有匹配内容，可继续输入或关闭建议。"}
+                ? localize(
+                    "暂时无法读取，请重试或关闭建议继续输入。",
+                    "Could not load suggestions. Retry or close them to keep typing.",
+                  )
+                : localize(
+                    "没有匹配内容，可继续输入或关闭建议。",
+                    "No matches. Keep typing or close suggestions.",
+                  )}
           </Text>
         )}
         {matches.length > limit && (
@@ -174,12 +197,15 @@ export function ComposerSuggestions({
             onPress={() => setLimit((n) => n + 20)}
             style={{ minHeight: 44, justifyContent: "center" }}
           >
-            <Text style={styles.smallMuted}>显示更多</Text>
+            <Text style={styles.smallMuted}>{localize("显示更多", "Show more")}</Text>
           </Pressable>
         )}
         {!!error && !!catalog && (
           <Text style={[styles.smallMuted, { padding: 8 }]}>
-            目录暂未更新，继续使用已缓存的建议。
+            {localize(
+              "目录暂未更新，继续使用已缓存的建议。",
+              "The catalog is out of date. Showing cached suggestions.",
+            )}
           </Text>
         )}
       </View>

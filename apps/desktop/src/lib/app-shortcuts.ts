@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { create } from "zustand";
 import { call, desktop } from "./bridge";
 import defaults from "./app-shortcut-defaults.json";
@@ -12,30 +13,50 @@ export const defaultShortcuts = Object.fromEntries(
 ) as ShortcutBindings;
 
 export const shortcutLabels: Record<ShortcutId, string> = {
-  new: "新建会话",
-  search: "全局搜索",
-  findMessage: "在当前会话查找消息",
-  project: "添加项目",
-  settings: "打开设置",
-  sidebar: "展开或收起会话列表",
-  tools: "展开或收起工具面板",
-  close: "关闭当前工具、会话或窗口",
+  get new() {
+    return t("新建会话", "New chat");
+  },
+  get search() {
+    return t("全局搜索", "Search everywhere");
+  },
+  get findMessage() {
+    return t("在当前会话查找消息", "Find in current chat");
+  },
+  get project() {
+    return t("添加项目", "Add project");
+  },
+  get settings() {
+    return t("打开设置", "Open settings");
+  },
+  get sidebar() {
+    return t("展开或收起会话列表", "Toggle chat sidebar");
+  },
+  get tools() {
+    return t("展开或收起工具面板", "Toggle tools panel");
+  },
+  get close() {
+    return t("关闭当前工具、会话或窗口", "Close active tool, chat, or window");
+  },
 };
 
-const reserved = Object.fromEntries([
-  ...["A", "C", "V", "X", "Z", "Shift+Z", "S"].map((key) => [`${primary}+${key}`, "编辑操作"]),
-  ...(macShortcuts
-    ? [
-        ["Cmd+Q", "退出 Lumo"],
-        ["Cmd+H", "隐藏 Lumo"],
-        ["Cmd+Alt+H", "隐藏其他应用"],
-        ["Cmd+M", "最小化窗口"],
-        ["Cmd+Ctrl+F", "切换全屏"],
-        ["Ctrl+Space", "切换输入法"],
-        ["Ctrl+V", "编辑器粘贴"],
-      ]
-    : [["Ctrl+Y", "重做"]]),
-]);
+const reserved = () =>
+  Object.fromEntries([
+    ...["A", "C", "V", "X", "Z", "Shift+Z", "S"].map((key) => [
+      `${primary}+${key}`,
+      t("编辑操作", "Edit command"),
+    ]),
+    ...(macShortcuts
+      ? [
+          ["Cmd+Q", t("退出 Lumo", "Quit Lumo")],
+          ["Cmd+H", t("隐藏 Lumo", "Hide Lumo")],
+          ["Cmd+Alt+H", t("隐藏其他应用", "Hide other apps")],
+          ["Cmd+M", t("最小化窗口", "Minimize window")],
+          ["Cmd+Ctrl+F", t("切换全屏", "Toggle full screen")],
+          ["Ctrl+Space", t("切换输入法", "Switch input source")],
+          ["Ctrl+V", t("编辑器粘贴", "Paste in editor")],
+        ]
+      : [["Ctrl+Y", t("重做", "Redo")]]),
+  ]);
 
 const keyLabels: Record<string, string> = {
   Cmd: "⌘",
@@ -110,7 +131,8 @@ function controlAlias(id: ShortcutId, binding: string) {
 }
 
 export function shortcutConflict(id: ShortcutId, binding: string, bindings: ShortcutBindings) {
-  if (reserved[binding]) return reserved[binding];
+  const reservedLabel = reserved()[binding];
+  if (reservedLabel) return reservedLabel;
   const alias = controlAlias(id, binding);
   const other = shortcutIds.find(
     (other) =>

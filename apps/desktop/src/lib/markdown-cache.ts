@@ -2,6 +2,10 @@ import type { Root } from "hast";
 import { parseMarkdown } from "./markdown-parser";
 
 type Parsed = { text: string; tree: Root };
+type StreamPrefix = {
+  publish: (parsed: Parsed) => void;
+  waitingFor: (prefix: string) => boolean;
+};
 type Entry = {
   id: number;
   text: string;
@@ -9,8 +13,10 @@ type Entry = {
   parsed?: Parsed;
   failed?: boolean;
   bytes: number;
-  listeners: Set<() => void>;
+  listeners: Map<() => void, () => boolean>;
+  streamPrefixes?: Set<StreamPrefix>;
 };
+const deferWhileScrolling = () => true;
 let scrollingUntil = 0;
 if (typeof window !== "undefined") {
   const scrolling = (event: Event) => {
@@ -30,6 +36,7 @@ export class MarkdownCache {
   private active?: Entry;
   private timer?: ReturnType<typeof setTimeout>;
   private unavailable = false;
+  private deferParse = false;
   constructor(
     private limit = 12 * 1024 * 1024,
     private maxEntries = 128,
@@ -37,13 +44,23 @@ export class MarkdownCache {
   read = (text: string) => this.entries.get(text)?.tree;
   readComplete = (text: string) =>
     this.unavailable ? this.parse(text) : this.entries.get(text)?.parsed;
+  deferSynchronousParse(commit: () => void) {
+    const previous = this.deferParse;
+    this.deferParse = true;
+    try {
+      commit();
+    } finally {
+      this.deferParse = previous;
+    }
+  }
   parse(text: string): Parsed | undefined {
     let entry = this.entries.get(text);
     // Virtual rows mount synchronously during a fling. The worker can format
     // cold text after the viewport has rendered the readable fallback.
-    if (!this.unavailable && performance.now() < scrollingUntil) return entry?.parsed;
+    if (!this.unavailable && (this.deferParse || performance.now() < scrollingUntil))
+      return entry?.parsed;
     if (!entry) {
-      entry = { id: ++this.sequence, text, bytes: text.length * 2, listeners: new Set() };
+      entry = { id: ++this.sequence, text, bytes: text.length * 2, listeners: new Map() };
       this.entries.set(text, entry);
     }
     if (!entry.parsed && !entry.failed) {
@@ -57,30 +74,57 @@ export class MarkdownCache {
     }
     return entry.parsed;
   }
-  readLatest = (text: string): Parsed | undefined => {
-    if (this.unavailable || this.entries.get(text)?.failed) return undefined;
-    const exact = this.entries.get(text)?.parsed;
-    if (exact) return exact;
-    let latest: Parsed | undefined;
-    for (const entry of this.entries.values())
-      if (
-        entry.parsed &&
-        (!latest || entry.text.length > latest.text.length) &&
-        text.startsWith(entry.text)
-      )
-        latest = entry.parsed;
-    return latest;
-  };
-  subscribe(text: string, listener: () => void) {
+  createStream() {
+    let previous: Parsed | undefined;
+    let current: { text: string; listener: () => void } | undefined;
+    const prefix: StreamPrefix = {
+      waitingFor: (text) =>
+        !!current &&
+        current.text !== text &&
+        current.text.startsWith(text) &&
+        (!previous || previous.text.length < text.length),
+      publish: (parsed) => {
+        if (!current || !prefix.waitingFor(parsed.text)) return;
+        previous = parsed;
+        current.listener();
+      },
+    };
+    return {
+      read: (text: string) => {
+        const exact = this.entries.get(text);
+        if (this.unavailable || exact?.failed) return undefined;
+        return exact?.parsed ?? (previous && text.startsWith(previous.text) ? previous : undefined);
+      },
+      subscribe: (text: string, listener: () => void) => {
+        if (previous && !text.startsWith(previous.text)) previous = undefined;
+        previous = this.entries.get(text)?.parsed ?? previous;
+        const subscription = { text, listener };
+        current = subscription;
+        const stop = this.subscribe(text, () => {
+          previous = this.entries.get(text)?.parsed ?? previous;
+          listener();
+        });
+        return () => {
+          // A worker already reading this revision can still publish it to this
+          // stream after the next token replaces the subscribed text.
+          const active = this.active;
+          if (active?.text === text) (active.streamPrefixes ??= new Set()).add(prefix);
+          if (current === subscription) current = undefined;
+          stop();
+        };
+      },
+    };
+  }
+  subscribe(text: string, listener: () => void, shouldDefer = deferWhileScrolling) {
     let entry = this.entries.get(text);
     if (!entry) {
-      entry = { id: ++this.sequence, text, bytes: text.length * 2, listeners: new Set() };
+      entry = { id: ++this.sequence, text, bytes: text.length * 2, listeners: new Map() };
       this.entries.set(text, entry);
     } else {
       this.entries.delete(text);
       this.entries.set(text, entry);
     }
-    entry.listeners.add(listener);
+    entry.listeners.set(listener, shouldDefer);
     this.schedule();
     return () => {
       entry.listeners.delete(listener);
@@ -127,11 +171,16 @@ export class MarkdownCache {
           if (!current || current.id !== data.id) return;
           const publish = () => {
             if (this.active !== current || this.unavailable) return;
-            // Keep complete plain text while the reader is actively wheeling.
-            // Replacing a large paragraph/table tree during a fling forces layout
-            // on the same frames that should be moving the viewport.
+            // Format buffered history before it enters the viewport. A visible
+            // message keeps its current layout until the scrolling settles.
             const remaining = scrollingUntil - performance.now();
-            if (remaining > 0) {
+            if (
+              remaining > 0 &&
+              ([...(current.streamPrefixes ?? [])].some((prefix) =>
+                prefix.waitingFor(current.text),
+              ) ||
+                [...current.listeners.values()].some((defer) => defer()))
+            ) {
               setTimeout(publish, remaining);
               return;
             }
@@ -140,17 +189,10 @@ export class MarkdownCache {
             if (data.tree) current.parsed = { text: current.text, tree: data.tree };
             current.failed = data.failed;
             current.bytes = data.bytes || current.bytes;
-            for (const listener of current.listeners) listener();
-            // A parse can finish after another token has arrived. Wake the
-            // current revision too, so continuous output never starves rendering.
-            if (current.tree)
-              for (const entry of this.entries.values())
-                if (
-                  entry !== current &&
-                  entry.listeners.size &&
-                  entry.text.startsWith(current.text)
-                )
-                  for (const listener of entry.listeners) listener();
+            for (const listener of current.listeners.keys()) listener();
+            if (current.parsed)
+              for (const prefix of current.streamPrefixes ?? []) prefix.publish(current.parsed);
+            current.streamPrefixes = undefined;
             this.trim();
             this.schedule();
           };
@@ -166,11 +208,13 @@ export class MarkdownCache {
   }
   private fail() {
     this.unavailable = true;
+    if (this.active) this.active.streamPrefixes = undefined;
     this.active = undefined;
     this.worker?.terminate();
     this.worker = undefined;
     this.trim();
-    for (const entry of this.entries.values()) for (const listener of entry.listeners) listener();
+    for (const entry of this.entries.values())
+      for (const listener of entry.listeners.keys()) listener();
     // Keep the complete readable plain text if a WebView cannot start workers.
   }
 }

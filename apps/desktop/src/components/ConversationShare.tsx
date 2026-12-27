@@ -1,3 +1,4 @@
+import { getLocale, t as translate } from "../lib/i18n";
 import {
   useContext,
   useEffect,
@@ -8,7 +9,20 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { ArrowLeft, ArrowRight, Link2, Pencil, RefreshCw, Trash2, X } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Code2,
+  Eye,
+  Globe,
+  Link2,
+  Loader2,
+  MessagesSquare,
+  Pencil,
+  RefreshCw,
+  Trash2,
+  X,
+} from "lucide-react";
 import { Button, Checkbox, Empty, Input, confirmAction, message } from "@lumo/ui";
 import { useShareDraft, useShareManager, type DraftMessage } from "@lumo/ui/conversation-share";
 import { ShareSelection } from "@lumo/ui/share-selection";
@@ -17,7 +31,7 @@ import {
   shareLimits,
   shareLocalDateTime,
   shareMaxLifetimeMs,
-  shareRoleLabels,
+  shareRoleLabel,
   shareUploadCapability,
   type ShareCall,
 } from "@lumo/protocol/conversation-share";
@@ -48,16 +62,19 @@ function shareCall(deviceId?: string): ShareCall {
 async function copyLink(url: string) {
   try {
     await navigator.clipboard.writeText(url);
-    message("已复制分享链接", "success");
+    message(translate("已复制分享链接", "Share link copied"), "success");
   } catch {
-    message("无法自动复制，请手动选择链接。", "error");
+    message(
+      translate("无法自动复制，请手动选择链接。", "Select and copy the link manually."),
+      "error",
+    );
   }
 }
 
 function Expiry({
   value,
   onChange,
-  label = "到期时间",
+  label = translate("到期时间", "Due"),
   disabled,
   iconOnly,
 }: {
@@ -100,11 +117,11 @@ function ShareMessage({
         <div className="share-thread-role">
           {row.role === "assistant" && (
             <AgentMark
-              size={16}
+              size={20}
               agent={row.agent && { id: row.agent.logo || "", name: row.agent.name }}
             />
           )}
-          <span>{row.agent?.name || shareRoleLabels[row.role]}</span>
+          <span>{row.agent?.name || shareRoleLabel(row.role, translate)}</span>
         </div>
         <div className="share-thread-text" dir="auto">
           {raw ? (
@@ -117,7 +134,7 @@ function ShareMessage({
         </div>
         {row.truncated && (
           <Button disabled={disabled} className="plain" onClick={onMore}>
-            读取剩余正文
+            {translate("读取剩余正文", "Load remaining text")}
           </Button>
         )}
       </div>
@@ -188,7 +205,7 @@ export function ShareSelectionHeader({ scroll }: { scroll: RefObject<HTMLDivElem
   return (
     <div className="share-selection-controls">
       <header className="share-toolbar">
-        <strong>选择分享消息</strong>
+        <strong>{translate("选择分享消息", "Select share messages")}</strong>
         <label className="share-toggle">
           <Checkbox
             role="switch"
@@ -196,9 +213,14 @@ export function ShareSelectionHeader({ scroll }: { scroll: RefObject<HTMLDivElem
             disabled={draft.working || !draft.messages.length}
             onChange={() => void draft.toggleAll()}
           />
-          全选消息
+          {translate("全选消息", "Select all messages")}
         </label>
-        <ToolIconButton ref={cancel} className="icon-button" tooltip="取消分享" onClick={close}>
+        <ToolIconButton
+          ref={cancel}
+          className="icon-button"
+          tooltip={translate("取消分享", "Cancel Sharing")}
+          onClick={close}
+        >
           <X size={18} />
         </ToolIconButton>
       </header>
@@ -220,7 +242,7 @@ export function ShareSelectionHeader({ scroll }: { scroll: RefObject<HTMLDivElem
             if (row?.dataset.shareRow) draft.includeFrom(row.dataset.shareRow);
           }}
         >
-          从这里选到最后一条
+          {translate("从这里选到最后一条", "Pick the last one from here.")}
         </Button>
       </div>
     </div>
@@ -233,15 +255,15 @@ export function ShareSelectionFooter() {
     <footer className="share-toolbar share-footer share-selection-controls">
       <span aria-live="polite">
         {draft.included.length
-          ? `已选 ${draft.included.length} 条`
-          : "勾选消息，或选中文字进行遮盖"}
+          ? translate("已选 {0} 条", "{0} selected", draft.included.length)
+          : translate("勾选消息，或选中文字进行遮盖", "Check the message or select text to cover")}
       </span>
       {(draft.error || (draft.included.length > 0 && draft.validation)) && (
         <span role="alert">{draft.error || draft.validation}</span>
       )}
       {!draft.started && draft.error && !draft.working && (
         <Button className="plain" onClick={() => void draft.readHistory("initial")}>
-          重试
+          {translate("重试", "Try again")}
         </Button>
       )}
       <Button
@@ -251,7 +273,8 @@ export function ShareSelectionFooter() {
         }
         onClick={() => showPreview(true)}
       >
-        预览分享 <ArrowRight size={16} />
+        {translate("预览分享", "Preview share")}
+        <ArrowRight size={16} />
       </Button>
     </footer>
   );
@@ -262,16 +285,28 @@ function SharePreview() {
   const [raw, setRaw] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const thread = useRef<HTMLDivElement>(null);
+  const count = draft.included.length;
+  const problem = draft.error || (count > 0 && draft.validation);
   useLayoutEffect(() => {
     panel.current?.focus({ preventScroll: true });
   }, []);
   if (draft.published) {
     return (
-      <Modal title="分享链接已生成" className="share-dialog" onClose={onClose}>
+      <Modal
+        title={translate("分享链接已生成", "Share link generated")}
+        className="share-dialog"
+        onClose={onClose}
+      >
         <div className="share-link-result">
-          <p>链接有效期至 {shareExpiryLabel(draft.published.expiresAt)}。</p>
+          <p>
+            {translate(
+              "链接有效期至 {0}。",
+              "This link expires on {0}.",
+              shareExpiryLabel(draft.published.expiresAt, getLocale()),
+            )}
+          </p>
           <Input
-            aria-label="分享链接"
+            aria-label={translate("分享链接", "Share link")}
             readOnly
             value={draft.published.url}
             onFocus={(event) => event.currentTarget.select()}
@@ -279,10 +314,10 @@ function SharePreview() {
         </div>
         <div className="modal-actions">
           <Button className="secondary" onClick={onClose}>
-            完成
+            {translate("完成", "Done")}
           </Button>
           <Button className="primary" onClick={() => copyLink(draft.published!.url)}>
-            复制链接
+            {translate("复制链接", "Copy link")}
           </Button>
         </div>
       </Modal>
@@ -294,7 +329,7 @@ function SharePreview() {
       ref={panel}
       tabIndex={-1}
       className="share-workbench"
-      aria-label="分享预览"
+      aria-label={translate("分享预览", "Share Preview")}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
         event.stopPropagation();
@@ -303,48 +338,83 @@ function SharePreview() {
         else showPreview(false);
       }}
     >
-      <header className="share-toolbar">
+      <header className="share-toolbar share-preview-toolbar">
         <ToolIconButton
           className="icon-button"
-          tooltip="返回选择"
+          tooltip={translate("返回选择", "Return to Selection")}
           onClick={() => showPreview(false)}
           disabled={draft.working}
         >
           <ArrowLeft size={18} />
         </ToolIconButton>
-        <strong>分享预览</strong>
-        <Button className="plain" onClick={() => setRaw(!raw)}>
-          {raw ? "查看格式预览" : "核对发布原文"}
-        </Button>
+        <strong>{translate("分享预览", "Share Preview")}</strong>
+        <div
+          className="lumo-segmented"
+          role="group"
+          aria-label={translate("预览方式", "Preview mode")}
+        >
+          <Button
+            aria-pressed={!raw}
+            onClick={() => setRaw(false)}
+            aria-label={translate("查看格式预览", "Preview formatting")}
+          >
+            <Eye size={14} aria-hidden />
+            {translate("预览", "Preview")}
+          </Button>
+          <Button
+            aria-pressed={raw}
+            onClick={() => setRaw(true)}
+            aria-label={translate("核对发布原文", "Review source")}
+          >
+            <Code2 size={14} aria-hidden />
+            {translate("原文", "Source")}
+          </Button>
+        </div>
         <ToolIconButton
           className="icon-button"
-          tooltip="取消分享"
+          tooltip={translate("取消分享", "Cancel Sharing")}
           onClick={onClose}
           disabled={draft.working}
         >
           <X size={18} />
         </ToolIconButton>
       </header>
-      <div className="share-fields">
-        <label>
-          分享标题
-          <Input
-            value={draft.title}
-            maxLength={shareLimits.title}
-            onChange={(event) => draft.setTitle(event.target.value)}
-            disabled={draft.working}
-          />
-        </label>
-        <div>
-          <span>到期时间</span>
-          <Expiry value={draft.expiresAt} onChange={draft.setExpiresAt} disabled={draft.working} />
-        </div>
-        {!!draft.title.trim() && draft.content.title !== draft.title.trim() && (
-          <small>公开标题为 {draft.content.title}</small>
-        )}
-        <small>公开页按原文展示，包含 Markdown 标记和链接地址。</small>
-      </div>
       <div className="share-scroll" data-share-scroll>
+        <div className="share-fields">
+          <label className="share-title">
+            <Input
+              aria-label={translate("分享标题", "Share title")}
+              placeholder={translate("会话分享", "Shared conversation")}
+              value={draft.title}
+              maxLength={shareLimits.title}
+              onChange={(event) => draft.setTitle(event.target.value)}
+              disabled={draft.working}
+            />
+            <Pencil size={16} aria-hidden />
+          </label>
+          {!!draft.title.trim() && draft.content.title !== draft.title.trim() && (
+            <small>
+              {translate("公开标题为「{0}」", "Public title: {0}", draft.content.title)}
+            </small>
+          )}
+          <div className="share-metadata">
+            <span>
+              <MessagesSquare size={15} aria-hidden />
+              {count === 1
+                ? translate("1 条消息", "1 message")
+                : translate("{0} 条消息", "{0} messages", count)}
+            </span>
+            <span>
+              {translate("到期时间", "Expires")}
+              <Expiry
+                label={translate("到期时间", "Expires")}
+                value={draft.expiresAt}
+                onChange={draft.setExpiresAt}
+                disabled={draft.working}
+              />
+            </span>
+          </div>
+        </div>
         <div className="share-thread" ref={thread}>
           {draft.included.map((row, index) => (
             <ShareMessage
@@ -365,9 +435,13 @@ function SharePreview() {
         </div>
       </div>
       <footer className="share-toolbar share-footer">
-        <span>已选 {draft.included.length} 条</span>
-        {(draft.error || (draft.included.length > 0 && draft.validation)) && (
-          <span role="alert">{draft.error || draft.validation}</span>
+        {problem ? (
+          <span role="alert">{problem}</span>
+        ) : (
+          <span className="share-visibility">
+            <Globe size={15} aria-hidden />
+            {translate("任何拿到链接的人都能查看。", "Anyone with the link can view.")}
+          </span>
         )}
         <Button
           className="primary"
@@ -375,7 +449,9 @@ function SharePreview() {
           onClick={() => void draft.publish()}
         >
           <Link2 size={16} />
-          {draft.working ? "发布中…" : "发布分享"}
+          {draft.working
+            ? translate("发布中…", "Publishing…")
+            : translate("发布分享", "Publish share")}
         </Button>
       </footer>
     </section>
@@ -384,43 +460,66 @@ function SharePreview() {
 
 function ManagedLinks({ deviceId }: { deviceId?: string }) {
   const list = useShareManager(shareCall(deviceId));
+  const loading = !list.shares && !list.error;
   return (
     <div className="share-management">
       <div className="share-management-heading">
-        <span>{list.shares ? `${list.shares.length} 条分享` : "分享记录"}</span>
+        <span>
+          {list.shares
+            ? translate("{0} 条分享", "Shared links: {0}", list.shares.length)
+            : translate("分享记录", "Sharing history")}
+        </span>
         <ToolIconButton
           disabled={list.working}
           className="icon-button"
-          tooltip="刷新分享"
+          tooltip={translate("刷新分享", "Refresh shared links")}
           onClick={() => void list.refresh()}
         >
           <RefreshCw size={16} />
         </ToolIconButton>
       </div>
       {list.error && <p role="alert">{list.error}</p>}
-      {list.working && !list.shares && <p role="status">正在读取分享…</p>}
-      {!list.error && list.shares?.length === 0 && <Empty image={<Link2 />} title="暂无分享链接" />}
+      {loading && (
+        <div
+          className="panel-loading"
+          role="status"
+          aria-label={translate("正在读取分享…", "Loading shared links…")}
+        >
+          <Loader2 className="spin" size={22} aria-hidden="true" />
+        </div>
+      )}
+      {!list.error && list.shares?.length === 0 && (
+        <Empty image={<Link2 />} title={translate("暂无分享链接", "No shared links")} />
+      )}
       {list.shares?.map((row) => (
         <section key={row.id} className="share-record">
           <div className="share-record-info">
             <strong title={row.title}>{row.title}</strong>
             <p>
-              {row.closed ? "已关闭 · " : ""}
-              {row.messages} 条消息 · 到期于 {shareExpiryLabel(row.expiresAt)}
+              {row.closed ? translate("已关闭 · ", "Closed · ") : ""}
+              {row.messages}
+              {translate(" 条消息 · 到期于 ", " • Expired on ")}
+              {shareExpiryLabel(row.expiresAt, getLocale())}
             </p>
           </div>
           <div className="share-record-actions">
             <ToolIconButton
               className="icon-button share-record-delete"
-              tooltip="删除分享"
+              tooltip={translate("删除分享", "Delete Share")}
               disabled={list.working}
               onClick={async () => {
                 if (
-                  await confirmAction("删除后，访问此链接将显示 404。", {
-                    title: "删除分享",
-                    confirmText: "删除",
-                    danger: true,
-                  })
+                  await confirmAction(
+                    translate(
+                      "删除后，访问此链接将显示 404。",
+                      "When deleted, access to this link will be shown at 404.",
+                    ),
+                    {
+                      title: translate("删除分享", "Delete Share"),
+                      confirmText: translate("删除", "Delete"),
+                      danger: true,
+                    },
+                  )
                 )
                   await list.remove(row.id);
               }}
@@ -429,7 +528,7 @@ function ManagedLinks({ deviceId }: { deviceId?: string }) {
             </ToolIconButton>
             <Expiry
               iconOnly
-              label="编辑到期时间"
+              label={translate("编辑到期时间", "Edit Due Time")}
               disabled={list.working || row.closed}
               value={row.expiresAt}
               onChange={(expiry) => void list.update(row.id, expiry)}
@@ -439,7 +538,7 @@ function ManagedLinks({ deviceId }: { deviceId?: string }) {
               disabled={list.working || row.closed}
               onClick={() => copyLink(row.url)}
             >
-              复制链接
+              {translate("复制链接", "Copy link")}
             </Button>
           </div>
         </section>
@@ -458,16 +557,16 @@ export function ConversationShareManager() {
     <section className="share-settings-content">
       <header className="settings-heading share-settings-heading">
         <div>
-          <h1>分享管理</h1>
+          <h1>{translate("分享管理", "Conversation Share Management")}</h1>
         </div>
         {!!availableComputers.length && (
           <Select
             className="share-device-select"
-            label="分享所在设备"
+            label={translate("分享所在设备", "Share the device")}
             value={source}
             onValueChange={setSource}
             options={[
-              { value: "local", label: "本机" },
+              { value: "local", label: translate("本机", "Local") },
               ...availableComputers.map((device) => ({ value: device.id, label: device.name })),
             ]}
           />

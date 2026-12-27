@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { message } from "./dom.ts";
+import { uiText, useUiLocale } from "./locale.ts";
 import { canAnimate, subscribeMotion } from "./motion.ts";
 export { message, confirmAction } from "./dom.ts";
 export function useMotion() {
@@ -75,6 +76,7 @@ export function InputNumber({
   onBlur,
   ...props
 }: InputNumberProps) {
+  useUiLocale();
   const [editing, setEditing] = useState<string | null>(null);
   const clamp = (next: number) => Math.max(min, Math.min(max, Math.round(next)));
   const attrs = { disabled, readOnly, min, max, step: 1 };
@@ -114,7 +116,7 @@ export function InputNumber({
         <Button
           type="button"
           tabIndex={-1}
-          aria-label="增加数值"
+          aria-label={uiText("增加数值", "Increase value")}
           disabled={disabled || readOnly || value >= max}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => step(1)}
@@ -124,7 +126,7 @@ export function InputNumber({
         <Button
           type="button"
           tabIndex={-1}
-          aria-label="减少数值"
+          aria-label={uiText("减少数值", "Decrease value")}
           disabled={disabled || readOnly || value <= min}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => step(-1)}
@@ -137,15 +139,21 @@ export function InputNumber({
 }
 /** Covers a positioned content region while retaining its layout. */
 export function LoadingOverlay({
-  children = "正在加载…",
+  children,
   indicator,
   className = "",
   ...props
 }: ComponentProps<"div"> & { indicator?: ReactNode }) {
+  useUiLocale();
   return createElement(
     "div",
     { ...props, role: "status", className: `lumo-loading-overlay ${className}` },
-    createElement("span", { className: "lumo-loading-overlay-content" }, indicator, children),
+    createElement(
+      "span",
+      { className: "lumo-loading-overlay-content" },
+      indicator,
+      children === undefined ? uiText("正在加载…", "Loading…") : children,
+    ),
   );
 }
 /** A native, keyboard-accessible checkbox with the shared visual treatment. */
@@ -169,7 +177,7 @@ function feedbackText(value: ReactNode): string {
 export function MessageFeedback({ children, id }: { children?: ReactNode; id?: string }) {
   const content = feedbackText(children);
   useEffect(() => {
-    if (content) message(content, "error");
+    if (content) return message(content, "error");
   }, [content]);
   return id ? createElement("span", { id, hidden: true }, content) : null;
 }
@@ -185,7 +193,7 @@ export function MessageNotice({ content, onClose }: { content: string; onClose: 
 
 /** Shared empty content surface. Loading and failures keep their own semantics. */
 export function Empty({
-  title = "暂无内容",
+  title,
   description,
   image,
   size = "default",
@@ -198,6 +206,8 @@ export function Empty({
   image?: ReactNode | false;
   size?: "default" | "compact";
 }) {
+  useUiLocale();
+  const heading = title === undefined ? uiText("暂无内容", "No content yet") : title;
   return createElement(
     "div",
     {
@@ -210,7 +220,7 @@ export function Empty({
         { className: "lumo-empty-art", "aria-hidden": true },
         image ?? createElement(Inbox, { size: 30, strokeWidth: 1.5 }),
       ),
-    title && createElement("div", { className: "lumo-empty-title" }, title),
+    heading && createElement("div", { className: "lumo-empty-title" }, heading),
     description && createElement("div", { className: "lumo-empty-description" }, description),
     children && createElement("div", { className: "lumo-empty-actions" }, children),
   );
@@ -219,8 +229,8 @@ export function Empty({
 /** Keep recovery visible while detailed errors use the shared message surface. */
 export function ErrorState({
   error,
-  title = "暂时无法加载",
-  description = "请重试，或稍后重新打开。",
+  title,
+  description,
   children,
 }: {
   error: string;
@@ -228,10 +238,18 @@ export function ErrorState({
   description?: string;
   children?: ReactNode;
 }) {
+  useUiLocale();
   return (
     <>
       <MessageFeedback>{error}</MessageFeedback>
-      <Empty image={<FileWarning />} size="compact" title={title} description={description}>
+      <Empty
+        image={<FileWarning />}
+        size="compact"
+        title={title ?? uiText("暂时无法加载", "Could not load")}
+        description={
+          description ?? uiText("请重试，或稍后重新打开。", "Try again now or reopen this later.")
+        }
+      >
         {children}
       </Empty>
     </>

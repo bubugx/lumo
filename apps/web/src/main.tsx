@@ -1,6 +1,6 @@
-import { CatalogPluginIcon } from "@lumo/ui/plugin-icon";
-import { Button as UiButton, Empty, SearchInput } from "@lumo/ui";
-import React, { useState, useEffect, lazy, Suspense } from "react";
+import { useMotion } from "@lumo/ui";
+import { Button as UiButton, ThemeSelect } from "@lumo/web-shared/primitives";
+import React, { useState, useEffect, useLayoutEffect, useRef, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import {
   BrowserRouter,
@@ -11,235 +11,243 @@ import {
   Navigate,
   useLocation,
 } from "react-router-dom";
-import { pluginSource } from "./plugin-source.ts";
-import { publicMarketplace, publicPlatformFeatures, publicSponsorLink } from "./site-settings";
-import { ArrowUpRight, Download, Menu, X, Wand2 } from "lucide-react";
-import { api } from "@lumo/web-shared";
+import {
+  adminUrl,
+  publicMarketplace,
+  publicPlatformFeatures,
+  publicSponsorLink,
+} from "./site-settings";
+import { ArrowUpRight, Download, Menu, X } from "lucide-react";
+import { BrandMark } from "@lumo/web-shared";
+
 import "@lumo/web-shared/style.less";
-import "@lumo/ui/style.less";
 import "./style.less";
+import { LanguageSelect } from "./language";
+import SiteMetadata from "./SiteMetadata";
+import { GitHubLink, repository } from "./GitHubLink";
+import { useWebsiteLanguage, watchWebsiteLanguage } from "./language";
+const Home = lazy(() => import("./Home"));
 const PublisherConsole = publicPlatformFeatures ? lazy(() => import("./PublisherConsole")) : null;
 const DownloadPage = lazy(() => import("./DownloadPage"));
-const Home = lazy(() => import("./Home"));
-const Docs = lazy(() => import("./DocsPage"));
+const NotFoundPage = lazy(() => import("./NotFoundPage"));
+const Docs = publicPlatformFeatures ? lazy(() => import("./DocsPage")) : null;
+const UserGuide = lazy(() => import("./UserGuide"));
 const Sponsors = lazy(() => import("./SponsorsPage"));
-const teamManagementPlugins = new Set(["lumo.team-console", "lumo.requirements"]);
-type MarketPlugin = React.ComponentProps<typeof CatalogPluginIcon>["plugin"] & {
-  author: string;
-  version: string;
-  packageName: string;
-  manifest: { name: string; description?: string };
-};
+const Market = publicMarketplace ? lazy(() => import("./Marketplace")) : null;
 function Header() {
+  const { t } = useWebsiteLanguage();
   const [open, setOpen] = useState(false);
+  const nav = useRef<HTMLElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
   const location = useLocation();
   useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [location.pathname]);
-  useEffect(() => {
     setOpen(false);
-  }, [location.pathname, location.hash]);
+  }, [location.key]);
+  useEffect(() => {
+    if (open) nav.current?.querySelector("a")?.focus({ preventScroll: true });
+  }, [open]);
+  // WebKit can blur the first link and hide the menu before the tapped link receives its click.
+  function keepMenuFocus(event: React.MouseEvent) {
+    if (open && event.button === 0) event.preventDefault();
+  }
   return (
-    <header className="site-header">
-      <Link to="/" className="brand-word">
-        <Wand2 className="brand-symbol" size={23} aria-hidden="true" /> Lumo
-      </Link>
-      <nav id="site-navigation" className={open ? "open" : ""}>
-        {publicMarketplace && <NavLink to="/plugins">插件市场</NavLink>}
-        <NavLink to="/docs/guide">使用指南</NavLink>
-        {publicPlatformFeatures && <NavLink to="/docs/plugins">开发文档</NavLink>}
-        <NavLink to="/connect">移动连接</NavLink>
-        {publicSponsorLink && <NavLink to="/sponsors">赞助</NavLink>}
-        {publicPlatformFeatures && (
-          <NavLink to="/console">
-            开发者控制台 <ArrowUpRight size={12} />
-          </NavLink>
-        )}
-        <a href="https://github.com/bubugx/lumo">
-          GitHub <ArrowUpRight size={12} aria-hidden="true" />
+    <header
+      className="site-header"
+      onBlur={(event) => {
+        if (open && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !open) return;
+        setOpen(false);
+        menuButton.current?.focus();
+      }}
+    >
+      <div className="site-bar">
+        <a className="site-skip" href="#main-content">
+          {t("跳到正文", "Skip to content")}
         </a>
-      </nav>
-      <NavLink
-        className={({ isActive }) => `button header-download${isActive ? " active" : ""}`}
-        to="/download"
-      >
-        下载 Lumo <Download size={13} />
-      </NavLink>
-      <UiButton
-        aria-label={open ? "收起导航" : "展开导航"}
-        aria-expanded={open}
-        aria-controls="site-navigation"
-        className="menu-toggle"
-        onClick={() => setOpen(!open)}
-      >
-        {open ? <X /> : <Menu />}
-      </UiButton>
+        <Link to="/" className="brand-word">
+          <BrandMark />
+          Lumo
+        </Link>
+        <nav
+          aria-label={t("主导航", "Main navigation")}
+          id="site-navigation"
+          ref={nav}
+          onMouseDown={keepMenuFocus}
+          className={open ? "open" : ""}
+        >
+          {publicMarketplace && <NavLink to="/plugins">{t("插件市场", "Marketplace")}</NavLink>}
+          <NavLink to="/docs/guide">{t("使用指南", "User guide")}</NavLink>
+          {publicPlatformFeatures && (
+            <NavLink to="/docs/plugins">{t("开发文档", "Developer docs")}</NavLink>
+          )}
+          <NavLink to="/connect">{t("移动连接", "Mobile")}</NavLink>
+          {publicSponsorLink && <NavLink to="/sponsors">{t("赞助", "Sponsors")}</NavLink>}
+          {publicPlatformFeatures && (
+            <NavLink to="/console">
+              {t("开发者控制台", "Developer console")} <ArrowUpRight size={12} />
+            </NavLink>
+          )}
+          <NavLink className="nav-download" to="/download">
+            {t("下载客户端", "Download Lumo")}
+          </NavLink>
+        </nav>
+        <div className="site-controls">
+          <GitHubLink />
+          <LanguageSelect />
+          <ThemeSelect localize={t} />
+          <UiButton asChild variant="default" className="header-download">
+            <NavLink to="/download" aria-label={t("下载 Lumo", "Download Lumo")}>
+              <Download size={15} aria-hidden="true" />
+              <span>{t("下载", "Download")}</span>
+            </NavLink>
+          </UiButton>
+          <UiButton
+            ref={menuButton}
+            aria-label={open ? t("收起导航", "Close navigation") : t("展开导航", "Open navigation")}
+            aria-expanded={open}
+            aria-controls="site-navigation"
+            size="icon"
+            className="menu-toggle"
+            onMouseDown={keepMenuFocus}
+            onClick={() => setOpen(!open)}
+          >
+            {open ? <X /> : <Menu />}
+          </UiButton>
+        </div>
+      </div>
     </header>
   );
 }
 function Footer() {
+  const { t } = useWebsiteLanguage();
   return (
     <footer className="site-footer">
-      <Link className="brand-word" to="/">
-        <Wand2 className="brand-symbol" size={23} aria-hidden="true" /> Lumo
-      </Link>
-      <span>为想法留一盏灯。</span>
-      <nav aria-label="页脚导航">
-        <Link to="/download">下载客户端</Link>
-        {publicMarketplace && <Link to="/plugins">插件市场</Link>}
-        <Link to="/docs/guide">使用指南</Link>
-        {publicPlatformFeatures && (
-          <>
-            <Link to="/docs/plugins">开发文档</Link>
-            <Link to="/console">开发者控制台</Link>
-            <a href={import.meta.env.VITE_LUMO_ADMIN_URL || "/admin/"}>管理中心</a>
-          </>
-        )}
-      </nav>
+      <div className="footer-links">
+        <div>
+          <Link className="brand-word" to="/">
+            <BrandMark />
+            Lumo
+          </Link>
+          <p>{t("开源的本地 AI 工作台", "An open-source, local AI workbench")}</p>
+        </div>
+        <nav aria-label={t("产品", "Product")}>
+          <strong>{t("产品", "Product")}</strong>
+          <Link to="/download">{t("下载客户端", "Download")}</Link>
+          <Link to="/connect">{t("移动连接", "Mobile")}</Link>
+          {publicMarketplace && <Link to="/plugins">{t("插件市场", "Marketplace")}</Link>}
+        </nav>
+        <nav aria-label={t("资源", "Resources")}>
+          <strong>{t("资源", "Resources")}</strong>
+          <Link to="/docs/guide">{t("使用指南", "User guide")}</Link>
+          {publicPlatformFeatures && (
+            <>
+              <Link to="/docs/plugins">{t("开发文档", "Developer docs")}</Link>
+              <Link to="/console">{t("开发者控制台", "Developer console")}</Link>
+            </>
+          )}
+        </nav>
+        <nav aria-label={t("项目", "Project")}>
+          <strong>{t("项目", "Project")}</strong>
+          <a href={repository} target="_blank" rel="noreferrer">
+            GitHub <ArrowUpRight size={13} />
+          </a>
+          {publicSponsorLink && <Link to="/sponsors">{t("赞助", "Sponsors")}</Link>}
+          {publicPlatformFeatures && (
+            <a href={adminUrl}>
+              {t("管理中心", "Admin center")} <ArrowUpRight size={13} />
+            </a>
+          )}
+        </nav>
+      </div>
       <small className="site-footer-legal">
         <span>© {new Date().getFullYear()} Lumo</span>
-        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">
+        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer" lang="zh-CN">
           蜀ICP备2026068073号-1
         </a>
       </small>
     </footer>
   );
 }
-function Market() {
-  const [plugins, setPlugins] = useState<MarketPlugin[]>();
-  const [query, setQuery] = useState("");
-  const [error, setError] = useState("");
-  useEffect(() => {
-    api("/v1/plugins")
-      .then((d) =>
-        setPlugins(
-          publicPlatformFeatures
-            ? d.plugins
-            : d.plugins.filter((p) => !teamManagementPlugins.has(p.id)),
-        ),
-      )
-      .catch((e) => setError(e.message));
-  }, []);
-  const search = query.trim().toLowerCase();
-  const visible = plugins?.filter((p) =>
-    `${p.manifest.name} ${p.manifest.description || ""} ${p.packageName || ""}`
-      .toLowerCase()
-      .includes(search),
-  );
+function PageContent({ children }: React.PropsWithChildren) {
+  const { pathname, hash } = useLocation();
+  const motion = useMotion();
+  const content = useRef<HTMLDivElement>(null);
+  const previous = useRef<{ pathname: string; page: Element }>(null);
+
+  useLayoutEffect(() => {
+    // Run inside Suspense so scrolling and motion start with the resolved route.
+    const page = content.current?.firstElementChild;
+    if (!page) return;
+    const from = previous.current;
+    previous.current = { pathname, page };
+    if (from?.pathname === pathname) return;
+    if (!hash) window.scrollTo({ top: 0, behavior: "instant" });
+    if (!from || !motion) return;
+
+    // Chapter changes keep the reader and its navigation mounted.
+    const target = page === from.page ? page.querySelector(".guide-article") : page;
+    if (!target) return;
+    const effect = hash ? "page-fade" : "page-enter";
+    target.classList.add(effect);
+    return () => target.classList.remove(effect);
+  }, [pathname, hash, motion]);
+
   return (
-    <main className="market-page">
-      <div className="page-heading">
-        <span className="eyebrow">MAKE LUMO YOURS</span>
-        <h1>扩展你的可能。</h1>
-        <p>浏览插件，在 Lumo 客户端安装。</p>
-      </div>
-      <div className="market-toolbar">
-        <SearchInput
-          className="site-search market-search"
-          aria-label="搜索插件"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜索你需要的能力…"
-        />
-        {publicPlatformFeatures && (
-          <Link to="/console" className="button">
-            发布插件 <ArrowUpRight size={13} />
-          </Link>
-        )}
-      </div>
-      {error && (
-        <p className="error" role="alert">
-          {error}。请确认插件服务已启动。
-        </p>
-      )}
-      <div className="market-cards">
-        {visible?.map((p) => (
-          <article className="market-card" key={p.id}>
-            <div className="market-card-header">
-              <div className="plugin-tile">
-                <CatalogPluginIcon plugin={p} size={36} />
-              </div>
-              <span className="pill">{p.official ? "官方插件" : "社区插件"}</span>
-            </div>
-            <h2>{p.manifest.name}</h2>
-            <p>{p.manifest.description}</p>
-            <div className="market-card-meta">
-              <span>
-                {p.author} · v{p.version}
-              </span>
-              <a href={pluginSource(p).href} target="_blank" rel="noreferrer">
-                {pluginSource(p).label} ↗
-              </a>
-            </div>
-            <details>
-              <summary>如何安装</summary>
-              <p>在桌面端「工具配置 → 插件 → 插件市场」搜索并安装 {p.manifest.name}。</p>
-              <code>{p.packageName}</code>
-            </details>
-          </article>
-        ))}
-      </div>
-      {visible?.length === 0 && (
-        <Empty title={plugins?.length ? "没有匹配的插件" : "暂无公开插件"}>
-          {publicPlatformFeatures && !plugins?.length && (
-            <Link to="/docs/plugins" className="text-link">
-              阅读插件开发指南 →
-            </Link>
-          )}
-        </Empty>
-      )}
-      {!plugins && !error && <p role="status">正在加载插件…</p>}
-    </main>
+    <div id="main-content" ref={content} tabIndex={-1}>
+      {children}
+    </div>
   );
 }
 
 function App() {
+  const { t } = useWebsiteLanguage();
   return (
     <BrowserRouter>
+      <SiteMetadata />
       <Header />
       <Suspense
         fallback={
-          <main className="site-loading" role="status" aria-label="正在加载页面">
+          <main
+            className="site-loading"
+            role="status"
+            aria-label={t("正在加载页面", "Loading page")}
+          >
             <span className="site-loading-spinner" />
           </main>
         }
       >
-        <Routes>
-          <Route path="/" element={<Home />} />
-          <Route path="/connect" element={<DownloadPage key="mobile" mobileOnly />} />
-          <Route path="/download" element={<DownloadPage key="all" />} />
-          <Route path="/sponsors" element={<Sponsors />} />
-          <Route
-            path="/plugins"
-            element={publicMarketplace ? <Market /> : <Navigate to="/" replace />}
-          />
-          <Route
-            path="/docs/plugins"
-            element={publicPlatformFeatures ? <Docs /> : <Navigate to="/docs/guide" replace />}
-          />
-          <Route path="/docs/guide" element={<Docs developer={false} />} />
-          <Route
-            path="/console/*"
-            element={
-              PublisherConsole ? (
-                <PublisherConsole />
-              ) : (
-                <Navigate to={publicMarketplace ? "/plugins" : "/"} replace />
-              )
-            }
-          />
-          <Route
-            path="*"
-            element={
-              <div className="empty">
-                页面不存在。<Link to="/">返回首页</Link>
-              </div>
-            }
-          />
-        </Routes>
+        <PageContent>
+          <Routes>
+            <Route path="/" element={<Home />} />
+            <Route path="/connect" element={<DownloadPage key="mobile" mobileOnly />} />
+            <Route path="/download" element={<DownloadPage key="all" />} />
+            <Route path="/sponsors" element={<Sponsors />} />
+            <Route path="/plugins" element={Market ? <Market /> : <Navigate to="/" replace />} />
+            <Route
+              path="/docs/plugins/:chapter?"
+              element={Docs ? <Docs /> : <Navigate to="/docs/guide" replace />}
+            />
+            <Route path="/docs" element={<Navigate to="/docs/guide" replace />} />
+            <Route path="/docs/guide/:chapter?" element={<UserGuide />} />
+            <Route
+              path="/console/*"
+              element={
+                PublisherConsole ? (
+                  <PublisherConsole />
+                ) : (
+                  <Navigate to={publicMarketplace ? "/plugins" : "/"} replace />
+                )
+              }
+            />
+            <Route path="*" element={<NotFoundPage />} />
+          </Routes>
+        </PageContent>
         <Footer />
       </Suspense>
     </BrowserRouter>
   );
 }
+watchWebsiteLanguage();
 createRoot(document.getElementById("root")).render(<App />);

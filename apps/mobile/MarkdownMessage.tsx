@@ -1,12 +1,15 @@
+import { localize } from "./mobile-copy";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { isMermaid } from "@lumo/protocol/mermaid";
 import { ArtifactTextLink } from "./ArtifactViewer";
 import { splitMessageMentions, visibleAssistantText } from "@lumo/protocol/message-text";
 import { parseLumoLink, type LumoLinkTarget } from "@lumo/protocol/lumo-links";
+import { codeColors, codeLanguageLabel, highlightCode } from "@lumo/ui/code-highlight";
 import React, { createContext, useContext, useMemo } from "react";
-import { Platform, ScrollView, StyleSheet, Text, View, type TextStyle } from "react-native";
+import { Platform, ScrollView, Text, View, type TextStyle } from "react-native";
 import { lexer, Parser, walkTokens, type Token } from "marked";
-import { palette as c } from "@lumo/design-tokens";
+import { useMobileTheme, createThemedStyles, darkCodeColors } from "./mobile-theme";
+import Ionicons from "./MobileIcon";
 
 const mentionFlow =
   Platform.OS === "web"
@@ -40,8 +43,14 @@ export type LumoLinkActions = {
 export const LumoLinkNavigation = createContext<LumoLinkActions | undefined>(undefined);
 
 function MarkdownLink({ href, children }: { href: string; children: React.ReactNode }) {
+  const styles = useStyles();
   const navigation = useContext(LumoLinkNavigation);
-  if (!/^lumo:/i.test(href)) return <ArtifactTextLink href={href}>{children}</ArtifactTextLink>;
+  if (!/^lumo:/i.test(href))
+    return (
+      <ArtifactTextLink href={href} showFileIcon>
+        {children}
+      </ArtifactTextLink>
+    );
   const target = parseLumoLink(href);
   return target && navigation?.canOpen(target) ? (
     <Text accessibilityRole="link" style={styles.appLink} onPress={() => navigation.open(target)}>
@@ -52,8 +61,50 @@ function MarkdownLink({ href, children }: { href: string; children: React.ReactN
   );
 }
 
+function MarkdownCode({
+  source,
+  language,
+  nativeID,
+}: {
+  source: string;
+  language: string;
+  nativeID?: string;
+}) {
+  const { colors: c, scheme } = useMobileTheme();
+  const syntax = scheme === "dark" ? darkCodeColors : codeColors;
+  const styles = useStyles();
+  const chunks = useMemo(() => highlightCode(source, language), [source, language]);
+  return (
+    <View nativeID={nativeID} style={styles.code}>
+      <View style={styles.codeHeader}>
+        <Ionicons name="code-slash-outline" color={c.secondary} size={16} />
+        <Text style={styles.codeLanguage}>
+          {codeLanguageLabel(language) || localize("纯文本", "Plain text")}
+        </Text>
+      </View>
+      <ScrollView horizontal keyboardShouldPersistTaps="handled">
+        <Text selectable style={styles.codeText}>
+          {chunks?.map(({ text, tone }, index) =>
+            tone ? (
+              <Text key={index} style={{ color: syntax[tone] }}>
+                {text}
+              </Text>
+            ) : (
+              text
+            ),
+          ) ?? source}
+        </Text>
+      </ScrollView>
+    </View>
+  );
+}
+
 // Parse Markdown into native text and views. HTML is always plain text, never executed.
-function inline(tokens: Token[] = [], mentionNames?: readonly string[]): React.ReactNode {
+function inline(
+  styles: ReturnType<typeof useStyles>,
+  tokens: Token[] = [],
+  mentionNames?: readonly string[],
+): React.ReactNode {
   return tokens.map((t, i) => {
     const token = t as any;
     if (t.type === "strong" || t.type === "em" || t.type === "del")
@@ -62,7 +113,7 @@ function inline(tokens: Token[] = [], mentionNames?: readonly string[]): React.R
           key={i}
           style={t.type === "strong" ? styles.strong : t.type === "em" ? styles.em : styles.del}
         >
-          {inline(token.tokens, mentionNames)}
+          {inline(styles, token.tokens, mentionNames)}
         </Text>
       );
     if (t.type === "codespan")
@@ -72,14 +123,14 @@ function inline(tokens: Token[] = [], mentionNames?: readonly string[]): React.R
         </Text>
       );
     if (t.type === "br") return "\n";
-    if (t.type === "image") return token.text || "图片";
+    if (t.type === "image") return token.text || localize("图片", "Image");
     if (t.type === "link")
       return (
         <MarkdownLink key={i} href={token.href}>
-          {inline(token.tokens)}
+          {inline(styles, token.tokens)}
         </MarkdownLink>
       );
-    if (token.tokens) return inline(token.tokens, mentionNames);
+    if (token.tokens) return inline(styles, token.tokens, mentionNames);
     const text = token.text || token.raw || "";
     return mentionNames === undefined
       ? text
@@ -87,7 +138,7 @@ function inline(tokens: Token[] = [], mentionNames?: readonly string[]): React.R
           part.mention ? (
             <Text
               key={`${i}:${index}`}
-              accessibilityLabel={`内容引用：${part.mention}`}
+              accessibilityLabel={localize("内容引用：{1}", "Content reference: {1}", part.mention)}
               style={[styles.mention, mentionFlow]}
             >
               {part.text}
@@ -99,6 +150,7 @@ function inline(tokens: Token[] = [], mentionNames?: readonly string[]): React.R
   });
 }
 function blocks(
+  styles: ReturnType<typeof useStyles>,
   tokens: Token[],
   depth = 0,
   mentionNames?: readonly string[],
@@ -128,7 +180,7 @@ function blocks(
                     : "•"}
               </Text>
               <View style={[styles.listBody, compact && styles.compactList]}>
-                {blocks(item.tokens, depth + 1, mentionNames, undefined, compact)}
+                {blocks(styles, item.tokens, depth + 1, mentionNames, undefined, compact)}
               </View>
             </View>
           ))}
@@ -143,17 +195,11 @@ function blocks(
         <MermaidDiagram key={i} source={token.text} />
       );
     if (t.type === "code")
-      return (
-        <ScrollView key={i} nativeID={nativeID} horizontal style={styles.code}>
-          <Text selectable style={styles.codeText}>
-            {token.text}
-          </Text>
-        </ScrollView>
-      );
+      return <MarkdownCode key={i} nativeID={nativeID} source={t.text} language={t.lang || ""} />;
     if (t.type === "blockquote")
       return (
         <View key={i} nativeID={nativeID} style={[styles.quote, compact && styles.compactQuote]}>
-          {blocks(token.tokens, depth + 1, mentionNames, undefined, compact)}
+          {blocks(styles, token.tokens, depth + 1, mentionNames, undefined, compact)}
         </View>
       );
     if (t.type === "hr") return <View key={i} nativeID={nativeID} style={styles.hr} />;
@@ -165,7 +211,7 @@ function blocks(
               <View key={r} style={styles.tableRow}>
                 {row.map((cell, k) => (
                   <Text key={k} selectable style={[styles.cell, r === 0 && styles.strong]}>
-                    {inline(cell.tokens, mentionNames)}
+                    {inline(styles, cell.tokens, mentionNames)}
                   </Text>
                 ))}
               </View>
@@ -188,7 +234,7 @@ function blocks(
           },
         ]}
       >
-        {token.tokens ? inline(token.tokens, mentionNames) : token.text || token.raw}
+        {token.tokens ? inline(styles, token.tokens, mentionNames) : token.text || token.raw}
       </Text>
     );
   });
@@ -206,6 +252,7 @@ export function MarkdownMessage({
   readingId?: string;
   compact?: boolean;
 }) {
+  const styles = useStyles();
   const tokens = useMemo(
     () => lexer(assistant ? visibleAssistantText(text) : text),
     [text, assistant],
@@ -215,11 +262,18 @@ export function MarkdownMessage({
       {...(Platform.OS === "web" ? { dataSet: { messageBody: "" } } : {})}
       style={[styles.root, compact && styles.compact]}
     >
-      {blocks(tokens, 0, mentionNames, Platform.OS === "web" ? readingId : undefined, compact)}
+      {blocks(
+        styles,
+        tokens,
+        0,
+        mentionNames,
+        Platform.OS === "web" ? readingId : undefined,
+        compact,
+      )}
     </View>
   );
 }
-const styles = StyleSheet.create({
+const useStyles = createThemedStyles(({ colors: c }) => ({
   root: { gap: 10, flexShrink: 1 },
   paragraph: { fontSize: 16, lineHeight: 25, color: c.text },
   compact: { gap: 6 },
@@ -248,18 +302,34 @@ const styles = StyleSheet.create({
     backgroundColor: c.rail,
     color: c.text,
   },
-  link: { color: c.brand },
-  appLink: { color: c.brand, textDecorationLine: "underline" },
+  appLink: { color: c.messageLink, textDecorationLine: "none" },
   list: { gap: 10 },
   listRow: { flexDirection: "row", gap: 8 },
   bullet: { fontSize: 16, lineHeight: 25, color: c.secondary, minWidth: 18 },
   listBody: { flex: 1, gap: 8 },
-  code: { backgroundColor: c.rail, borderRadius: 10, padding: 14 },
+  code: {
+    backgroundColor: c.canvas,
+    borderWidth: 1,
+    borderColor: c.border,
+    borderRadius: 10,
+    overflow: "hidden",
+  },
+  codeHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingHorizontal: 12,
+    paddingTop: 9,
+  },
+  codeLanguage: { fontSize: 12, fontWeight: "600", color: c.secondary },
   codeText: {
     fontFamily: "monospace",
     fontSize: 13,
     lineHeight: 22,
     color: c.text,
+    paddingHorizontal: 12,
+    paddingTop: 5,
+    paddingBottom: 9,
   },
   quote: {
     borderLeftWidth: 3,
@@ -280,4 +350,4 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     color: c.text,
   },
-});
+}));

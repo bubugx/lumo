@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useCallback, useState } from "react";
 import { MessageFeedback } from "@lumo/ui";
 import { Maximize2 } from "lucide-react";
@@ -6,6 +7,7 @@ import { useConversationSource } from "../lib/conversation-source";
 import { previewKind } from "../lib/file-preview";
 import { sameArtifactPath, useSessionArtifacts } from "../lib/session-artifacts";
 import { useArtifactMedia } from "../lib/use-artifact-media";
+import { useFileReferenceTarget } from "./FileReferenceMenu";
 import { ImagePreviewDialog, type ImagePreviewItem } from "./ImagePreviewDialog";
 import { ImageCopyMenu } from "./ImageCopyMenu";
 import { ToolIconButton } from "./Tooltip";
@@ -33,7 +35,7 @@ function GalleryImage({
     readAsset: source ? readAsset : undefined,
   });
   if (error) return <MessageFeedback>{error}</MessageFeedback>;
-  if (!url) return <span role="status">正在加载图片…</span>;
+  if (!url) return <span role="status">{translate("正在加载图片…", "Loading pictures...")}</span>;
   return (
     <img crossOrigin="anonymous" src={url} alt={path.split(/[\\/]/).pop()} draggable={false} />
   );
@@ -61,6 +63,7 @@ export function ArtifactImagePreview({
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const artifacts = useSessionArtifacts(sessionId, cwd, expanded, source);
+  const fileReference = useFileReferenceTarget();
   const ready = !!url && loaded && !failed;
   const name = path.split(/[\\/]/).pop() || path;
   const gallery: ImagePreviewItem[] = [];
@@ -102,7 +105,11 @@ export function ArtifactImagePreview({
           gallery={gallery}
           onOpenChange={setExpanded}
           trigger={
-            <ToolIconButton className="icon-button" disabled={!ready} tooltip="全屏查看图片">
+            <ToolIconButton
+              className="icon-button"
+              disabled={!ready}
+              tooltip={translate("全屏查看图片", "View pictures on fullscreen")}
+            >
               <Maximize2 size={15} aria-hidden="true" />
             </ToolIconButton>
           }
@@ -113,7 +120,7 @@ export function ArtifactImagePreview({
       <div className="artifact-image-stage">
         {thumbnail && !ready && <img src={thumbnail} alt="" />}
         {url && !failed && (
-          <ImageCopyMenu disabled={!ready}>
+          <ImageCopyMenu disabled={!ready} fileReference={fileReference}>
             <img
               tabIndex={0}
               crossOrigin="anonymous"
@@ -128,10 +135,19 @@ export function ArtifactImagePreview({
         )}
         {!ready && (
           <span className="artifact-image-status" role="status">
-            {failed ? "无法读取图片" : "正在加载图片…"}
+            {failed
+              ? translate("无法读取图片", "Could not read image")
+              : translate("正在加载图片…", "Loading pictures...")}
           </span>
         )}
-        {failed && <MessageFeedback>无法读取图片，请重新打开。</MessageFeedback>}
+        {failed && (
+          <MessageFeedback>
+            {translate(
+              "无法读取图片，请重新打开。",
+              "Could not read the image. Reopen it to try again.",
+            )}
+          </MessageFeedback>
+        )}
       </div>
     </div>
   );

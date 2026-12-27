@@ -9,7 +9,7 @@ type Anchor = { element?: HTMLElement; id: string; offset: number; fallback?: An
 type LayoutAnchor = { id: string; offset: number } | "bottom";
 const controllers = new WeakMap<
   HTMLElement,
-  { reconcile: () => void; preserve: (anchor: LayoutAnchor) => void }
+  { reconcile: () => void; preserve: (anchor: LayoutAnchor) => void; following: () => boolean }
 >();
 
 /** Virtual history commits restore the viewport in the same layout phase. */
@@ -18,6 +18,9 @@ export function reconcileConversationScroll(viewport: HTMLElement) {
 }
 export function preserveConversationScroll(viewport: HTMLElement, anchor: LayoutAnchor) {
   controllers.get(viewport)?.preserve(anchor);
+}
+export function isFollowingConversation(viewport: HTMLElement) {
+  return controllers.get(viewport)?.following();
 }
 
 /** Layout changes preserve reader intent. Only scrolling changes follow mode. */
@@ -28,6 +31,7 @@ export function createConversationScroll(
     rowSelector?: string;
     readingSelector?: string;
     initial?: ConversationScrollPosition;
+    bottomSettleMs?: number;
     onChange?: (position: ConversationScrollPosition) => void;
   } = {},
 ) {
@@ -38,6 +42,9 @@ export function createConversationScroll(
   let width = viewport.clientWidth;
   let viewportHeight = viewport.clientHeight;
   let hidden = !width || !viewportHeight;
+  let bottomFrame = 0;
+  let bottomEcho: { previous: number; reported: number } | undefined;
+  let bottomSettleUntil = 0;
   let touch: Touch | undefined;
   const rows = () => content.querySelectorAll<HTMLElement>(options.rowSelector || ".message");
   const endOffset = () => Math.max(0, viewport.scrollHeight - viewport.clientHeight);
@@ -55,19 +62,26 @@ export function createConversationScroll(
     }
     return items[low] as HTMLElement | undefined;
   };
+  const readingAnchor = (row: Anchor, top: number): Anchor => {
+    if (!row.element || row.offset > 0 || !options.readingSelector) return row;
+    const part = firstBelow(
+      row.element.querySelectorAll<HTMLElement>(options.readingSelector),
+      top,
+    );
+    if (!part) return row;
+    const offset = part.getBoundingClientRect().top - top;
+    return offset <= 12 ? { element: part, id: part.id, offset, fallback: row } : row;
+  };
   const remember = () => {
     anchor = undefined;
     if (follow) return;
     const top = viewport.getBoundingClientRect().top;
     const element = firstBelow(rows(), top);
-    if (!element) return;
-    const row = { element, id: element.id, offset: element.getBoundingClientRect().top - top };
-    anchor = row;
-    if (row.offset > 0 || !options.readingSelector) return;
-    const part = firstBelow(element.querySelectorAll<HTMLElement>(options.readingSelector), top);
-    if (!part) return;
-    const offset = part.getBoundingClientRect().top - top;
-    if (offset <= 12) anchor = { element: part, id: part.id, offset, fallback: row };
+    if (element)
+      anchor = readingAnchor(
+        { element, id: element.id, offset: element.getBoundingClientRect().top - top },
+        top,
+      );
   };
   const findAnchor = (id: string) => content.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`);
   const anchorElement = (saved?: Anchor) => {
@@ -77,6 +91,9 @@ export function createConversationScroll(
   const write = (next: number) => {
     viewport.scrollTop = Math.max(0, next);
     y = viewport.scrollTop;
+  };
+  const settleBottom = () => {
+    if (options.bottomSettleMs) bottomSettleUntil = performance.now() + options.bottomSettleMs;
   };
   const readScroll = (end: number) => {
     const next = readOffset(end);
@@ -97,11 +114,28 @@ export function createConversationScroll(
     // layout restores the saved reading position instead of adopting that move.
     const end = endOffset();
     const clamped = y > end && Math.abs(viewport.scrollTop - end) < 1;
-    // A history update can precede the scroll event. Apply the reader's
-    // movement to the old anchor before choosing a row in the new layout.
-    const movement = !restoring && !clamped ? readScroll(end) : 0;
+    // While reading history, a layout update can precede the scroll event.
+    // Apply that movement to the old anchor before choosing the next row.
+    const movement = !follow && !restoring && !clamped ? readScroll(end) : 0;
     if (follow) {
-      if (Math.abs(viewport.scrollTop - end) > 0.5) write(end);
+      if (Math.abs(viewport.scrollTop - end) > 0.5) {
+        // Keep both older offsets if an out-of-order scroll event already
+        // replayed one of them while WebKit was settling this bottom write.
+        if (!bottomEcho || Math.abs(y - end) > 0.5)
+          bottomEcho = { previous: y, reported: viewport.scrollTop };
+        settleBottom();
+        write(end);
+        // WebKit can report a previous offset while its scrolling layer
+        // catches up to a layout change or an explicit jump to the bottom.
+        if (bottomFrame) cancelAnimationFrame(bottomFrame);
+        bottomFrame = requestAnimationFrame(() => {
+          bottomFrame = requestAnimationFrame(() => {
+            bottomFrame = 0;
+            bottomEcho = undefined;
+            if (follow) reconcile();
+          });
+        });
+      }
     } else {
       let element = anchorElement(anchor);
       if (!element && anchor?.fallback) {
@@ -135,14 +169,24 @@ export function createConversationScroll(
       hidden = true;
       return;
     }
-    if (hidden || geometryChanged()) {
+    const top = viewport.scrollTop;
+    const end = endOffset();
+    // Touch momentum can keep reporting intermediate offsets after a bottom write.
+    // A fresh upward touch, wheel or key input calls pause() before it scrolls.
+    const settlingBottom =
+      follow && performance.now() < bottomSettleUntil && Math.abs(top - end) > 0.5;
+    const staleBottomOffset =
+      follow &&
+      bottomEcho &&
+      (Math.abs(top - bottomEcho.previous) <= 0.5 || Math.abs(top - bottomEcho.reported) <= 0.5);
+    if (hidden || geometryChanged() || settlingBottom || staleBottomOffset) {
       reconcile();
       return;
     }
     // Restoring an anchor emits a scroll event too. Re-selecting the first
     // visible row here can lose the original row when a wider layout makes
     // it shorter than its saved negative offset.
-    if (readScroll(endOffset())) {
+    if (readScroll(end)) {
       remember();
       publish();
     }
@@ -150,6 +194,7 @@ export function createConversationScroll(
   const pause = () => {
     if (!follow) return;
     follow = false;
+    bottomSettleUntil = 0;
     y = readOffset(endOffset());
     remember();
     publish();
@@ -180,18 +225,30 @@ export function createConversationScroll(
   resize.observe(content);
   const mutations = new MutationObserver(reconcile);
   mutations.observe(content, { childList: true, characterData: true, subtree: true });
-  viewport.addEventListener("scroll", scroll, { passive: true });
+  // Update scroll intent before virtual history reads it at the same target.
+  viewport.addEventListener("scroll", scroll, { capture: true, passive: true });
   viewport.addEventListener("wheel", wheel, { passive: true });
   viewport.addEventListener("touchstart", touchStart, { passive: true });
   viewport.addEventListener("touchmove", touchMove, { passive: true });
   viewport.addEventListener("keydown", keyboard);
   controllers.set(viewport, {
     reconcile,
+    following: () => follow,
     preserve(next) {
       y = viewport.scrollTop;
       follow = next === "bottom";
+      if (next === "bottom") {
+        anchor = undefined;
+        return;
+      }
+      const element = findAnchor(next.id) || undefined;
+      const top = viewport.getBoundingClientRect().top;
+      // Estimated rows may have no measured position before a window commit.
+      const row = { ...next, element };
       anchor =
-        next === "bottom" ? undefined : { ...next, element: findAnchor(next.id) || undefined };
+        element && Math.abs(element.getBoundingClientRect().top - top - next.offset) < 1
+          ? readingAnchor(row, top)
+          : row;
     },
   });
   if (!follow) {
@@ -205,6 +262,7 @@ export function createConversationScroll(
   // The saved position is a restoration target, not a scroll the reader made
   // in this newly mounted viewport.
   y = viewport.scrollTop;
+  if (follow) settleBottom();
   reconcile();
   return {
     reconcile,
@@ -213,6 +271,8 @@ export function createConversationScroll(
     bottom() {
       follow = true;
       anchor = undefined;
+      touch = undefined;
+      settleBottom();
       // The reader may have moved since the last scroll event. This command
       // supersedes that movement and keeps following appends during loading.
       y = readOffset(endOffset());
@@ -228,9 +288,10 @@ export function createConversationScroll(
     },
     destroy() {
       controllers.delete(viewport);
+      if (bottomFrame) cancelAnimationFrame(bottomFrame);
       resize.disconnect();
       mutations.disconnect();
-      viewport.removeEventListener("scroll", scroll);
+      viewport.removeEventListener("scroll", scroll, true);
       viewport.removeEventListener("wheel", wheel);
       viewport.removeEventListener("touchstart", touchStart);
       viewport.removeEventListener("touchmove", touchMove);

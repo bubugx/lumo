@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import type { ConnectionState } from "@lumo/protocol/remote-types";
 
 export type TextScope = {
@@ -64,7 +65,12 @@ export function createConversationCache(maxBytes = 8 * 1024 * 1024, maxViews = 2
       const promise = read()
         .then((text) => {
           if ((generations.get(scope.deviceId) || 0) !== generation)
-            throw Error("电脑授权已变化，请重新读取内容。");
+            throw Error(
+              localize(
+                "电脑授权已变化，请重新读取内容。",
+                "Computer authorization changed. Reload the content.",
+              ),
+            );
           const size = 2 * (id.length + text.length);
           if (size <= maxBytes) {
             while (texts.size && (bytes + size > maxBytes || texts.size >= 64))

@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLumoMotion } from "@lumo/ui/lumo-presence";
 import { AppState } from "react-native";
@@ -47,7 +48,12 @@ export function useLumo(state: ConnectionState, visible: boolean) {
           !Array.isArray(snapshot?.sessions) ||
           !snapshot.sessions.some((session) => session.id === id && session.kind === "lumo")
         )
-          throw Error("电脑返回的管家会话无效，请重试。");
+          throw Error(
+            localize(
+              "电脑返回的管家会话无效，请重试。",
+              "The computer returned an invalid Assistant conversation. Try again.",
+            ),
+          );
         connection.updateSnapshotFor(deviceId, snapshot);
       })
       .catch((error: Error) => {
@@ -152,7 +158,7 @@ export function useLumo(state: ConnectionState, visible: boolean) {
     appearance,
     work,
     supported,
-    activity: lumoActivity(parent, work),
+    activity: lumoActivity(parent, work, localize),
     motion,
     openError: needsOpen && openIssue?.scope === openScope ? openIssue.message : "",
     retryOpen: () => {

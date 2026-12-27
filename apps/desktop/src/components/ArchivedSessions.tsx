@@ -1,3 +1,4 @@
+import { getLocale, t as translate } from "../lib/i18n";
 import { Empty, SearchInput } from "@lumo/ui";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { useMemo, useState } from "react";
@@ -63,24 +64,29 @@ export function ArchivedSessions() {
     <section className="archived-sessions">
       <div className="settings-heading">
         <div>
-          <h1>归档会话</h1>
-          <p>恢复后会重新出现在会话列表中。可按项目筛选并批量管理。</p>
+          <h1>{translate("归档会话", "Archived sessions")}</h1>
+          <p>
+            {translate(
+              "恢复后会重新出现在会话列表中。可按项目筛选并批量管理。",
+              "Restores to the session list. You can filter and batch manage by item.",
+            )}
+          </p>
         </div>
       </div>
       <div className="archive-toolbar">
         <ComputerScopePicker section="sessions" />
         <SearchInput
           className="archive-search"
-          aria-label="搜索归档会话"
-          placeholder="搜索归档会话"
+          aria-label={translate("搜索归档会话", "Search archive session")}
+          placeholder={translate("搜索归档会话", "Search archive session")}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
         <Select
-          label="筛选归档项目"
+          label={translate("筛选归档项目", "Filter archive items")}
           value={s.archiveWorkspaceId || ""}
           options={[
-            { value: "", label: "所有项目" },
+            { value: "", label: translate("所有项目", "All items") },
             ...navigation.workspaces.map((w) => ({ value: w.id, label: w.name })),
           ]}
           onValueChange={(archiveWorkspaceId) =>
@@ -95,7 +101,7 @@ export function ArchivedSessions() {
           <label>
             <UiInput
               type="checkbox"
-              aria-label="全选当前归档列表"
+              aria-label={translate("全选当前归档列表", "Select the current archive list")}
               checked={chosen.length === list.length}
               onChange={(e) =>
                 setSelected((ids) =>
@@ -105,9 +111,13 @@ export function ArchivedSessions() {
                 )
               }
             />
-            全选
+            {translate("全选", "Select all")}
           </label>
-          <span>已选 {chosen.length} 项</span>
+          <span>
+            {translate("已选 ", "Selected ")}
+            {chosen.length}
+            {translate(" 项", " Items")}
+          </span>
           <UiButton
             className="secondary"
             disabled={!chosen.length || pending}
@@ -119,7 +129,7 @@ export function ArchivedSessions() {
             }
           >
             <ArchiveRestore size={14} />
-            恢复所选
+            {translate("恢复所选", "Restore Selected")}
           </UiButton>
           <UiButton
             className="secondary danger"
@@ -127,9 +137,13 @@ export function ArchivedSessions() {
             onClick={() => setDeleting(true)}
           >
             <Trash2 size={14} />
-            删除所选
+            {translate("删除所选", "Delete Selected")}
           </UiButton>
-          {chosen.length !== deletable.length && <small>执行中的会话将保留</small>}
+          {chosen.length !== deletable.length && (
+            <small>
+              {translate("执行中的会话将保留", "The session under implementation will be retained")}
+            </small>
+          )}
         </div>
       )}
       {list.map((t) => {
@@ -137,7 +151,7 @@ export function ArchivedSessions() {
           <article className="archive-session" key={t.id}>
             <UiInput
               type="checkbox"
-              aria-label={`选择归档会话 ${t.name}`}
+              aria-label={translate("选择归档会话 {0}", "Select Archive Session {0}", t.name)}
               checked={selected.includes(t.id)}
               onChange={(e) =>
                 setSelected((ids) =>
@@ -149,19 +163,26 @@ export function ArchivedSessions() {
             <div>
               <strong>{t.name}</strong>
               <p>
-                {navigation.workspaces.find((w) => w.id === t.workspaceId)?.name || "未关联项目"} ·{" "}
-                {new Date(t.archivedAt!).toLocaleDateString("zh-CN")}
-                {t.busy && " · 任务执行中"}
+                {navigation.workspaces.find((w) => w.id === t.workspaceId)?.name ||
+                  translate("未关联项目", "Unbound projects")}{" "}
+                · {new Date(t.archivedAt!).toLocaleDateString(getLocale())}
+                {t.busy && translate(" · 任务执行中", " :: Ongoing mandate implementation")}
               </p>
             </div>
-            {t.busy && <Loader2 size={15} className="spin" aria-label="任务执行中" />}
+            {t.busy && (
+              <Loader2
+                size={15}
+                className="spin"
+                aria-label={translate("任务执行中", "Task running")}
+              />
+            )}
             <UiButton
               className="secondary"
               disabled={pending}
               onClick={() => void mutate([t.id], "restore")}
             >
               <ArchiveRestore size={14} />
-              恢复
+              {translate("恢复", "Restore")}
             </UiButton>
             {!computerReference(t.id) && (
               <SessionMore
@@ -181,20 +202,34 @@ export function ArchivedSessions() {
       })}
       {!list.length && (
         <Empty
-          title={query || s.archiveWorkspaceId ? "没有匹配的归档会话" : "暂无归档会话"}
+          title={
+            query || s.archiveWorkspaceId
+              ? translate("没有匹配的归档会话", "No archive session matches")
+              : translate("暂无归档会话", "No archive session available")
+          }
           description={
-            query || s.archiveWorkspaceId ? "试试调整筛选条件。" : "归档后的会话会保留在这里。"
+            query || s.archiveWorkspaceId
+              ? translate("试试调整筛选条件。", "Try adjusting filter conditions.")
+              : translate("归档后的会话会保留在这里。", "Will be retained here.")
           }
         />
       )}
       {deleting && (
-        <Modal title="永久删除所选会话" onClose={() => setDeleting(false)}>
+        <Modal
+          title={translate("永久删除所选会话", "Permanently delete selected sessions")}
+          onClose={() => setDeleting(false)}
+        >
           <p>
-            将永久删除所选的 {deletable.length} 个已归档会话及其记录，无法撤销。项目文件会保留。
+            {translate("将永久删除所选的 ", "Deletes selected permanently ")}
+            {deletable.length}
+            {translate(
+              " 个已归档会话及其记录，无法撤销。项目文件会保留。",
+              " Can not delete folder: %s: No such folder",
+            )}
           </p>
           <div className="modal-actions">
             <UiButton className="secondary" onClick={() => setDeleting(false)}>
-              取消
+              {translate("取消", "Cancel")}
             </UiButton>
             <UiButton
               className="primary danger"
@@ -207,7 +242,9 @@ export function ArchivedSessions() {
                 )
               }
             >
-              永久删除 {deletable.length} 个会话
+              {translate("永久删除 ", "Delete permanently ")}
+              {deletable.length}
+              {translate(" 个会话", " A session")}
             </UiButton>
           </div>
         </Modal>

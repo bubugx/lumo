@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button } from "@lumo/ui";
 import {
   ArrowUpRight,
@@ -88,7 +89,7 @@ export function LumoWorkList({
     <div className="lumo-work-list">
       {shown.map((item, index) => {
         const state = states[index];
-        const status = lumoWorkStatus(state);
+        const status = lumoWorkStatus(state, translate);
         const task = item.kind === "task";
         if (state === "deleted") {
           return (
@@ -104,16 +105,16 @@ export function LumoWorkList({
         }
         const action =
           state === "question"
-            ? "回答问题"
+            ? translate("回答问题", "Answer the question.")
             : state === "permission" || state === "approval"
-              ? "处理授权"
+              ? translate("处理授权", "Authorize")
               : state === "review"
-                ? "查看执行结果"
+                ? translate("查看执行结果", "View execution results")
                 : task
-                  ? "查看任务详情"
+                  ? translate("查看任务详情", "View Task Details")
                   : item.teamId
-                    ? "查看团队会话"
-                    : "查看会话";
+                    ? translate("查看团队会话", "View Team Sessions")
+                    : translate("查看会话", "View session");
         return (
           <Button
             key={item.id}
@@ -133,10 +134,10 @@ export function LumoWorkList({
               <strong>{item.title}</strong>
               <small>
                 {item.teamId ? (
-                  "团队会话"
+                  translate("团队会话", "Team session")
                 ) : (
                   <>
-                    {task ? "任务" : "会话"} ·{" "}
+                    {task ? translate("任务", "Task") : translate("会话", "Session")} ·{" "}
                     {roleName(item.roleId) || agentName(item.agentId) || item.agentId}
                   </>
                 )}
@@ -151,24 +152,46 @@ export function LumoWorkList({
   );
   if (variant === "message")
     return (
-      <section className="lumo-message-work" aria-label={relatedWork ? "关联工作进度" : "本轮派发"}>
-        <small>{relatedWork ? "关联工作进度" : `已安排 ${shown.length} 项工作`}</small>
+      <section
+        className="lumo-message-work"
+        aria-label={
+          relatedWork
+            ? translate("关联工作进度", "Linked progress")
+            : translate("本轮派发", "Dispatched This Round")
+        }
+      >
+        <small>
+          {relatedWork
+            ? translate("关联工作进度", "Linked progress")
+            : translate("已安排 {0} 项工作", "Scheduled {0} tasks", shown.length)}
+        </small>
         {rows}
       </section>
     );
   if (variant === "compact")
     return (
       <details className="lumo-tasks" open={attention > 0 || undefined}>
-        <summary>Lumo 当前有 {shown.length} 项工作进行中</summary>
+        <summary>
+          {translate("Lumo 当前有 ", "Lumo is currently available ")}
+          {shown.length}
+          {translate(" 项工作进行中", " Work in progress")}
+        </summary>
         {rows}
       </details>
     );
   return (
-    <section className="lumo-work-panel" aria-label="管家派发概览">
+    <section
+      className="lumo-work-panel"
+      aria-label={translate("管家派发概览", "Assistant assignments")}
+    >
       <header>
-        <strong>已安排的工作</strong>
+        <strong>{translate("已安排的工作", "Scheduled tasks")}</strong>
         {onSettings && (
-          <Button aria-label="管家设置" className="icon-button" onClick={onSettings}>
+          <Button
+            aria-label={translate("管家设置", "Assistant settings")}
+            className="icon-button"
+            onClick={onSettings}
+          >
             <Settings2 size={14} />
           </Button>
         )}
@@ -176,24 +199,30 @@ export function LumoWorkList({
       <div className="lumo-work-counts" aria-live="polite">
         <span>
           <CircleDot size={13} />
-          {running} 进行中
+          {running}
+          {translate(" 进行中", " Ongoing")}
         </span>
         {attention > 0 && (
           <span className="lumo-work-attention">
             <CircleAlert size={13} />
-            {attention} 待处理
+            {attention}
+            {translate(" 待处理", " To be handled")}
           </span>
         )}
         <span>
           <CircleCheck size={13} />
-          {completed} 已完成
+          {completed}
+          {translate(" 已完成", " Completed")}
         </span>
       </div>
       {shown.length ? (
         rows
       ) : (
         <p className="form-hint">
-          需要独立执行时，安排的任务和会话会显示在这里。普通问答由管家直接处理。
+          {translate(
+            "需要独立执行时，安排的任务和会话会显示在这里。普通问答由管家直接处理。",
+            "Tasks and sessions started for separate runs appear here. Lumo Assistant handles simple questions directly.",
+          )}
         </p>
       )}
     </section>

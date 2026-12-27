@@ -494,7 +494,21 @@ async fn official_distribution_runs_npm_and_relocated_cli_without_system_node() 
         std::env::consts::ARCH
     );
     lease.finish(Ok(())).unwrap();
-    std::fs::remove_dir_all(root).unwrap();
+    // A just-exited Node process or a Windows scanner can briefly hold files.
+    let mut attempt = 0u32;
+    loop {
+        match tokio::fs::remove_dir_all(&root).await {
+            Ok(()) => break,
+            Err(error)
+                if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) && attempt < 7 =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(50 * (1 << attempt.min(4))))
+                    .await;
+                attempt += 1;
+            }
+            Err(error) => panic!("Failed to clean up the Node/npm test fixture: {error}"),
+        }
+    }
 }
 
 #[cfg(unix)]

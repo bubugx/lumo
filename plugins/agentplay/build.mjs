@@ -55,7 +55,7 @@ css = css.replace(/url\(([^)]+)\)/g, (all, path) => {
   return `url(data:font/woff2;base64,${bytes.toString("base64")})`;
 });
 css = await minifyCss(css + "\n" + (await compileStyles(root, ["../../packages/ui/plugin.less"])));
-const panel = `<style>html,body,#root{height:100%;margin:0;padding:0}*{box-sizing:border-box}${css}</style><div id="root"><div style="height:100%;display:grid;place-items:center" role="status" aria-label="正在加载"><svg width="28" height="28" viewBox="0 0 28 28" style="animation:lumo-spin 1s linear infinite"><circle cx="14" cy="14" r="11" fill="none" stroke="currentColor" stroke-width="3" stroke-dasharray="45 24"/></svg></div></div><style>@keyframes lumo-spin{to{transform:rotate(360deg)}}</style>`;
+const panel = `<style>html,body,#root{height:100%;margin:0;padding:0}*{box-sizing:border-box}${css}</style><div id="root"><div style="height:100%;display:grid;place-items:center" role="status" aria-label="Loading Session Explorer"><svg width="28" height="28" viewBox="0 0 28 28" style="animation:lumo-spin 1s linear infinite"><circle cx="14" cy="14" r="11" fill="none" stroke="currentColor" stroke-width="3" stroke-dasharray="45 24"/></svg></div></div><style>@keyframes lumo-spin{to{transform:rotate(360deg)}}</style>`;
 const logo =
   "data:image/svg+xml;base64," + readFileSync(new URL("icon.svg", root)).toString("base64");
 const script =

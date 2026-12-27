@@ -150,33 +150,31 @@ export function App() {
   });
   const source: SessionMapSource = openedFiles ? files : baseSource;
   const picker = (
-    <>
+    <Button
+      variant="outline"
+      size="sm"
+      className="gap-1.5"
+      onClick={() => inputRef.current?.click()}
+    >
+      <FileArrowUp size={14} aria-hidden />
+      Open map file
+    </Button>
+  );
+
+  return (
+    <div data-lumo-ready className="flex h-screen min-h-[700px] w-full flex-col gap-3 px-6 py-3">
       <UiInput
         ref={inputRef}
         type="file"
         accept=".json,.gz,application/json,application/gzip"
         multiple
         hidden
-        onChange={(e) => {
-          const list = Array.from(e.target.files ?? []);
-          e.target.value = "";
+        onChange={(event) => {
+          const list = Array.from(event.target.files ?? []);
+          event.target.value = "";
           if (list.length) void openFiles(list);
         }}
       />
-      <Button
-        variant="outline"
-        size="sm"
-        className="gap-1.5"
-        onClick={() => inputRef.current?.click()}
-      >
-        <FileArrowUp size={14} aria-hidden />
-        Open map file
-      </Button>
-    </>
-  );
-
-  return (
-    <div data-lumo-ready className="flex h-screen min-h-[700px] w-full flex-col gap-3 px-6 py-3">
       <SessionMapSourceProvider source={source}>
         <SampleModeProvider value={sampleMode}>
           <AppBar
@@ -200,7 +198,8 @@ export function App() {
           {mode !== "probing" ? <PlatformBanner /> : null}
           {mode === "demo" && source === demo ? (
             <Banner>
-              当前为示例会话。切换到 Lumo 会话查看自己的执行记录，也可以打开导出的地图文件。
+              You’re viewing sample sessions. Switch to Lumo sessions for your own runs, or open an
+              exported session map.
             </Banner>
           ) : null}
           {notice ? <OpenNotice result={notice} onClose={() => setNotice(null)} /> : null}
@@ -256,7 +255,7 @@ function AppBar({
     <header className="flex shrink-0 flex-wrap items-center gap-3">
       <div className="flex items-center gap-2">
         <img src="entelligence-logo.svg" alt="" className="size-7" />
-        <span className="ds-text-body-sm-semibold text-ds-text-darker">执行分析</span>
+        <span className="ds-text-body-sm-semibold text-ds-text-darker">Execution Analytics</span>
       </div>
       {mode !== "probing" ? (
         <Badge variant="keyline">
@@ -315,8 +314,8 @@ function Banner({ children }: { children: ReactNode }) {
 function OpenNotice({ result, onClose }: { result: OpenResult; onClose: () => void }) {
   const failed = result.failed;
   const content = failed.length
-    ? `${failed.length} 个文件无法打开：${failed.map((f) => `${f.name}（${f.reason}）`).join("，")}`
-    : "所选文件中没有找到会话记录。";
+    ? `Could not open ${failed.length} files: ${failed.map((f) => `${f.name} (${f.reason})`).join(", ")}`
+    : "The selected files don’t contain session records.";
   useEffect(() => {
     message(content, "error");
     onClose();

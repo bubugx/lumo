@@ -16,6 +16,7 @@ interface BrowserPickerTheme {
 interface Window {
   __lumoMirror?: boolean;
   __lumoBrowserEvents?: {
+    faviconUrls(): string[];
     report(type: string, payload: unknown): void;
     drain(): { type: string; payload: Record<string, unknown> }[];
   };

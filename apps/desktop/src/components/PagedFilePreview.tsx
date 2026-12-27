@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useConversationSource } from "../lib/conversation-source";
 import { useEffect, useState } from "react";
 import { ErrorState, Button } from "@lumo/ui";
@@ -43,28 +44,40 @@ export function PagedFilePreview({
     };
   }, [cwd, path, offset, artifactMessageId]);
   return (
-    <section className="paged-file-preview" aria-label="大文件分段预览">
+    <section
+      className="paged-file-preview"
+      aria-label={translate("大文件分段预览", "Preview of big files")}
+    >
       <header>
         <span>
           {page
-            ? `第 ${offsets.length} 段 · ${(offset / 1048576).toFixed(2)} / ${(page.bytes / 1048576).toFixed(2)} MiB`
-            : "正在读取文件…"}
+            ? translate(
+                "第 {0} 段 · {1} / {2} MiB",
+                "{0} paragraph {1}/{2} MiB",
+                offsets.length,
+                (offset / 1048576).toFixed(2),
+                (page.bytes / 1048576).toFixed(2),
+              )
+            : translate("正在读取文件…", "Reading file...")}
         </span>
         <Button
           disabled={offsets.length < 2}
           onClick={() => setOffsets((items) => items.slice(0, -1))}
         >
-          上一段
+          {translate("上一段", "Previous paragraph")}
         </Button>
         <Button
           disabled={page?.nextOffset == null}
           onClick={() => setOffsets((items) => [...items, page!.nextOffset!])}
         >
-          下一段
+          {translate("下一段", "Next paragraph")}
         </Button>
       </header>
       {error ? (
-        <ErrorState error={error} title="无法读取文件片段" />
+        <ErrorState
+          error={error}
+          title={translate("无法读取文件片段", "Could not read file snippet")}
+        />
       ) : (
         <pre key={offset} data-selectable="true">
           {page?.data}

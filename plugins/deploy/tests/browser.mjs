@@ -1,19 +1,36 @@
-import { chromium } from "playwright";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
-const out = new URL("../../../work/deploy-plugin-20261114/", import.meta.url);
+import { resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const out = process.env.LUMO_DEPLOY_QA_OUTPUT
+  ? pathToFileURL(resolve(process.env.LUMO_DEPLOY_QA_OUTPUT) + sep)
+  : new URL("../../../work/deploy-plugin-20261114/", import.meta.url);
+const engine = process.env.LUMO_DEPLOY_QA_BROWSER === "webkit" ? "webkit" : "chromium";
+const { chromium, webkit } = process.env.LUMO_QA_PLAYWRIGHT
+  ? await import(pathToFileURL(resolve(process.env.LUMO_QA_PLAYWRIGHT)).href)
+  : await import("playwright");
 await mkdir(out, { recursive: true });
 const panel = await readFile(new URL("../panel.html", import.meta.url), "utf8"),
   script = await readFile(new URL("../index.js", import.meta.url), "utf8");
-const browser = await chromium.launch({ channel: "chrome", headless: true });
+const browser = await (engine === "webkit"
+  ? webkit.launch({ headless: true })
+  : chromium.launch({ channel: "chrome", headless: true }));
 try {
   const page = await browser.newPage({
     viewport: { width: 1280, height: 900 },
   });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  const switchLanguage = (locale) =>
+    page.evaluate((next) => {
+      document.documentElement.lang = next;
+      window.dispatchEvent(new Event("lumo:language-change"));
+    }, locale);
   await page.setContent(panel);
   await page.evaluate(() => {
+    document.documentElement.setAttribute("data-lumo-plugin", "");
+    document.documentElement.lang = "zh-CN";
     const vars = {
       surface: "#ffffff",
       soft: "#f7f7f8",
@@ -34,7 +51,9 @@ try {
     };
     window.__deploy = db;
     window.lumo = {
+      on: () => () => {},
       invoke: async (method, a = {}) => {
+        if (method === "resource.read") return null;
         if (method === "context.read") return { sessionId: "a", sessionName: "网站生产部署" };
         if (method === "composer.write") {
           db.draft = a.text;
@@ -112,6 +131,11 @@ try {
   await page.getByRole("button", { name: "添加服务器", exact: true }).click();
   await page.getByLabel("名称", { exact: true }).fill("生产节点 01");
   await page.getByLabel("地址", { exact: true }).fill("203.0.113.12");
+  await switchLanguage("en");
+  const serverDialog = page.getByRole("dialog", { name: "Add server", exact: true });
+  assert.equal(await serverDialog.getByLabel("Name", { exact: true }).inputValue(), "生产节点 01");
+  assert.equal(await serverDialog.getByLabel("Host", { exact: true }).inputValue(), "203.0.113.12");
+  await switchLanguage("zh-CN");
   await page.getByLabel("密码", { exact: true }).fill("fixture-secret");
   await page.getByRole("combobox", { name: "服务器系统", exact: true }).click();
   await page.getByRole("option", { name: "Windows（OpenSSH）", exact: true }).click();
@@ -157,6 +181,11 @@ try {
   await page.screenshot({ path: new URL("overview-light.png", out).pathname });
   await page.getByRole("button", { name: "检查", exact: true }).click();
   await page.getByRole("dialog").locator(".status.failed").waitFor();
+  await switchLanguage("en");
+  const runDialog = page.getByRole("dialog", { name: "Run details", exact: true });
+  assert.equal(await runDialog.locator(".status.failed").innerText(), "Failed");
+  assert.equal(await runDialog.getByText("生产节点 01", { exact: true }).count(), 1);
+  await switchLanguage("zh-CN");
   assert.equal(
     await page
       .locator(".job-meta")
@@ -197,6 +226,8 @@ try {
     JSON.stringify(
       {
         errors,
+        engine,
+        liveLanguageSwitchPreservesDraftAndJob: true,
         dialogs: true,
         selectInDialog: true,
         serverCredentialNotReturned: true,

@@ -1,4 +1,5 @@
 import { Button as UiButton } from "@lumo/ui";
+import { configureUiLocale } from "@lumo/ui/locale";
 import { createRoot } from "react-dom/client";
 import { startupPhase } from "./lib/startup";
 import "./styles.less";
@@ -9,6 +10,7 @@ import "./quick-starts.less";
 import "./motion.less";
 import { initDiagnostics } from "./lib/diagnostics";
 import { initializeTheme } from "./lib/theme";
+import { getLocale, initializeLocale, subscribeLocale, t, useLocale } from "./lib/i18n";
 import { prepareOnboarding } from "./lib/onboarding";
 
 // In the browser preview, let application menus handle the event before cancelling the default.
@@ -21,19 +23,33 @@ if (view.has("pet")) {
   document.documentElement.classList.add("skydive-root");
 }
 initializeTheme();
+configureUiLocale({ getLocale, subscribe: subscribeLocale });
 initDiagnostics();
 startupPhase("entry");
 const root = createRoot(document.getElementById("root")!);
+function LocalizedWindow({ View }: { View: React.ComponentType }) {
+  useLocale();
+  return <View />;
+}
+
+function updateStartupLanguage() {
+  document.title = t("Lumo · 和你的 Agent 团队一起创造", "Lumo · Build with your team of agents");
+  const startup = document.querySelector("#root > .startup-screen");
+  startup?.setAttribute("aria-label", t("正在启动 Lumo", "Starting Lumo"));
+  const message = startup?.querySelector("p");
+  if (message) message.textContent = t("正在准备你的工作空间…", "Preparing your workspace…");
+}
+
 async function start() {
   try {
     if (view.has("pet")) {
       const { Pet } = await import("./components/Pet");
-      root.render(<Pet />);
+      root.render(<LocalizedWindow View={Pet} />);
       return;
     }
     if (view.has("skydive")) {
       const { SkydiveWindow } = await import("./components/SkydiveWindow");
-      root.render(<SkydiveWindow />);
+      root.render(<LocalizedWindow View={SkydiveWindow} />);
       return;
     }
     const startMs = performance.now();
@@ -55,13 +71,15 @@ async function start() {
   } catch (error) {
     root.render(
       <main role="alert" style={{ padding: 40 }}>
-        <h2>暂时无法启动 Lumo</h2>
+        <h2>{t("暂时无法启动 Lumo", "Could not start Lumo")}</h2>
         <p>{String(error)}</p>
-        <UiButton onClick={() => void start()}>重试</UiButton>
+        <UiButton onClick={() => void start()}>{t("重试", "Retry")}</UiButton>
       </main>,
     );
   }
 }
-void start();
+subscribeLocale(updateStartupLanguage);
+updateStartupLanguage();
+void initializeLocale().then(start);
 
 import "@lumo/ui/style.less";

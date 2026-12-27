@@ -1,3 +1,4 @@
+import { t as translate, useLocale } from "../lib/i18n";
 import { Button, Input } from "@lumo/ui";
 import {
   ArrowUpRight,
@@ -54,6 +55,7 @@ export function GlobalSearch({
   onSelect: (target: SearchTarget) => void;
   request?: number;
 }) {
+  const locale = useLocale();
   const [open, setOpen] = useState(true);
   const [prepared, setPrepared] = useState(false);
   const closing = useRef<(() => void) | undefined>(undefined);
@@ -167,7 +169,7 @@ export function GlobalSearch({
       if (computerScope === "all" || computer.id === computerScope)
         schedules.push(...(schedulePages[computer.id]?.items || []));
     return clientSearchEntries({ ...data, schedules });
-  }, [data, computerScope, computers.computers, schedulePages]);
+  }, [data, computerScope, computers.computers, schedulePages, locale]);
   const matches = useMemo(() => searchClientEntries(entries, deferred), [entries, deferred]);
   const [conversationMatches, setConversationMatches] = useState<{
     query: string;
@@ -208,7 +210,7 @@ export function GlobalSearch({
         )
         .sort((a, b) => b.activity - a.activity)
         .map((session) => sessionSearchEntry(session, navigation.workspaces)),
-    [navigation, deferred, conversationMatches, remoteMatches],
+    [navigation, deferred, conversationMatches, remoteMatches, locale],
   );
   const groups = useMemo(
     () =>
@@ -266,7 +268,7 @@ export function GlobalSearch({
   };
   return (
     <Modal
-      title="全局搜索"
+      title={translate("全局搜索", "Global Search")}
       className="global-search-modal"
       overlayClassName="global-search-shade"
       open={open}
@@ -285,12 +287,15 @@ export function GlobalSearch({
           className="lumo-composite-input"
           autoFocus
           role="combobox"
-          aria-label="搜索客户端"
+          aria-label={translate("搜索客户端", "Search Client")}
           aria-autocomplete="list"
           aria-expanded="true"
           aria-controls="global-search-results"
           aria-activedescendant={activeId ? `search-option-${activeId}` : undefined}
-          placeholder="搜索会话、功能、插件、Skills、定时任务…"
+          placeholder={translate(
+            "搜索会话、功能、插件、Skills、定时任务…",
+            "Search Sessions, Functions, Plugins, Skills, Time Task...",
+          )}
           value={query}
           onChange={(event) => {
             setQuery(event.target.value);
@@ -315,18 +320,25 @@ export function GlobalSearch({
       </div>
       {computerScope !== "local" && computers.computers.length > 0 && (
         <p className="computer-index-status">
-          会话与定时任务按电脑范围搜索；功能、插件和 Skills 属于这台电脑。
+          {translate(
+            "会话与定时任务按电脑范围搜索；功能、插件和 Skills 属于这台电脑。",
+            "Sessions and scheduled tasks are searched by computer range; functionality, plugins and Skills belong to this computer.",
+          )}
         </p>
       )}
       {remoteMatches?.failed.length ? (
         <p className="computer-index-status" role="status">
-          {remoteMatches.failed.join("、")} 未完成搜索，当前结果包含已同步的名称和其他电脑的结果。
+          {remoteMatches.failed.join("、")}
+          {translate(
+            " 未完成搜索，当前结果包含已同步的名称和其他电脑的结果。",
+            " The search has not been completed, and the current results include synchronized names and other computer results.",
+          )}
         </p>
       ) : null}
       <div
         className="global-search-tabs"
         role="tablist"
-        aria-label="搜索类别"
+        aria-label={translate("搜索类别", "Search Category")}
         onKeyDown={(event) => {
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           event.preventDefault();
@@ -371,7 +383,7 @@ export function GlobalSearch({
           className="global-search-results"
           id="global-search-results"
           role="listbox"
-          aria-label="搜索结果"
+          aria-label={translate("搜索结果", "Search Results")}
           aria-busy={scanning || pending}
         >
           {visibleGroups
@@ -389,7 +401,8 @@ export function GlobalSearch({
                           setActive("");
                         }}
                       >
-                        查看全部 {group.entries.length}
+                        {translate("查看全部 ", "View All ")}
+                        {group.entries.length}
                       </Button>
                     )}
                   </div>
@@ -420,29 +433,44 @@ export function GlobalSearch({
                   },
                 )}
                 {category !== "all" && group.entries.length > 100 && (
-                  <p className="global-search-empty">显示前 100 条结果，请输入更多关键词。</p>
+                  <p className="global-search-empty">
+                    {translate(
+                      "显示前 100 条结果，请输入更多关键词。",
+                      "Displays the first 100 results, please enter more keywords.",
+                    )}
+                  </p>
                 )}
               </div>
             ))}
           {!visible.length && (
             <p className="global-search-empty" role="status">
               {scanning
-                ? "正在搜索会话内容…"
+                ? translate("正在搜索会话内容…", "Searching session contents...")
                 : query.trim()
-                  ? "没有匹配的结果，试试其他关键词或类别。"
-                  : "此类别暂无内容。"}
+                  ? translate(
+                      "没有匹配的结果，试试其他关键词或类别。",
+                      "No matching results, try other keywords or categories.",
+                    )
+                  : translate("此类别暂无内容。", "This category has no content at this time.")}
             </p>
           )}
         </div>
       </div>
       <div className="global-search-footer">
         <span>
-          <kbd>↑</kbd> <kbd>↓</kbd> 选择{"\u3000"}
-          <kbd>Enter</kbd> 打开{"\u3000"}
-          <kbd>Esc</kbd> 关闭
+          <kbd>↑</kbd> <kbd>↓</kbd>
+          {translate(" 选择", " Selection ")}
+          {"\u3000"}
+          <kbd>Enter</kbd>
+          {translate(" 打开", " Open ")}
+          {"\u3000"}
+          <kbd>Esc</kbd>
+          {translate(" 关闭", " Close")}
         </span>
         <span>
-          双击 <kbd>Shift</kbd> 唤起
+          {translate("双击 ", "Double-click ")}
+          <kbd>Shift</kbd>
+          {translate(" 唤起", " Raise")}
         </span>
       </div>
     </Modal>

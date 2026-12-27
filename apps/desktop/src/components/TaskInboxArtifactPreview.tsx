@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { Button, MessageFeedback } from "@lumo/ui";
 import { call, errorText } from "../lib/bridge";
@@ -57,7 +58,14 @@ export function TaskInboxArtifactPreview({ sessionId }: { sessionId?: string }) 
           runId: selected.runId,
           path: selected.path,
         });
-        if (file.binary) throw Error(file.reason || "此文件无法显示文本差异，请预览文件。");
+        if (file.binary)
+          throw Error(
+            file.reason ||
+              translate(
+                "此文件无法显示文本差异，请预览文件。",
+                "This document does not show text differences. Please preview the file.",
+              ),
+          );
         if (current) {
           setContent(file.after || "");
           setOriginal(file.before || "");
@@ -92,12 +100,12 @@ export function TaskInboxArtifactPreview({ sessionId }: { sessionId?: string }) 
   if (!selected) return null;
   return (
     <Modal
-      title={selected.path.split(/[\\/]/).at(-1) || "任务交付"}
+      title={selected.path.split(/[\\/]/).at(-1) || translate("任务交付", "Task delivery")}
       className="task-inbox-artifact-modal"
       onClose={() => useTaskArtifactPreview.setState({ request: undefined })}
     >
       {loading ? (
-        <p role="status">正在读取任务交付…</p>
+        <p role="status">{translate("正在读取任务交付…", "Reading task delivery…")}</p>
       ) : error ? (
         <>
           <MessageFeedback>{error}</MessageFeedback>
@@ -110,7 +118,7 @@ export function TaskInboxArtifactPreview({ sessionId }: { sessionId?: string }) 
                 })
               }
             >
-              预览当前文件
+              {translate("预览当前文件", "Preview current file")}
             </Button>
           )}
         </>
@@ -131,7 +139,7 @@ export function TaskInboxArtifactPreview({ sessionId }: { sessionId?: string }) 
           className="secondary"
           onClick={() => useTaskArtifactPreview.setState({ request: undefined })}
         >
-          返回任务
+          {translate("返回任务", "Back to task")}
         </Button>
       </div>
     </Modal>

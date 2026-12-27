@@ -1,18 +1,12 @@
+import { NavigationModal } from "./NavigationModal";
+import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
-import {
-  View,
-  Text,
-  TextInput,
-  Pressable,
-  Modal,
-  ActivityIndicator,
-  ScrollView,
-} from "react-native";
+import { View, Text, Pressable, ActivityIndicator, ScrollView } from "react-native";
 import * as Crypto from "expo-crypto";
 import { connection, type MobileSession } from "./connection";
-import { Glass, Action } from "./MobileControls";
-import { colors } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { Glass, Action, ThemedTextInput } from "./MobileControls";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 import Ionicons from "./MobileIcon";
 import type { OutgoingMessage } from "./outgoing-message";
 type Item = NonNullable<MobileSession["queuedMessages"]>[number];
@@ -26,6 +20,8 @@ export function TaskQueue({
   connected: boolean;
   pending?: OutgoingMessage[];
 }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const [expanded, setExpanded] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,7 +58,12 @@ export function TaskQueue({
     lastEpoch.current = connection.state.connectionEpoch;
     if ((!connected || changed) && currentEditor.current) {
       setLeaseLost(true);
-      setNotice("连接已中断，编辑草稿已保留。恢复后请重新确认编辑权限，再保存。");
+      setNotice(
+        localize(
+          "连接已中断，编辑草稿已保留。恢复后请重新确认编辑权限，再保存。",
+          "Connection interrupted. Your draft is saved. Reconnect and confirm editing access before saving.",
+        ),
+      );
     }
   }, [connected, connection.state.connectionEpoch]);
   const items = session?.queuedMessages || [];
@@ -101,7 +102,11 @@ export function TaskQueue({
             return;
           setLeaseLost(true);
           setNotice(
-            `编辑权限续期未确认，草稿已保留。请重新确认编辑权限后保存。${(error as Error).message}`,
+            localize(
+              "编辑权限续期未确认，草稿已保留。请重新确认编辑权限后保存。{1}",
+              "Editing access renewal is unconfirmed. Your draft is saved. Confirm editing access before saving. {1}",
+              (error as Error).message,
+            ),
           );
         });
     }, 30000);
@@ -179,7 +184,13 @@ export function TaskQueue({
         setEditor(null);
     } catch (error) {
       if (mounted.current && currentScope.current === scope && scopeGeneration.current === version)
-        setNotice(`操作结果尚未确认，请核对任务后手动重试。${(error as Error).message}`);
+        setNotice(
+          localize(
+            "操作结果尚未确认，请核对任务后手动重试。{1}",
+            "The result is unconfirmed. Review the task before trying again. {1}",
+            (error as Error).message,
+          ),
+        );
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -208,7 +219,13 @@ export function TaskQueue({
         scopeGeneration.current === version &&
         currentEditor.current?.owner === owner
       )
-        setNotice(`编辑权限未确认，草稿已保留。${(error as Error).message}`);
+        setNotice(
+          localize(
+            "编辑权限未确认，草稿已保留。{1}",
+            "Editing access is unconfirmed. Your draft is saved. {1}",
+            (error as Error).message,
+          ),
+        );
     } finally {
       if (mounted.current && currentScope.current === scope && scopeGeneration.current === version)
         setBusy(false);
@@ -220,7 +237,7 @@ export function TaskQueue({
       <View style={{ paddingVertical: 4 }}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="待执行任务队列"
+          accessibilityLabel={localize("待执行任务队列", "Task queue")}
           accessibilityState={{ expanded }}
           aria-expanded={expanded}
           onPress={() => setExpanded((v) => !v)}
@@ -233,7 +250,8 @@ export function TaskQueue({
         >
           <Ionicons name="list-outline" size={18} color={colors.accent} />
           <Text style={[styles.contextText, { flex: 1 }]}>
-            待执行任务 · {(session.queueCount || items.length) + pending.length}
+            {localize("待执行任务 ·", "Task queue ·")}{" "}
+            {(session.queueCount || items.length) + pending.length}
           </Text>
           {busy && <ActivityIndicator size="small" color={colors.accent} />}
           <Ionicons
@@ -249,22 +267,28 @@ export function TaskQueue({
         )}
         {session.queuePaused && (
           <Text accessibilityRole="text" style={styles.smallMuted}>
-            {session.queueDetail || "队列已暂停，点击任务旁的发送按钮继续"}
+            {session.queueDetail ||
+              localize(
+                "队列已暂停，点击任务旁的发送按钮继续",
+                "The queue is paused. Tap Send beside a task to continue.",
+              )}
           </Text>
         )}
         {pending.map((turn) => (
           <View
             key={turn.id}
-            accessibilityLabel="正在加入待执行队列"
+            accessibilityLabel={localize("正在加入待执行队列", "Adding to task queue")}
             style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8 }}
           >
             <ActivityIndicator size="small" color={colors.accent} />
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text numberOfLines={1} ellipsizeMode="tail" style={styles.contextText}>
-                {turn.text || "附件任务"}
+                {turn.text || localize("附件任务", "Task with attachments")}
               </Text>
               <Text style={styles.smallMuted}>
-                {turn.accepted ? "已接收，正在同步队列…" : "正在加入待执行队列…"}
+                {turn.accepted
+                  ? localize("已接收，正在同步队列…", "Received · Syncing queue…")
+                  : localize("正在加入待执行队列…", "Adding to task queue…")}
               </Text>
             </View>
           </View>
@@ -284,18 +308,25 @@ export function TaskQueue({
                 <Text style={styles.smallMuted}>{index + 1}</Text>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={"编辑待执行任务：" + item.text.slice(0, 60)}
+                  accessibilityLabel={
+                    localize("编辑待执行任务：", "Edit queued task:") + item.text.slice(0, 60)
+                  }
                   disabled={busy || !connected}
                   onPress={() => void begin(item)}
                   style={{ flex: 1, minWidth: 0, paddingHorizontal: 6, paddingVertical: 8 }}
                 >
                   <Text numberOfLines={1} ellipsizeMode="tail" style={styles.contextText}>
-                    {item.text || item.attachments?.map((a) => a.name).join("、") || "附件任务"}
+                    {item.text ||
+                      item.attachments?.map((a) => a.name).join("、") ||
+                      localize("附件任务", "Task with attachments")}
                   </Text>
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="立即发送此任务作为引导"
+                  accessibilityLabel={localize(
+                    "立即发送此任务作为引导",
+                    "Send this task now as guidance",
+                  )}
                   disabled={busy || !connected}
                   onPress={() => void act("send", item)}
                   style={styles.iconButton}
@@ -304,7 +335,7 @@ export function TaskQueue({
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="移除待执行任务"
+                  accessibilityLabel={localize("移除待执行任务", "Remove queued task")}
                   disabled={busy || !connected}
                   onPress={() => void act("remove", item)}
                   style={styles.iconButton}
@@ -315,13 +346,14 @@ export function TaskQueue({
             ))}
             {(session.queueCount || 0) > items.length && (
               <Text style={styles.smallMuted}>
-                还有 {(session.queueCount || 0) - items.length} 个任务，可在客户端查看
+                {localize("还有", "Plus")} {(session.queueCount || 0) - items.length}{" "}
+                {localize("个任务，可在客户端查看", "more tasks on the desktop app")}
               </Text>
             )}
           </ScrollView>
         )}
       </View>
-      <Modal
+      <NavigationModal
         visible={!!editor}
         transparent
         animationType="fade"
@@ -332,20 +364,22 @@ export function TaskQueue({
         <View
           style={{
             flex: 1,
-            backgroundColor: "rgba(0,0,0,0.35)",
+            backgroundColor: colors.scrim,
             alignItems: "center",
             justifyContent: "center",
             padding: 20,
           }}
         >
           <Glass style={{ width: "100%", maxWidth: 520, padding: 20 }}>
-            <Text style={styles.approvalTitle}>编辑待执行任务</Text>
-            <TextInput
+            <Text style={styles.approvalTitle}>
+              {localize("编辑待执行任务", "Edit queued task")}
+            </Text>
+            <ThemedTextInput
               multiline
               value={editor?.text || ""}
               maxLength={100000}
               onChangeText={(text) => setEditor((e) => (e ? { ...e, text } : e))}
-              accessibilityLabel="待执行任务内容"
+              accessibilityLabel={localize("待执行任务内容", "Queued task content")}
               style={[
                 styles.composerInput,
                 { minHeight: 140, maxHeight: 280, textAlignVertical: "top" },
@@ -353,7 +387,7 @@ export function TaskQueue({
             />
             {!!editor?.item.attachments?.length && (
               <Text style={styles.smallMuted}>
-                保留附件：
+                {localize("保留附件：", "Keep attachments:")}
                 {editor.item.attachments.map((a) => a.name).join("、")}
               </Text>
             )}
@@ -365,15 +399,20 @@ export function TaskQueue({
             {leaseLost && (
               <Action
                 secondary
-                title="重新确认编辑权限"
+                title={localize("重新确认编辑权限", "Confirm editing access again")}
                 disabled={!connected || busy}
                 onPress={() => void confirmLease()}
               />
             )}
             <View style={{ flexDirection: "row", gap: 12, marginTop: 16 }}>
-              <Action secondary title="取消" disabled={busy} onPress={() => setEditor(null)} />
               <Action
-                title="保存任务"
+                secondary
+                title={localize("取消", "Cancel")}
+                disabled={busy}
+                onPress={() => setEditor(null)}
+              />
+              <Action
+                title={localize("保存任务", "Save task")}
                 disabled={
                   leaseLost ||
                   !connected ||
@@ -387,7 +426,7 @@ export function TaskQueue({
             </View>
           </Glass>
         </View>
-      </Modal>
+      </NavigationModal>
     </View>
   );
 }

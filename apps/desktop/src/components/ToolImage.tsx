@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useConversationSource } from "../lib/conversation-source";
 import { ErrorState, Button as UiButton } from "@lumo/ui";
 import { useEffect, useState } from "react";
@@ -54,7 +55,13 @@ function ToolImagePreview({
     void (async () => {
       let result;
       if (source) {
-        if (!messageId || !blockId) throw Error("图片所属执行记录不存在");
+        if (!messageId || !blockId)
+          throw Error(
+            translate(
+              "图片所属执行记录不存在",
+              "Image associated with the execution record does not exist",
+            ),
+          );
         result = await source.readImage(messageId, blockId, false);
       } else {
         const read = () => readLocalImage(sessionId, path, () => alive);
@@ -93,13 +100,13 @@ function ToolImagePreview({
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [path, sessionId, messageId, blockId, source?.readImage]);
-  const name = path.split(/[\\/]/).pop() || "图片";
+  const name = path.split(/[\\/]/).pop() || translate("图片", "Image");
   const content = error ? (
-    <ErrorState error={error} title="无法读取图片" />
+    <ErrorState error={error} title={translate("无法读取图片", "Could not read image")} />
   ) : url ? (
     <img src={url} alt={name} />
   ) : (
-    <span role="status">正在加载图片…</span>
+    <span role="status">{translate("正在加载图片…", "Loading pictures...")}</span>
   );
   if (inline) return content;
   const gallery: ImagePreviewItem[] = [];
@@ -111,7 +118,7 @@ function ToolImagePreview({
       const current = imagePath === path;
       gallery.push({
         id: imagePath,
-        name: imagePath.split(/[\\/]/).pop() || "图片",
+        name: imagePath.split(/[\\/]/).pop() || translate("图片", "Image"),
         openInSystem:
           desktop && !source
             ? () => openConversationImageInSystem(sessionId, { kind: "tool", path: imagePath })
@@ -134,7 +141,7 @@ function ToolImagePreview({
     <ImageCopyMenu disabled={!url || !!error}>
       <figure className="tool-image">
         {error ? (
-          <ErrorState error={error} title="无法读取图片" />
+          <ErrorState error={error} title={translate("无法读取图片", "Could not read image")} />
         ) : url ? (
           <ImagePreviewDialog
             imageId={path}
@@ -148,7 +155,10 @@ function ToolImagePreview({
                 : undefined
             }
             trigger={
-              <UiButton className="tool-image-thumbnail" aria-label={`查看大图：${name}`}>
+              <UiButton
+                className="tool-image-thumbnail"
+                aria-label={translate("查看大图：{0}", "View Large Chart: {0}", name)}
+              >
                 <img src={url} alt={name} />
               </UiButton>
             }
@@ -156,7 +166,11 @@ function ToolImagePreview({
             <img src={url} alt={name} />
           </ImagePreviewDialog>
         ) : (
-          <span className="spin" role="status" aria-label="正在加载图片">
+          <span
+            className="spin"
+            role="status"
+            aria-label={translate("正在加载图片", "Loading pictures")}
+          >
             ◌
           </span>
         )}

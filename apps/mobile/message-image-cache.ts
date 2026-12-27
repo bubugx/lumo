@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { RemoteConnectionError } from "@lumo/protocol/device-channel";
 import type { ConnectionState } from "@lumo/protocol/remote-types";
 
@@ -29,7 +30,7 @@ type PendingImage = {
   cancel: () => void;
 };
 const cancelled = () => {
-  const error = Error("图片读取已取消");
+  const error = Error(localize("图片读取已取消", "Image load canceled"));
   error.name = "AbortError";
   return error;
 };
@@ -126,11 +127,19 @@ export function createMessageImageCache(
       }
       const existing = pending.get(id);
       if (existing) return consume(existing, signal);
-      if (pending.size >= 128) return Promise.reject<string>(Error("图片读取繁忙，请稍后重试"));
+      if (pending.size >= 128)
+        return Promise.reject<string>(
+          Error(localize("图片读取繁忙，请稍后重试", "Image loading is busy. Try again shortly.")),
+        );
       const generation = generations.get(scope.deviceId) || 0;
       const check = () => {
         if ((generations.get(scope.deviceId) || 0) !== generation)
-          throw Error("电脑授权已变化，请重新读取图片");
+          throw Error(
+            localize(
+              "电脑授权已变化，请重新读取图片",
+              "Computer authorization changed. Reload the image.",
+            ),
+          );
         if (image.cancelled) throw cancelled();
       };
       let resolve!: (value: string) => void, reject!: (error: unknown) => void;
@@ -184,11 +193,15 @@ export function createMessageImageCache(
                 result.data.length > 196608 ||
                 !/^[A-Za-z0-9+/]*={0,2}$/.test(result.data)
               )
-                throw Error("图片数据无效，请重新加载");
-              if (page && result.revision !== revision) throw Error("图片已更新，请重新加载");
+                throw Error(
+                  localize("图片数据无效，请重新加载", "Invalid image data. Reload the image."),
+                );
+              if (page && result.revision !== revision)
+                throw Error(localize("图片已更新，请重新加载", "The image changed. Reload it."));
               revision = result.revision;
               data += result.data;
-              if (data.length > 24 * 1024 * 1024) throw Error("图片过大，无法预览");
+              if (data.length > 24 * 1024 * 1024)
+                throw Error(localize("图片过大，无法预览", "This image is too large to preview"));
               if (result.nextOffset === null) {
                 const url = `data:image/png;base64,${data}`;
                 const size = 2 * (id.length + url.length);
@@ -205,10 +218,12 @@ export function createMessageImageCache(
                 !Number.isSafeInteger(result.nextOffset) ||
                 result.nextOffset !== offset + result.data.length
               )
-                throw Error("图片读取中断，请重新加载");
+                throw Error(
+                  localize("图片读取中断，请重新加载", "Image loading was interrupted. Reload it."),
+                );
               offset = result.nextOffset;
             }
-            throw Error("图片过大，无法预览");
+            throw Error(localize("图片过大，无法预览", "This image is too large to preview"));
           } catch (error) {
             reject(error);
           } finally {
@@ -226,7 +241,12 @@ export function createMessageImageCache(
             image.done = true;
             reject(
               (generations.get(scope.deviceId) || 0) !== generation
-                ? Error("电脑授权已变化，请重新读取图片")
+                ? Error(
+                    localize(
+                      "电脑授权已变化，请重新读取图片",
+                      "Computer authorization changed. Reload the image.",
+                    ),
+                  )
                 : cancelled(),
             );
           }

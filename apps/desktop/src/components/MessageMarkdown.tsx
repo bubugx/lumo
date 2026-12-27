@@ -1,8 +1,7 @@
+import { t as translate, useLocale } from "../lib/i18n";
 import {
   memo,
-  Children,
   createContext,
-  isValidElement,
   useContext,
   useEffect,
   useMemo,
@@ -10,21 +9,19 @@ import {
   useState,
   useSyncExternalStore,
   type ComponentProps,
-  type CSSProperties,
   type ReactNode,
 } from "react";
-import { Fragment, jsx, jsxs } from "react/jsx-runtime";
-import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { urlAttributes } from "html-url-attributes";
 import type { Element, Root, RootContent } from "hast";
 import { parseLumoLink } from "@lumo/protocol/lumo-links";
 import { MermaidDiagram, isMermaid } from "@lumo/ui/mermaid";
 import { markdownCache } from "../lib/markdown-cache";
-import { artifactUrlTransform } from "../lib/file-preview";
+import { artifactPath, artifactUrlTransform } from "../lib/file-preview";
 import { ArtifactLink } from "./ArtifactPreview";
 import { MarkdownImage, MarkdownImageSession } from "./MarkdownImage";
 import { Button } from "@lumo/ui";
 import { Check, Copy } from "lucide-react";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { useHub } from "../lib/store";
 import { errorText } from "../lib/bridge";
 import { highlightMessageMentions } from "../lib/message-mentions";
@@ -32,6 +29,12 @@ import { useConversationSource } from "../lib/conversation-source";
 import { ConversationFindContext, findBlockKey } from "../lib/conversation-find-context";
 import { markConversationMatches } from "../lib/conversation-find-markdown";
 import { openLumoLink } from "../lib/lumo-navigation";
+import {
+  MarkdownContent,
+  MarkdownCodeBlock as SharedMarkdownCodeBlock,
+  MarkdownTable as SharedMarkdownTable,
+  readMarkdownCode,
+} from "@lumo/markdown/render";
 import "../message-mentions.less";
 
 export function MarkdownCodeBlock({ children, className }: ComponentProps<"pre">) {
@@ -47,54 +50,41 @@ export function MarkdownCodeBlock({ children, className }: ComponentProps<"pre">
       await navigator.clipboard.writeText(code.current?.textContent || "");
       setCopied(true);
     } catch (error) {
-      useHub.getState().notify("复制代码失败：" + errorText(error));
+      useHub
+        .getState()
+        .notify(translate("复制代码失败：", "Could not copy code: ") + errorText(error));
     }
   };
-  const child = Children.toArray(children)[0];
-  if (isValidElement<{ className?: string; children?: ReactNode }>(child)) {
-    const source = String(child.props.children || "").trimEnd();
-    const language = child.props.className?.replace(/^language-/, "") || "";
-    if (isMermaid(source, language)) return <MermaidDiagram source={source} />;
-  }
+  const { source, language } = readMarkdownCode(children);
+  if (source !== undefined && isMermaid(source, language))
+    return <MermaidDiagram source={source.trimEnd()} />;
   return (
-    <div className="markdown-code-block">
-      <div className="markdown-code-toolbar">
+    <SharedMarkdownCodeBlock
+      className={className}
+      codeRef={code}
+      plainTextLabel={translate("纯文本", "Plain text")}
+      actions={
         <Button
           type="button"
           className="markdown-code-copy"
-          aria-label="复制代码"
-          title={copied ? "已复制" : "复制代码"}
+          aria-label={translate("复制代码", "Copy code")}
+          title={copied ? translate("已复制", "Copied") : translate("复制代码", "Copy code")}
           onClick={() => void copy()}
         >
           {copied ? <Check size={13} /> : <Copy size={13} />}
         </Button>
-      </div>
-      <pre className={className} ref={code}>
-        {children}
-      </pre>
-    </div>
+      }
+    >
+      {children}
+    </SharedMarkdownCodeBlock>
   );
 }
 
 function MarkdownTable({ children }: ComponentProps<"table">) {
-  const head = Children.toArray(children)
-    .filter(isValidElement<{ children?: ReactNode }>)
-    .find((child) => child.type === "thead");
-  const row = Children.toArray(head?.props.children)
-    .filter(isValidElement<{ children?: ReactNode }>)
-    .find((child) => child.type === "tr");
-  const columns = Children.toArray(row?.props.children).filter(isValidElement).length;
-
   return (
-    <div
-      className="markdown-table-scroll"
-      tabIndex={0}
-      role="group"
-      aria-label="消息表格"
-      style={{ "--markdown-table-columns": columns } as CSSProperties}
-    >
-      <table>{children}</table>
-    </div>
+    <SharedMarkdownTable label={translate("消息表格", "Message Table")}>
+      {children}
+    </SharedMarkdownTable>
   );
 }
 
@@ -117,6 +107,10 @@ function safeTree(root: Root, remote: boolean, appLinks: boolean): Root {
         properties[key] = allowed ? value : undefined;
         continue;
       }
+      if (remote && node.tagName === "a" && key === "href" && !value.startsWith("//")) {
+        const path = artifactPath(value);
+        if (path) properties["data-file-icon-path"] = path;
+      }
       properties[key] = remote
         ? /^https?:\/\//i.test(value)
           ? value
@@ -127,13 +121,24 @@ function safeTree(root: Root, remote: boolean, appLinks: boolean): Root {
   };
   return { ...root, children: root.children.map(visit) };
 }
-function RemoteLink({ href, children }: { href?: string; children?: React.ReactNode }) {
+type MarkdownLinkProps = ComponentProps<"a"> & { "data-file-icon-path"?: string };
+
+function RemoteLink({ href, children, "data-file-icon-path": path }: MarkdownLinkProps) {
   return href && /^https?:\/\//i.test(href) ? (
     <a href={href} target="_blank" rel="noreferrer">
       {children}
     </a>
   ) : (
-    <span title="文件保存在执行电脑，请在远程会话中查看">{children}</span>
+    <span
+      className={path ? "message-file-link" : undefined}
+      title={translate(
+        "文件保存在执行电脑，请在远程会话中查看",
+        "File saved on the active computer. Please see it in a remote session",
+      )}
+    >
+      {path && <FileTypeIcon path={path} size={14} />}
+      {children}
+    </span>
   );
 }
 
@@ -162,23 +167,44 @@ function appendMarkdownTail<T extends Root | Element>(parent: T): T {
   return { ...parent, children };
 }
 
-function AppMarkdownLink({ href = "", children }: ComponentProps<"a">) {
+function LocalMarkdownLink({ href, children }: MarkdownLinkProps) {
+  return (
+    <ArtifactLink href={href} showFileIcon>
+      {children}
+    </ArtifactLink>
+  );
+}
+
+function AppMarkdownLink({ href = "", children, "data-file-icon-path": path }: MarkdownLinkProps) {
   const remote = useContext(RemoteMarkdown);
   const source = useConversationSource();
   const target = parseLumoLink(href);
-  if (!href) return <span>{children}</span>;
+  if (!href)
+    return path ? (
+      <RemoteLink data-file-icon-path={path}>{children}</RemoteLink>
+    ) : (
+      <span>{children}</span>
+    );
   if (!target)
     return remote ? (
       <RemoteLink href={href}>{children}</RemoteLink>
     ) : (
-      <ArtifactLink href={href}>{children}</ArtifactLink>
+      <LocalMarkdownLink href={href}>{children}</LocalMarkdownLink>
     );
   return (
     <a
       href={href}
       onClick={(event) => {
         event.preventDefault();
-        if (remote && !source) useHub.getState().notify("请在来源电脑上的 Lumo 查看这项内容。");
+        if (remote && !source)
+          useHub
+            .getState()
+            .notify(
+              translate(
+                "请在来源电脑上的 Lumo 查看这项内容。",
+                "Read this on the source computer Lumo.",
+              ),
+            );
         else openLumoLink(target, source?.deviceId);
       }}
       onAuxClick={(event) => event.preventDefault()}
@@ -201,22 +227,17 @@ export function renderParsedMarkdown(
   if (mentionNames === undefined && cache?.[key]) return cache[key];
   const safe = safeTree(tree, remote, appLinks);
   const components = {
-    a: appLinks ? AppMarkdownLink : remote ? RemoteLink : ArtifactLink,
+    a: appLinks ? AppMarkdownLink : remote ? RemoteLink : LocalMarkdownLink,
     pre: MarkdownCodeBlock,
     img: MarkdownImage,
     table: MarkdownTable,
     [tailTag]: MessageTail,
   };
-  const content = toJsxRuntime(
-    mentionNames === undefined ? safe : highlightMessageMentions(safe, mentionNames),
-    {
-      Fragment,
-      jsx,
-      jsxs,
-      components,
-      ignoreInvalidStyle: true,
-      passKeys: true,
-    },
+  const content = (
+    <MarkdownContent
+      tree={mentionNames === undefined ? safe : highlightMessageMentions(safe, mentionNames)}
+      components={components}
+    />
   );
   if (mentionNames !== undefined) return content;
   if (!cache) {
@@ -252,7 +273,12 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   messageId?: string;
   blockId?: string;
 }) {
+  useLocale();
   const container = useRef<HTMLDivElement>(null);
+  const stream = useMemo(
+    () => (streaming ? markdownCache.createStream() : undefined),
+    [streaming, sessionId, messageId, blockId],
+  );
   const complete = useMemo(
     () => (streaming ? undefined : markdownCache.parse(text)),
     [text, streaming],
@@ -268,26 +294,39 @@ export const MessageMarkdown = memo(function MessageMarkdown({
           observer.disconnect();
         }
       },
-      { root: node.closest(".conversation-scroll"), rootMargin: "600px 0px" },
+      {
+        root: node.closest(".conversation-scroll"),
+        rootMargin: streaming ? "600px 0px" : "2300px 0px",
+      },
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [complete]);
+  }, [complete, streaming]);
   const parsed = useSyncExternalStore(
     useMemo(
-      () => (listener: () => void) =>
-        complete || visible ? markdownCache.subscribe(text, listener) : () => {},
-      [text, complete, visible],
+      () => (listener: () => void) => {
+        if (!complete && !visible) return () => {};
+        if (stream) return stream.subscribe(text, listener);
+        return markdownCache.subscribe(text, listener, () => {
+          const node = container.current;
+          const viewport = node?.closest(".conversation-scroll");
+          if (!node || !viewport) return false;
+          const bounds = node.getBoundingClientRect();
+          const frame = viewport.getBoundingClientRect();
+          return bounds.bottom > frame.top && bounds.top < frame.bottom;
+        });
+      },
+      [text, complete, visible, stream],
     ),
-    () =>
-      streaming ? markdownCache.readLatest(text) : (complete ?? markdownCache.readComplete(text)),
+    () => (stream ? stream.read(text) : (complete ?? markdownCache.readComplete(text))),
     () => complete,
   );
   const hasTail = !!tail;
   const find = useContext(ConversationFindContext);
-  const findKey = find && messageId ? findBlockKey(messageId, blockId) : undefined;
-  const query = findKey && find?.blocks.has(findKey) ? find.query : "";
-  const occurrence = findKey && find?.active?.key === findKey ? find.active.occurrence : undefined;
+  const blockKey = messageId ? findBlockKey(messageId, blockId) : undefined;
+  const query = blockKey && find?.blocks.has(blockKey) ? find.query : "";
+  const occurrence =
+    blockKey && find?.active?.key === blockKey ? find.active.occurrence : undefined;
   const content = useMemo(() => {
     if (!parsed) return null;
     const tree = query ? markConversationMatches(parsed.tree, query, occurrence) : parsed.tree;
@@ -301,9 +340,12 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   // Retain the latest parsed revision while the worker catches up. Appending
   // raw table/code tails and replacing them a frame later changes height twice
   // per token. The first unparsed text remains readable if workers are absent.
+  const readingId = messageBody && blockKey ? `message-reading-${blockKey}` : undefined;
   return (
     <div
       ref={container}
+      id={readingId}
+      data-conversation-reading={readingId ? "" : undefined}
       className={`markdown${streaming ? " is-streaming" : ""}`}
       data-message-body={messageBody || undefined}
       data-share-exclude={shareExclude || undefined}

@@ -1,17 +1,11 @@
+import { NavigationModal } from "./NavigationModal";
+import { useFilePreviewStyles } from "./FilePreviewChrome";
+import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Image,
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { ActivityIndicator, Image, Pressable, ScrollView, Text, View } from "react-native";
 import Ionicons from "./MobileIcon";
 import { connection } from "./connection";
-import { colors } from "./mobile-theme";
+import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import { messageImageCache, type MessageImageScope } from "./message-image-cache";
 
 type Props = {
@@ -27,9 +21,12 @@ export function MessageImage({
   messageId,
   reference,
   attachment = false,
-  name = "图片",
+  name = localize("图片", "Image"),
   version,
 }: Props) {
+  const { colors } = useMobileTheme();
+  const s = useStyles();
+  const filePreviewStyles = useFilePreviewStyles();
   const deviceId = connection.state.activeDeviceId || "";
   const scope: MessageImageScope = {
     deviceId,
@@ -120,7 +117,7 @@ export function MessageImage({
       {thumbnail ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`查看大图：${name}`}
+          accessibilityLabel={localize("查看大图：{1}", "View full-size image: {1}", name)}
           onPress={() => void preview()}
         >
           <Image
@@ -131,27 +128,35 @@ export function MessageImage({
             onError={() => {
               messageImageCache.invalidate(scope);
               setThumbnail("");
-              setError("图片显示失败，请重新加载");
+              setError(
+                localize(
+                  "图片显示失败，请重新加载",
+                  "Could not display the image. Reload it to try again.",
+                ),
+              );
             }}
           />
         </Pressable>
       ) : busy ? (
         <View style={s.placeholder}>
-          <ActivityIndicator color={colors.accent} accessibilityLabel="加载图片" />
+          <ActivityIndicator
+            color={colors.accent}
+            accessibilityLabel={localize("加载图片", "Load image")}
+          />
         </View>
       ) : (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="重新加载图片"
+          accessibilityLabel={localize("重新加载图片", "Reload image")}
           onPress={() => void refresh()}
           style={s.placeholder}
         >
           <Ionicons name="image-outline" size={24} color={colors.muted} />
-          <Text style={s.error}>{error || "点击加载图片"}</Text>
+          <Text style={s.error}>{error || localize("点击加载图片", "Tap to load image")}</Text>
         </Pressable>
       )}
       {open && (
-        <Modal
+        <NavigationModal
           visible
           transparent
           animationType="fade"
@@ -170,7 +175,7 @@ export function MessageImage({
               </Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="关闭图片预览"
+                accessibilityLabel={localize("关闭图片预览", "Close image preview")}
                 onPress={() => {
                   setOpen(false);
                   setLarge("");
@@ -183,37 +188,50 @@ export function MessageImage({
                 <Ionicons name="close" size={24} color={colors.text} />
               </Pressable>
             </View>
-            {largeBusy && <ActivityIndicator accessibilityLabel="加载大图" color={colors.accent} />}
             {!!error && (
               <Pressable accessibilityRole="button" onPress={() => void preview()}>
-                <Text style={s.error}>{error} · 重试</Text>
+                <Text style={s.error}>
+                  {error} {localize("· 重试", "· Retry")}
+                </Text>
               </Pressable>
             )}
-            <ScrollView
-              contentContainerStyle={s.imageBody}
-              maximumZoomScale={4}
-              minimumZoomScale={1}
-              centerContent
-            >
-              <Image
-                source={{ uri: large || thumbnail }}
-                accessibilityLabel={`大图：${name}`}
-                resizeMode="contain"
-                style={s.large}
-                onError={() => {
-                  messageImageCache.invalidate({ ...scope, thumbnail: false });
-                  setLarge("");
-                  setError("图片显示失败，请重试");
-                }}
-              />
-            </ScrollView>
+            <View style={{ flex: 1 }}>
+              <ScrollView
+                contentContainerStyle={s.imageBody}
+                maximumZoomScale={4}
+                minimumZoomScale={1}
+                centerContent
+              >
+                <Image
+                  source={{ uri: large || thumbnail }}
+                  accessibilityLabel={localize("大图：{1}", "Full-size image: {1}", name)}
+                  resizeMode="contain"
+                  style={s.large}
+                  onError={() => {
+                    messageImageCache.invalidate({ ...scope, thumbnail: false });
+                    setLarge("");
+                    setError(
+                      localize("图片显示失败，请重试", "Could not show the image. Try again."),
+                    );
+                  }}
+                />
+              </ScrollView>
+              {largeBusy && (
+                <View pointerEvents="none" style={filePreviewStyles.loading}>
+                  <ActivityIndicator
+                    accessibilityLabel={localize("加载大图", "Load full-size image")}
+                    color={colors.accent}
+                  />
+                </View>
+              )}
+            </View>
           </View>
-        </Modal>
+        </NavigationModal>
       )}
     </View>
   );
 }
-const s = StyleSheet.create({
+const useStyles = createThemedStyles(({ colors }) => ({
   root: { marginVertical: 8, alignSelf: "flex-start", maxWidth: "100%" },
   thumbnail: { width: 148, height: 104, borderRadius: 10, backgroundColor: colors.rail },
   placeholder: {
@@ -233,4 +251,4 @@ const s = StyleSheet.create({
   close: { minWidth: 48, minHeight: 48, alignItems: "center", justifyContent: "center" },
   imageBody: { flexGrow: 1, justifyContent: "center", alignItems: "center" },
   large: { width: "100%", height: 540 },
-});
+}));

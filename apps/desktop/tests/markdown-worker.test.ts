@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseMarkdown } from "../src/lib/markdown-parser";
 import { renderParsedMarkdown } from "../src/components/MessageMarkdown";
-import { MarkdownCache } from "../src/lib/markdown-cache";
+import { MarkdownCache, markdownCache } from "../src/lib/markdown-cache";
 import { MessageMarkdown } from "../src/components/MessageMarkdown";
 import { createElement } from "react";
 
@@ -21,6 +21,22 @@ it("formats completed local and remote history on the first render without waiti
   }
 });
 
+it("keeps cold Markdown readable during a synchronous history commit while reusing warm formatting", () => {
+  const cold = "**Cold formatted content**";
+  const warm = "**Warm formatted content**";
+  const render = (text: string) => renderToStaticMarkup(createElement(MessageMarkdown, { text }));
+  expect(render(warm)).toContain("<strong>Warm formatted content</strong>");
+
+  let coldHtml = "";
+  markdownCache.deferSynchronousParse(() => {
+    coldHtml = render(cold);
+    expect(render(warm)).toContain("<strong>Warm formatted content</strong>");
+  });
+  expect(coldHtml).toContain(cold);
+  expect(coldHtml).not.toContain("<strong>");
+  expect(render(cold)).toContain("<strong>Cold formatted content</strong>");
+});
+
 it("completed history uses its exact text and shares its bounded parse cache with streaming", () => {
   const cache = new MarkdownCache(1024, 2);
   const prefix = cache.parse("**共享前缀**");
@@ -28,7 +44,7 @@ it("completed history uses its exact text and shares its bounded parse cache wit
   expect(complete?.text).toBe("**共享前缀**\n\n完整的下一段");
   expect(complete).not.toBe(prefix);
   expect(cache.parse(complete!.text)).toBe(complete);
-  expect(cache.readLatest(complete!.text)).toBe(complete);
+  expect(cache.createStream().read(complete!.text)).toBe(complete);
   for (const text of ["one", "two", "three"]) {
     cache.parse(text);
     cache.subscribe(text, () => {})();
@@ -82,8 +98,12 @@ it("adds a visible copy action to fenced, unlabelled and indented code while kee
     '`inline`\n\n```ts\nconst label = "复制代码";\n```\n\n```\nfirst\nsecond\n```\n\n    indented sample\n';
   const html = renderToStaticMarkup(renderParsedMarkdown(parseMarkdown(source), false));
   expect(html.match(/aria-label="复制代码"/g)).toHaveLength(3);
-  expect(html).toContain(
-    '<pre><code class="language-ts">const label = &quot;复制代码&quot;;\n</code></pre>',
+  expect(html).toContain("TypeScript</span>");
+  expect(html).toContain("--code-keyword");
+  expect(html).toContain("--code-string");
+  const fencedCode = html.match(/<pre><code class="language-ts">([\s\S]*?)<\/code><\/pre>/)?.[1];
+  expect(fencedCode?.replace(/<\/?span\b[^>]*>/g, "")).toBe(
+    "const label = &quot;复制代码&quot;;\n",
   );
   expect(html).toContain("<pre><code>first\nsecond\n</code></pre>");
   expect(html).toContain("<p><code>inline</code></p>");
@@ -91,6 +111,24 @@ it("adds a visible copy action to fenced, unlabelled and indented code while kee
     renderParsedMarkdown(parseMarkdown("```sh\necho remote\n```"), true),
   );
   expect(remote).toContain('aria-label="复制代码"');
+});
+
+it("distinguishes file types on Markdown links without decorating web addresses", () => {
+  const tree = parseMarkdown(
+    "[store.ts (line 760)](/work/store.ts:760) [lib.rs](C:/src/lib.rs#L499) [外部链接](https://example.org/lib.rs)",
+  );
+  const local = renderToStaticMarkup(renderParsedMarkdown(tree, false));
+  expect(local).toContain('data-message-file="/work/store.ts"');
+  expect(local).toContain('class="workspace-file-icon file-icon-blue file-icon-badge"');
+  expect(local).toContain('data-file-kind="typescript"');
+  expect(local).toContain('data-file-kind="code"');
+  expect(local).toContain(">TS</text>");
+  expect(local).toContain(
+    'href="https://example.org/lib.rs" target="_blank" rel="noreferrer">外部链接</a>',
+  );
+  const remote = renderToStaticMarkup(renderParsedMarkdown(tree, true, undefined, true));
+  expect(remote).toContain('data-file-kind="typescript"');
+  expect(remote).not.toContain('href="/work/store.ts:760"');
 });
 
 it("keeps the continuation action in the last list item and outside links and code", () => {
@@ -160,6 +198,20 @@ it("defers Markdown publication during conversation scrolling and publishes afte
   const cache = new ScrollingCache(),
     notify = vi.fn();
   handlers.wheel({ target: new ScrollTarget() });
+  const offscreen = vi.fn();
+  cache.subscribe("**预渲染的历史正文**", offscreen, () => false);
+  vi.advanceTimersByTime(0);
+  workers[0].finish();
+  expect(cache.readComplete("**预渲染的历史正文**")).toBeDefined();
+  expect(offscreen).toHaveBeenCalledOnce();
+
+  const abandoned = cache.createStream();
+  const leave = abandoned.subscribe("已离开视口的流式消息", vi.fn());
+  vi.advanceTimersByTime(0);
+  leave();
+  workers[0].finish();
+  expect(cache.readComplete("已离开视口的流式消息")).toBeDefined();
+
   expect(cache.parse("**完整正文**")).toBeUndefined();
   cache.subscribe("**完整正文**", notify);
   vi.advanceTimersByTime(0);
@@ -224,23 +276,33 @@ it("bounds inactive parse history and keeps complete text readable if workers fa
   expect(workers).toHaveLength(1);
 });
 
-it("publishes a completed prefix to the current stream without appending an unformatted table tail", () => {
+it("publishes a completed prefix only to the stream that requested it", () => {
   vi.useFakeTimers();
   vi.stubGlobal("Worker", FakeWorker);
   const cache = new MarkdownCache();
   const prefix = "| 检查项 | 状态 |\n| --- | --- |\n| A | 已验证 |\n";
-  const leave = cache.subscribe(prefix, () => {});
+  const latest = prefix + "| B | 执行中";
+  const stream = cache.createStream();
+  const other = cache.createStream();
+  const leave = stream.subscribe(prefix, () => {});
   vi.runOnlyPendingTimers();
   leave();
   const notify = vi.fn();
-  cache.subscribe(prefix + "| B | 执行中", notify);
+  const unrelated = vi.fn();
+  const leaveOther = other.subscribe(prefix + "| C | 等待中", unrelated);
+  const leaveLatest = stream.subscribe(latest, notify);
   workers[0].finish();
   expect(notify).toHaveBeenCalledOnce();
-  expect(cache.readLatest(prefix + "| B | 执行中")?.text).toBe(prefix);
-  expect(cache.readLatest("unrelated")).toBeUndefined();
+  expect(unrelated).not.toHaveBeenCalled();
+  expect(stream.read(latest)?.text).toBe(prefix);
+  expect(other.read(latest)).toBeUndefined();
+  expect(stream.read("replacement")).toBeUndefined();
+  leaveOther();
   vi.runOnlyPendingTimers();
   workers[0].finish();
-  expect(cache.readLatest(prefix + "| B | 执行中")?.text).toBe(prefix + "| B | 执行中");
+  expect(stream.read(latest)?.text).toBe(latest);
+  expect(other.read(latest)).toBe(stream.read(latest));
   workers[0].onerror?.();
-  expect(cache.readLatest(prefix + "| B | 执行中")).toBeUndefined();
+  expect(stream.read(latest)).toBeUndefined();
+  leaveLatest();
 });

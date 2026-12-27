@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useConversationSource } from "../lib/conversation-source";
 import { ErrorState, Empty } from "@lumo/ui";
 import { useCallback, useEffect, useState } from "react";
@@ -33,7 +34,7 @@ export function SourcePreview({
   const kind = previewKind(selected?.name || "");
   const attachmentId = selected?.id;
   const readAsset = useCallback(async () => {
-    if (!attachmentId || !sessionId) throw Error("来源不存在");
+    if (!attachmentId || !sessionId) throw Error(translate("来源不存在", "Source does not exist"));
     if (!source) await useHub.getState().save();
     return (source?.call || call)<{ data: string }>("read_chat_attachment", {
       sessionId,
@@ -41,7 +42,7 @@ export function SourcePreview({
     });
   }, [attachmentId, sessionId, source?.call]);
   const openImage = useCallback(async () => {
-    if (!attachmentId || !sessionId) throw Error("来源不存在");
+    if (!attachmentId || !sessionId) throw Error(translate("来源不存在", "Source does not exist"));
     return openChatImagePreview(sessionId, attachmentId);
   }, [attachmentId, sessionId]);
   const fileReference =
@@ -77,7 +78,7 @@ export function SourcePreview({
   }, [readAsset, kind]);
   return (
     <div className="source-workbench source-preview">
-      <section className="source-viewer" aria-label="来源预览">
+      <section className="source-viewer" aria-label={translate("来源预览", "Source preview")}>
         {selected ? (
           <>
             <header>
@@ -93,10 +94,13 @@ export function SourcePreview({
               </div>
             </header>
             {error ? (
-              <ErrorState error={error} title="无法读取来源" />
+              <ErrorState
+                error={error}
+                title={translate("无法读取来源", "Could not read source")}
+              />
             ) : loading ? (
               <p className="tool-empty" role="status">
-                正在读取来源…
+                {translate("正在读取来源…", "Is reading the source…")}
               </p>
             ) : kind === "code" ? (
               <WorkspaceCode
@@ -139,8 +143,11 @@ export function SourcePreview({
           <Empty
             image={<Files />}
             size="compact"
-            title="暂无图片或文件"
-            description="本会话使用的资料会显示在这里。"
+            title={translate("暂无图片或文件", "No pictures or files available")}
+            description={translate(
+              "本会话使用的资料会显示在这里。",
+              "The source workbench will display the materials used in this session.",
+            )}
           />
         )}
       </section>

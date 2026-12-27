@@ -1,3 +1,4 @@
+import { uiText as t } from "@lumo/ui/locale";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button, Input, InputNumber, MessageFeedback } from "@lumo/ui";
 import { Select } from "@lumo/ui/select";
@@ -25,7 +26,7 @@ function Options({ label, value = "", options, empty, onChange }: any) {
   }));
   if (empty) choices.unshift({ value: "", label: empty });
   if (value && !choices.some((item) => item.value === value))
-    choices.push({ value, label: "已不可用 · " + value });
+    choices.push({ value, label: t("已不可用 · ", "Unavailable · ") + value });
   return (
     <div className="field">
       <span>{label}</span>
@@ -36,10 +37,22 @@ function Options({ label, value = "", options, empty, onChange }: any) {
 
 function QuestionOptions({ node, workflow, onChange }: any) {
   const hints: Record<string, any> = {
-    text: "收到非空回答后沿「已回答」继续。",
-    confirm: "确认和拒绝各有一条路线。拒绝也可以停止流程。",
-    choice: "每个选项可接到不同节点，也可以完成工作流。",
-    multiple: "用户可以勾选多项，所选内容会一起传给下一步。",
+    text: t(
+      "收到非空回答后沿「已回答」继续。",
+      "Continue along the Answered route after receiving a response.",
+    ),
+    confirm: t(
+      "确认和拒绝各有一条路线。拒绝也可以停止流程。",
+      "Confirmation and rejection have separate routes. Rejection can also stop the workflow.",
+    ),
+    choice: t(
+      "每个选项可接到不同节点，也可以完成工作流。",
+      "Each choice can lead to a different node or finish the workflow.",
+    ),
+    multiple: t(
+      "用户可以勾选多项，所选内容会一起传给下一步。",
+      "The next step receives all selected choices.",
+    ),
   };
   const add = () => ({
     id: crypto.randomUUID(),
@@ -70,11 +83,16 @@ function QuestionOptions({ node, workflow, onChange }: any) {
   }
   return (
     <>
-      <Options label="询问方式" value={node.askMode} options={askModes} onChange={changeMode} />
+      <Options
+        label={t("询问方式", "Response type")}
+        value={node.askMode}
+        options={askModes}
+        onChange={changeMode}
+      />
       <p className="help">{hints[node.askMode]}</p>
       {node.choices?.map((option, index) => (
         <div className="question-option-editor" key={option.id}>
-          <Field label={`选项 ${index + 1}`}>
+          <Field label={t("选项 {0}", "Choice {0}", index + 1)}>
             <Input
               value={option.label}
               maxLength={40}
@@ -89,11 +107,11 @@ function QuestionOptions({ node, workflow, onChange }: any) {
           </Field>
           {node.askMode === "choice" && (
             <Options
-              label={`选项 ${index + 1} 的路线`}
+              label={t("选项 {0} 的路线", "Route for choice {0}", index + 1)}
               value={option.next ?? ":disconnected"}
               options={[
-                { id: ":disconnected", name: "待连接", disabled: true },
-                { id: "", name: "完成工作流" },
+                { id: ":disconnected", name: t("待连接", "Disconnected"), disabled: true },
+                { id: "", name: t("完成工作流", "Finish workflow") },
                 ...workflow.nodes.map(({ id, name }) => ({ id, name })),
               ]}
               onChange={(target) =>
@@ -108,14 +126,14 @@ function QuestionOptions({ node, workflow, onChange }: any) {
                 onChange({ choices: node.choices.filter((item) => item.id !== option.id) })
               }
             >
-              移除选项 {index + 1}
+              {t("移除选项 {0}", "Remove choice {0}", index + 1)}
             </Button>
           )}
         </div>
       ))}
       {node.choices && node.choices.length < 4 && (
         <Button type="button" onClick={() => onChange({ choices: [...node.choices, add()] })}>
-          添加选项
+          {t("添加选项", "Add choice")}
         </Button>
       )}
     </>
@@ -152,7 +170,7 @@ function ModelOptions({ node, agent, catalog, onChange }: any) {
   const missing = selected && !models.some((model) => model.id === selected);
   const value = selected ? (needsSelection ? "saved:" : "model:") + selected : "";
   const options: any[] = [
-    { value: "", label: "使用默认设置" },
+    { value: "", label: t("使用默认设置", "Use default") },
     ...models.map((model) => ({
       value: "model:" + model.id,
       label: model.name,
@@ -160,29 +178,32 @@ function ModelOptions({ node, agent, catalog, onChange }: any) {
     })),
   ];
   if (needsSelection || missing)
-    options.push({ value, label: "已保存 · " + selected, disabled: true });
+    options.push({ value, label: t("已保存 · ", "Saved · ") + selected, disabled: true });
   const hint = !catalog.modelSelection
-    ? "请更新客户端以配置执行模型。"
+    ? t("请更新客户端以配置执行模型。", "Update Lumo to configure the execution model.")
     : !agent
-      ? "指定执行 Agent 或绑定角色后即可选择模型。"
+      ? t("指定执行 Agent 或绑定角色后即可选择模型。", "Assign an agent or role to select a model.")
       : !agent.installed
-        ? "当前 Agent 不可用。"
+        ? t("当前 Agent 不可用。", "The current agent is unavailable.")
         : loading
-          ? "正在读取模型列表…"
+          ? t("正在读取模型列表…", "Loading models…")
           : current?.failed
-            ? "暂时无法读取模型列表。"
+            ? t("暂时无法读取模型列表。", "Could not load models.")
             : needsSelection
-              ? "当前执行 Agent 已变更，请重新选择模型。"
+              ? t(
+                  "当前执行 Agent 已变更，请重新选择模型。",
+                  "The execution agent changed. Choose a model.",
+                )
               : !models.length
-                ? "当前 Agent 未提供可选模型。"
+                ? t("当前 Agent 未提供可选模型。", "This agent provides no model choices.")
                 : missing
-                  ? "模型列表中没有已保存的模型。"
+                  ? t("模型列表中没有已保存的模型。", "The saved model is missing from the list.")
                   : "";
   return (
     <div className="field">
-      <span>执行模型</span>
+      <span>{t("执行模型", "Execution model")}</span>
       <Select
-        label="执行模型"
+        label={t("执行模型", "Execution model")}
         value={value}
         options={options}
         disabled={!available && !selected}
@@ -197,7 +218,7 @@ function ModelOptions({ node, agent, catalog, onChange }: any) {
       )}
       {available && !loading && (
         <Button type="button" onClick={() => setRequest((value) => value + 1)}>
-          刷新模型列表
+          {t("刷新模型列表", "Refresh models")}
         </Button>
       )}
     </div>
@@ -234,17 +255,29 @@ function ToolCatalog({ tool, onChange }: any) {
   const selected = result?.find((item) => item.name === tool.name);
   return (
     <section className="workflow-tool-catalog">
-      <h3>调用工具</h3>
+      <h3>{t("调用工具", "Tool calls")}</h3>
       <Button type="button" disabled={busy || !tool.resourceId || !tool.server} onClick={load}>
-        {busy ? "正在读取工具…" : result ? "刷新工具目录" : "读取工具目录"}
+        {busy
+          ? t("正在读取工具…", "Loading tools…")
+          : result
+            ? t("刷新工具目录", "Refresh tools")
+            : t("读取工具目录", "Load tools")}
       </Button>
-      {error && <MessageFeedback>{error} 可重试读取，或在高级设置中输入工具名。</MessageFeedback>}
+      {error && (
+        <MessageFeedback>
+          {error}
+          {t(
+            " 可重试读取，或在高级设置中输入工具名。",
+            " Try again or enter a tool name in advanced settings.",
+          )}
+        </MessageFeedback>
+      )}
       {result && (
         <>
           <Select
-            label="调用的 MCP 工具"
+            label={t("调用的 MCP 工具", "MCP tool")}
             value={tool.name}
-            placeholder="选择工具"
+            placeholder={t("选择工具", "Select a tool")}
             options={tools.map((item) => ({
               value: item.name,
               label: item.name,
@@ -253,15 +286,18 @@ function ToolCatalog({ tool, onChange }: any) {
             onValueChange={(name) => onChange({ tool: { ...tool, name } })}
           />
           {selected?.description && <p className="help">{selected.description}</p>}
-          {!tools.length && <p className="help">没有可用的工具</p>}
+          {!tools.length && <p className="help">{t("没有可用的工具", "No tools available")}</p>}
         </>
       )}
       <details className="workflow-tool-manual">
-        <summary>手动输入工具名称{tool.name && !selected ? " · " + tool.name : ""}</summary>
-        <Field label="工具名称">
+        <summary>
+          {t("手动输入工具名称", "Enter a tool name")}
+          {tool.name && !selected ? " · " + tool.name : ""}
+        </summary>
+        <Field label={t("工具名称", "Tool name")}>
           <Input
             value={tool.name}
-            placeholder="例如 knowledge_search"
+            placeholder={t("例如 knowledge_search", "e.g. knowledge_search")}
             maxLength={160}
             onChange={(event) => onChange({ tool: { ...tool, name: event.target.value } })}
           />
@@ -293,22 +329,26 @@ export function Inspector({ node, workflow, catalog, library, onChange, onSelect
           <Icon size={17} />
         </span>
         <div>
-          <h2>{node.name || "未命名节点"}</h2>
-          <p>{label}节点</p>
+          <h2>{node.name || t("未命名节点", "Untitled node")}</h2>
+          <p>{t("{0}节点", "{0} node", label)}</p>
         </div>
       </header>
-      <div className="inspector-tabs" role="group" aria-label="节点配置分区">
+      <div
+        className="inspector-tabs"
+        role="group"
+        aria-label={t("节点配置分区", "Node settings tabs")}
+      >
         <Button type="button" aria-pressed={tab === "settings"} onClick={() => setTab("settings")}>
-          配置
+          {t("配置", "Settings")}
         </Button>
         <Button type="button" aria-pressed={tab === "output"} onClick={() => setTab("output")}>
-          输出
+          {t("输出", "Output")}
         </Button>
       </div>
       <div className="inspector-scroll">
         {tab === "settings" ? (
           <div className="inspector-fields">
-            <Field label="节点名称">
+            <Field label={t("节点名称", "Node name")}>
               <Input
                 value={node.name}
                 maxLength={80}
@@ -327,9 +367,9 @@ export function Inspector({ node, workflow, catalog, library, onChange, onSelect
               <QuestionOptions node={node} workflow={workflow} onChange={onChange} />
             ) : node.kind === "workflow" ? (
               <Options
-                label="子工作流"
+                label={t("子工作流", "Sub-workflow")}
                 value={node.childId}
-                empty="请选择子工作流"
+                empty={t("请选择子工作流", "Select a sub-workflow")}
                 options={library.filter((item) => item.id !== workflow.id)}
                 onChange={(childId) => onChange({ childId })}
               />
@@ -339,42 +379,52 @@ export function Inspector({ node, workflow, catalog, library, onChange, onSelect
                 open={unavailableAgent || undefined}
               >
                 <summary>
-                  执行设置{" "}
+                  {t("执行设置", "Execution settings")}{" "}
                   <span>
-                    {executionAgent?.name || "继承对话 Agent"}
-                    {node.model?.id ? " · " + node.model.id : " · 默认模型"}
+                    {executionAgent?.name || t("继承对话 Agent", "Inherit chat agent")}
+                    {node.model?.id ? " · " + node.model.id : t(" · 默认模型", " · Default model")}
                   </span>
                   <ChevronDown size={14} aria-hidden="true" />
                 </summary>
                 <Options
-                  label="角色"
+                  label={t("角色", "Role")}
                   value={node.roleId}
-                  empty={node.kind === "role" ? "请选择角色" : "使用通用助手"}
+                  empty={
+                    node.kind === "role"
+                      ? t("请选择角色", "Select a role")
+                      : t("使用通用助手", "Use the general assistant")
+                  }
                   options={catalog.roles}
                   onChange={changeRole}
                 />
                 {unavailableAgent ? (
                   <div className="field">
-                    <span>执行 Agent</span>
+                    <span>{t("执行 Agent", "Execution agent")}</span>
                     <Select
-                      label="执行 Agent"
+                      label={t("执行 Agent", "Execution agent")}
                       value={node.agentId}
-                      placeholder="请选择新的执行 Agent"
+                      placeholder={t("请选择新的执行 Agent", "Choose another execution agent")}
                       options={[
-                        { value: "", label: "继承角色或对话 Agent" },
+                        {
+                          value: "",
+                          label: t("继承角色或对话 Agent", "Inherit role or chat agent"),
+                        },
                         ...detected.map((agent) => ({ value: agent.id, label: agent.name })),
                       ]}
                       onValueChange={changeAgent}
                     />
                     <p className="help unavailable-agent">
-                      此节点原来绑定的 Agent 当前不可用。请选择已检测到的 Agent，或切换为继承。
+                      {t(
+                        "此节点原来绑定的 Agent 当前不可用。请选择已检测到的 Agent，或切换为继承。",
+                        "The agent assigned to this node is unavailable. Select a detected agent or inherit one.",
+                      )}
                     </p>
                   </div>
                 ) : (
                   <Options
-                    label="执行 Agent"
+                    label={t("执行 Agent", "Execution agent")}
                     value={node.agentId}
-                    empty="继承角色或对话 Agent"
+                    empty={t("继承角色或对话 Agent", "Inherit role or chat agent")}
                     options={detected}
                     onChange={changeAgent}
                   />
@@ -391,9 +441,9 @@ export function Inspector({ node, workflow, catalog, library, onChange, onSelect
             {node.kind === "tool" && (
               <>
                 <Options
-                  label="MCP 配置"
+                  label={t("MCP 配置", "MCP configuration")}
                   value={tool.resourceId}
-                  empty="请选择 MCP 配置"
+                  empty={t("请选择 MCP 配置", "Select MCP configuration")}
                   options={mcp}
                   onChange={(resourceId) => {
                     const available = mcp.find((resource) => resource.id === resourceId)?.servers;
@@ -407,9 +457,9 @@ export function Inspector({ node, workflow, catalog, library, onChange, onSelect
                   }}
                 />
                 <Options
-                  label="MCP 服务"
+                  label={t("MCP 服务", "MCP server")}
                   value={tool.server}
-                  empty="请选择 MCP 服务"
+                  empty={t("请选择 MCP 服务", "Select an MCP server")}
                   options={servers.map((server) => ({ id: server, name: server }))}
                   onChange={(server) => onChange({ tool: { ...tool, server } })}
                 />
@@ -420,10 +470,10 @@ export function Inspector({ node, workflow, catalog, library, onChange, onSelect
                 />
               </>
             )}
-            <section className="node-routes" aria-label="后续路线">
+            <section className="node-routes" aria-label={t("后续路线", "Outgoing routes")}>
               <h3>
                 <GitBranch size={15} aria-hidden="true" />
-                后续路线
+                {t("后续路线", "Outgoing routes")}
               </h3>
               {nodePorts(node).flatMap((port) =>
                 portTargets(node, port).map((id) => {
@@ -431,7 +481,11 @@ export function Inspector({ node, workflow, catalog, library, onChange, onSelect
                   const target = workflow.nodes.find((item) => item.id === id);
                   const destination =
                     target?.name ??
-                    (id === "" ? (port === "fail" ? "停止工作流" : "完成工作流") : "待连接");
+                    (id === ""
+                      ? port === "fail"
+                        ? t("停止工作流", "Stop workflow")
+                        : t("完成工作流", "Finish workflow")
+                      : t("待连接", "Disconnected"));
                   const row = (
                     <>
                       <span className={`route-tag ${port}`}>{portLabel(node, port)}</span>
@@ -463,29 +517,40 @@ export function Inspector({ node, workflow, catalog, library, onChange, onSelect
               <Braces size={17} />
               <p>
                 {node.kind === "ask"
-                  ? "用户的回答会传给下一步。执行确认还会包含用户的选择。"
-                  : "节点结果会自动传给下一个执行节点。"}
-                设置变量名后，可在其他节点用 <kbd>@</kbd> 引用。
+                  ? t(
+                      "用户的回答会传给下一步。执行确认还会包含用户的选择。",
+                      "The next step receives the user's answer, including their choice for confirmation.",
+                    )
+                  : t(
+                      "节点结果会自动传给下一个执行节点。",
+                      "This node passes its result to the next node automatically.",
+                    )}
+                {t("设置变量名后，可在其他节点用 ", "Name a variable, then type ")}
+                <kbd>@</kbd>
+                {t(" 引用。", " in another node to reference it.")}
               </p>
             </div>
-            <Field label="节点输出变量">
+            <Field label={t("节点输出变量", "Output variable")}>
               <Input
                 value={node.outputKey || ""}
-                placeholder="例如 draft"
+                placeholder={t("例如 draft", "e.g. draft")}
                 maxLength={100}
                 onChange={(event) => onChange({ outputKey: event.target.value })}
               />
             </Field>
-            <Field label="写入共享上下文">
+            <Field label={t("写入共享上下文", "Write to shared context")}>
               <Input
                 value={node.shareKey || ""}
-                placeholder="例如 findings"
+                placeholder={t("例如 findings", "e.g. findings")}
                 maxLength={100}
                 onChange={(event) => onChange({ shareKey: event.target.value })}
               />
             </Field>
             <p className="help">
-              变量名可用英文、数字、下划线和连字符。共享变量在本次运行的所有后续节点及子工作流中可用。同名变量会被最新输出更新。
+              {t(
+                "变量名可用英文、数字、下划线和连字符。共享变量在本次运行的所有后续节点及子工作流中可用。同名变量会被最新输出更新。",
+                "Use English letters, numbers, underscores, and hyphens in variable names. Shared variables are available to subsequent nodes and sub-workflows in this run. The latest output replaces any value with the same name.",
+              )}
             </p>
           </div>
         )}
@@ -499,25 +564,25 @@ export function Settings({ workflow, catalog, onChange, onKnowledgeImport }: any
   return (
     <>
       <header className="inspector-header">
-        <h2>流程设置</h2>
+        <h2>{t("流程设置", "Workflow settings")}</h2>
       </header>
       <div className="inspector-scroll inspector-fields">
-        <Field label="工作流说明">
+        <Field label={t("工作流说明", "Workflow description")}>
           <Input
             value={workflow.description}
-            placeholder="显示在 @ 选择列表中"
+            placeholder={t("显示在 @ 选择列表中", "Shown in the @ suggestion list")}
             maxLength={300}
             onChange={(event) => onChange({ description: event.target.value })}
           />
         </Field>
         <Options
-          label="入口节点"
+          label={t("入口节点", "Start node")}
           value={workflow.start}
           options={workflow.nodes}
           onChange={(start) => onChange({ start })}
         />
         <div className="field">
-          <label htmlFor={limitId}>运行步数上限</label>
+          <label htmlFor={limitId}>{t("运行步数上限", "Maximum run steps")}</label>
           <InputNumber
             id={limitId}
             aria-describedby={limitId + "-help"}
@@ -527,7 +592,10 @@ export function Settings({ workflow, catalog, onChange, onKnowledgeImport }: any
             onValueChange={(maxSteps) => onChange({ maxSteps })}
           />
           <p id={limitId + "-help"} className="help">
-            范围 1–100，含返工和子工作流的步骤。
+            {t(
+              "范围 1–100，含返工和子工作流的步骤。",
+              "Choose 1–100 steps, including rework and sub-workflows.",
+            )}
           </p>
         </div>
         <WorkflowKnowledge

@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useCallback, useState } from "react";
 import { Input as UiInput } from "@lumo/ui";
 import { displayName, useRemoteWindow } from "@lumo/ui/remote-window";
@@ -28,8 +29,8 @@ function ScreenKeyboard({ input, busy }: { input: ScreenInput; busy: boolean }) 
       }}
     >
       <UiInput
-        aria-label="发送到电脑的文字"
-        placeholder="发送到电脑的文字"
+        aria-label={translate("发送到电脑的文字", "Text sent to the computer")}
+        placeholder={translate("发送到电脑的文字", "Text sent to the computer")}
         value={text}
         maxLength={256}
         autoComplete="off"
@@ -38,12 +39,12 @@ function ScreenKeyboard({ input, busy }: { input: ScreenInput; busy: boolean }) 
         onChange={(event) => setText(event.target.value)}
       />
       <button type="submit" className="remote-player-control" disabled={busy || !text}>
-        发送文字
+        {translate("发送文字", "Send Text")}
       </button>
       <Menu
         trigger={
           <button type="button" className="remote-player-control" disabled={busy}>
-            常用按键
+            {translate("常用按键", "Common keys")}
           </button>
         }
         items={(Object.keys(screenKeys) as (keyof typeof screenKeys)[]).map((key) => ({
@@ -59,7 +60,7 @@ export function RemoteDesk({
   device,
   onClose,
   onDisconnect,
-  returnLabel = "返回设备",
+  returnLabel = translate("返回设备", "Return to Device"),
 }: {
   device: SavedDevice;
   onClose: () => void;
@@ -78,7 +79,9 @@ export function RemoteDesk({
         connection?.connectionEpoch !== epoch ||
         (method !== "remote_screen_close" && !canControlDesktop(connection))
       )
-        return Promise.reject(Error("当前远程连接已变化"));
+        return Promise.reject(
+          Error(translate("当前远程连接已变化", "Current remote connection has changed")),
+        );
       return devices.requestToDevice(device.id, method, args, remoteScreenTimeout(method));
     },
     [device.id, epoch],
@@ -90,39 +93,42 @@ export function RemoteDesk({
     });
   const playing = attempt !== undefined && (!!frame || !error);
   const live = online && !stale;
+  const connected = online && !secureInput && (frame ? !stale : !error);
   const status = !online
-    ? "连接恢复中"
+    ? translate("连接恢复中", "Reconnecting")
     : secureInput
-      ? "安全输入保护中"
+      ? translate("安全输入保护中", "Secure input is active")
       : !frame && error
-        ? "画面中断"
+        ? translate("画面中断", "Screen connection interrupted")
         : frame && stale
-          ? "等待画面更新"
-          : "已连接";
+          ? translate("等待画面更新", "Waiting for a screen update")
+          : translate("已连接", "Connected");
   const displays = frame?.displays ?? [];
   const currentDisplay = displays.findIndex(({ id }) => id === frame?.displayId);
   const ratio = frame ? frame.width / frame.height : 16 / 9;
   const scale = zoom ? 1.65 : 1;
   const imageWidth = `calc(${scale} * min(100cqw - 32px, (100cqh - 32px) * ${ratio}))`;
   return (
-    <section className="remote-player-screen" aria-label="远程桌面">
+    <section className="remote-player-screen" aria-label={translate("远程桌面", "Remote desktop")}>
       <header className="remote-player-heading">
         <button type="button" className="remote-player-control" onClick={onClose} autoFocus>
           <ArrowLeft size={17} aria-hidden="true" />
           <span>{returnLabel}</span>
         </button>
         <span className="remote-player-rule" aria-hidden="true" />
-        <h2>{device.name} · 远程桌面</h2>
+        <h2>
+          {device.name}
+          {translate(" · 远程桌面", " · Remote desktop")}
+        </h2>
         {frame && (
           <span className="remote-player-status remote-player-keys">
-            <span>点击画面启用键盘</span>
-            <span>键盘控制中 · Esc 退出</span>
+            <span>
+              {translate("点击画面启用键盘", "Click the desktop to enable keyboard input")}
+            </span>
+            <span>{translate("键盘控制中 · Esc 退出", "Keyboard enabled · Esc to exit")}</span>
           </span>
         )}
-        <span
-          className={`remote-player-status${status === "已连接" ? " online" : ""}`}
-          role="status"
-        >
+        <span className={`remote-player-status${connected ? " online" : ""}`} role="status">
           <i aria-hidden="true" />
           {status}
         </span>
@@ -143,12 +149,18 @@ export function RemoteDesk({
         ) : (
           <div className="remote-player-placeholder" role={error ? "alert" : "status"}>
             {secureInput
-              ? "被控 Mac 结束安全输入后，桌面会自动恢复。"
-              : error || (playing ? "正在连接电脑桌面…" : "画面已暂停")}
+              ? translate(
+                  "被控 Mac 结束安全输入后，桌面会自动恢复。",
+                  "When Mac's safe input is over, the desktop will be automatically restored.",
+                )
+              : error ||
+                (playing
+                  ? translate("正在连接电脑桌面…", "Connecting computer desktops...")
+                  : translate("画面已暂停", "Remote Screen Paused"))}
           </div>
         )}
       </div>
-      <footer className="remote-player-bar" aria-label="远程操作">
+      <footer className="remote-player-bar" aria-label={translate("远程操作", "Remote operation")}>
         <div className="remote-player-tools">
           <button
             type="button"
@@ -160,7 +172,11 @@ export function RemoteDesk({
             ) : (
               <Play size={17} aria-hidden="true" />
             )}
-            <span>{playing ? "暂停画面" : "查看画面"}</span>
+            <span>
+              {playing
+                ? translate("暂停画面", "Pause Image")
+                : translate("查看画面", "View Images")}
+            </span>
           </button>
           <button
             type="button"
@@ -173,16 +189,18 @@ export function RemoteDesk({
             ) : (
               <ZoomIn size={17} aria-hidden="true" />
             )}
-            <span>{zoom ? "适应屏幕" : "放大"}</span>
+            <span>
+              {zoom ? translate("适应屏幕", "Fit to Screen") : translate("放大", "Zoom In")}
+            </span>
           </button>
           {displays.length > 1 && currentDisplay >= 0 && (
             <Menu
-              label="切换显示器"
+              label={translate("切换显示器", "Toggle monitor")}
               trigger={
                 <button
                   type="button"
                   className="remote-player-control"
-                  aria-label="切换显示器"
+                  aria-label={translate("切换显示器", "Toggle monitor")}
                   disabled={!live || busy}
                 >
                   <Monitor size={17} aria-hidden="true" />
@@ -207,7 +225,7 @@ export function RemoteDesk({
           onClick={onDisconnect}
         >
           <Unplug size={17} aria-hidden="true" />
-          <span>断开连接</span>
+          <span>{translate("断开连接", "Disconnect")}</span>
         </button>
       </footer>
     </section>

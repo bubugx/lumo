@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { scheduleSettingsKeys, type RemoteSchedule } from "@lumo/protocol/task-center";
@@ -95,7 +96,10 @@ export function refreshComputerSchedules(deviceId: string) {
         }
         offset += page.items.length;
         if (offset >= page.total) break;
-        if (!page.items.length) throw Error("定时任务列表尚未取回完整。");
+        if (!page.items.length)
+          throw Error(
+            t("定时任务列表尚未取回完整。", "The list of scheduled tasks is incomplete."),
+          );
       }
       publish({ items: [...items.values()], error: "", loading: false, updated: Date.now() });
     } catch (error) {
@@ -123,7 +127,7 @@ export async function readComputerSchedule(id: string) {
       viewRevision?: string;
     }>(reference.deviceId, "schedule_runs", { id: reference.id, offset: remote.runs.length });
     if (page.viewRevision !== remote.viewRevision || !page.items.length)
-      throw Error("执行记录已变化，请重新读取。");
+      throw Error(t("执行记录已变化，请重新读取。", "The run changed. Reload it."));
     remote.runs.push(...page.items);
   }
   const task = mapSchedule(reference.deviceId, remote);
@@ -140,7 +144,7 @@ async function action(
   original?: ScheduledTask,
 ) {
   const reference = computerReference(id);
-  if (!reference) throw Error("远程计划标识无效。");
+  if (!reference) throw Error(t("远程计划标识无效。", "The remote schedule ID is invalid."));
   const task =
     original ||
     useComputerSchedules.getState().pages[reference.deviceId]?.items.find((task) => task.id === id);
@@ -150,7 +154,8 @@ async function action(
     : await computerRequest<RemoteSchedule>(reference.deviceId, "schedule_get", {
         id: reference.id,
       });
-  if (!source?.revision) throw Error("计划已变化，请重新打开。");
+  if (!source?.revision)
+    throw Error(t("计划已变化，请重新打开。", "The schedule changed. Reopen it."));
   const result = await computerRequest<
     (RemoteSchedule & { clearedRuns?: number }) | { deleted: boolean }
   >(reference.deviceId, "schedule_action", {
@@ -208,7 +213,7 @@ export async function clearComputerScheduledRuns(
       "beforeRunId" in scope &&
       useHub.getState().schedules?.find((entry) => entry.id === task.id)?.runs !== task.runs
     )
-      throw Error("执行记录已变化，请重新打开详情。");
+      throw Error(t("执行记录已变化，请重新打开详情。", "The run changed. Reopen its details."));
     return { removed: await local.clearScheduledRuns(task.id, scope), historyComplete: true };
   }
   const args =
@@ -222,7 +227,12 @@ export async function clearComputerScheduledRuns(
   // Older hosts reject this action instead of interpreting a scoped request as clear-all.
   const result = await action(task.id, "clear-selected", args, task);
   if ("deleted" in result || typeof result.clearedRuns !== "number")
-    throw Error("执行电脑未确认清理结果，请重新打开详情。");
+    throw Error(
+      t(
+        "执行电脑未确认清理结果，请重新打开详情。",
+        "The host did not confirm the cleanup. Reopen the details.",
+      ),
+    );
   if ((result.runsTotal || 0) > result.runs.length) {
     try {
       await readComputerSchedule(task.id);

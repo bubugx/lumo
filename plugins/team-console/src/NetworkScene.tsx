@@ -1,3 +1,4 @@
+import { uiText, useUiLocale } from "@lumo/ui/locale";
 import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@lumo/ui";
 import { NetworkAtmosphere } from "./NetworkAtmosphere.tsx";
@@ -19,14 +20,15 @@ const RoleCard = memo(function RoleCard({
   onHover: (id: string | null) => void;
   onFocusRole: (id: string | null) => void;
 }) {
+  useUiLocale();
   const globeId = useId().replace(/:/g, "");
   const { health, working } = node;
   const statusLabel =
     {
-      retrying: "连接重试",
-      model_wait: "等待模型",
-      tool_wait: "等待工具",
-      checkpoint: "阶段交接",
+      retrying: uiText("连接重试", "Retrying connection"),
+      model_wait: uiText("等待模型", "Waiting for model"),
+      tool_wait: uiText("等待工具", "Waiting for tool"),
+      checkpoint: uiText("阶段交接", "Stage handoff"),
     }[health] ||
     labels[node.status] ||
     node.status;
@@ -50,10 +52,19 @@ const RoleCard = memo(function RoleCard({
       onBlur={() => onFocusRole(null)}
       onPointerEnter={() => onHover(node.id)}
       onPointerLeave={() => onHover(null)}
-      aria-label={`查看${node.name} · ${node.completed} / ${node.total} 项任务 · ${statusLabel}`}
+      aria-label={uiText(
+        "查看{0} · {1} / {2} 项任务 · {3}",
+        "View {0} · {1} of {2} tasks · {3}",
+        node.name,
+        node.completed,
+        node.total,
+        statusLabel,
+      )}
     >
       <span className="network-node-top">
-        <span className="node-stage">{node.coordinator ? "总调度" : "协作成员"}</span>
+        <span className="node-stage">
+          {node.coordinator ? uiText("总调度", "Coordinator") : uiText("协作成员", "Team member")}
+        </span>
         <span className="node-status">
           <i />
           {statusLabel}
@@ -102,16 +113,16 @@ const RoleCard = memo(function RoleCard({
         </span>
         <span>
           <strong>{node.name}</strong>
-          <small>{node.task?.title || "等待派工"}</small>
+          <small>{node.task?.title || uiText("等待派工", "Awaiting assignment")}</small>
         </span>
       </span>
       <span className="role-card-footer">
         <span>
-          {node.completed} / {node.total} 项完成
+          {node.completed} / {node.total} {uiText("项完成", "completed")}
         </span>
         <span>
           <Package size={12} aria-hidden="true" />
-          {node.artifacts.length + node.resources.length} 件成果
+          {node.artifacts.length + node.resources.length} {uiText("件成果", "deliverables")}
         </span>
         <ArrowUpRight size={14} aria-hidden="true" />
       </span>
@@ -249,14 +260,18 @@ export function NetworkScene({ graph, sessionId, onSelect, motion, active }: any
     });
   };
   return (
-    <section className="network-scene" aria-label="角色协作网络">
+    <section
+      className="network-scene"
+      aria-label={uiText("角色协作网络", "Role collaboration network")}
+    >
       <div className="network-caption">
         <div>
           <Orbit size={14} />
-          <h2>角色协作网络</h2>
+          <h2>{uiText("角色协作网络", "Role collaboration network")}</h2>
         </div>
         <span>
-          {graph.nodes.length} 个角色 · {graph.edges.length} 条协作关系
+          {graph.nodes.length} {uiText("个角色 ·", "roles ·")} {graph.edges.length}{" "}
+          {uiText("条协作关系", "connections")}
         </span>
       </div>
       <div
@@ -380,51 +395,74 @@ export function NetworkScene({ graph, sessionId, onSelect, motion, active }: any
         {!graph.nodes.length && (
           <div className="network-empty">
             <Orbit size={40} />
-            <h3>等待总调度派工</h3>
-            <p>分工确定后，实际任务与交接关系会在这里连接。</p>
+            <h3>{uiText("等待总调度派工", "Awaiting assignments from the coordinator")}</h3>
+            <p>
+              {uiText(
+                "分工确定后，实际任务与交接关系会在这里连接。",
+                "Assigned tasks and their handoffs will appear here.",
+              )}
+            </p>
           </div>
         )}
       </div>
       {graph.missing > 0 && (
         <div className="network-warning" role="status">
           <AlertTriangle size={12} />
-          {graph.missing} 条任务来源尚未载入
+          {graph.missing} {uiText("条任务来源尚未载入", "task sources still loading")}
         </div>
       )}
       <div className="network-bottom">
         <div className="network-legend">
           <span>
             <i className="assignment-key" />
-            派工
+            {uiText("派工", "Assignment")}
           </span>
           <span>
             <i className="handoff-key-line" />
-            交接
+            {uiText("交接", "Handoff")}
           </span>
           <span>
             <i className="dependency-key" />
-            依赖
+            {uiText("依赖", "Dependency")}
           </span>
         </div>
         <div className="network-controls">
-          <Button className="icon-control" aria-label="缩小网络" onClick={() => zoom(1 / 1.25)}>
+          <Button
+            className="icon-control"
+            aria-label={uiText("缩小网络", "Zoom out")}
+            onClick={() => zoom(1 / 1.25)}
+          >
             <Minus size={14} />
           </Button>
-          <output aria-label="网络缩放比例">{Math.round(camera.scale * 100)}%</output>
-          <Button className="icon-control" aria-label="放大网络" onClick={() => zoom(1.25)}>
+          <output aria-label={uiText("网络缩放比例", "Network zoom")}>
+            {Math.round(camera.scale * 100)}%
+          </output>
+          <Button
+            className="icon-control"
+            aria-label={uiText("放大网络", "Zoom in")}
+            onClick={() => zoom(1.25)}
+          >
             <Plus size={14} />
           </Button>
-          <Button className="icon-control" aria-label="适应窗口" onClick={fit}>
+          <Button
+            className="icon-control"
+            aria-label={uiText("适应窗口", "Fit to view")}
+            onClick={fit}
+          >
             <Focus size={14} />
           </Button>
-          <Button className="icon-control" aria-label="定位当前角色" onClick={focusRunning}>
+          <Button
+            className="icon-control"
+            aria-label={uiText("定位当前角色", "Center current role")}
+            onClick={focusRunning}
+          >
             <LocateFixed size={14} />
           </Button>
         </div>
       </div>
       <span className="network-hint">
         <Move size={10} />
-        拖动平移 · Ctrl / ⌘ + 滚轮缩放
+        {uiText("拖动平移 · Ctrl / ⌘ + 滚轮缩放", "Drag to pan · Ctrl or ⌘ + scroll to zoom")}
       </span>
     </section>
   );

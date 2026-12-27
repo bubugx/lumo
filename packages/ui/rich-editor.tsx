@@ -1,3 +1,4 @@
+import { uiText, useUiLocale } from "./locale.ts";
 import { Button as UiButton } from "./index";
 import {
   forwardRef,
@@ -36,6 +37,7 @@ import { PluginKey } from "@tiptap/pm/state";
 import { escapeMentionAttribute, unescapeMentionAttribute } from "@lumo/protocol/message-text";
 import {
   mentionGroup,
+  mentionGroupLabel,
   mentionMatches,
   mentionPageSize,
   type MentionCandidate,
@@ -151,7 +153,7 @@ export const RichEditor = forwardRef<
   (
     {
       value,
-      label = "任务输入",
+      label: inputLabel,
       autoFocus = false,
       disabled = false,
       submitOnEnter = true,
@@ -172,6 +174,8 @@ export const RichEditor = forwardRef<
     },
     ref,
   ) => {
+    const locale = useUiLocale();
+    const label = inputLabel ?? uiText("任务输入", "Task input");
     const handlers = useRef({
       onChange,
       onSubmit,
@@ -206,6 +210,9 @@ export const RichEditor = forwardRef<
     const commandKey = useRef(new PluginKey("lumo-command"));
     const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const refreshReferences = useRef<() => void>(undefined);
+    useEffect(() => {
+      refreshReferences.current?.();
+    }, [locale]);
     const resetSuggestions = () => {
       clearTimeout(searchTimer.current);
       refreshReferences.current = undefined;
@@ -355,10 +362,30 @@ export const RichEditor = forwardRef<
     };
     const referenceItems = (query: string) => [
       ...[
-        { id: "action:file", name: "文件和图片", kind: "action", description: "添加本地文件" },
-        { id: "action:skill", name: "Skill", kind: "action", description: "引用工作技能" },
-        { id: "action:rule", name: "文件引导", kind: "action", description: "添加任务规则" },
-        { id: "action:knowledge", name: "知识库", kind: "action", description: "引用知识文档" },
+        {
+          id: "action:file",
+          name: uiText("文件和图片", "Files and images"),
+          kind: "action",
+          description: uiText("添加本地文件", "Add local files"),
+        },
+        {
+          id: "action:skill",
+          name: "Skill",
+          kind: "action",
+          description: uiText("引用工作技能", "Reference a skill"),
+        },
+        {
+          id: "action:rule",
+          name: uiText("文件引导", "File guidance"),
+          kind: "action",
+          description: uiText("添加任务规则", "Add task rules"),
+        },
+        {
+          id: "action:knowledge",
+          name: uiText("知识库", "Knowledge"),
+          kind: "action",
+          description: uiText("引用知识文档", "Reference a knowledge document"),
+        },
       ].filter(
         (item) =>
           handlers.current.onAdd &&
@@ -738,7 +765,7 @@ export const RichEditor = forwardRef<
               popover="manual"
               data-editor-suggestions="true"
               role="listbox"
-              aria-label="引用与命令建议"
+              aria-label={uiText("引用与命令建议", "Reference and command suggestions")}
               style={{
                 pointerEvents: "auto",
                 transform: suggestion.above ? "translateY(-100%)" : "none",
@@ -753,22 +780,31 @@ export const RichEditor = forwardRef<
               {rows.length ? (
                 rows.map(({ id, item: r, group }, i) => {
                   const heading = i === 0 || rows[i - 1].group.id !== group.id;
+                  const groupLabel = group.source ? group.label : mentionGroupLabel(group.label);
                   if (!r)
                     return (
                       <div key={id} role="presentation">
-                        {heading && <div className="suggestion-group">{group.label}</div>}
+                        {heading && <div className="suggestion-group">{groupLabel}</div>}
                         <UiButton
                           type="button"
                           role="option"
                           aria-selected={selected === i}
                           aria-disabled={group.loading}
-                          aria-label={`${group.failed ? "重新加载" : "加载更多"}${group.label}`}
+                          aria-label={
+                            group.failed
+                              ? uiText(`重新加载${groupLabel}`, `Reload ${groupLabel}`)
+                              : uiText(`加载更多${groupLabel}`, `Load more from ${groupLabel}`)
+                          }
                           className={`suggestion-more${selected === i ? " active" : ""}`}
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => choose(i)}
                         >
                           <ChevronDown size={14} aria-hidden="true" />
-                          {group.loading ? "正在加载…" : group.failed ? "重新加载" : "加载更多"}
+                          {group.loading
+                            ? uiText("正在加载…", "Loading…")
+                            : group.failed
+                              ? uiText("重新加载", "Reload")
+                              : uiText("加载更多", "Load more")}
                         </UiButton>
                       </div>
                     );
@@ -810,7 +846,7 @@ export const RichEditor = forwardRef<
                                                 : UserRound;
                   return (
                     <div key={r.id} role="presentation">
-                      {heading && <div className="suggestion-group">{group.label}</div>}
+                      {heading && <div className="suggestion-group">{groupLabel}</div>}
                       <UiButton
                         type="button"
                         role="option"
@@ -839,10 +875,10 @@ export const RichEditor = forwardRef<
               ) : (
                 <div className="popover-empty">
                   {suggestion.mode === "command"
-                    ? "没有匹配的命令、技能或规则"
+                    ? uiText("没有匹配的命令、技能或规则", "No matching commands, skills, or rules")
                     : suggestion.groups.some((group) => group.loading)
-                      ? "正在查找引用…"
-                      : "没有匹配的引用"}
+                      ? uiText("正在查找引用…", "Searching references…")
+                      : uiText("没有匹配的引用", "No matching references")}
                 </div>
               )}
             </div>,

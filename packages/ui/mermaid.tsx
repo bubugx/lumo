@@ -1,3 +1,4 @@
+import { uiText, useUiLocale } from "./locale.ts";
 import { useEffect, useId, useState } from "react";
 import { Check, Code2, Copy, Workflow } from "lucide-react";
 import { Button } from "./index";
@@ -6,6 +7,7 @@ import { mermaidTheme } from "./mermaid-theme";
 let renderer: Promise<(typeof import("mermaid"))["default"]> | undefined;
 export { isMermaid } from "@lumo/protocol/mermaid";
 export function MermaidDiagram({ source }: { source: string }) {
+  useUiLocale();
   const id = useId().replace(/[^a-z0-9]/gi, "");
   const [svg, setSvg] = useState("");
   const [error, setError] = useState(false);
@@ -57,7 +59,10 @@ export function MermaidDiagram({ source }: { source: string }) {
               .querySelectorAll("style")
               .forEach((style) => style.setAttribute("nonce", nonce));
             const diagram = document.querySelector("svg");
-            if (!diagram) throw new Error("流程图未生成有效 SVG");
+            if (!diagram)
+              throw new Error(
+                uiText("流程图未生成有效 SVG", "The diagram did not produce valid SVG."),
+              );
             setSvg(new XMLSerializer().serializeToString(diagram));
           } else setSvg(svg);
         })
@@ -85,7 +90,11 @@ export function MermaidDiagram({ source }: { source: string }) {
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 4, padding: "6px 8px" }}>
         <Button
           type="button"
-          aria-label={showSource ? "查看流程图" : "查看流程图源码"}
+          aria-label={
+            showSource
+              ? uiText("查看流程图", "View diagram")
+              : uiText("查看流程图源码", "View diagram source")
+          }
           aria-pressed={showSource}
           onClick={() => setShowSource((value) => !value)}
           style={{
@@ -101,12 +110,18 @@ export function MermaidDiagram({ source }: { source: string }) {
           ) : (
             <Code2 size={14} aria-hidden="true" />
           )}
-          {showSource ? "流程图" : "源码"}
+          {showSource ? uiText("流程图", "Diagram") : uiText("源码", "Source")}
         </Button>
         <Button
           type="button"
-          aria-label={copied ? "已复制流程图源码" : "复制流程图源码"}
-          title={copied ? "已复制" : "复制流程图源码"}
+          aria-label={
+            copied
+              ? uiText("已复制流程图源码", "Diagram source copied")
+              : uiText("复制流程图源码", "Copy diagram source")
+          }
+          title={
+            copied ? uiText("已复制", "Copied") : uiText("复制流程图源码", "Copy diagram source")
+          }
           onClick={() => void copy()}
           style={{
             display: "inline-flex",
@@ -121,7 +136,7 @@ export function MermaidDiagram({ source }: { source: string }) {
       {svg && !showSource ? (
         <div
           role="img"
-          aria-label="Mermaid 流程图"
+          aria-label={uiText("Mermaid 流程图", "Mermaid diagram")}
           style={{
             overflow: "auto",
             textAlign: "center",
@@ -132,7 +147,7 @@ export function MermaidDiagram({ source }: { source: string }) {
         />
       ) : (
         <pre
-          aria-label="流程图源码"
+          aria-label={uiText("流程图源码", "Diagram source")}
           style={{
             margin: 0,
             padding: 16,
@@ -147,12 +162,18 @@ export function MermaidDiagram({ source }: { source: string }) {
       )}
       {error && (
         <figcaption role="status" style={{ padding: "0 16px 12px" }}>
-          图表暂无法解析，已保留源码。
+          {uiText(
+            "图表暂无法解析，已保留源码。",
+            "The diagram could not be rendered. Its source is still available.",
+          )}
         </figcaption>
       )}
       {copyError && (
         <figcaption role="alert" style={{ padding: "0 16px 12px" }}>
-          复制失败，请切换源码后手动复制。
+          {uiText(
+            "复制失败，请切换源码后手动复制。",
+            "Could not copy. Open the source view to copy it manually.",
+          )}
         </figcaption>
       )}
     </figure>

@@ -1,3 +1,5 @@
+import { chineseCopy, type Translate } from "./localization.ts";
+
 export type ScheduleExclusion =
   | { kind: "daily"; start: string; end: string }
   | { kind: "weekly"; weekdays: number[]; start: string; end: string }
@@ -111,16 +113,31 @@ export function scheduleExclusionEnd(
   return end;
 }
 
-export function scheduleExclusionText(rule: ScheduleExclusion): string {
-  if (rule.kind === "once") return `${rule.at.replace("T", " ")} · 跳过这一分钟`;
+export function scheduleExclusionText(
+  rule: ScheduleExclusion,
+  translate: Translate = chineseCopy,
+): string {
+  if (rule.kind === "once")
+    return `${rule.at.replace("T", " ")} · ${translate("跳过这一分钟", "Skip this minute")}`;
   if (rule.kind === "range")
-    return `${rule.start.replace("T", " ")} 至 ${rule.end.replace("T", " ")}`;
+    return `${rule.start.replace("T", " ")} ${translate("至", "to")} ${rule.end.replace("T", " ")}`;
+  const weekdays =
+    rule.kind === "weekly"
+      ? [1, 2, 3, 4, 5, 6, 0].filter((day) => rule.weekdays.includes(day))
+      : [];
+  const englishDays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const days =
     rule.kind === "daily"
-      ? "每天"
-      : `每周 ${[1, 2, 3, 4, 5, 6, 0]
-          .filter((day) => rule.weekdays.includes(day))
-          .map((day) => "日一二三四五六"[day])
-          .join("、")}`;
-  return `${days} · ${rule.start === rule.end ? "全天" : `${rule.start}–${rule.start > rule.end ? "次日 " : ""}${rule.end}`}`;
+      ? translate("每天", "Daily")
+      : translate(
+          `每周 ${weekdays.map((day) => "日一二三四五六"[day]).join("、")}`,
+          `Weekly on ${weekdays.map((day) => englishDays[day]).join(", ")}`,
+        );
+  const time =
+    rule.start === rule.end
+      ? translate("全天", "All day")
+      : rule.start > rule.end
+        ? translate(`${rule.start}–次日 ${rule.end}`, `${rule.start}–${rule.end} (next day)`)
+        : `${rule.start}–${rule.end}`;
+  return `${days} · ${time}`;
 }

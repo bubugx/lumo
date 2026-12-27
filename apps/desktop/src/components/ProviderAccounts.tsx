@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { RefreshButton } from "./RefreshButton";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -18,12 +19,24 @@ import { Select } from "./Select";
 import { TerminalPane } from "./TerminalPane";
 import { AccountQuota } from "./AccountQuota";
 import { invalidateModelCatalogs } from "../lib/agent-models";
+import { agentDetectionKey } from "../lib/agent-detection";
+import { agentStatusText } from "../lib/agent-status-text";
 import { agentSelection, rememberAgentSelection } from "../lib/agent-selection";
 import { providerAccountSelection } from "../lib/provider-account-selection";
 import { useTerminals, watchTerminals } from "../lib/tool-resources";
 import "../provider-accounts.less";
 
 type PendingAccountAction = "login" | "logout" | "check" | "cancel";
+type AccountLogin = { id: string; cwd: string; sessionId: string; signOut: boolean };
+type AccountAuth = {
+  hint: string;
+  interactive: boolean;
+  canLogout: boolean;
+  canCheck: boolean;
+  menu?: string;
+  login?: AccountLogin | null;
+};
+type AccountNotice = [chinese: string, english: string];
 const loginRequests = new Map<string, Promise<void>>();
 
 async function queueLogin(account: string, start: () => Promise<void>) {
@@ -41,7 +54,7 @@ export function ProviderInstancePicker({
   agent,
   value,
   disabled,
-  label = "选择账号实例",
+  label = translate("选择账号实例", "Choose account instance."),
   className,
   onChange,
   onManage,
@@ -66,12 +79,19 @@ export function ProviderInstancePicker({
         value={value || ""}
         disabled={disabled}
         options={[
-          { value: "", label: "默认账号" },
+          { value: "", label: translate("默认账号", "Default account") },
           ...instances.map((item) => ({ value: item.id, label: item.name })),
           ...(value && !instances.some((item) => item.id === value)
-            ? [{ value, label: "账号已移除，请重新选择" }]
+            ? [
+                {
+                  value,
+                  label: translate("账号已移除，请重新选择", "Account removed. Please re-select"),
+                },
+              ]
             : []),
-          ...(supportsInstances(agent) ? [{ value: "manage", label: "管理账号…" }] : []),
+          ...(supportsInstances(agent)
+            ? [{ value: "manage", label: translate("管理账号…", "Manage Account...") }]
+            : []),
         ]}
         onValueChange={(id) => {
           if (id === "manage") {
@@ -92,11 +112,52 @@ export function ProviderInstancePicker({
   );
 }
 
+function HarnessSetup({ command }: { command: string }) {
+  return (
+    <>
+      <p>
+        {translate(
+          "默认模型需要 DeepSeek API Key。请在 Harness 中保存密钥，或设置环境变量 DEEPSEEK_API_KEY 后重启 Lumo。发送一条消息即可验证。",
+          "The default model needs a DeepSeek API key. Start Lumo with DEEPSEEK_API_KEY set or save the key in Harness. Send a message to verify access.",
+        )}
+      </p>
+      <details>
+        <summary>
+          <ChevronRight size={14} aria-hidden="true" />
+          {translate("在本机配置 Harness", "Configure Harness locally")}
+        </summary>
+        <p>
+          {translate("启动程序", "Launcher")} <code>{command}</code>
+        </p>
+        <p>
+          {translate(
+            "在终端运行上述程序并附加以下参数。如果自定义了 DSH_HOME，请确保与 Lumo 一致。",
+            "Run the launcher above in a terminal with these arguments. If you set a custom DSH_HOME, use the same one as Lumo.",
+          )}
+        </p>
+        <p>
+          <code>--profile web --host 127.0.0.1 --port 0</code>
+        </p>
+        <p>
+          {translate(
+            "在浏览器的「设置 → 模型」中保存 DeepSeek API Key，然后回到终端按 Ctrl+C 停止服务。",
+            "Save your DeepSeek API key under Settings → Models in the browser. Then press Ctrl+C in the terminal to stop the service.",
+          )}
+        </p>
+      </details>
+    </>
+  );
+}
+
 export function ProviderAccounts({
   agent,
   initialInstanceId,
   allowAccountSwitch = false,
   onSelect,
+  accountDetections,
+  onAccountDetection,
+  className = "",
+  overlayClassName,
   launchLogin = false,
   onClose,
 }: {
@@ -104,6 +165,10 @@ export function ProviderAccounts({
   initialInstanceId?: string;
   allowAccountSwitch?: boolean;
   onSelect?: (instanceId?: string) => void;
+  accountDetections?: Readonly<Record<string, Detection>>;
+  onAccountDetection?: (agent: Agent, detection: Detection) => void;
+  className?: string;
+  overlayClassName?: string;
   launchLogin?: boolean;
   onClose: () => void;
 }) {
@@ -117,21 +182,17 @@ export function ProviderAccounts({
   );
   const [name, setName] = useState("");
   const [newName, setNewName] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | AccountNotice>("");
   const [pending, setPending] = useState<PendingAccountAction>();
   const pendingAction = useRef<PendingAccountAction>(undefined);
   const busy = pending !== undefined;
-  const [status, setStatus] = useState<Detection>();
-  const [auth, setAuth] = useState<{
-    hint: string;
-    interactive: boolean;
-    canLogout: boolean;
-    menu?: string;
-  } | null>();
+  const [checkedStatus, setStatus] = useState<Detection>();
+  const [auth, setAuth] = useState<AccountAuth | null>();
+  const initialCheck = useRef<AccountAuth>(undefined);
   const [authError, setAuthError] = useState("");
   const [authRequest, setAuthRequest] = useState(0);
   const [confirmLogout, setConfirmLogout] = useState(false);
-  const [resultHint, setResultHint] = useState("");
+  const [resultHint, setResultHint] = useState<AccountNotice>();
   const hasInstances = supportsInstances(agent);
   const [loggingIn, setLoggingIn] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -142,24 +203,30 @@ export function ProviderAccounts({
   const mounted = useRef(false);
   const loginTerminal = useRef<string>(undefined);
   const observedTerminal = useRef<string>(undefined);
+  const checkedTerminal = useRef<{ id: string; account: string }>(undefined);
   const launched = useRef(false);
-  const [login, setLogin] = useState<{
-    id: string;
-    cwd: string;
-    sessionId: string;
-    signOut: boolean;
-  }>();
+  const [login, setLogin] = useState<AccountLogin>();
   const terminal = useTerminals((state) => state.items.find((item) => item.id === login?.id));
   useEffect(() => {
     if (login?.id) return watchTerminals();
   }, [login?.id]);
   const instance = instances.find((item) => item.id === selected);
+  const defaultDetection = useHub((s) => s.detections.find((entry) => entry.id === agent.id));
+  const status =
+    checkedStatus ??
+    (selected
+      ? instance && accountDetections?.[agentDetectionKey({ ...agent, instanceId: instance.id })]
+      : defaultDetection);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      const id = loginTerminal.current;
-      if (id) void call("terminal_close", { id }).catch(() => {});
+      const checked = checkedTerminal.current;
+      if (checked && checked.id === loginTerminal.current) {
+        void queueLogin(checked.account, () => call("terminal_close", { id: checked.id })).catch(
+          () => {},
+        );
+      }
     };
   }, []);
   useEffect(() => {
@@ -171,13 +238,22 @@ export function ProviderAccounts({
     setAuth(undefined);
     setAuthError("");
     setConfirmLogout(false);
-    setResultHint("");
+    setResultHint(undefined);
     setError("");
-    if (!selected) setStatus(useHub.getState().detections.find((entry) => entry.id === agent.id));
     const current = { ...agent, instanceId: instance?.id };
-    void call<typeof auth>("provider_account_options", { agent: current })
+    const previous = loginRequests.get(accountKey(agent.id, instance?.id));
+    void (previous?.catch(() => {}) ?? Promise.resolve())
+      .then(() =>
+        active ? call<AccountAuth | null>("provider_account_options", { agent: current }) : null,
+      )
       .then((value) => {
-        if (active) setAuth(value === undefined ? null : value);
+        if (!active) return;
+        setAuth(value ?? null);
+        if (value?.login && loginTerminal.current !== value.login.id) {
+          loginTerminal.current = value.login.id;
+          setLogin(value.login);
+          setLoggingIn(true);
+        }
       })
       .catch((cause) => {
         if (active) setAuthError(errorText(cause));
@@ -212,7 +288,7 @@ export function ProviderAccounts({
       setDetailsOpen(false);
       if (cancel) {
         setError("");
-        setResultHint("已取消认证。");
+        setResultHint(["已取消认证。", "Authentication cancelled."]);
       }
       return true;
     } catch (cause) {
@@ -227,21 +303,28 @@ export function ProviderAccounts({
       if (!begin("check")) return;
       if (!keepError) setError("");
       try {
-        const [result] = await call<Detection[]>("detect_agents", {
-          agents: [
-            instanceAgent(agent, useHub.getState().providerInstances, selected || undefined),
-          ],
-        });
+        const checkedAgent = instanceAgent(
+          agent,
+          useHub.getState().providerInstances,
+          selected || undefined,
+        );
+        const result = auth?.canCheck
+          ? await call<Detection>("provider_account_status", { agent: checkedAgent })
+          : (await call<Detection[]>("detect_agents", { agents: [checkedAgent] }))[0];
         if (!mounted.current) return;
         setStatus(result);
         invalidateModelCatalogs();
         if (!selected && result) {
           useHub.setState((state) => ({
             detections: state.detections.some((item) => item.id === agent.id)
-              ? state.detections.map((item) => (item.id === agent.id ? result : item))
+              ? state.detections.map((item) => {
+                  if (item.id !== agent.id) return item;
+                  return result.installed ? { ...item, ...result } : result;
+                })
               : [...state.detections, result],
           }));
         }
+        if (selected && result) onAccountDetection?.(checkedAgent, result);
         if (refreshQuota && hasInstances && result?.readiness === "ready")
           void refreshAccountQuota({ agentId: agent.id, instanceId: selected || undefined });
         return result;
@@ -251,7 +334,7 @@ export function ProviderAccounts({
         finish();
       }
     },
-    [agent, begin, finish, hasInstances, selected],
+    [agent, auth?.canCheck, begin, finish, hasInstances, onAccountDetection, selected],
   );
   useEffect(() => {
     if (!login || !loggingIn || loginTerminal.current !== login.id) return;
@@ -265,33 +348,54 @@ export function ProviderAccounts({
       loginTerminal.current = undefined;
       setLogin(undefined);
       setDetailsOpen(false);
-      setError((current) => current || "认证进程已关闭，请重新登录。");
+      setError(
+        (current) =>
+          current || ["认证进程已关闭，请重新登录。", "Authentication closed. Sign in again."],
+      );
       return;
     }
     void read(exitSuccess === true, exitSuccess === false).then((result) => {
-      if (!exitSuccess || !mounted.current || loginTerminal.current !== login.id) return;
+      if (!mounted.current || loginTerminal.current !== login.id) return;
+      checkedTerminal.current = { id: login.id, account: accountKey(agent.id, instance?.id) };
+      if (!exitSuccess) return;
       if (auth?.interactive) {
-        setResultHint("认证命令已结束，模型访问权限将在执行任务时验证。");
+        setResultHint([
+          "认证命令已结束，模型访问权限将在执行任务时验证。",
+          "The authentication command finished. Your next task will verify model access.",
+        ]);
       } else if (result?.readiness === (login.signOut ? "login_required" : "ready")) {
         const hub = useHub.getState();
         hub.update({ sessions: invalidateInstanceSessions(hub.sessions, agent.id, instance?.id) });
-        setResultHint(login.signOut ? "已退出登录。" : "账号认证已完成。");
+        setResultHint(
+          login.signOut ? ["已退出登录。", "Signed out."] : ["账号认证已完成。", "Signed in."],
+        );
       } else if (result) {
         setResultHint(
-          login.signOut ? "已执行退出命令，请核对账号状态。" : "登录状态待确认，可查看认证详情。",
+          login.signOut
+            ? [
+                "已执行退出命令，请核对账号状态。",
+                "Sign-out command finished. Check your account status.",
+              ]
+            : [
+                "登录状态待确认，可查看认证详情。",
+                "Sign-in is unverified. Review the authentication details.",
+              ],
         );
       }
     });
-    if (exitSuccess === false) setError("认证未完成。可展开认证详情查看原因后重试。");
+    if (exitSuccess === false)
+      setError([
+        "认证未完成。可展开认证详情查看原因后重试。",
+        "Authentication is incomplete. Review the details and try again.",
+      ]);
   }, [agent.id, auth?.interactive, busy, instance?.id, loggingIn, login, read, terminal]);
   const start = useCallback(
     async (signOut = false) => {
       if (!auth || (selected && !instance) || (loggingIn && (signOut || login?.signOut))) return;
       if (!begin(signOut ? "logout" : "login")) return;
       setError("");
-      setResultHint("");
+      setResultHint(undefined);
       try {
-        // A dialog closed during CLI startup still owns cleanup of its result.
         await queueLogin(accountKey(agent.id, instance?.id), async () => {
           if (!mounted.current) return;
           if (signOut) {
@@ -303,16 +407,13 @@ export function ProviderAccounts({
             {
               agent: instanceAgent(agent, useHub.getState().providerInstances, instance?.id),
               signOut,
-              restart: !signOut,
+              restart: loggingIn && !signOut,
             },
           );
-          if (!mounted.current) {
-            await call("terminal_close", { id: result.id });
-            return;
-          }
+          clearAccountQuota(agent.id, instance?.id);
+          if (!mounted.current) return;
           loginTerminal.current = result.id;
           setConfirmLogout(false);
-          clearAccountQuota(agent.id, instance?.id);
           setDetailsOpen(false);
           setLoggingIn(true);
           setLogin({ ...result, signOut });
@@ -325,33 +426,54 @@ export function ProviderAccounts({
     },
     [agent, auth, begin, closeLogin, finish, instance, loggingIn, login?.signOut, selected],
   );
+  // Harness ships ACP independently of the optional TUI profile.
+  const harness = agent.id === "dsh" && agent.protocol === "acp";
   useEffect(() => {
-    if (!launchLogin || !auth || launched.current) return;
-    launched.current = true;
-    void start();
-  }, [auth, launchLogin, start]);
-  const accountLabel = instance?.name || "本机默认账号";
-  const statusDetail = status?.detail || (status?.installed === false ? "未找到 CLI。" : "");
+    if (!auth || initialCheck.current === auth) return;
+    initialCheck.current = auth;
+    const autoStart = launchLogin && !harness && !launched.current;
+    if (autoStart) launched.current = true;
+    if (auth.login) return;
+    if (auth.canCheck) {
+      void read().then((result) => {
+        if (autoStart && result?.readiness === "login_required") void start();
+      });
+    } else if (autoStart) {
+      void start();
+    }
+  }, [auth, harness, launchLogin, read, start]);
+  const accountLabel = instance?.name || translate("本机默认账号", "Default account");
+  const statusDetail =
+    agentStatusText(status?.detail) ||
+    (status?.installed === false ? translate("未找到 CLI。", "No CLI found.") : "");
   const activeLabel =
     instances.find((item) => item.id === activeAccount)?.name ||
-    (activeAccount ? "账号已移除，请重新选择" : "本机默认账号");
+    (activeAccount
+      ? translate("账号已移除，请重新选择", "Account removed. Please re-select")
+      : translate("本机默认账号", "Default account"));
   const canRetry = loggingIn && !login?.signOut && !auth?.interactive;
   const loginLabel = canRetry
-    ? "重新发起登录"
+    ? translate("重新发起登录", "Relaunch Login")
     : auth?.interactive
-      ? "打开认证设置"
+      ? translate("打开认证设置", "Open authentication settings")
       : status?.readiness === "ready"
-        ? "重新登录"
+        ? translate("重新登录", "Relog")
         : instance
-          ? "登录此账号"
-          : "登录账号";
+          ? translate("登录此账号", "Log in to this account number")
+          : translate("登录账号", "Login account");
   const accountHint =
     auth === null
-      ? "请通过 CLI 或服务提供方管理认证。"
+      ? translate(
+          "请通过 CLI 或服务提供方管理认证。",
+          "Please manage certification through CLI or service provider.",
+        )
       : auth?.interactive
-        ? auth.hint
+        ? agentStatusText(auth.hint)
         : !selected && auth
-          ? "可沿用现有 CLI 登录、API Key 或自定义模型配置。"
+          ? translate(
+              "可沿用现有 CLI 登录、API Key 或自定义模型配置。",
+              "The existing CLI login, API Key or custom model configuration can be used.",
+            )
           : "";
 
   const selectAccount = async (id: string) => {
@@ -359,14 +481,27 @@ export function ProviderAccounts({
   };
 
   return (
-    <Modal title={`${agent.name} 账号管理`} className="provider-accounts-modal" onClose={onClose}>
+    <Modal
+      title={translate("{0} 账号管理", "{0} Account Management", agent.name)}
+      className={`provider-accounts-modal ${className}`}
+      overlayClassName={overlayClassName}
+      onClose={onClose}
+    >
       <div className="provider-accounts">
         <div className="provider-account-heading">
           <AgentMark agent={agent} size={32} />
           <div>
             <h3>{accountLabel}</h3>
-            {accountHint && <p>{accountHint}</p>}
-            {!auth && auth !== null && !authError && <p role="status">正在读取认证方式…</p>}
+            {harness && auth ? (
+              <HarnessSetup command={status?.path || "dsh"} />
+            ) : (
+              accountHint && <p>{accountHint}</p>
+            )}
+            {!auth && auth !== null && !authError && (
+              <p role="status">
+                {translate("正在读取认证方式…", "Reading authentication mode...")}
+              </p>
+            )}
           </div>
         </div>
         {authError && (
@@ -376,17 +511,17 @@ export function ProviderAccounts({
               className="text-button"
               onClick={() => setAuthRequest((request) => request + 1)}
             >
-              重新读取
+              {translate("重新读取", "Re-read")}
             </UiButton>
           </div>
         )}
         {hasInstances && (
           <div className="provider-account-selection">
             <Select
-              label="管理账号实例"
+              label={translate("管理账号实例", "Examples of managing accounts")}
               value={selected}
               options={[
-                { value: "", label: "本机默认账号" },
+                { value: "", label: translate("本机默认账号", "Default account") },
                 ...instances.map((item) => ({ value: item.id, label: item.name })),
               ]}
               disabled={busy || loggingIn}
@@ -421,11 +556,18 @@ export function ProviderAccounts({
                   }
                 }}
               >
-                使用此账号
+                {translate("使用此账号", "Use this account number")}
               </UiButton>
             )}
             {allowAccountSwitch && (
-              <p role="status">当前使用 {activeLabel}。切换后应用于此 Agent 的普通会话和新会话。</p>
+              <p role="status">
+                {translate("当前使用 ", "Current Use ")}
+                {activeLabel}
+                {translate(
+                  "。切换后应用于此 Agent 的普通会话和新会话。",
+                  "After switching, this agent's ordinary sessions and new sessions will apply the new settings.",
+                )}
+              </p>
             )}
             {onSelect && (
               <UiButton
@@ -433,7 +575,7 @@ export function ProviderAccounts({
                 disabled={busy || loggingIn}
                 onClick={() => onSelect(selected || undefined)}
               >
-                为本次连接选择此账号
+                {translate("为本次连接选择此账号", "Choose this account for this connection")}
               </UiButton>
             )}
           </div>
@@ -448,7 +590,7 @@ export function ProviderAccounts({
                     disabled={busy}
                     onClick={() => setConfirmLogout(false)}
                   >
-                    取消
+                    {translate("取消", "Cancel")}
                   </UiButton>
                   <UiButton
                     className="text-button danger"
@@ -456,66 +598,105 @@ export function ProviderAccounts({
                     disabled={busy}
                     onClick={() => void start(true)}
                   >
-                    确认退出登录
+                    {translate("确认退出登录", "Confirm exit login")}
                   </UiButton>
                 </>
               ) : (
                 <>
-                  <UiButton
-                    className="primary"
-                    loading={pending === "login"}
-                    disabled={busy || (loggingIn && !canRetry)}
-                    onClick={() => void start()}
-                  >
-                    {pending !== "login" && <LogIn size={14} aria-hidden="true" />}
-                    {loginLabel}
-                  </UiButton>
+                  {harness ? (
+                    <details>
+                      <summary>
+                        <ChevronRight size={14} aria-hidden="true" />
+                        {translate(
+                          "已安装可选的 tui 配置？",
+                          "Already installed the optional tui profile?",
+                        )}
+                      </summary>
+                      <UiButton
+                        className="secondary"
+                        loading={pending === "login"}
+                        disabled={busy || loggingIn}
+                        onClick={() => void start()}
+                      >
+                        {translate("打开 TUI", "Open TUI")}
+                      </UiButton>
+                    </details>
+                  ) : (
+                    <UiButton
+                      className="primary"
+                      loading={pending === "login"}
+                      disabled={busy || (loggingIn && !canRetry)}
+                      onClick={() => void start()}
+                    >
+                      {pending !== "login" && <LogIn size={14} aria-hidden="true" />}
+                      {loginLabel}
+                    </UiButton>
+                  )}
                   {auth.canLogout && (
                     <UiButton
                       className="text-button"
                       disabled={busy || loggingIn || status?.readiness === "login_required"}
                       onClick={() => setConfirmLogout(true)}
                     >
-                      退出登录
+                      {translate("退出登录", "Quit Login")}
                     </UiButton>
                   )}
                   <RefreshButton
                     className="secondary provider-auth-refresh"
                     disabled={busy || loggingIn}
                     onRefresh={() => {
-                      setResultHint("");
+                      setResultHint(undefined);
                       return read();
                     }}
                   >
-                    检查登录
+                    {harness
+                      ? translate("重新检测", "Detect again")
+                      : translate("检查登录", "Check login")}
                   </RefreshButton>
                 </>
               )}
             </div>
-            {pending === "login" && <p role="status">正在启动登录命令…</p>}
-            {pending === "logout" && <p role="status">正在启动退出命令…</p>}
-            {pending === "check" && <p role="status">正在检查登录状态…</p>}
-            {resultHint && <p role="status">{resultHint}</p>}
-            {statusDetail && !loggingIn && <p role="status">{statusDetail}</p>}
+            {pending === "login" && (
+              <p role="status">{translate("正在启动登录命令…", "Starting login command...")}</p>
+            )}
+            {pending === "logout" && (
+              <p role="status">{translate("正在启动退出命令…", "Starting exit command...")}</p>
+            )}
+            {pending === "check" && (
+              <p role="status">{translate("正在检查登录状态…", "Checking login status...")}</p>
+            )}
+            {resultHint && <p role="status">{translate(...resultHint)}</p>}
+            {statusDetail && !loggingIn && pending !== "check" && (
+              <p role="status">{statusDetail}</p>
+            )}
             {login && (
-              <section className="provider-login" aria-label="CLI 认证">
+              <section
+                className="provider-login"
+                aria-label={translate("CLI 认证", "CLI Authentication")}
+              >
                 {loggingIn && pending !== "login" && (
                   <div className="provider-login-status">
                     <div>
                       <strong role="status">
                         {pending === "cancel"
-                          ? "正在取消认证…"
+                          ? translate("正在取消认证…", "Canceling Authentication…")
                           : login.signOut
-                            ? "正在退出登录"
+                            ? translate("正在退出登录", "Exiting login")
                             : auth.interactive
-                              ? "认证设置已启动"
-                              : "登录命令已启动"}
+                              ? translate("认证设置已启动", "Authentication settings started")
+                              : translate("登录命令已启动", "Login command started")}
                       </strong>
                       {!login.signOut && pending !== "cancel" && (
                         <p>
                           {auth.interactive
-                            ? "展开认证详情，按 CLI 提示继续。"
-                            : "如果浏览器未打开，请展开认证详情查看链接或验证码。"}
+                            ? translate(
+                                "展开认证详情，按 CLI 提示继续。",
+                                "Expands the authentication details and continues with the CLI hint.",
+                              )
+                            : translate(
+                                "如果浏览器未打开，请展开认证详情查看链接或验证码。",
+                                "If the browser is not open, expand the authentication details to view the link or code.",
+                              )}
                         </p>
                       )}
                     </div>
@@ -524,7 +705,7 @@ export function ProviderAccounts({
                       disabled={busy}
                       onClick={() => void dismissLogin(true)}
                     >
-                      取消认证
+                      {translate("取消认证", "Cancel authentication")}
                     </UiButton>
                   </div>
                 )}
@@ -535,10 +716,13 @@ export function ProviderAccounts({
                 >
                   <summary>
                     <ChevronRight size={14} aria-hidden="true" />
-                    认证详情
+                    {translate("认证详情", "Authentication details")}
                   </summary>
                   {detailsOpen && (
-                    <div className="provider-login-terminal" aria-label="账号登录终端">
+                    <div
+                      className="provider-login-terminal"
+                      aria-label={translate("账号登录终端", "Account Login Terminal")}
+                    >
                       {auth.menu && loggingIn && (
                         <div className="provider-login-menu">
                           <UiButton
@@ -551,7 +735,7 @@ export function ProviderAccounts({
                               }).catch((cause) => setError(errorText(cause)))
                             }
                           >
-                            打开登录菜单
+                            {translate("打开登录菜单", "Open Login Menu")}
                           </UiButton>
                         </div>
                       )}
@@ -569,7 +753,7 @@ export function ProviderAccounts({
             )}
           </div>
         )}
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert">{typeof error === "string" ? error : translate(...error)}</p>}
         {hasInstances && auth && (
           <AccountQuota
             agentId={agent.id}
@@ -581,10 +765,15 @@ export function ProviderAccounts({
           <details className="provider-account-edit">
             <summary>
               <ChevronRight size={14} aria-hidden="true" />
-              新增或编辑账号
+              {translate("新增或编辑账号", "Add or edit an account")}
             </summary>
             <div className="provider-account-edit-content">
-              <p>新增账号的登录信息单独保存。</p>
+              <p>
+                {translate(
+                  "新增账号的登录信息单独保存。",
+                  "Login information for newly added accounts is saved separately.",
+                )}
+              </p>
               <form
                 className="provider-account-create"
                 onSubmit={(event) => {
@@ -607,8 +796,8 @@ export function ProviderAccounts({
                 }}
               >
                 <UiInput
-                  aria-label="新账号名称"
-                  placeholder="例如：工作账号"
+                  aria-label={translate("新账号名称", "New Account Name")}
+                  placeholder={translate("例如：工作账号", "For example, working account number")}
                   value={newName}
                   maxLength={80}
                   disabled={busy || loggingIn}
@@ -616,7 +805,7 @@ export function ProviderAccounts({
                 />
                 <UiButton className="secondary" disabled={!newName.trim() || busy || loggingIn}>
                   <Plus size={14} aria-hidden="true" />
-                  新增账号
+                  {translate("新增账号", "Add new account")}
                 </UiButton>
               </form>
               {instance && (
@@ -635,7 +824,7 @@ export function ProviderAccounts({
                     }}
                   >
                     <UiInput
-                      aria-label="账号实例名称"
+                      aria-label={translate("账号实例名称", "Name of account instance")}
                       value={name}
                       disabled={busy || loggingIn}
                       maxLength={80}
@@ -646,7 +835,7 @@ export function ProviderAccounts({
                       disabled={!name.trim() || name.trim() === instance.name || busy || loggingIn}
                     >
                       <Save size={14} aria-hidden="true" />
-                      保存名称
+                      {translate("保存名称", "Save name")}
                     </UiButton>
                   </form>
                   <div className="provider-account-actions">
@@ -664,7 +853,10 @@ export function ProviderAccounts({
                             ),
                           )
                         ) {
-                          setError("该账号仍有任务执行中，请先停止任务再移除。");
+                          setError([
+                            "该账号仍有任务执行中，请先停止任务再移除。",
+                            "Stop this account’s running tasks before removing it.",
+                          ]);
                           return;
                         }
                         void dismissLogin().then((closed) => {
@@ -682,9 +874,14 @@ export function ProviderAccounts({
                       }}
                     >
                       <Trash2 size={14} aria-hidden="true" />
-                      移除实例
+                      {translate("移除实例", "Remove instance")}
                     </UiButton>
-                    <p>本机账号数据会保留，已有会话需重新选择账号。</p>
+                    <p>
+                      {translate(
+                        "本机账号数据会保留，已有会话需重新选择账号。",
+                        "This account number will be maintained and a new account will have to be selected if the session is already available.",
+                      )}
+                    </p>
                   </div>
                 </>
               )}

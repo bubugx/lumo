@@ -1,4 +1,5 @@
 import { message, confirmAction, mountControls, createId, emptyMarkup } from "@lumo/ui/dom";
+import { uiText as t } from "@lumo/ui/locale";
 import { icon } from "./icons.ts";
 import { createMarkdownEditor } from "./editor.ts";
 (() => {
@@ -9,6 +10,51 @@ import { createMarkdownEditor } from "./editor.ts";
       /[&<>"']/g,
       (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
     );
+  const encodedCopy = (chinese: string, english: string) => esc(JSON.stringify([chinese, english]));
+  const copy = (chinese: string, english: string) =>
+    `<span data-copy-text="${encodedCopy(chinese, english)}">${esc(t(chinese, english))}</span>`;
+  const copyAttribute = (name: "aria-label" | "placeholder", chinese: string, english: string) =>
+    `${name}="${esc(t(chinese, english))}" data-copy-${name}="${encodedCopy(chinese, english)}"`;
+  const count = (n: number, chinese: string, singular: string, plural: string) =>
+    copy(`${n} ${chinese}`, `${n} ${n === 1 ? singular : plural}`);
+  const emptyMessages = {
+    library: {
+      icon: "book" as const,
+      title: ["知识空间，等你来点亮", "Start your knowledge space"] as const,
+      description: [
+        "添加第一份文档，从这里开始积累。",
+        "Import your first document to get started.",
+      ] as const,
+      action: { id: "empty-import", label: ["导入知识", "Import knowledge"] as const },
+    },
+    notes: {
+      icon: "note" as const,
+      title: ["暂无笔记", "No notes yet"] as const,
+      description: [
+        "记录想法，或从检索结果收集资料。",
+        "Capture an idea or collect material from search results.",
+      ] as const,
+      action: undefined,
+    },
+    search: {
+      icon: "search" as const,
+      title: ["没有找到相关内容", "No matching content"] as const,
+      description: [
+        "试试其他关键词，或添加更多资料。",
+        "Try a different search or import more material.",
+      ] as const,
+      action: undefined,
+    },
+  };
+  function empty(key: keyof typeof emptyMessages) {
+    const { icon, title, description, action } = emptyMessages[key];
+    return `<div data-empty-copy="${key}">${emptyMarkup({
+      icon,
+      title: t(title[0], title[1]),
+      description: t(description[0], description[1]),
+      action: action && { id: action.id, label: t(action.label[0], action.label[1]) },
+    })}</div>`;
+  }
   const invoke = (method: string, args: Record<string, unknown> = {}) =>
     window.lumo.invoke(method, args);
   let resources: any[] = [],
@@ -37,10 +83,16 @@ import { createMarkdownEditor } from "./editor.ts";
   async function leave() {
     return (
       !dirty ||
-      (await confirmAction("笔记尚未保存，要放弃更改并离开吗？", {
-        title: "离开笔记",
-        confirmText: "放弃更改",
-      }))
+      (await confirmAction(
+        t(
+          "笔记尚未保存，要放弃更改并离开吗？",
+          "This note has unsaved changes. Discard them and leave?",
+        ),
+        {
+          title: t("离开笔记", "Leave note"),
+          confirmText: t("放弃更改", "Discard changes"),
+        },
+      ))
     );
   }
   function nav() {
@@ -55,27 +107,39 @@ import { createMarkdownEditor } from "./editor.ts";
       .join("");
   }
   function searchBox() {
-    return `<form class="search" id="search-form">${icon("search", 20)}<input id="query" aria-label="检索知识" maxlength="500" placeholder="检索知识" required /><button class="button" type="submit">检索</button></form><div id="search-output"></div>`;
+    return `<form class="search" id="search-form">${icon("search", 20)}<input id="query" ${copyAttribute("aria-label", "检索知识", "Search knowledge")} maxlength="500" ${copyAttribute("placeholder", "检索知识", "Search knowledge")} required /><button class="button" type="submit">${copy("检索", "Search")}</button></form><div id="search-output"></div>`;
+  }
+  function heading(current = resources.find((r) => r.id === selected)) {
+    $("#page-title").textContent = current
+      ? current.name
+      : page === "notes"
+        ? t("研究笔记", "Research notes")
+        : t("我的知识空间", "My knowledge space");
+    $("#page-description").innerHTML = current
+      ? `${count(info(current).documents || 0, "份文档", "document", "documents")} · ${count(info(current).chunks || 0, "个片段", "passage", "passages")}`
+      : "";
+    $("#page-description").hidden = !current;
   }
   function render() {
     editor?.destroy();
     editor = null;
     nav();
     const current = resources.find((r) => r.id === selected);
-    $("#page-title").textContent = current
-      ? current.name
-      : page === "notes"
-        ? "研究笔记"
-        : "我的知识空间";
-    $("#page-description").textContent = current
-      ? `${info(current).documents || 0} 份文档 · ${info(current).chunks || 0} 个片段`
-      : "";
-    $("#page-description").hidden = !current;
+    heading(current);
     const target: HTMLElement = $("#content");
     target.dataset.view = page === "notes" && !editing ? "notes-list" : "";
     if (page === "notes") {
       if (editing) {
-        target.innerHTML = `<div class="note-editor"><input id="note-title" aria-label="笔记标题" maxlength="100" value="${esc(editing.title)}" placeholder="未命名笔记"/><div id="markdown-editor"></div><footer><span id="save-status">${dirty ? "已恢复未保存的草稿" : editing.updated ? "上次保存 " + new Date(editing.updated).toLocaleString() : "尚未保存"}</span><div class="actions"><button class="button secondary" id="back-notes">返回笔记</button><button class="button secondary" id="delete-note">删除</button><button class="button secondary" id="send-note">交给 Agent</button><button class="button" id="save-note">保存</button></div></footer></div>`;
+        const previousSave = new Date(editing.updated);
+        const saveStatus = dirty
+          ? copy("已恢复未保存的草稿", "Unsaved draft restored")
+          : editing.updated
+            ? copy(
+                `上次保存 ${previousSave.toLocaleString("zh-CN")}`,
+                `Last saved ${previousSave.toLocaleString("en")}`,
+              )
+            : copy("尚未保存", "Not saved yet");
+        target.innerHTML = `<div class="note-editor"><input id="note-title" ${copyAttribute("aria-label", "笔记标题", "Note title")} maxlength="100" value="${esc(editing.title)}" ${copyAttribute("placeholder", "未命名笔记", "Untitled note")}/><div id="markdown-editor"></div><footer><span id="save-status">${saveStatus}</span><div class="actions"><button class="button secondary" id="back-notes">${copy("返回笔记", "Back to notes")}</button><button class="button secondary" id="delete-note">${copy("删除", "Delete")}</button><button class="button secondary" id="send-note">${copy("交给 Agent", "Send to agent")}</button><button class="button" id="save-note">${copy("保存", "Save")}</button></div></footer></div>`;
         editor = createMarkdownEditor({
           parent: $("#markdown-editor"),
           value: editing.body,
@@ -102,20 +166,23 @@ import { createMarkdownEditor } from "./editor.ts";
         $("#send-note").onclick = async () => {
           try {
             await invoke("composer.write", {
-              text: `请基于这份研究笔记继续工作：\n\n# ${editing.title}\n\n${editing.body}`,
+              text: `${t("请基于这份研究笔记继续工作：", "Please continue working from this research note:")}\n\n# ${editing.title}\n\n${editing.body}`,
             });
-            toast("已添加到对话草稿");
+            toast(t("已添加到对话草稿", "Added to the conversation draft"));
           } catch (e) {
             toast(e.message, "error");
           }
         };
         $("#delete-note").onclick = async () => {
           if (
-            !(await confirmAction("删除后无法恢复这份笔记。", {
-              title: "删除笔记",
-              confirmText: "删除",
-              danger: true,
-            }))
+            !(await confirmAction(
+              t("删除后无法恢复这份笔记。", "Deleting this note is permanent."),
+              {
+                title: t("删除笔记", "Delete note"),
+                confirmText: t("删除", "Delete"),
+                danger: true,
+              },
+            ))
           )
             return;
           try {
@@ -131,7 +198,7 @@ import { createMarkdownEditor } from "./editor.ts";
           }
         };
       } else {
-        target.innerHTML = `<div class="section-label"><span>${notes.length} 份笔记</span><button class="button" id="new-note">${icon("plus", 16)} 新建笔记</button></div><div class="grid">${notes.map((n) => `<article class="card" tabindex="0" role="button" data-note="${esc(n.id)}"><div class="card-icon">${icon("notebook", 25)}</div><h3>${esc(n.title || "未命名笔记")}</h3><p>${esc(n.body.slice(0, 90))}</p><footer>${new Date(n.updated).toLocaleDateString()}</footer></article>`).join("")}</div>${notes.length ? "" : emptyMarkup({ icon: "note", title: "暂无笔记", description: "记录想法，或从检索结果收集资料。" })}`;
+        target.innerHTML = `<div class="section-label">${count(notes.length, "份笔记", "note", "notes")}<button class="button" id="new-note">${icon("plus", 16)} ${copy("新建笔记", "New note")}</button></div><div class="grid">${notes.map((n) => `<article class="card" tabindex="0" role="button" data-note="${esc(n.id)}"><div class="card-icon">${icon("notebook", 25)}</div><h3>${n.title ? esc(n.title) : copy("未命名笔记", "Untitled note")}</h3><p>${esc(n.body.slice(0, 90))}</p><footer>${copy(new Date(n.updated).toLocaleDateString("zh-CN"), new Date(n.updated).toLocaleDateString("en"))}</footer></article>`).join("")}</div>${notes.length ? "" : empty("notes")}`;
         $("#new-note").onclick = () => newNote();
         target.querySelectorAll<HTMLElement>("[data-note]").forEach((el) => {
           const open = () => {
@@ -150,30 +217,33 @@ import { createMarkdownEditor } from "./editor.ts";
       searchBox() +
       `<div id="library-content">${
         current
-          ? `<div class="section-label"><span>资料来源</span><button class="button secondary" id="reindex">重新解析</button></div>${(
+          ? `<div class="section-label">${copy("资料来源", "Sources")}<button class="button secondary" id="reindex">${copy("重新解析", "Reindex")}</button></div>${(
               info(current).sources || []
             )
               .flatMap((s) =>
                 s.kind === "files" || s.kind === "directory"
                   ? (s.paths || []).map((p) => ({
-                      name: p.split("/").pop(),
-                      detail: p,
+                      name: esc(p.split("/").pop()),
+                      detail: esc(p),
                       kind: s.kind,
                     }))
                   : [
                       {
-                        name: s.kind === "website" ? s.url : "文本资料",
-                        detail: s.kind === "text" ? s.text?.slice(0, 100) : "站点文档",
+                        name: s.kind === "website" ? esc(s.url) : copy("文本资料", "Text source"),
+                        detail:
+                          s.kind === "text"
+                            ? esc(s.text?.slice(0, 100))
+                            : copy("站点文档", "Website page"),
                         kind: s.kind,
                       },
                     ],
               )
               .map(
                 (d) =>
-                  `<div class="doc-row"><span class="index">${icon(d.kind === "website" ? "globe" : d.kind === "directory" ? "folder" : "file", 18)}</span><span>${esc(d.name)}<small>${esc(d.detail)}</small></span></div>`,
+                  `<div class="doc-row"><span class="index">${icon(d.kind === "website" ? "globe" : d.kind === "directory" ? "folder" : "file", 18)}</span><span>${d.name}<small>${d.detail}</small></span></div>`,
               )
               .join("")}`
-          : `<div class="section-label"><span>共享知识库 · ${resources.length}</span></div><div class="grid">${resources.map((r) => `<article class="card" tabindex="0" role="button" data-card="${esc(r.id)}"><div class="card-icon">${icon("book", 26)}</div><h3>${esc(r.name)}</h3><p>${info(r).sources?.length || 1} 组资料来源</p><footer>${info(r).documents || 0} 份文档 &nbsp;·&nbsp; ${info(r).chunks || 0} 个片段</footer></article>`).join("")}</div>${resources.length ? "" : emptyMarkup({ icon: "book", title: "知识空间，等你来点亮", description: "添加第一份文档，从这里开始积累。", action: { id: "empty-import", label: "导入知识" } })}`
+          : `<div class="section-label">${copy(`共享知识库 · ${resources.length}`, `Shared knowledge bases · ${resources.length}`)}</div><div class="grid">${resources.map((r) => `<article class="card" tabindex="0" role="button" data-card="${esc(r.id)}"><div class="card-icon">${icon("book", 26)}</div><h3>${esc(r.name)}</h3><p>${count(info(r).sources?.length || 1, "组资料来源", "source", "sources")}</p><footer>${count(info(r).documents || 0, "份文档", "document", "documents")} &nbsp;·&nbsp; ${count(info(r).chunks || 0, "个片段", "passage", "passages")}</footer></article>`).join("")}</div>${resources.length ? "" : empty("library")}`
       }</div>`;
     $("#search-form").onsubmit = search;
     $("#empty-import")?.addEventListener("click", showImport);
@@ -191,7 +261,7 @@ import { createMarkdownEditor } from "./editor.ts";
       $("#reindex").onclick = async () => {
         const b = $("#reindex");
         b.disabled = true;
-        b.textContent = "解析中…";
+        b.innerHTML = copy("解析中…", "Indexing…");
         try {
           await invoke("knowledge.save", {
             name: current.name,
@@ -199,7 +269,7 @@ import { createMarkdownEditor } from "./editor.ts";
             sources: info(current).sources,
           });
           await load();
-          toast("索引已刷新");
+          toast(t("索引已刷新", "Index refreshed"));
         } catch (e) {
           toast(e.message, "error");
         } finally {
@@ -245,7 +315,7 @@ import { createMarkdownEditor } from "./editor.ts";
     } catch (e) {
       resourceSnapshot = null;
       $("#content").innerHTML =
-        `<div class="empty">${esc(e.message)}<br>请在插件设置检查知识库和存储权限。</div>`;
+        `<div class="empty">${esc(e.message)}<br>${copy("请在插件设置检查知识库和存储权限。", "Check knowledge and storage permissions in plugin settings.")}</div>`;
     }
   }
   function writeDraft(value) {
@@ -260,11 +330,13 @@ import { createMarkdownEditor } from "./editor.ts";
   }
   function markDirty() {
     dirty = true;
-    $("#save-status").textContent = "有未保存的更改";
+    $("#save-status").innerHTML = copy("有未保存的更改", "Unsaved changes");
     clearTimeout(draftTimer);
     const draft: Record<string, any> = { ...editing };
     draftTimer = setTimeout(() => {
-      void writeDraft(draft).catch((e) => toast("草稿保存失败：" + e.message, "error"));
+      void writeDraft(draft).catch((e) =>
+        toast(t("草稿保存失败：", "Could not save draft: ") + e.message, "error"),
+      );
     }, 400);
   }
 
@@ -274,8 +346,9 @@ import { createMarkdownEditor } from "./editor.ts";
     if (!query) return;
     const button = event.currentTarget.querySelector("button");
     button.disabled = true;
-    button.textContent = "查找中…";
-    $("#search-output").innerHTML = '<div class="empty">正在查找相关片段…</div>';
+    button.innerHTML = copy("查找中…", "Searching…");
+    $("#search-output").innerHTML =
+      `<div class="empty">${copy("正在查找相关片段…", "Searching for relevant passages…")}</div>`;
     try {
       const response = await invoke("knowledge.search", {
         paths: resources.filter((r) => !selected || r.id === selected).map((r) => r.path),
@@ -284,14 +357,14 @@ import { createMarkdownEditor } from "./editor.ts";
       searchResults = response.results;
       $("#library-content").hidden = true;
       $("#search-output").innerHTML =
-        `<div class="section-label"><span>找到 ${searchResults.length} 个片段</span><span>${response.mode === "hybrid" ? "全文 + 语义" : "全文检索"}</span></div>${response.notice ? `<p class="tip">${esc(response.notice)}</p>` : ""}${searchResults.map((hit, i) => `<article class="hit"><div class="hit-head"><span class="index">${i + 1}</span><strong>${esc(hit.title)}</strong><span class="chip">${hit.retrieval.includes("semantic") ? "语义" : "全文"}</span></div><p>${esc(hit.text)}</p><div class="hit-meta"><span class="source" title="${esc(hit.source)}">${esc(hit.source)}</span><button data-cite="${i}">收集到笔记 ${icon("arrow", 14)}</button><button data-compose="${i}">添加到对话</button></div></article>`).join("")}${searchResults.length ? "" : emptyMarkup({ icon: "search", title: "没有找到相关内容", description: "试试其他关键词，或添加更多资料。" })}`;
+        `<div class="section-label">${copy(`找到 ${searchResults.length} 个片段`, `Found ${searchResults.length} ${searchResults.length === 1 ? "passage" : "passages"}`)}${response.mode === "hybrid" ? copy("全文 + 语义", "Keyword and semantic search") : copy("全文检索", "Keyword search")}</div>${response.notice ? `<p class="tip">${esc(response.notice)}</p>` : ""}${searchResults.map((hit, i) => `<article class="hit"><div class="hit-head"><span class="index">${i + 1}</span><strong>${esc(hit.title)}</strong><span class="chip">${hit.retrieval.includes("semantic") ? copy("语义", "Semantic") : copy("全文", "Keyword")}</span></div><p>${esc(hit.text)}</p><div class="hit-meta"><span class="source" title="${esc(hit.source)}">${esc(hit.source)}</span><button data-cite="${i}">${copy("收集到笔记", "Save to note")} ${icon("arrow", 14)}</button><button data-compose="${i}">${copy("添加到对话", "Add to chat")}</button></div></article>`).join("")}${searchResults.length ? "" : empty("search")}`;
       document.querySelectorAll<HTMLElement>("[data-cite]").forEach(
         (b) =>
           (b.onclick = () => {
             const h = searchResults[Number(b.dataset.cite)];
             newNote(
-              `关于 ${query} 的笔记`,
-              `> ${h.text}\n\n来源：${h.title}\n${h.source}\n片段：${h.id}\n\n我的思考：\n`,
+              t(`关于 ${query} 的笔记`, `Notes on ${query}`),
+              `> ${h.text}\n\n${t("来源：", "Source: ")}${h.title}\n${h.source}\n${t("片段：", "Passage: ")}${h.id}\n\n${t("我的思考：", "My notes:")}\n`,
             );
           }),
       );
@@ -301,9 +374,9 @@ import { createMarkdownEditor } from "./editor.ts";
             const h = searchResults[Number(b.dataset.compose)];
             try {
               await invoke("composer.write", {
-                text: `请结合以下知识片段，回答：${query}\n\n${h.text}\n\n来源：${h.title}（${h.source}）\n片段编号：${h.id}`,
+                text: `${t("请结合以下知识片段，回答：", "Use this passage to answer: ")}${query}\n\n${h.text}\n\n${t(`来源：${h.title}（${h.source}）\n片段编号：${h.id}`, `Source: ${h.title} (${h.source})\nPassage ID: ${h.id}`)}`,
               });
-              toast("引用已添加到对话草稿");
+              toast(t("引用已添加到对话草稿", "Reference added to the conversation draft"));
             } catch (e) {
               toast(e.message, "error");
             }
@@ -315,7 +388,7 @@ import { createMarkdownEditor } from "./editor.ts";
       toast(e.message, "error");
     } finally {
       button.disabled = false;
-      button.textContent = "检索";
+      button.innerHTML = copy("检索", "Search");
     }
   }
   async function newNote(title = "", body = "") {
@@ -333,40 +406,38 @@ import { createMarkdownEditor } from "./editor.ts";
   }
   async function saveNote() {
     if (!editing) return;
+    const title = editing.title.trim();
     const next: Record<string, any> = {
       ...editing,
-      title: editing.title.trim() || "未命名笔记",
+      title: title || t("未命名笔记", "Untitled note"),
       updated: Date.now(),
     };
-    if (next.body.length > 200000) return toast("笔记不能超过 20 万字");
+    if (next.body.length > 200000)
+      return toast(t("笔记不能超过 20 万字", "Notes must be 200,000 characters or fewer."));
     const updated: any[] = [next, ...notes.filter((n) => n.id !== next.id)];
     const button = $("#save-note");
     if (button.disabled) return;
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    button.innerHTML = icon("refresh", 14) + "保存中…";
+    button.innerHTML = icon("refresh", 14) + copy("保存中…", "Saving…");
     button.querySelector("svg").classList.add("lumo-button-spinner");
     try {
       await invoke("storage.set", { key: "notes", value: updated });
       notes = updated;
-      if (
-        editing?.id === next.id &&
-        editing.body === next.body &&
-        (editing.title.trim() || "未命名笔记") === next.title
-      ) {
+      if (editing?.id === next.id && editing.body === next.body && editing.title.trim() === title) {
         editing = next;
         dirty = false;
         clearDraft();
         $("#note-title").value = next.title;
-        $("#save-status").textContent = "已保存到本地";
+        $("#save-status").innerHTML = copy("已保存到本地", "Saved on this computer");
       }
-      toast("笔记已保存");
+      toast(t("笔记已保存", "Note saved"));
     } catch (e) {
       toast(e.message, "error");
     } finally {
       button.disabled = false;
       button.setAttribute("aria-busy", "false");
-      button.textContent = "保存";
+      button.innerHTML = copy("保存", "Save");
     }
   }
 
@@ -376,10 +447,10 @@ import { createMarkdownEditor } from "./editor.ts";
       .forEach((b) => b.setAttribute("aria-selected", String(b.dataset.source === source)));
     $("#source-editor").innerHTML =
       source === "website"
-        ? '<label>站点地址<input id="source-url" type="url" required placeholder="https://docs.example.com" /></label>'
+        ? `<label>${copy("站点地址", "Website URL")}<input id="source-url" type="url" required placeholder="https://docs.example.com" /></label>`
         : source === "text"
-          ? '<label>内容<textarea id="source-text" required placeholder="粘贴文档内容…"></textarea></label>'
-          : `<label>${source === "directory" ? "文档目录" : "文档文件"}<button type="button" class="button secondary" id="pick-files">${source === "directory" ? "选择目录" : "选择文档"}</button></label><p class="source-preview" id="paths">${paths.length ? paths.map(esc).join("<br>") : "支持 Markdown、PDF、Word、HTML、文本等文档。"}</p>`;
+          ? `<label>${copy("内容", "Content")}<textarea id="source-text" required ${copyAttribute("placeholder", "粘贴文档内容…", "Paste your content…")}></textarea></label>`
+          : `<label>${source === "directory" ? copy("文档目录", "Folder") : copy("文档文件", "Documents")}<button type="button" class="button secondary" id="pick-files">${source === "directory" ? copy("选择目录", "Choose folder") : copy("选择文档", "Choose documents")}</button></label><p class="source-preview" id="paths">${paths.length ? paths.map(esc).join("<br>") : copy("支持 Markdown、PDF、Word、HTML、文本等文档。", "Supports Markdown, PDF, Word, HTML, and plain text.")}</p>`;
     if ($("#pick-files"))
       $("#pick-files").onclick = async () => {
         try {
@@ -403,13 +474,58 @@ import { createMarkdownEditor } from "./editor.ts";
     sourceEditor();
     $("#import-dialog").showModal();
   }
+  const staticCopy = [
+    [".brand strong", "知识空间", "Knowledge Space"],
+    [".nav-label > span", "知识库", "Knowledge bases"],
+    ["#nav-add", "添加知识库", "Add knowledge base", "title"],
+    ["#import-dialog", "添加到知识空间", "Add to Knowledge Space", "aria-label"],
+    ["#import-dialog h2", "添加到知识空间", "Add to Knowledge Space"],
+    ["#close-import", "关闭窗口", "Close dialog", "aria-label"],
+    ["#import-name-label", "名称", "Name"],
+    ["#import-name", "例如：产品设计资料", "Example: Product design documents", "placeholder"],
+    ["#import-form [role=tablist]", "知识来源", "Source type", "aria-label"],
+    ["[data-source=files]", "文档", "Documents"],
+    ["[data-source=directory]", "目录", "Folder"],
+    ["[data-source=website]", "网页", "Website"],
+    ["[data-source=text]", "文本", "Text"],
+    ["#cancel-import", "取消", "Cancel"],
+  ] as const;
+  function localizeSurface() {
+    for (const [selector, chinese, english, attribute] of staticCopy) {
+      const element = $(selector);
+      if (attribute) element.setAttribute(attribute, t(chinese, english));
+      else element.textContent = t(chinese, english);
+    }
+    heading();
+    for (const attribute of ["text", "aria-label", "placeholder"] as const) {
+      document.querySelectorAll<HTMLElement>(`[data-copy-${attribute}]`).forEach((element) => {
+        const [chinese, english] = JSON.parse(element.getAttribute(`data-copy-${attribute}`));
+        if (attribute === "text") element.textContent = t(chinese, english);
+        else element.setAttribute(attribute, t(chinese, english));
+      });
+    }
+    document.querySelectorAll<HTMLElement>("[data-empty-copy]").forEach((element) => {
+      const { title, description, action } =
+        emptyMessages[element.dataset.emptyCopy as keyof typeof emptyMessages];
+      element.querySelector(".lumo-empty-title").textContent = t(title[0], title[1]);
+      element.querySelector(".lumo-empty-description").textContent = t(
+        description[0],
+        description[1],
+      );
+      if (action) element.querySelector("button").textContent = t(action.label[0], action.label[1]);
+    });
+  }
   document.querySelector("[data-nav=home]").innerHTML =
-    icon("library") + "<span>我的知识空间</span>";
-  document.querySelector("[data-nav=notes]").innerHTML = icon("notebook") + "<span>研究笔记</span>";
-  $("#refresh").innerHTML = icon("refresh", 15) + "<span>刷新</span>";
-  $("#add").innerHTML = icon("plus", 16) + "<span>导入知识</span>";
+    icon("library") + copy("我的知识空间", "My knowledge space");
+  document.querySelector("[data-nav=notes]").innerHTML =
+    icon("notebook") + copy("研究笔记", "Research notes");
+  $("#refresh").innerHTML = icon("refresh", 15) + copy("刷新", "Refresh");
+  $("#add").innerHTML = icon("plus", 16) + copy("导入知识", "Import knowledge");
   $("#nav-add").innerHTML = icon("plus", 17);
   $("#close-import").innerHTML = icon("close", 16);
+  $("#submit-import").innerHTML = copy("导入并解析", "Import and index");
+  localizeSurface();
+  window.addEventListener("lumo:language-change", localizeSurface);
   $("#add").onclick = $("#nav-add").onclick = showImport;
   $("#cancel-import").onclick = $("#close-import").onclick = () => $("#import-dialog").close();
   document.querySelectorAll<HTMLElement>("[data-source]").forEach(
@@ -427,7 +543,7 @@ import { createMarkdownEditor } from "./editor.ts";
     const data: Record<string, any> = { kind: source };
     if (source === "files" || source === "directory") {
       if (!paths.length) {
-        toast("请先选择文档或目录", "warning");
+        toast(t("请先选择文档或目录", "Choose a document or folder first."), "warning");
         return;
       }
       data.paths = paths;
@@ -438,7 +554,7 @@ import { createMarkdownEditor } from "./editor.ts";
     const b = $("#submit-import");
     b.disabled = true;
     b.setAttribute("aria-busy", "true");
-    b.innerHTML = icon("refresh", 14) + "正在解析…";
+    b.innerHTML = icon("refresh", 14) + copy("正在解析…", "Indexing…");
     b.querySelector("svg").classList.add("lumo-button-spinner");
     try {
       const r = await invoke("knowledge.save", { name: $("#import-name").value, sources: [data] });
@@ -450,13 +566,13 @@ import { createMarkdownEditor } from "./editor.ts";
       page = "home";
       $("#import-dialog").close();
       await load();
-      toast("资料已解析并添加到知识空间");
+      toast(t("资料已解析并添加到知识空间", "Sources indexed and added to your knowledge space"));
     } catch (error) {
       toast(error.message, "error");
     } finally {
       b.disabled = false;
       b.setAttribute("aria-busy", "false");
-      b.textContent = "导入并解析";
+      b.innerHTML = copy("导入并解析", "Import and index");
     }
   };
   $("#refresh").onclick = async () => {

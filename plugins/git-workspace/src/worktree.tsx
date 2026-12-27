@@ -1,3 +1,4 @@
+import { uiText } from "@lumo/ui/locale";
 import { Button as UiButton, Textarea as UiTextarea } from "@lumo/ui";
 import { SearchInput } from "@lumo/ui";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -25,14 +26,30 @@ import { Patch } from "./patch.tsx";
 import { Modal } from "./Modal";
 
 const states: Record<string, any> = {
-  M: "已修改",
-  A: "新增",
-  D: "已删除",
-  R: "已重命名",
-  C: "已复制",
-  U: "冲突",
-  T: "类型变更",
-  "?": "未跟踪",
+  get M() {
+    return uiText("已修改", "Modified");
+  },
+  get A() {
+    return uiText("新增", "Added");
+  },
+  get D() {
+    return uiText("已删除", "Deleted");
+  },
+  get R() {
+    return uiText("已重命名", "Renamed");
+  },
+  get C() {
+    return uiText("已复制", "Copied");
+  },
+  get U() {
+    return uiText("冲突", "Conflicts");
+  },
+  get T() {
+    return uiText("类型变更", "Type changed");
+  },
+  get "?"() {
+    return uiText("未跟踪", "Untracked");
+  },
 };
 function pathsFor(file, section) {
   return file.previous && (file[section] === "R" || file[section] === "C")
@@ -56,14 +73,18 @@ function FileGroup({
   title,
 }: any) {
   const staged = section === "index";
-  const verb = staged ? "取消暂存" : "暂存";
+  const verb = staged ? uiText("取消暂存", "Unstage") : uiText("暂存", "Stage");
   const eligible = files.filter((file) => !file.conflict);
   const paths: any[] = [...new Set(eligible.flatMap((file) => pathsFor(file, section)))];
   return (
     <section className="git-file-group">
       <div className="git-group-heading">
         <h3>
-          {title || (staged ? "已暂存" : "工作区变更")} <span>{files.length}</span>
+          {title ||
+            (staged
+              ? uiText("已暂存", "Staged")
+              : uiText("工作区变更", "Working tree changes"))}{" "}
+          <span>{files.length}</span>
         </h3>
         {eligible.length > 1 && paths.length <= 500 && canWrite && (
           <UiButton
@@ -73,13 +94,18 @@ function FileGroup({
             onClick={() => operate(staged ? "unstage" : "stage", { paths })}
           >
             {verb}
-            {filtering ? "搜索结果" : "全部"}
+            {filtering ? uiText("搜索结果", "Search results") : uiText("全部", "All")}
           </UiButton>
         )}
       </div>
       {staged && !files.length && (
         <p className="git-lane-empty">
-          {canWrite ? "将变更拖到这里，或使用文件旁的加号" : "没有已暂存的变更"}
+          {canWrite
+            ? uiText(
+                "将变更拖到这里，或使用文件旁的加号",
+                "Drag changes here or use the plus button beside a file",
+              )
+            : uiText("没有已暂存的变更", "No staged changes")}
         </p>
       )}
       {!!files.length && (
@@ -90,7 +116,11 @@ function FileGroup({
             const movable = canWrite && !busy && !file.conflict;
             const selected = selection?.path === file.path && selection.section === section;
             const discardLabel =
-              (flag === "?" ? "删除未跟踪文件" : "丢弃未暂存更改") + " " + file.path;
+              (flag === "?"
+                ? uiText("删除未跟踪文件", "Delete untracked file")
+                : uiText("丢弃未暂存更改", "Discard unstaged changes")) +
+              " " +
+              file.path;
             return (
               <div className="git-file-row" data-selected={selected || undefined} key={file.path}>
                 <UiButton
@@ -238,10 +268,20 @@ export function Worktree({
   function discardFile(file) {
     const untracked = file.tree === "?";
     confirm(
-      untracked ? "删除未跟踪文件" : "丢弃未暂存更改",
-      untracked ? `将永久删除「${file.path}」。` : `将「${file.path}」恢复到暂存区中的版本。`,
+      () =>
+        untracked
+          ? uiText("删除未跟踪文件", "Delete untracked file")
+          : uiText("丢弃未暂存更改", "Discard unstaged changes"),
+      () =>
+        untracked
+          ? uiText("将永久删除「{0}」。", "Permanently delete “{0}”.", file.path)
+          : uiText(
+              "将「{0}」恢复到暂存区中的版本。",
+              "Restore “{0}” to the version in the index.",
+              file.path,
+            ),
       () => operate("discard", { path: file.path, expectedWorktreeVersion: file.worktreeVersion }),
-      untracked ? "删除文件" : "丢弃更改",
+      () => (untracked ? uiText("删除文件", "Delete file") : uiText("丢弃更改", "Discard changes")),
     );
   }
   async function moveFile(from, quiet = false) {
@@ -321,10 +361,10 @@ export function Worktree({
   const commitForm = (
     <form className="git-commit-form" onSubmit={commit}>
       <div className="git-commit-form-heading">
-        <strong>提交说明</strong>
+        <strong>{uiText("提交说明", "Commit message")}</strong>
         <ToolIconButton
           className="git-quiet git-draft-button"
-          tooltip="Agent 生成提交说明"
+          tooltip={uiText("Agent 生成提交说明", "Generate commit message with Agent")}
           disabled={!generateDraft || generatingDraft || busy || !all.index.length}
           onClick={generateDraft}
         >
@@ -333,24 +373,27 @@ export function Worktree({
           ) : (
             <WandSparkles size={14} />
           )}
-          <span>Agent 生成</span>
+          <span>{uiText("Agent 生成", "Generate with Agent")}</span>
         </ToolIconButton>
       </div>
       <UiTextarea
         ref={composer}
-        aria-label="提交说明"
+        aria-label={uiText("提交说明", "Commit message")}
         required
         rows={3}
         maxLength={10000}
         value={message}
         onChange={(event) => setMessage(event.target.value)}
-        placeholder="填写提交说明…"
+        placeholder={uiText("填写提交说明…", "Enter a commit message…")}
       />
       <div className="git-commit-form-bottom">
         <span role="status">
           {repo.files.some((file) => file.conflict)
-            ? "请先解决冲突，再暂存并提交"
-            : `已暂存 ${all.index.length} 个文件`}
+            ? uiText(
+                "请先解决冲突，再暂存并提交",
+                "Resolve conflicts before staging and committing",
+              )
+            : uiText("已暂存 {0} 个文件", "Staged files: {0}", all.index.length)}
         </span>
         <UiButton
           type="submit"
@@ -359,7 +402,11 @@ export function Worktree({
             busy || !message.trim() || !all.index.length || repo.files.some((file) => file.conflict)
           }
         >
-          提交 {all.index.length} 个文件
+          {uiText(
+            "提交 {0} 个文件",
+            all.index.length === 1 ? "Commit {0} file" : "Commit {0} files",
+            all.index.length,
+          )}
         </UiButton>
       </div>
     </form>
@@ -369,33 +416,45 @@ export function Worktree({
       <aside className="git-workbench-sidebar">
         <header className="git-card-title">
           <h2>
-            本地变更 <span className="git-count">{repo.files.length}</span>
+            {uiText("本地变更", "Local changes")}{" "}
+            <span className="git-count">{repo.files.length}</span>
           </h2>
         </header>
         <div className="git-worktree-shortcuts">
           <UiButton type="button" className="git-quiet" onClick={() => onNavigate("graph")}>
             <GitGraph size={14} />
-            本分支提交
+            {uiText("本分支提交", "Branch commits")}
           </UiButton>
           {onReview && (
             <UiButton type="button" className="git-quiet" onClick={() => onReview(repo.branch)}>
               <GitPullRequest size={14} />
-              关联请求
+              {uiText("关联请求", "Linked requests")}
             </UiButton>
           )}
         </div>
         <div className="git-file-search">
           <SearchInput
-            aria-label="搜索变更文件"
-            placeholder="搜索文件名或路径…"
+            aria-label={uiText("搜索变更文件", "Search changed files")}
+            placeholder={uiText("搜索文件名或路径…", "Search file names or paths…")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
         </div>
         {repo.files.some((file) => file.conflict) && (
           <div className="git-conflict-notice" role="status">
-            <strong>{repo.files.filter((file) => file.conflict).length} 个文件存在冲突</strong>
-            <p>解决冲突后暂存文件，才能提交。</p>
+            <strong>
+              {uiText(
+                "{0} 个文件存在冲突",
+                conflicts.length === 1 ? "{0} file in conflict" : "{0} files in conflict",
+                conflicts.length,
+              )}
+            </strong>
+            <p>
+              {uiText(
+                "解决冲突后暂存文件，才能提交。",
+                "Resolve conflicts and stage the files before committing.",
+              )}
+            </p>
             <UiButton
               type="button"
               onClick={() =>
@@ -405,7 +464,7 @@ export function Worktree({
                 })
               }
             >
-              查看冲突文件
+              {uiText("查看冲突文件", "View conflicting files")}
             </UiButton>
           </div>
         )}
@@ -415,7 +474,7 @@ export function Worktree({
             aria-pressed={fileTab === "tree"}
             onClick={() => setFileTab("tree")}
           >
-            工作区 {all.tree.length}
+            {uiText("工作区", "Workspace")} {all.tree.length}
           </UiButton>
           {!!all.index.length && (
             <UiButton
@@ -423,7 +482,7 @@ export function Worktree({
               aria-pressed={fileTab === "index"}
               onClick={() => setFileTab("index")}
             >
-              已暂存 {all.index.length}
+              {uiText("已暂存", "Staged")} {all.index.length}
             </UiButton>
           )}
         </div>
@@ -435,17 +494,31 @@ export function Worktree({
           )}
           <div className="git-worktree-unstaged" {...dropTarget("tree")}>
             {!!conflicts.length && (
-              <FileGroup files={conflicts} title="冲突" section="tree" {...groups} />
+              <FileGroup
+                files={conflicts}
+                title={uiText("冲突", "Conflicts")}
+                section="tree"
+                {...groups}
+              />
             )}
             <FileGroup files={tree.filter((file) => !file.conflict)} section="tree" {...groups} />
             {!tree.length && (
-              <p className="git-empty">{term ? "没有匹配的工作区变更" : "没有未暂存的变更"}</p>
+              <p className="git-empty">
+                {term
+                  ? uiText("没有匹配的工作区变更", "No matching working tree changes")
+                  : uiText("没有未暂存的变更", "No unstaged changes")}
+              </p>
             )}
           </div>
         </div>
         {!compact && context.canWrite && commitForm}
       </aside>
-      <section className="git-workbench-diff" aria-label="文件差异" ref={preview} tabIndex={-1}>
+      <section
+        className="git-workbench-diff"
+        aria-label={uiText("文件差异", "File diff")}
+        ref={preview}
+        tabIndex={-1}
+      >
         <header className="git-card-title">
           <UiButton
             type="button"
@@ -453,9 +526,9 @@ export function Worktree({
             onClick={() => setStep("files")}
           >
             <ArrowLeft size={14} />
-            变更文件
+            {uiText("变更文件", "Changed files")}
           </UiButton>
-          <h2>文件差异</h2>
+          <h2>{uiText("文件差异", "File diff")}</h2>
           {file && (
             <OpenDiffButton
               key={"open:" + section + file.path}
@@ -480,15 +553,24 @@ export function Worktree({
         ) : (
           <div className="git-pane-empty">
             <Check size={22} />
-            <h2>{repo.files.length ? "选择文件查看差异" : "工作区干净"}</h2>
-            <p>{term ? "试试其他文件名或路径。" : "文件变化会显示在这里。"}</p>
+            <h2>
+              {repo.files.length
+                ? uiText("选择文件查看差异", "Select a file to view its diff")
+                : uiText("工作区干净", "Working tree is clean")}
+            </h2>
+            <p>
+              {term
+                ? uiText("试试其他文件名或路径。", "Try a different file name or path.")
+                : uiText("文件变化会显示在这里。", "File changes will appear here.")}
+            </p>
           </div>
         )}
       </section>
       {compact && context.canWrite && (
         <footer className="git-mobile-commit">
           <span>
-            已暂存 {all.index.length} 个文件<small>{repo.branch || "分离的 HEAD"}</small>
+            {uiText("已暂存 {0} 个文件", "Staged files: {0}", all.index.length)}
+            <small>{repo.branch || uiText("分离的 HEAD", "Detached HEAD")}</small>
           </span>
           <UiButton
             type="button"
@@ -496,14 +578,14 @@ export function Worktree({
             onClick={prepareCommit}
             disabled={busy || !all.index.length}
           >
-            填写提交说明
+            {uiText("填写提交说明", "Enter a commit message")}
           </UiButton>
         </footer>
       )}
       {compact && commitOpen && (
         <Modal
           initialFocus="textarea"
-          title="提交已暂存的变更"
+          title={uiText("提交已暂存的变更", "Commit staged changes")}
           onClose={() => setCommitOpen(false)}
         >
           {commitForm}

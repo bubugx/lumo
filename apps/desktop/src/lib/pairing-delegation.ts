@@ -37,6 +37,7 @@ interface InvitationState {
   invitation: PairingInvitation;
   accessId: string;
   owner: string;
+  phoneChannel: string;
   channel: string;
   connectionId: string;
   desktopToken: string;
@@ -51,9 +52,9 @@ interface InvitationState {
   timer?: ReturnType<typeof setTimeout>;
 }
 export type PairingDelegationOptions = {
-  server: () => string;
+  server: (phoneChannel: string) => string;
   targetDeviceName: () => string;
-  authorizerId: () => string;
+  authorizerId: (phoneChannel: string) => string;
   registerHost: (channel: string, config: DelegatedRemoteConfig) => Promise<void>;
   publishDesktopPermission?: (channel: string, room: string, scope: RemoteScope) => Promise<void>;
   stopHost?: (channel: string) => Promise<void>;
@@ -140,9 +141,9 @@ export class PairingDelegationHost {
       if (failure) throw failure;
     });
   }
-  suspend() {
+  suspend(phoneChannel?: string) {
     const invitation = this.current;
-    if (!invitation) return;
+    if (!invitation || (phoneChannel && invitation.phoneChannel !== phoneChannel)) return;
     clearTimeout(invitation.timer);
     this.current = undefined;
     void this.enqueue(() =>
@@ -152,6 +153,19 @@ export class PairingDelegationHost {
   async authorizedConnections() {
     await this.init();
     return this.enqueue(() => this.readAuthorizedConnections());
+  }
+  async reconnect(channel: string) {
+    await this.init();
+    return this.enqueue(async () => {
+      if (!(await this.readChannels()).includes(channel)) throw Error("此电脑已解除配对");
+      const config = await call<DelegatedRemoteConfig | null>("remote_credentials", {
+        channel,
+        clear: false,
+      });
+      if (!config?.delegated || !config.trusted || config.revokePending)
+        throw Error("此电脑已解除配对");
+      await this.options.registerHost(channel, config);
+    });
   }
   private async readChannels(): Promise<string[]> {
     const channels: unknown = JSON.parse((await deviceRead("assisted-registry")) || "[]");
@@ -180,14 +194,14 @@ export class PairingDelegationHost {
     );
     return entries.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
   }
-  async authorizeDesktop(channel: string) {
+  async authorizeDesktop(channel: string, enabled = true) {
     await this.init();
-    return this.enqueue(() => this.setDesktopPermission(channel, true));
+    return this.enqueue(() => this.setDesktopPermission(channel, enabled));
   }
   private async setDesktopPermission(
     channel: string,
     enabled: boolean,
-    authorizer?: { accessId: string; phoneRoom: string; assert: () => void },
+    authorizer?: { accessId: string; phoneRoom: string; phoneChannel: string; assert: () => void },
   ) {
     if (!(await this.readChannels()).includes(channel))
       throw Error("此电脑不在已授权连接中，请刷新");
@@ -204,6 +218,9 @@ export class PairingDelegationHost {
       enabled,
       accessId: authorizer?.accessId,
       phoneRoom: authorizer?.phoneRoom,
+      ...(authorizer && authorizer.phoneChannel !== "mobile"
+        ? { phoneChannel: authorizer.phoneChannel }
+        : {}),
     });
     await this.options.publishDesktopPermission?.(channel, config.room, scope);
     return this.readAuthorizedConnections();
@@ -246,18 +263,25 @@ export class PairingDelegationHost {
       return { revoked: true };
     });
   }
-  async dispatch(method: string, args: Record<string, unknown> = {}, assertPhone?: () => void) {
+  async dispatch(
+    method: string,
+    args: Record<string, unknown> = {},
+    assertPhone?: () => void,
+    phoneChannel = "mobile",
+  ) {
     const accessId = requireRemoteAccess();
-    const owner = this.options.authorizerId();
+    const owner = this.options.authorizerId(phoneChannel);
     const assertAuthorizer = () => {
       requireRemoteAccess(accessId);
-      if (!owner || owner !== this.options.authorizerId())
+      if (!owner || owner !== this.options.authorizerId(phoneChannel))
         throw Error("手机授权连接已变化，请重新核对");
       assertPhone?.();
     };
     const operation = this.authorizerQueue
       .catch(() => {})
-      .then(() => this.dispatchAuthorized(method, args, accessId, owner, assertAuthorizer));
+      .then(() =>
+        this.dispatchAuthorized(method, args, accessId, owner, phoneChannel, assertAuthorizer),
+      );
     this.authorizerQueue = operation.catch(() => {});
     return operation;
   }
@@ -266,6 +290,7 @@ export class PairingDelegationHost {
     args: Record<string, unknown>,
     accessId: string,
     phoneRoom: string,
+    phoneChannel: string,
     assertAuthorizer: () => void,
   ) {
     await this.init();
@@ -278,11 +303,12 @@ export class PairingDelegationHost {
         return this.setDesktopPermission(args.channel, args.enabled, {
           accessId,
           phoneRoom,
+          phoneChannel,
           assert: assertAuthorizer,
         });
       }
       if (method === "pairing_invitation_create")
-        return this.create(args, accessId, assertAuthorizer);
+        return this.create(args, accessId, phoneChannel, assertAuthorizer);
       const current = this.current;
       if (!current) {
         if (method === "pairing_invitation_status")
@@ -291,7 +317,8 @@ export class PairingDelegationHost {
       }
       if (
         current.accessId !== accessId ||
-        current.owner !== this.options.authorizerId() ||
+        current.phoneChannel !== phoneChannel ||
+        current.owner !== phoneRoom ||
         (args.invitationId !== undefined && args.invitationId !== current.invitation.id)
       )
         throw Error("此邀请不属于当前手机授权连接");
@@ -321,18 +348,21 @@ export class PairingDelegationHost {
   private async create(
     args: Record<string, unknown>,
     accessId: string,
+    phoneChannel: string,
     assertAuthorizer: () => void,
   ) {
     const ttl = args.ttlSeconds ?? 300;
     if (!Number.isInteger(ttl) || Number(ttl) < 15 || Number(ttl) > 600)
       throw Error("邀请有效期需为15至600秒");
+    if (this.current?.state === "active" && this.current.phoneChannel !== phoneChannel)
+      throw Error("另一台手机正在协助配对，请稍后再试");
     if (this.current)
       await this.close(this.current, this.current.state === "consumed" ? "consumed" : "revoked");
     const existing = JSON.parse((await deviceRead("assisted-registry")) || "[]");
     if (!Array.isArray(existing) || existing.length >= 32)
       throw Error("获准电脑连接已达上限，请先解除不再使用的连接");
     const identity = await delegationIdentity();
-    const server = this.options.server();
+    const server = this.options.server(phoneChannel);
     const room = await call<{
       room: string;
       desktopToken: string;
@@ -371,7 +401,8 @@ export class PairingDelegationHost {
     const current: InvitationState = {
       invitation,
       accessId,
-      owner: this.options.authorizerId(),
+      owner: this.options.authorizerId(phoneChannel),
+      phoneChannel,
       channel: `assisted:${id}`,
       connectionId: crypto.randomUUID(),
       desktopToken: room.desktopToken,
@@ -431,7 +462,7 @@ export class PairingDelegationHost {
     if (
       this.current !== current ||
       !currentRemoteAccess(current.accessId) ||
-      current.owner !== this.options.authorizerId() ||
+      current.owner !== this.options.authorizerId(current.phoneChannel) ||
       Date.now() >= current.invitation.expiresAt ||
       current.seen.has(packet.nonce)
     )
@@ -535,7 +566,7 @@ export class PairingDelegationHost {
       assertAuthorizer();
       if (
         !currentRemoteAccess(current.accessId) ||
-        current.owner !== this.options.authorizerId() ||
+        current.owner !== this.options.authorizerId(current.phoneChannel) ||
         Date.now() >= current.invitation.expiresAt
       )
         throw Error("手机授权或邀请有效期已变化，请重新核对");

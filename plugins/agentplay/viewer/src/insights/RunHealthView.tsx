@@ -39,8 +39,7 @@ export function RunHealthView({ range }: { range: Range }) {
   if (!source.health) {
     return (
       <Note>
-        Run health reads your local store through the CLI. Run 请切换至 Lumo 会话查看本机数据； the
-        demo has too few sessions to score.
+        Switch to Lumo sessions to view local run health. The demo has too few sessions to score.
       </Note>
     );
   }
@@ -181,7 +180,8 @@ function Components({ h }: { h: HealthReport }) {
       {c ? (
         <div className="flex flex-col gap-2 rounded-lg border border-ds-border-subtlest bg-ds-gray-subtlest p-3">
           <div className="ds-text-body-xs-semibold text-ds-text-darker">
-            {c.name} · {c.points == null ? "–" : c.points.toFixed(1)} / 20
+            <span data-agentplay-engine-copy>{c.name}</span> ·{" "}
+            {c.points == null ? "–" : c.points.toFixed(1)} / 20
           </div>
           <dl className="grid grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-2">
             {c.inputs.map(([k, v]) => (
@@ -189,7 +189,12 @@ function Components({ h }: { h: HealthReport }) {
                 key={k}
                 className="rounded-md border border-ds-border-subtlest bg-ds-surface-white px-2 py-1.5"
               >
-                <dt className="ds-text-body-xs-medium text-ds-text-subtle">{k}</dt>
+                <dt
+                  className="ds-text-body-xs-medium text-ds-text-subtle"
+                  data-agentplay-engine-copy
+                >
+                  {k}
+                </dt>
                 <dd className="ds-text-body-sm-semibold text-ds-text-darker">{v}</dd>
               </div>
             ))}
@@ -252,7 +257,12 @@ function ComponentRow({
       )}
     >
       <span className="w-60 shrink-0">
-        <span className="block ds-text-body-sm-semibold text-ds-text-darker">{c.name}</span>
+        <span
+          className="block ds-text-body-sm-semibold text-ds-text-darker"
+          data-agentplay-engine-copy
+        >
+          {c.name}
+        </span>
         <span className="block ds-text-body-xs-medium text-ds-text-subtle">{when}</span>
       </span>
       <span className="h-2.5 min-w-0 flex-1 overflow-hidden rounded-full bg-ds-gray-subtlest">
@@ -321,7 +331,7 @@ export function PointsOnTheTable({ h, range }: { h: HealthReport; range: Range }
       if ("lumo" in window && !confirmed) {
         const previews = [];
         for (const fix of pending) {
-          if (!source.fixPreview) throw Error("无法加载预览");
+          if (!source.fixPreview) throw Error("Could not load the preview");
           previews.push({
             fix,
             preview: await source.fixPreview({ fix: fix.id, i: 0, ...range }),
@@ -375,14 +385,14 @@ export function PointsOnTheTable({ h, range }: { h: HealthReport; range: Range }
           <section
             role="dialog"
             aria-modal="true"
-            aria-label="确认批量修复"
+            aria-label="Confirm batch repairs"
             className="flex max-h-[80vh] w-full max-w-2xl flex-col gap-3 overflow-auto rounded-xl bg-ds-surface-white p-5"
           >
-            <h2>确认批量修复</h2>
+            <h2>Confirm batch repairs</h2>
             {batchPreviews.map(({ fix, preview }) => (
               <div key={fix.id}>
                 <h3>
-                  {fix.title} · {preview.file}
+                  <span data-agentplay-engine-copy>{fix.title}</span> · {preview.file}
                 </h3>
                 <pre className="whitespace-pre-wrap text-xs">
                   {addedLines(preview.before, preview.after)
@@ -394,10 +404,10 @@ export function PointsOnTheTable({ h, range }: { h: HealthReport; range: Range }
             ))}
             <div className="flex justify-end gap-2">
               <Button disabled={applying} onClick={() => setBatchPreviews(null)}>
-                取消
+                Cancel
               </Button>
               <Button disabled={applying} onClick={() => void applyAll(true)}>
-                确认应用
+                Apply repairs
               </Button>
             </div>
           </section>
@@ -504,12 +514,21 @@ function FixCard({
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="ds-text-body-sm-semibold text-ds-text-darker">{fix.title}</span>
+            <span
+              className="ds-text-body-sm-semibold text-ds-text-darker"
+              data-agentplay-engine-copy
+            >
+              {fix.title}
+            </span>
             <Badge variant="secondary">{COMPONENT_LABEL[fix.component] ?? fix.component}</Badge>
             {fix.repo ? <Badge variant="outline">{fix.repo}</Badge> : null}
           </div>
-          <p className="ds-text-body-xs-medium text-ds-text-default">{fix.pattern}</p>
-          <p className="ds-text-body-xs-medium text-ds-text-subtle">Expected: {fix.effect}</p>
+          <p className="ds-text-body-xs-medium text-ds-text-default" data-agentplay-engine-copy>
+            {fix.pattern}
+          </p>
+          <p className="ds-text-body-xs-medium text-ds-text-subtle">
+            Expected: <span data-agentplay-engine-copy>{fix.effect}</span>
+          </p>
           {fix.sessions.length ? (
             <UiButton
               type="button"
@@ -585,7 +604,7 @@ function FixCard({
                   {previewing ? "Loading preview" : preview ? "Hide change" : "Preview change"}
                 </Button>
                 <span className="ds-text-body-xs-medium text-ds-text-subtle">
-                  请先预览更改，再确认应用
+                  Preview the changes before applying the repairs.
                 </span>
               </>
             ) : repo?.root ? (
@@ -680,7 +699,7 @@ function ActionButton({
       )}
     >
       {primary ? <Plus size={12} aria-hidden /> : null}
-      {a.label}
+      <span data-agentplay-engine-copy>{a.label}</span>
     </Button>
   );
 }

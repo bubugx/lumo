@@ -1,3 +1,4 @@
+import { t as translate, useLocale } from "../lib/i18n";
 import { Button as UiButton } from "@lumo/ui";
 import { createPortal } from "react-dom";
 import {
@@ -200,6 +201,7 @@ export const SessionList = memo(function SessionList({
   onSelect: (id: string) => void;
   onAddProject: () => void;
 }) {
+  useLocale();
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [showAll, setShowAll] = useState<string[]>([]);
   const [showAllRecent, setShowAllRecent] = useState(false);
@@ -210,7 +212,8 @@ export const SessionList = memo(function SessionList({
   const viewResult = useCallback((session: NavigationSession, active: boolean) => {
     const reference = computerReference(session.id);
     if (!reference) useHub.getState().markSessionViewed(session.id, session.result?.id);
-    else if (active) markComputerSessionViewed(reference.deviceId, reference.id, session.result);
+    else if (active)
+      markComputerSessionViewed(reference.deviceId, reference.id, session.result?.id);
     if (session.completedAt && !session.result) {
       const at = session.completedAt;
       setCompletionViews((current) => ({
@@ -471,12 +474,13 @@ export const SessionList = memo(function SessionList({
           aria-expanded={projectsOpen}
           onClick={() => setProjectsOpen((v) => !v)}
         >
-          项目 {projectsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          {translate("项目 ", "Projects ")}
+          {projectsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         </UiButton>
         <UiButton
           className="icon-button project-add"
-          aria-label="添加项目"
-          title="添加项目"
+          aria-label={translate("添加项目", "Add project")}
+          title={translate("添加项目", "Add project")}
           onClick={onAddProject}
         >
           <Plus size={14} />
@@ -548,10 +552,10 @@ export const SessionList = memo(function SessionList({
         }}
       >
         {!!pinned.length && (
-          <section aria-label="固定会话">
+          <section aria-label={translate("固定会话", "Pin session")}>
             <div className="list-caption">
               <Pin size={12} />
-              固定
+              {translate("固定", "Pinned")}
             </div>
             {pinned.map((chat) => (
               <SortableRow key={chat.id} id={chat.id} scope="pinnedChats" label={chat.name}>
@@ -560,7 +564,11 @@ export const SessionList = memo(function SessionList({
             ))}
           </section>
         )}
-        <section id={projectsId} className="project-section" aria-label="项目会话">
+        <section
+          id={projectsId}
+          className="project-section"
+          aria-label={translate("项目会话", "Project sessions")}
+        >
           {projectsOpen &&
             sortedProjects.map(({ workspace: w }) => {
               const isRemote = !!computerReference(w.id);
@@ -573,7 +581,11 @@ export const SessionList = memo(function SessionList({
                 orders[chatScope],
               );
               return (
-                <section key={w.id} className="project-group" aria-label={`${w.name} 的会话`}>
+                <section
+                  key={w.id}
+                  className="project-group"
+                  aria-label={translate("{0} 的会话", "Sessions in {0}", w.name)}
+                >
                   <SortableRow id={w.id} scope={projectScope} label={w.name}>
                     <SessionProjectContext project={w}>
                       <div className="project-heading-row">
@@ -594,8 +606,8 @@ export const SessionList = memo(function SessionList({
                         </UiButton>
                         <UiButton
                           className="icon-button project-new-chat"
-                          title="在项目中新建会话"
-                          aria-label={`在 ${w.name} 中新建会话`}
+                          title={translate("在项目中新建会话", "New session in project")}
+                          aria-label={translate("在 {0} 中新建会话", "New session in {0}", w.name)}
                           onClick={() => {
                             if (isRemote) newComputerSession(w.id);
                             else {
@@ -625,7 +637,7 @@ export const SessionList = memo(function SessionList({
                             )
                           }
                         >
-                          {all ? "收起" : "展开显示"}
+                          {all ? translate("收起", "Collapse") : translate("展开显示", "Show more")}
                         </UiButton>
                       )}
                     </div>
@@ -635,8 +647,8 @@ export const SessionList = memo(function SessionList({
             })}
         </section>
         {recent.length > 0 && (
-          <section aria-label="最近会话">
-            <div className="list-caption">最近</div>
+          <section aria-label={translate("最近会话", "Recent sessions")}>
+            <div className="list-caption">{translate("最近", "Recent")}</div>
             {(showAllRecent ? recent : recent.slice(0, recentLimit)).map((chat) => (
               <SortableRow key={chat.id} id={chat.id} scope="recentChats" label={chat.name}>
                 {row(chat)}
@@ -648,7 +660,9 @@ export const SessionList = memo(function SessionList({
                 aria-expanded={showAllRecent}
                 onClick={() => setShowAllRecent((value) => !value)}
               >
-                {showAllRecent ? "收起最近会话" : "展开最近会话"}
+                {showAllRecent
+                  ? translate("收起最近会话", "Show fewer recent sessions")
+                  : translate("展开最近会话", "Show all recent sessions")}
               </UiButton>
             )}
           </section>
@@ -689,14 +703,15 @@ const SessionRow = memo(function SessionRow({
   unseenResult?: "completed" | "error";
   onViewResult: (session: NavigationSession, active: boolean) => void;
 }) {
+  useLocale();
   const approval = t.approval;
   const busy = !approval && t.busy;
   const Indicator = approval ? ShieldAlert : busy ? Loader2 : t.mode === "team" ? Users : null;
   const description =
     unseenResult === "completed"
-      ? "执行完成，未查看"
+      ? translate("执行完成，未查看", "Run complete and unread")
       : unseenResult === "error"
-        ? "执行异常，未查看"
+        ? translate("执行异常，未查看", "Run failed and unread")
         : undefined;
   return (
     <SessionScopeContext session={t} project={project}>
@@ -724,7 +739,13 @@ const SessionRow = memo(function SessionRow({
               <Indicator
                 size={14}
                 className={`session-status ${approval ? "session-approval" : busy ? "spin session-loading" : ""}`}
-                aria-label={approval ? "等待授权" : busy ? "任务执行中" : "团队协作"}
+                aria-label={
+                  approval
+                    ? translate("等待授权", "Awaiting approval")
+                    : busy
+                      ? translate("任务执行中", "Task running")
+                      : translate("团队协作", "Team collaboration")
+                }
               />
             )
           )}
@@ -732,8 +753,12 @@ const SessionRow = memo(function SessionRow({
         <div className="session-row-actions">
           <UiButton
             className="icon-button"
-            title={t.pinnedAt ? "取消固定" : "固定会话"}
-            aria-label={`${t.pinnedAt ? "取消固定" : "固定会话"} ${t.name}`}
+            title={
+              t.pinnedAt
+                ? translate("取消固定", "Unpin session")
+                : translate("固定会话", "Pin session")
+            }
+            aria-label={`${t.pinnedAt ? translate("取消固定", "Unpin session") : translate("固定会话", "Pin session")} ${t.name}`}
             onClick={() => {
               if (computerReference(t.id))
                 void manageComputerSession(t.id, "pin").catch((error) =>
@@ -746,8 +771,8 @@ const SessionRow = memo(function SessionRow({
           </UiButton>
           <UiButton
             className="icon-button"
-            title="归档会话"
-            aria-label={`归档会话 ${t.name}`}
+            title={translate("归档会话", "Archived sessions")}
+            aria-label={translate("归档会话 {0}", "Archive session {0}", t.name)}
             onClick={() => {
               if (computerReference(t.id))
                 void manageComputerSession(t.id, "archive").catch((error) =>

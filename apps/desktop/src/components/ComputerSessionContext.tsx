@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import * as Context from "@radix-ui/react-context-menu";
 import { Button, Input, MessageFeedback, confirmAction } from "@lumo/ui";
 import { useState, type ReactNode } from "react";
@@ -24,8 +25,16 @@ export function ComputerSessionContext({
       if (
         action === "delete" &&
         !(await confirmAction(
-          `将永久删除「${session.name}」在执行电脑上的会话记录，项目文件保留。`,
-          { title: "永久删除会话", confirmText: "永久删除", danger: true },
+          translate(
+            "将永久删除「{0}」在执行电脑上的会话记录，项目文件保留。",
+            "The {0} session record on the computer will be permanently deleted and the item file retained.",
+            session.name,
+          ),
+          {
+            title: translate("永久删除会话", "Delete Sessions Forever"),
+            confirmText: translate("永久删除", "Permanently delete"),
+            danger: true,
+          },
         ))
       )
         return;
@@ -40,7 +49,11 @@ export function ComputerSessionContext({
           <Context.Content className="menu-content session-menu" collisionPadding={10}>
             <Context.Item className="menu-item session-menu-item" onSelect={() => run("pin")}>
               {session.pinnedAt ? <PinOff size={15} /> : <Pin size={15} />}
-              <span>{session.pinnedAt ? "取消固定会话" : "固定会话"}</span>
+              <span>
+                {session.pinnedAt
+                  ? translate("取消固定会话", "Cancel a fixed session")
+                  : translate("固定会话", "Pin session")}
+              </span>
             </Context.Item>
             <Context.Item
               className="menu-item session-menu-item"
@@ -51,7 +64,7 @@ export function ComputerSessionContext({
               }}
             >
               <Pencil size={15} />
-              <span>重命名会话…</span>
+              <span>{translate("重命名会话…", "Rename the session…")}</span>
             </Context.Item>
             <Context.Item
               className="menu-item session-menu-item"
@@ -59,7 +72,11 @@ export function ComputerSessionContext({
               onSelect={() => run(session.archivedAt ? "restore" : "archive")}
             >
               {session.archivedAt ? <ArchiveRestore size={15} /> : <Archive size={15} />}
-              <span>{session.archivedAt ? "恢复会话" : "归档会话"}</span>
+              <span>
+                {session.archivedAt
+                  ? translate("恢复会话", "Restore Session")
+                  : translate("归档会话", "Archived sessions")}
+              </span>
             </Context.Item>
             <Context.Separator className="menu-separator" />
             <Context.Item
@@ -68,14 +85,14 @@ export function ComputerSessionContext({
               onSelect={() => run("delete")}
             >
               <Trash2 size={15} />
-              <span>永久删除</span>
+              <span>{translate("永久删除", "Permanently delete")}</span>
             </Context.Item>
           </Context.Content>
         </Context.Portal>
       </Context.Root>
       {renaming && (
         <Modal
-          title="重命名会话"
+          title={translate("重命名会话", "Rename Session")}
           onClose={() => {
             if (!saving) setRenaming(false);
           }}
@@ -97,10 +114,12 @@ export function ComputerSessionContext({
               }
             }}
           >
-            <p>使用简短、容易辨认的名称。</p>
+            <p>
+              {translate("使用简短、容易辨认的名称。", "Use short, easily identifiable names.")}
+            </p>
             <Input
               autoFocus
-              aria-label="会话名称"
+              aria-label={translate("会话名称", "Session Name")}
               maxLength={120}
               value={name}
               onChange={(event) => setName(event.target.value)}
@@ -113,10 +132,10 @@ export function ComputerSessionContext({
                 onClick={() => setRenaming(false)}
                 disabled={saving}
               >
-                取消
+                {translate("取消", "Cancel")}
               </Button>
               <Button className="primary" loading={saving} disabled={saving || !name.trim()}>
-                保存
+                {translate("保存", "Save")}
               </Button>
             </div>
           </form>

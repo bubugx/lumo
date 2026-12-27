@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ReactNode } from "react";
@@ -17,7 +18,9 @@ function SchedulePromptLink({ href, children }: { href?: string; children?: Reac
           ? (event) => {
               event.preventDefault();
               void call("browser_external", { url: href }).catch((error) =>
-                useHub.getState().notify("打开链接失败：" + errorText(error)),
+                useHub
+                  .getState()
+                  .notify(translate("打开链接失败：", "Opening link failed:") + errorText(error)),
               );
             }
           : undefined
@@ -38,7 +41,7 @@ export function SchedulePrompt({ text, compact = false }: { text: string; compac
         a: SchedulePromptLink,
         img: ({ src, alt }) => (
           <SchedulePromptLink href={typeof src === "string" ? src : undefined}>
-            {alt || "图片"}
+            {alt || translate("图片", "Image")}
           </SchedulePromptLink>
         ),
       }}

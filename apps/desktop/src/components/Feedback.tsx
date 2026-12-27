@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import {
   Button as UiButton,
   Input as UiInput,
@@ -17,9 +18,17 @@ type Picture = { name: string; mime: string; data: string; bytes: number };
 const options = [2, 4, 8, 12, 24]
   .map((h) => ({
     value: String(h),
-    label: h === 24 ? "近一天" : `近 ${h} 小时`,
+    label:
+      h === 24
+        ? translate("近一天", "Almost a day.")
+        : translate("近 {0} 小时", "Near {0} hours", h),
   }))
-  .concat({ value: "custom", label: "自定义时间" });
+  .concat({
+    value: "custom",
+    get label() {
+      return translate("自定义时间", "Custom Time");
+    },
+  });
 function localDate(time: number) {
   const d = new Date(time);
   return new Date(time - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -57,7 +66,12 @@ export function Feedback({ onClose }: { onClose: () => void }) {
       until > Date.now() + 60000 ||
       until - start > 7 * 86400000
     ) {
-      setLogError("请选择有效的日志时间范围，最长 7 天。");
+      setLogError(
+        translate(
+          "请选择有效的日志时间范围，最长 7 天。",
+          "Please select a time frame of up to seven days for the valid log.",
+        ),
+      );
       setLoading(false);
       return;
     }
@@ -81,25 +95,34 @@ export function Feedback({ onClose }: { onClose: () => void }) {
     setReading(true);
     try {
       const chosen = Array.from(files);
-      if (pictures.length + chosen.length > 5) throw new Error("最多上传 5 张图片。");
+      if (pictures.length + chosen.length > 5)
+        throw new Error(translate("最多上传 5 张图片。", "Up to 5 images."));
       if (
         chosen.some(
           (f) =>
             !["image/png", "image/jpeg", "image/webp"].includes(f.type) || f.size > 2 * 1024 * 1024,
         )
       )
-        throw new Error("请选择 2 MiB 以内的 PNG、JPEG 或 WebP 图片。");
+        throw new Error(
+          translate(
+            "请选择 2 MiB 以内的 PNG、JPEG 或 WebP 图片。",
+            "Please select a PNG, JPEG or WebP image within 2 MiB.",
+          ),
+        );
       if (
         pictures.reduce((n, p) => n + p.bytes, 0) + chosen.reduce((n, f) => n + f.size, 0) >
         4.4 * 1024 * 1024
       )
-        throw new Error("图片合计请控制在 4.4 MiB 以内。");
+        throw new Error(
+          translate("图片合计请控制在 4.4 MiB 以内。", "Please keep the picture within 4.4 MiB."),
+        );
       const added = await Promise.all(
         chosen.map(
           (file) =>
             new Promise<Picture>((resolve, reject) => {
               const reader = new FileReader();
-              reader.onerror = () => reject(new Error("图片读取失败"));
+              reader.onerror = () =>
+                reject(new Error(translate("图片读取失败", "Image reading failed")));
               reader.onload = () =>
                 resolve({
                   name: file.name.slice(0, 160),
@@ -169,7 +192,10 @@ export function Feedback({ onClose }: { onClose: () => void }) {
         });
         result = await response.json();
         if (!response.ok)
-          throw new Error((result as unknown as { error: string }).error || "反馈提交失败");
+          throw new Error(
+            (result as unknown as { error: string }).error ||
+              translate("反馈提交失败", "Failed to submit feedback"),
+          );
       }
       setReceipt(result.id);
     } catch (e) {
@@ -180,7 +206,7 @@ export function Feedback({ onClose }: { onClose: () => void }) {
   }
   return (
     <Modal
-      title="问题反馈"
+      title={translate("问题反馈", "Issue Feedback")}
       onClose={() => {
         if (!busy && !reading) onClose();
       }}
@@ -188,40 +214,63 @@ export function Feedback({ onClose }: { onClose: () => void }) {
       {receipt ? (
         <div className="feedback-success" role="status">
           <CheckCircle2 size={38} />
-          <h3>反馈已收到</h3>
-          <p>管理员可以查看你提交的问题、诊断日志和图片。</p>
-          <code>编号：{receipt}</code>
+          <h3>{translate("反馈已收到", "Feedback Received")}</h3>
+          <p>
+            {translate(
+              "管理员可以查看你提交的问题、诊断日志和图片。",
+              "The administrator can view the questions, diagnostic logs and pictures you have submitted.",
+            )}
+          </p>
+          <code>
+            {translate("编号：", "Number:")}
+            {receipt}
+          </code>
           <UiButton className="primary" onClick={onClose}>
-            完成
+            {translate("完成", "Done")}
           </UiButton>
         </div>
       ) : (
         <div className="feedback-form">
-          <section className="feedback-log-card" aria-label="客户端日志">
+          <section
+            className="feedback-log-card"
+            aria-label={translate("客户端日志", "Client Logs")}
+          >
             <div className="feedback-log-top">
               <FileText size={24} />
               <div>
-                <strong>客户端诊断日志</strong>
+                <strong>{translate("客户端诊断日志", "Client Diagnosis Log")}</strong>
                 <small
                   title={
                     logs?.truncated
-                      ? "日志受保留时间或大小限制，已标记为不完整。"
+                      ? translate(
+                          "日志受保留时间或大小限制，已标记为不完整。",
+                          "Logs are marked as incomplete, subject to retention time or size.",
+                        )
                       : logs && !logs.entries
-                        ? "所选时间内暂无日志。升级前的历史日志无法补录。"
+                        ? translate(
+                            "所选时间内暂无日志。升级前的历史日志无法补录。",
+                            "No logs are available for the time selected. The history log before the upgrade cannot be supplemented.",
+                          )
                         : undefined
                   }
                 >
                   {loading
-                    ? "正在整理…"
+                    ? translate("正在整理…", "Collating...")
                     : logs
                       ? logs.entries
-                        ? `${logs.entries} 条 · ${(logs.bytes / 1024).toFixed(1)} KiB${logs.truncated ? " · 不完整" : ""}`
-                        : "所选时间内暂无日志"
-                      : "暂时无法读取"}
+                        ? translate(
+                            "{0} 条 · {1} KiB{2}",
+                            "Feedback {0} items · {1} KiB{2}",
+                            logs.entries,
+                            (logs.bytes / 1024).toFixed(1),
+                            logs.truncated ? translate(" · 不完整", " Incomplete") : "",
+                          )
+                        : translate("所选时间内暂无日志", "No logs within the selected time")
+                      : translate("暂时无法读取", "Unable to read at the moment")}
                 </small>
               </div>
               <Select
-                label="日志时间范围"
+                label={translate("日志时间范围", "Log Time Range")}
                 value={range}
                 onValueChange={(v) => {
                   setRange(v);
@@ -234,9 +283,9 @@ export function Feedback({ onClose }: { onClose: () => void }) {
             {range === "custom" && (
               <div className="feedback-dates">
                 <label>
-                  开始时间
+                  {translate("开始时间", "Start Time")}
                   <DateTimePicker
-                    label="日志开始时间"
+                    label={translate("日志开始时间", "Log Start Time")}
                     value={customStart}
                     onChange={setCustomStart}
                     disabled={busy}
@@ -244,9 +293,9 @@ export function Feedback({ onClose }: { onClose: () => void }) {
                   />
                 </label>
                 <label>
-                  结束时间
+                  {translate("结束时间", "End Time")}
                   <DateTimePicker
-                    label="日志结束时间"
+                    label={translate("日志结束时间", "Log End Time")}
                     value={customEnd}
                     onChange={setCustomEnd}
                     disabled={busy}
@@ -256,7 +305,10 @@ export function Feedback({ onClose }: { onClose: () => void }) {
               </div>
             )}
             <span className="feedback-filename">
-              {logs?.filename || (loading ? "正在整理日志文件…" : "未生成日志文件")}
+              {logs?.filename ||
+                (loading
+                  ? translate("正在整理日志文件…", "Collating log files...")
+                  : translate("未生成日志文件", "No log file generated"))}
             </span>
             {logError && <MessageFeedback>{logError}</MessageFeedback>}
             <div className="feedback-log-actions">
@@ -267,14 +319,17 @@ export function Feedback({ onClose }: { onClose: () => void }) {
                   disabled={busy}
                   onChange={(e) => setInclude(e.target.checked)}
                 />
-                附带所选日志
+                {translate("附带所选日志", "Attach selected log")}
               </label>
             </div>
           </section>
           <label className="feedback-description">
-            问题描述（选填）
+            {translate("问题描述（选填）", "Problem description (selection)")}
             <UiTextarea
-              placeholder="可填写遇到的问题、复现步骤或期望结果"
+              placeholder={translate(
+                "可填写遇到的问题、复现步骤或期望结果",
+                "Problems encountered, steps to replicate or expected results",
+              )}
               rows={5}
               value={description}
               disabled={busy}
@@ -286,8 +341,8 @@ export function Feedback({ onClose }: { onClose: () => void }) {
               <div className="feedback-image" key={i}>
                 <img src={`data:${p.mime};base64,${p.data}`} alt={p.name} />
                 <UiButton
-                  title={`移除图片 ${i + 1}`}
-                  aria-label={`移除图片 ${i + 1}`}
+                  title={translate("移除图片 {0}", "Remove Image {0}", i + 1)}
+                  aria-label={translate("移除图片 {0}", "Remove Image {0}", i + 1)}
                   disabled={busy}
                   onClick={() => setPictures(pictures.filter((_, j) => i !== j))}
                 >
@@ -301,7 +356,9 @@ export function Feedback({ onClose }: { onClose: () => void }) {
               onClick={() => input.current?.click()}
             >
               <ImagePlus size={20} />
-              <span>{reading ? "读取中…" : "添加图片"}</span>
+              <span>
+                {reading ? translate("读取中…", "Reading…") : translate("添加图片", "Add Picture")}
+              </span>
             </UiButton>
           </div>
           <UiInput
@@ -313,13 +370,15 @@ export function Feedback({ onClose }: { onClose: () => void }) {
             onChange={(e) => void addImages(e.target.files)}
           />
           <small className="feedback-privacy">
-            仅提交所选诊断日志、问题描述和图片。日志不包含聊天正文、文件内容和 API Key。图片最多 5
-            张，每张 2 MiB；服务端保留 90 天。
+            {translate(
+              "仅提交所选诊断日志、问题描述和图片。日志不包含聊天正文、文件内容和 API Key。图片最多 5 张，每张 2 MiB；服务端保留 90 天。",
+              "Feedback Submit only selected diagnostic logs, problem description, and images. Logs do not include chat text, file content, and API key. Images up to 5, each up to 2 MiB; server retains for 90 days.",
+            )}
           </small>
           {error && <MessageFeedback>{error}</MessageFeedback>}
           <footer className="feedback-footer modal-actions">
             <UiButton className="secondary" onClick={onClose} disabled={busy || reading}>
-              取消
+              {translate("取消", "Cancel")}
             </UiButton>
             <UiButton
               className="primary"
@@ -327,7 +386,9 @@ export function Feedback({ onClose }: { onClose: () => void }) {
               disabled={!canSubmit}
               onClick={() => void submit()}
             >
-              {busy ? "正在提交…" : "提交反馈"}
+              {busy
+                ? translate("正在提交…", "Submiting...")
+                : translate("提交反馈", "Submit Feedback")}
             </UiButton>
           </footer>
         </div>

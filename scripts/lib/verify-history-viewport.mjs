@@ -58,6 +58,89 @@ export async function verifyHistoryViewport(page, output) {
   });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => window.__qa?.hub.getState().ready);
+  await page.evaluate(() => {
+    const hub = window.__qa.hub;
+    const base = hub.getState().sessions[0];
+    const id = "cold-scroll";
+    const messages = Array.from({ length: 80 }, (_, index) => ({
+      id: id + "-" + index,
+      role: "assistant",
+      name: "Codex",
+      time: index + 1,
+      status: "completed",
+      blocks: [{ id: "answer", type: "text", text: "**Cold history " + index + "**" }],
+    }));
+    hub.setState({ activeSession: id, page: "workbench", sessions: [{ ...base, id, messages }] });
+  });
+  await page.waitForSelector("#message-cold-scroll-79");
+  const coldJump = await page.evaluate(async () => {
+    const viewport = document.querySelector(".conversation-scroll");
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    viewport.scrollTop = 0;
+    // A scrollbar or programmatic jump delivers scroll without wheel or touch.
+    viewport.dispatchEvent(new Event("scroll"));
+    const body = viewport.querySelector("#message-cold-scroll-0 .markdown");
+    return { text: body?.textContent.trim(), formatted: !!body?.querySelector("strong") };
+  });
+  assert.equal(coldJump.text, "**Cold history 0**", "the jump paints readable raw Markdown");
+  assert.equal(
+    coldJump.formatted,
+    false,
+    "the synchronous window commit must not parse a cold row",
+  );
+  await page.evaluate(() => window.__releaseMarkdown());
+  await page.waitForSelector("#message-cold-scroll-0 .markdown strong");
+  checks.push({ name: "scrollbar jump paints cold history before asynchronous formatting" });
+
+  await page.evaluate(() => {
+    const hub = window.__qa.hub;
+    const base = hub.getState().sessions[0];
+    const id = "collapsed-history";
+    const records = Array.from({ length: 450 }, (_, index) => ({
+      id: "operation-" + index,
+      type: "tool",
+      status: "completed",
+      text: '{"type":"commandExecution","command":"test","status":"completed"}',
+    }));
+    const messages = Array.from({ length: 120 }, (_, index) => ({
+      id: id + "-" + index,
+      role: "assistant",
+      name: "Codex",
+      time: index + 1,
+      status: "completed",
+      blocks: [...records, { id: "reply", type: "text", text: "History record " + index }],
+    }));
+    hub.setState({ activeSession: id, sessions: [{ ...base, id, messages }] });
+  });
+  await page.waitForSelector("#message-collapsed-history-119");
+  const collapsedJump = await page.evaluate(async () => {
+    const viewport = document.querySelector(".conversation-scroll");
+    const paint = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    await paint();
+    await paint();
+    viewport.scrollTop = (viewport.scrollHeight - viewport.clientHeight) * 0.55;
+    await paint();
+    await paint();
+    const viewportBox = viewport.getBoundingClientRect();
+    const spacers = [...viewport.querySelectorAll(".message-history > div[aria-hidden=true]")];
+    return {
+      ...window.__viewportSnapshot(),
+      spacer: Math.max(
+        0,
+        ...spacers.map((element) => {
+          const bounds = element.getBoundingClientRect();
+          return (
+            Math.min(bounds.bottom, viewportBox.bottom) - Math.max(bounds.top, viewportBox.top)
+          );
+        }),
+      ),
+    };
+  });
+  assert(collapsedJump.visible.length >= 3, "collapsed traces must fill the viewport after a jump");
+  assert(collapsedJump.spacer <= 30, "a large history spacer must not remain in the viewport");
+  assert(collapsedJump.mounted < 60, "dense traces must not mount the full speculative window");
+  checks.push({ name: "collapsed tool traces cover a distant scroll jump with bounded mounting" });
+
   for (const immediate of [false, true]) {
     await page.evaluate((immediate) => {
       const hub = window.__qa.hub;
@@ -109,7 +192,9 @@ export async function verifyHistoryViewport(page, output) {
         !!document.getElementById("message-" + window.__qa.hub.getState().activeSession + "-23"),
     );
     await page.evaluate(() => {
-      document.querySelector(".conversation-scroll").scrollTop = 0;
+      const viewport = document.querySelector(".conversation-scroll");
+      viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+      viewport.scrollTop = 0;
     });
     await page.waitForFunction(() => !!document.querySelector(".messages > .message[id$='-0']"));
     await page.waitForFunction(() => window.__pendingMarkdown.length > 0);
@@ -228,6 +313,195 @@ export async function verifyHistoryViewport(page, output) {
     assert(snapshot.mounted < 100);
     checks.push({ name: "history jump " + fraction, passed: true, ...snapshot });
   }
+
+  await page.evaluate(() => {
+    const hub = window.__qa.hub;
+    const session = hub.getState().sessions[0];
+    window.__holdMarkdown = true;
+    const message = {
+      id: "reading-anchor",
+      role: "assistant",
+      name: "Codex",
+      status: "thinking",
+      time: 1,
+      blocks: [
+        {
+          id: "format-above",
+          type: "text",
+          text: Array.from(
+            { length: 60 },
+            (_, i) =>
+              `[Delayed reference ${i}](https://example.com/${"long-path/".repeat(75)}${i})`,
+          ).join("\n\n"),
+        },
+        {
+          id: "reading-target",
+          type: "text",
+          text: "Keep this section at the same place in the viewport. ".repeat(50),
+        },
+      ],
+    };
+    hub.setState({
+      activeSession: "reading",
+      sessions: [
+        {
+          ...session,
+          id: "reading",
+          messages: [
+            message,
+            ...Array.from({ length: 12 }, (_, i) => ({
+              id: "reading-next-" + i,
+              role: "user",
+              name: "你",
+              time: i + 2,
+              blocks: [{ id: "next-text-" + i, type: "text", text: "Later message " + i }],
+            })),
+          ],
+        },
+      ],
+    });
+  });
+  const block = page.locator("#message-reading-anchor [data-message-body]").last();
+  await block.waitFor();
+  const readSection = (el) => {
+    const viewport = el.closest(".conversation-scroll");
+    const previous = el.parentElement.querySelector("[data-message-body]");
+    return {
+      offset: el.getBoundingClientRect().top - viewport.getBoundingClientRect().top,
+      previousHeight: previous.getBoundingClientRect().height,
+    };
+  };
+  await block.evaluate(async (el) => {
+    const viewport = el.closest(".conversation-scroll");
+    viewport.scrollTop +=
+      el.getBoundingClientRect().top - viewport.getBoundingClientRect().top + 40;
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
+  await page.waitForFunction(() => window.__pendingMarkdown.length > 0);
+  const beforeSection = await block.evaluate(readSection);
+  assert(Math.abs(beforeSection.offset + 40) <= 1);
+  await block.evaluate((el) => {
+    const viewport = el.closest(".conversation-scroll");
+    window.__readingOffsets = [];
+    const record = () => {
+      if (!window.__readingOffsets) return;
+      window.__readingOffsets.push(
+        el.getBoundingClientRect().top - viewport.getBoundingClientRect().top,
+      );
+      requestAnimationFrame(record);
+    };
+    requestAnimationFrame(record);
+    window.__releaseMarkdown();
+  });
+  await page.waitForFunction(
+    () =>
+      document.querySelector("#message-reading-anchor [data-message-body]")?.querySelectorAll("a")
+        .length === 60,
+  );
+  const afterSection = await block.evaluate(readSection);
+  assert(beforeSection.previousHeight - afterSection.previousHeight > 500);
+  await page.evaluate(() => {
+    const hub = window.__qa.hub;
+    const session = hub.getState().sessions[0];
+    const older = Array.from({ length: 25 }, (_, i) => ({
+      id: "prepended-" + i,
+      role: "user",
+      name: "你",
+      time: 0,
+      blocks: [{ id: "older-text-" + i, type: "text", text: "Earlier message " + i }],
+    }));
+    hub.setState({ sessions: [{ ...session, messages: [...older, ...session.messages] }] });
+  });
+  await page.waitForFunction(() => document.getElementById("message-prepended-24"));
+  const offsets = await page.evaluate(async () => {
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const offsets = window.__readingOffsets;
+    window.__readingOffsets = undefined;
+    return offsets;
+  });
+  const maxDrift = Math.max(
+    ...[...offsets, afterSection.offset].map((offset) => Math.abs(offset - beforeSection.offset)),
+  );
+  assert(
+    maxDrift <= 1,
+    `updating history above the reading section moved it: ${JSON.stringify({ beforeSection, afterSection, maxDrift })}`,
+  );
+  checks.push({
+    name: "formatting and prepending history above the reading section",
+    beforeSection,
+    afterSection,
+    maxDrift,
+  });
+
+  await page.evaluate(() => {
+    const hub = window.__qa.hub;
+    const session = hub.getState().sessions[0];
+    hub.setState({
+      activeSession: "concierge-reading",
+      sessions: [
+        {
+          ...session,
+          id: "concierge-reading",
+          kind: "lumo",
+          status: "idle",
+          messages: Array.from({ length: 13 }, (_, i) => ({
+            id: `concierge-turn-${i}`,
+            role: "user",
+            name: "QA",
+            time: i + 1,
+            blocks: [
+              {
+                id: `concierge-text-${i}`,
+                type: "text",
+                text: `Earlier request ${i}\n\n`.repeat(12),
+              },
+            ],
+          })),
+        },
+      ],
+    });
+  });
+  const concierge = page.locator(".lumo-conversation .conversation-scroll");
+  await concierge.waitFor();
+  await page.waitForFunction(() => {
+    const viewport = document.querySelector(".lumo-conversation .conversation-scroll");
+    return (
+      viewport.scrollHeight - viewport.clientHeight > 1000 &&
+      viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 2
+    );
+  });
+  await concierge.evaluate(async (viewport) => {
+    await document.fonts.ready;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -800, bubbles: true }));
+    viewport.scrollTop = 440;
+  });
+  await page.waitForFunction(() => {
+    const viewport = document.querySelector(".lumo-conversation .conversation-scroll");
+    return (
+      viewport.scrollTop > 10 &&
+      viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 500
+    );
+  });
+  await page.locator(".lumo-conversation .conversation-bottom").waitFor();
+  const beforeSettings = await concierge.evaluate((viewport) => viewport.scrollTop);
+  await page.evaluate(() => window.__qa.hub.setState({ page: "settings" }));
+  await concierge.waitFor({ state: "hidden" });
+  await page.evaluate(() => window.__qa.hub.setState({ page: "workbench" }));
+  await concierge.waitFor();
+  const afterSettings = await concierge.evaluate(async (viewport) => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return viewport.scrollTop;
+  });
+  assert(
+    Math.abs(afterSettings - beforeSettings) < 3,
+    `returning from Settings moved the concierge reader from ${beforeSettings} to ${afterSettings}`,
+  );
+  checks.push({
+    name: "concierge reading position survives Settings",
+    beforeSettings,
+    afterSettings,
+  });
   const errors = await page.evaluate(() => window.__viewportErrors);
   assert.deepEqual(errors, []);
   const result = { passed: true, checks, errors };

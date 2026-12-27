@@ -1,3 +1,4 @@
+import { uiText as t, useUiLocale } from "@lumo/ui/locale";
 import { Modal as SharedModal } from "@lumo/ui/dialog";
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -51,7 +52,8 @@ const blankServer: Record<string, any> = {
   passphrase: "",
   fingerprint: "",
 };
-const clock = (t) => (t ? new Date(t).toLocaleString() : "—");
+const clock = (time) =>
+  time ? new Date(time).toLocaleString(document.documentElement.lang || "zh-CN") : "—";
 function Field({ label, children, wide = false }: any) {
   return (
     <label className={wide ? "field wide" : "field"}>
@@ -70,6 +72,7 @@ function Status({ job }: any) {
   );
 }
 function App() {
+  useUiLocale();
   const [catalog, setCatalog] = useState<any>({ servers: [], environments: [] }),
     [context, setContext] = useState<any>({ environment: null, servers: [] }),
     [session, setSession] = useState<any>({}),
@@ -225,7 +228,7 @@ function App() {
       }
       setModal(null);
       setDraft(null);
-      message("已保存", "success");
+      message(t("已保存", "Saved"), "success");
       await refresh();
     });
   };
@@ -247,16 +250,22 @@ function App() {
   };
   const remove = async (kind, item) => {
     if (
-      !(await confirmAction("只移除管理配置，不会删除远端服务器或服务。", {
-        title: `删除${item.name}？`,
-        confirmText: "删除",
-        danger: true,
-      }))
+      !(await confirmAction(
+        t(
+          "只移除管理配置，不会删除远端服务器或服务。",
+          "This removes the management configuration. Remote servers and services stay in place.",
+        ),
+        {
+          title: t("删除{0}？", "Delete {0}?", item.name),
+          confirmText: t("删除", "Delete"),
+          danger: true,
+        },
+      ))
     )
       return;
     await act(async () => {
       await invoke(kind + "_delete", { id: item.id });
-      message("已删除", "success");
+      message(t("已删除", "Deleted"), "success");
       await refresh();
     });
   };
@@ -264,15 +273,27 @@ function App() {
     act(async () => {
       const ctx = await invoke("bind", { environmentId });
       setContext(ctx);
-      message(environmentId ? "已选择部署环境" : "已解除环境关联", "success");
+      message(
+        environmentId
+          ? t("已选择部署环境", "Deployment environment selected")
+          : t("已解除环境关联", "Environment unlinked"),
+        "success",
+      );
     });
   const dispatch = async () =>
     act(async () => {
-      if (!context.environment) throw Error("请先选择当前会话的部署环境");
+      if (!context.environment)
+        throw Error(
+          t("请先选择当前会话的部署环境", "Choose a deployment environment for this chat first."),
+        );
       await window.lumo.invoke("composer.write", {
-        text: `请以部署工程师身份检查当前所选部署环境「${context.environment.name}」。先用 tools_search 搜索 deploy 并加载部署工具，再通过 deploy_context 核对环境和节点，按任务执行系统检查、部署或集群编排；使用 deploy_job 查询真实结果，完成后核对服务健康并给出部署记录。不要索要或输出连接凭据。`,
+        text: t(
+          "请以部署工程师身份检查当前所选部署环境「{0}」。先用 tools_search 搜索 deploy 并加载部署工具，再通过 deploy_context 核对环境和节点，按任务执行系统检查、部署或集群编排；使用 deploy_job 查询真实结果，完成后核对服务健康并给出部署记录。不要索要或输出连接凭据。",
+          "Review the selected deployment environment, {0}, as the deployment engineer. Find and load the deployment tools with tools_search, then verify the environment and nodes with deploy_context. Perform the requested system checks, deployment, or cluster orchestration. Confirm results with deploy_job, check service health, and record the deployment. Do not request or print connection credentials.",
+          context.environment.name,
+        ),
       });
-      message("已添加到会话草稿", "success");
+      message(t("已添加到会话草稿", "Added to the chat draft"), "success");
     });
   const visibleServers = catalog.servers.filter((s) =>
     [s.name, s.host, s.username].some((v) => v.toLowerCase().includes(query.toLowerCase())),
@@ -306,17 +327,17 @@ function App() {
           <span>
             <Server size={21} />
           </span>
-          <strong>部署空间</strong>
+          <strong>{t("部署空间", "Deployment Workspace")}</strong>
         </div>
         <nav>
           {(
             [
-              ["overview", "概览", LayoutDashboard],
-              ["servers", "服务器", Server],
-              ["environments", "环境与集群", Network],
-              ["services", "服务管理", Settings2],
-              ["terminal", "执行与传输", Terminal],
-              ["history", "执行记录", Activity],
+              ["overview", t("概览", "Overview"), LayoutDashboard],
+              ["servers", t("服务器", "Servers"), Server],
+              ["environments", t("环境与集群", "Environments & clusters"), Network],
+              ["services", t("服务管理", "Services"), Settings2],
+              ["terminal", t("执行与传输", "Run & transfer"), Terminal],
+              ["history", t("执行记录", "Run history"), Activity],
             ] as const
           ).map(([id, label, Icon]) => (
             <Button
@@ -334,38 +355,49 @@ function App() {
             </Button>
           ))}
         </nav>
-        <section className="nav-environment" aria-label="会话部署环境">
+        <section
+          className="nav-environment"
+          aria-label={t("会话部署环境", "Chat deployment environment")}
+        >
           <Select
-            label="当前会话部署环境"
+            label={t("当前会话部署环境", "Current deployment environment")}
             value={context.environment?.id || ""}
             disabled={busy || !session.sessionId}
             onValueChange={bind}
             options={[
-              { value: "", label: "选择环境" },
+              { value: "", label: t("选择环境", "Choose environment") },
               ...catalog.environments.map((e) => ({
                 value: e.id,
                 label: `${e.name} · ${stageNames[e.stage] || e.stage}`,
               })),
             ]}
           />
-          {context.environment && <span className="muted">{context.servers.length} 个节点</span>}
+          {context.environment && (
+            <span className="muted">
+              {t(
+                "{0} 个节点",
+                context.servers.length === 1 ? "{0} node" : "{0} nodes",
+                context.servers.length,
+              )}
+            </span>
+          )}
         </section>
       </aside>
       <main>
         <header className="context-bar">
           <div className="context-leading">
-            <nav className="page-breadcrumb" aria-label="页面路径">
-              <span>部署</span>
+            <nav className="page-breadcrumb" aria-label={t("页面路径", "Breadcrumb")}>
+              <span>{t("部署", "Deploy")}</span>
               <ChevronRight size={13} aria-hidden="true" />
               <h1>
                 {
                   {
-                    overview: "概览",
-                    servers: "服务器",
-                    environments: "环境与集群",
-                    services: "服务管理",
-                    terminal: "执行与传输",
-                    history: "执行记录",
+                    overview: t("概览", "Overview"),
+                    servers: t("服务器", "Servers"),
+                    environments: t("环境与集群", "Environments & clusters"),
+                    services: t("服务管理", "Services"),
+                    terminal: t("执行与传输", "Run & transfer"),
+                    history: t("执行记录", "Run history"),
                   }[page]
                 }
               </h1>
@@ -374,7 +406,7 @@ function App() {
           <div className="header-actions">
             <Button
               className="secondary"
-              aria-label="刷新"
+              aria-label={t("刷新", "Refresh")}
               loading={refreshingView}
               disabled={busy || refreshingView}
               onClick={() => refresh()}
@@ -384,7 +416,7 @@ function App() {
             {page === "servers" ? (
               <Button className="primary" onClick={() => openServer()}>
                 <Plus size={15} />
-                添加服务器
+                {t("添加服务器", "Add server")}
               </Button>
             ) : page === "environments" ? (
               <Button
@@ -392,7 +424,9 @@ function App() {
                 onClick={() => (catalog.servers.length ? openEnvironment() : openServer())}
               >
                 <Plus size={15} />
-                {catalog.servers.length ? "新建环境" : "添加服务器"}
+                {catalog.servers.length
+                  ? t("新建环境", "New environment")
+                  : t("添加服务器", "Add server")}
               </Button>
             ) : (
               <Button
@@ -401,7 +435,7 @@ function App() {
                 disabled={busy || !context.environment}
               >
                 <Send size={14} />
-                交给部署工程师
+                {t("交给部署工程师", "Ask the deployment agent")}
               </Button>
             )}
           </div>
@@ -409,7 +443,7 @@ function App() {
         <div className="page-body" aria-busy={loading}>
           {loading ? (
             <div className="loading" role="status">
-              正在加载部署配置…
+              {t("正在加载部署配置…", "Loading deployment configuration…")}
             </div>
           ) : (
             <>
@@ -418,10 +452,18 @@ function App() {
                   <div className="stats">
                     {(
                       [
-                        [Server, "服务器", catalog.servers.length],
-                        [Network, "环境与集群", catalog.environments.length],
-                        [Activity, "执行中", running.length],
-                        [Check, "最近成功", jobs.filter((j) => j.status === "succeeded").length],
+                        [Server, t("服务器", "Servers"), catalog.servers.length],
+                        [
+                          Network,
+                          t("环境与集群", "Environments & clusters"),
+                          catalog.environments.length,
+                        ],
+                        [Activity, t("执行中", "Running"), running.length],
+                        [
+                          Check,
+                          t("最近成功", "Recent successes"),
+                          jobs.filter((j) => j.status === "succeeded").length,
+                        ],
                       ] as const
                     ).map(([Icon, label, count]) => (
                       <div className="stat" key={label}>
@@ -433,7 +475,7 @@ function App() {
                   </div>
                   <section className="panel">
                     <div className="section-header">
-                      <h2>当前部署目标</h2>
+                      <h2>{t("当前部署目标", "Current deployment target")}</h2>
                       {context.environment && (
                         <span className="tag">
                           {stageNames[context.environment.stage] || context.environment.stage}
@@ -446,7 +488,9 @@ function App() {
                           <Network size={20} />
                           <h3>{context.environment.name}</h3>
                           <span className="muted">
-                            {context.environment.kind === "cluster" ? "集群" : "环境"}
+                            {context.environment.kind === "cluster"
+                              ? t("集群", "Cluster")
+                              : t("环境", "Environment")}
                           </span>
                         </div>
                         <div className="nodes">
@@ -463,7 +507,7 @@ function App() {
                                 onClick={() => run("inspect", { serverId: m.serverId })}
                                 disabled={busy}
                               >
-                                检查
+                                {t("检查", "Inspect")}
                               </Button>
                             </div>
                           ))}
@@ -472,11 +516,21 @@ function App() {
                     ) : (
                       <Empty
                         image={catalog.servers.length ? <Network /> : <Server />}
-                        title={catalog.servers.length ? "选择部署环境" : "连接第一台服务器"}
+                        title={
+                          catalog.servers.length
+                            ? t("选择部署环境", "Choose a deployment environment")
+                            : t("连接第一台服务器", "Connect your first server")
+                        }
                         description={
                           catalog.servers.length
-                            ? "在左侧菜单下方选择当前会话的环境。"
-                            : "添加 SSH 连接，即可交给部署工程师管理。"
+                            ? t(
+                                "在左侧菜单下方选择当前会话的环境。",
+                                "Choose an environment for this chat at the bottom of the sidebar.",
+                              )
+                            : t(
+                                "添加 SSH 连接，即可交给部署工程师管理。",
+                                "Add an SSH connection to let the deployment agent manage this server.",
+                              )
                         }
                       >
                         <Button
@@ -486,16 +540,18 @@ function App() {
                           }
                         >
                           <Plus size={15} />
-                          {catalog.servers.length ? "创建环境" : "添加服务器"}
+                          {catalog.servers.length
+                            ? t("创建环境", "Create environment")
+                            : t("添加服务器", "Add server")}
                         </Button>
                       </Empty>
                     )}
                   </section>
                   <section className="panel">
                     <div className="section-header">
-                      <h2>最近执行</h2>
+                      <h2>{t("最近执行", "Recent runs")}</h2>
                       <Button className="link" onClick={() => setPage("history")}>
-                        查看全部
+                        {t("查看全部", "View all")}
                         <ArrowUpRight size={14} />
                       </Button>
                     </div>
@@ -513,8 +569,8 @@ function App() {
                   <div className="search">
                     <Search size={16} />
                     <Input
-                      aria-label="搜索服务器"
-                      placeholder="搜索名称或地址"
+                      aria-label={t("搜索服务器", "Search servers")}
+                      placeholder={t("搜索名称或地址", "Search name or address")}
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
                     />
@@ -522,12 +578,16 @@ function App() {
                   {!visibleServers.length ? (
                     <Empty
                       image={query ? <Search /> : <Server />}
-                      title={query ? "没有匹配的服务器" : "尚未添加服务器"}
+                      title={
+                        query
+                          ? t("没有匹配的服务器", "No matching servers")
+                          : t("尚未添加服务器", "No servers yet")
+                      }
                     >
                       {!query && (
                         <Button className="primary" onClick={() => openServer()}>
                           <Plus size={15} />
-                          添加服务器
+                          {t("添加服务器", "Add server")}
                         </Button>
                       )}
                     </Empty>
@@ -536,11 +596,11 @@ function App() {
                       <table>
                         <thead>
                           <tr>
-                            <th>服务器</th>
-                            <th>连接地址</th>
-                            <th>系统</th>
-                            <th>认证</th>
-                            <th className="right">操作</th>
+                            <th>{t("服务器", "Servers")}</th>
+                            <th>{t("连接地址", "Address")}</th>
+                            <th>{t("系统", "System")}</th>
+                            <th>{t("认证", "Authentication")}</th>
+                            <th className="right">{t("操作", "Actions")}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -558,8 +618,8 @@ function App() {
                                 <span className="tag">
                                   {
                                     {
-                                      password: "密码",
-                                      key: "私钥",
+                                      password: t("密码", "Password"),
+                                      key: t("私钥", "Private key"),
                                       agent: "SSH Agent",
                                     }[s.auth]
                                   }
@@ -572,18 +632,18 @@ function App() {
                                     onClick={() => run("inspect", { serverId: s.id })}
                                     disabled={busy}
                                   >
-                                    连接检查
+                                    {t("连接检查", "Test connection")}
                                   </Button>
                                   <Button
                                     className="icon-button"
-                                    aria-label={`编辑 ${s.name}`}
+                                    aria-label={t("编辑 {0}", "Edit {0}", s.name)}
                                     onClick={() => openServer(s)}
                                   >
                                     <Pencil size={15} />
                                   </Button>
                                   <Button
                                     className="icon-button"
-                                    aria-label={`删除 ${s.name}`}
+                                    aria-label={t("删除 {0}", "Delete {0}", s.name)}
                                     onClick={() => remove("server", s)}
                                   >
                                     <Trash2 size={15} />
@@ -605,20 +665,20 @@ function App() {
                       <section className="panel" key={e.id}>
                         <div className="section-header">
                           <span className="tag">
-                            {e.kind === "cluster" ? "集群" : "环境"} ·{" "}
-                            {stageNames[e.stage] || e.stage}
+                            {e.kind === "cluster" ? t("集群", "Cluster") : t("环境", "Environment")}{" "}
+                            · {stageNames[e.stage] || e.stage}
                           </span>
                           <div className="row-actions">
                             <Button
                               className="icon-button"
-                              aria-label={`编辑 ${e.name}`}
+                              aria-label={t("编辑 {0}", "Edit {0}", e.name)}
                               onClick={() => openEnvironment(e)}
                             >
                               <Pencil size={15} />
                             </Button>
                             <Button
                               className="icon-button"
-                              aria-label={`删除 ${e.name}`}
+                              aria-label={t("删除 {0}", "Delete {0}", e.name)}
                               onClick={() => remove("environment", e)}
                             >
                               <Trash2 size={15} />
@@ -630,7 +690,7 @@ function App() {
                           {environmentMembers(e, catalog.servers).map((m) => (
                             <div className="node compact" key={m.serverId}>
                               <Server size={15} />
-                              <span>{m.server?.name || "服务器已移除"}</span>
+                              <span>{m.server?.name || t("服务器已移除", "Server removed")}</span>
                               <span className="tag">{m.role}</span>
                             </div>
                           ))}
@@ -645,10 +705,10 @@ function App() {
                           {context.environment?.id === e.id ? (
                             <>
                               <Check size={15} />
-                              当前会话环境
+                              {t("当前会话环境", "Current chat environment")}
                             </>
                           ) : (
-                            "用于当前会话"
+                            t("用于当前会话", "Use for this chat")
                           )}
                         </Button>
                       </section>
@@ -657,11 +717,17 @@ function App() {
                 ) : (
                   <Empty
                     image={<Network />}
-                    title="创建第一个部署环境"
+                    title={t("创建第一个部署环境", "Create your first deployment environment")}
                     description={
                       catalog.servers.length
-                        ? "将服务器组织为开发、预发布、生产环境或集群。"
-                        : "先添加服务器，再将它们组织为环境或集群。"
+                        ? t(
+                            "将服务器组织为开发、预发布、生产环境或集群。",
+                            "Organize servers into development, staging, or production environments, or create a cluster.",
+                          )
+                        : t(
+                            "先添加服务器，再将它们组织为环境或集群。",
+                            "Add servers first, then group them into environments or clusters.",
+                          )
                     }
                   >
                     <Button
@@ -669,24 +735,26 @@ function App() {
                       onClick={() => (catalog.servers.length ? openEnvironment() : openServer())}
                     >
                       <Plus size={15} />
-                      {catalog.servers.length ? "新建环境" : "添加服务器"}
+                      {catalog.servers.length
+                        ? t("新建环境", "New environment")
+                        : t("添加服务器", "Add server")}
                     </Button>
                   </Empty>
                 ))}
               {(page === "services" || page === "terminal") &&
                 (!catalog.servers.length ? (
-                  <Empty image={<Server />} title="尚未添加服务器">
+                  <Empty image={<Server />} title={t("尚未添加服务器", "No servers yet")}>
                     <Button className="primary" onClick={() => openServer()}>
-                      添加服务器
+                      {t("添加服务器", "Add server")}
                     </Button>
                   </Empty>
                 ) : (
                   <>
                     <section className="panel">
                       <div className="operation-target">
-                        <Field label="目标服务器">
+                        <Field label={t("目标服务器", "Target server")}>
                           <Select
-                            label="目标服务器"
+                            label={t("目标服务器", "Target server")}
                             value={serverId}
                             onValueChange={(v) => {
                               setServerId(v);
@@ -707,15 +775,15 @@ function App() {
                       {page === "services" ? (
                         <>
                           <div className="form-grid">
-                            <Field label="服务管理器">
+                            <Field label={t("服务管理器", "Service manager")}>
                               <Select
-                                label="服务管理器"
+                                label={t("服务管理器", "Service manager")}
                                 value={manager}
                                 onValueChange={setManager}
                                 options={
                                   currentServer?.os === "windows"
                                     ? options([
-                                        ["windows", "Windows 服务"],
+                                        ["windows", t("Windows 服务", "Windows services")],
                                         ["docker", "Docker"],
                                       ])
                                     : options([
@@ -726,10 +794,10 @@ function App() {
                                 }
                               />
                             </Field>
-                            <Field label="服务或容器名称">
+                            <Field label={t("服务或容器名称", "Service or container name")}>
                               <Input
                                 value={serviceName}
-                                placeholder="例如 nginx / my-app"
+                                placeholder={t("例如 nginx / my-app", "e.g. nginx or my-app")}
                                 onChange={(e) => setServiceName(e.target.value)}
                               />
                             </Field>
@@ -737,12 +805,12 @@ function App() {
                           <div className="operation-buttons">
                             {(
                               [
-                                ["list", "服务列表", Activity],
-                                ["status", "查看状态", Search],
-                                ["start", "启动", Play],
-                                ["stop", "停止", Square],
-                                ["restart", "重启", RotateCcw],
-                                ["logs", "日志", Terminal],
+                                ["list", t("服务列表", "List services"), Activity],
+                                ["status", t("查看状态", "Check status"), Search],
+                                ["start", t("启动", "Start"), Play],
+                                ["stop", t("停止", "Stop"), Square],
+                                ["restart", t("重启", "Restart"), RotateCcw],
+                                ["logs", t("日志", "Logs"), Terminal],
                               ] as const
                             ).map(([operation, label, Icon]) => (
                               <Button
@@ -768,7 +836,9 @@ function App() {
                         <>
                           <Field
                             label={
-                              currentServer?.os === "windows" ? "PowerShell 脚本" : "Shell 脚本"
+                              currentServer?.os === "windows"
+                                ? t("PowerShell 脚本", "PowerShell script")
+                                : t("Shell 脚本", "Shell script")
                             }
                             wide
                           >
@@ -785,14 +855,19 @@ function App() {
                             />
                           </Field>
                           <div className="form-footer">
-                            <span className="muted">使用服务器账号权限执行</span>
+                            <span className="muted">
+                              {t(
+                                "使用服务器账号权限执行",
+                                "Runs with the server account's permissions",
+                              )}
+                            </span>
                             <Button
                               className="primary"
                               disabled={busy || !script.trim()}
                               onClick={() => run("exec", { serverId, script })}
                             >
                               <Play size={14} />
-                              执行
+                              {t("执行", "Run")}
                             </Button>
                           </div>
                         </>
@@ -801,22 +876,22 @@ function App() {
                     {page === "terminal" && (
                       <section className="panel">
                         <div className="section-header">
-                          <h2>文件传输</h2>
+                          <h2>{t("文件传输", "File transfer")}</h2>
                           <span className="tag">SFTP</span>
                         </div>
                         <div className="form-grid">
-                          <Field label="方向">
+                          <Field label={t("方向", "Direction")}>
                             <Select
-                              label="传输方向"
+                              label={t("传输方向", "Transfer direction")}
                               value={direction}
                               onValueChange={setDirection}
                               options={options([
-                                ["upload", "本地 → 服务器"],
-                                ["download", "服务器 → 会话产物"],
+                                ["upload", t("本地 → 服务器", "Local → server")],
+                                ["download", t("服务器 → 会话产物", "Server → chat artifacts")],
                               ])}
                             />
                           </Field>
-                          <Field label="远端绝对路径">
+                          <Field label={t("远端绝对路径", "Remote absolute path")}>
                             <Input
                               value={remotePath}
                               onChange={(e) => setRemotePath(e.target.value)}
@@ -824,7 +899,11 @@ function App() {
                             />
                           </Field>
                           <Field
-                            label={direction === "upload" ? "项目内本地文件路径" : "下载文件名"}
+                            label={
+                              direction === "upload"
+                                ? t("项目内本地文件路径", "Local path within project")
+                                : t("下载文件名", "Download filename")
+                            }
                             wide
                           >
                             <Input
@@ -837,7 +916,9 @@ function App() {
                           </Field>
                         </div>
                         <div className="form-footer">
-                          <span className="muted">单文件最大 128 MiB</span>
+                          <span className="muted">
+                            {t("单文件最大 128 MiB", "Up to 128 MiB per file")}
+                          </span>
                           <Button
                             className="primary"
                             disabled={busy || !remotePath || !localPath || !session.sessionId}
@@ -857,7 +938,7 @@ function App() {
                             ) : (
                               <FolderDown size={15} />
                             )}
-                            开始传输
+                            {t("开始传输", "Start transfer")}
                           </Button>
                         </div>
                       </section>
@@ -878,11 +959,11 @@ function App() {
           title={
             modal === "server"
               ? draft.id
-                ? "编辑服务器"
-                : "添加服务器"
+                ? t("编辑服务器", "Edit server")
+                : t("添加服务器", "Add server")
               : draft.id
-                ? "编辑环境"
-                : "新建环境"
+                ? t("编辑环境", "Edit environment")
+                : t("新建环境", "New environment")
           }
           onClose={() => {
             if (!busy) {
@@ -895,13 +976,13 @@ function App() {
             <div className="form-grid">
               {modal === "server" ? (
                 <>
-                  {field("name", "名称")}
-                  {field("host", "地址")}
-                  {field("port", "SSH 端口", "number")}
-                  {field("username", "账号")}
-                  <Field label="服务器系统">
+                  {field("name", t("名称", "Name"))}
+                  {field("host", t("地址", "Host"))}
+                  {field("port", t("SSH 端口", "SSH port"), "number")}
+                  {field("username", t("账号", "Username"))}
+                  <Field label={t("服务器系统", "Server OS")}>
                     <Select
-                      label="服务器系统"
+                      label={t("服务器系统", "Server OS")}
                       value={draft.os}
                       onValueChange={(os) => setDraft({ ...draft, os })}
                       options={options([
@@ -910,23 +991,37 @@ function App() {
                       ])}
                     />
                   </Field>
-                  <Field label="认证方式">
+                  <Field label={t("认证方式", "Authentication method")}>
                     <Select
-                      label="认证方式"
+                      label={t("认证方式", "Authentication method")}
                       value={draft.auth}
                       onValueChange={(auth) => setDraft({ ...draft, auth })}
                       options={options([
-                        ["password", "密码"],
-                        ["key", "SSH 私钥"],
-                        ["agent", "本机 SSH Agent"],
+                        ["password", t("密码", "Password")],
+                        ["key", t("SSH 私钥", "SSH private key")],
+                        ["agent", t("本机 SSH Agent", "Local SSH agent")],
                       ])}
                     />
                   </Field>
                   {draft.auth === "password" &&
-                    field("password", draft.id ? "密码（留空保留）" : "密码", "password", true)}
+                    field(
+                      "password",
+                      draft.id
+                        ? t("密码（留空保留）", "Password (leave blank to keep current)")
+                        : t("密码", "Password"),
+                      "password",
+                      true,
+                    )}
                   {draft.auth === "key" && (
                     <>
-                      <Field label={draft.id ? "SSH 私钥（留空保留）" : "SSH 私钥"} wide>
+                      <Field
+                        label={
+                          draft.id
+                            ? t("SSH 私钥（留空保留）", "Private key (leave blank to keep current)")
+                            : t("SSH 私钥", "SSH private key")
+                        }
+                        wide
+                      >
                         <Textarea
                           rows={5}
                           className="mono"
@@ -935,13 +1030,18 @@ function App() {
                           spellCheck={false}
                         />
                       </Field>
-                      {field("passphrase", "私钥口令（可选）", "password", true)}
+                      {field(
+                        "passphrase",
+                        t("私钥口令（可选）", "Key passphrase (optional)"),
+                        "password",
+                        true,
+                      )}
                     </>
                   )}
                   <div className="fingerprint wide">
                     <div>
                       <ShieldCheck size={17} />
-                      <strong>主机指纹</strong>
+                      <strong>{t("主机指纹", "Host fingerprint")}</strong>
                       <Button
                         type="button"
                         className="secondary"
@@ -954,10 +1054,16 @@ function App() {
                             });
                             if (
                               await confirmAction(
-                                `${draft.host}:${draft.port}\n${result.fingerprint}\n请与服务器提供方的指纹核对。`,
+                                t(
+                                  "{0}:{1}\n{2}\n请与服务器提供方的指纹核对。",
+                                  "{0}:{1}\n{2}\nVerify this fingerprint with your server provider.",
+                                  draft.host,
+                                  draft.port,
+                                  result.fingerprint,
+                                ),
                                 {
-                                  title: "信任此 SSH 主机？",
-                                  confirmText: "确认指纹",
+                                  title: t("信任此 SSH 主机？", "Trust this SSH host?"),
+                                  confirmText: t("确认指纹", "Confirm fingerprint"),
                                 },
                               )
                             )
@@ -968,29 +1074,29 @@ function App() {
                           })
                         }
                       >
-                        获取并确认
+                        {t("获取并确认", "Fetch and verify")}
                       </Button>
                     </div>
-                    <code>{draft.fingerprint || "尚未确认"}</code>
+                    <code>{draft.fingerprint || t("尚未确认", "Unverified")}</code>
                   </div>
                 </>
               ) : (
                 <>
-                  {field("name", "环境名称", "text", true)}
-                  <Field label="类型">
+                  {field("name", t("环境名称", "Environment name"), "text", true)}
+                  <Field label={t("类型", "Type")}>
                     <Select
-                      label="环境类型"
+                      label={t("环境类型", "Environment type")}
                       value={draft.kind}
                       onValueChange={(kind) => setDraft({ ...draft, kind })}
                       options={options([
-                        ["environment", "部署环境"],
-                        ["cluster", "服务器集群"],
+                        ["environment", t("部署环境", "Deployment environment")],
+                        ["cluster", t("服务器集群", "Server cluster")],
                       ])}
                     />
                   </Field>
-                  <Field label="阶段">
+                  <Field label={t("阶段", "Stage")}>
                     <Select
-                      label="环境阶段"
+                      label={t("环境阶段", "Environment stage")}
                       value={draft.stage}
                       onValueChange={(stage) => setDraft({ ...draft, stage })}
                       options={Object.entries(stageNames).map(([value, label]) => ({
@@ -1000,7 +1106,7 @@ function App() {
                     />
                   </Field>
                   <div className="wide member-picker">
-                    <h3>服务器与节点职责</h3>
+                    <h3>{t("服务器与节点职责", "Servers and node roles")}</h3>
                     {catalog.servers.map((s) => {
                       const member = draft.members.find((m) => m.serverId === s.id);
                       return (
@@ -1024,7 +1130,7 @@ function App() {
                           </label>
                           {member && (
                             <Input
-                              aria-label={`${s.name} 节点职责`}
+                              aria-label={t("{0} 节点职责", "Node role for {0}", s.name)}
                               value={member.role}
                               placeholder="control-plane / worker"
                               onChange={(e) =>
@@ -1045,7 +1151,7 @@ function App() {
                         size="compact"
                         image={false}
                         className="secondary-empty"
-                        title="请先添加服务器"
+                        title={t("请先添加服务器", "Add a server first")}
                       />
                     )}
                   </div>
@@ -1059,17 +1165,17 @@ function App() {
                 disabled={busy}
                 onClick={() => setModal(null)}
               >
-                取消
+                {t("取消", "Cancel")}
               </Button>
               <Button type="submit" className="primary" loading={busy} disabled={busy}>
-                {busy ? "处理中…" : "保存"}
+                {busy ? t("处理中…", "Working…") : t("保存", "Save")}
               </Button>
             </footer>
           </form>
         </Modal>
       )}
       {selectedJob && (
-        <Modal title="执行详情" onClose={() => setSelectedJob(null)}>
+        <Modal title={t("执行详情", "Run details")} onClose={() => setSelectedJob(null)}>
           <div className="job-detail">
             <div className="job-summary">
               <Status job={selectedJob} />
@@ -1078,11 +1184,11 @@ function App() {
             </div>
             <p>{selectedJob.detail}</p>
             <div className="job-meta">
-              <span>开始 {clock(selectedJob.created)}</span>
-              <span>退出码 {selectedJob.exitCode ?? "—"}</span>
+              <span>{t("开始 {0}", "Started {0}", clock(selectedJob.created))}</span>
+              <span>{t("退出码 {0}", "Exit code {0}", selectedJob.exitCode ?? "—")}</span>
             </div>
             <pre className="job-output" data-selectable="true">
-              {selectedJob.output || "等待远端输出…"}
+              {selectedJob.output || t("等待远端输出…", "Waiting for server output…")}
             </pre>
           </div>
           <footer>
@@ -1095,7 +1201,7 @@ function App() {
                 }
               >
                 <Square size={14} />
-                取消执行
+                {t("取消执行", "Cancel run")}
               </Button>
             ) : (
               <Button
@@ -1109,11 +1215,11 @@ function App() {
                 }
               >
                 <RotateCcw size={14} />
-                重新执行
+                {t("重新执行", "Run again")}
               </Button>
             )}
             <Button className="primary" onClick={() => setSelectedJob(null)}>
-              关闭
+              {t("关闭", "Close")}
             </Button>
           </footer>
         </Modal>
@@ -1130,7 +1236,9 @@ function JobList({ jobs, servers, onSelect, compact = false }: any) {
             <Terminal size={17} />
           </span>
           <span className="job-title">
-            <strong>{servers.find((s) => s.id === j.serverId)?.name || "服务器"}</strong>
+            <strong>
+              {servers.find((s) => s.id === j.serverId)?.name || t("服务器", "Servers")}
+            </strong>
             <small>
               {j.action} · {clock(j.created)}
             </small>
@@ -1145,7 +1253,7 @@ function JobList({ jobs, servers, onSelect, compact = false }: any) {
       size={compact ? "compact" : "default"}
       image={compact ? false : <Activity />}
       className={compact ? "secondary-empty" : ""}
-      title="暂无执行记录"
+      title={t("暂无执行记录", "No runs yet")}
     />
   );
 }

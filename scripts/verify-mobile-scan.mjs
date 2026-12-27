@@ -87,7 +87,10 @@ try {
     headless: true,
     channel: process.env.LUMO_BROWSER_CHANNEL || "chrome",
   });
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const context = await browser.newContext({
+    locale: "zh-CN",
+    viewport: { width: 390, height: 844 },
+  });
   await context.addInitScript((qr) => {
     localStorage.setItem("lumo.telemetry", "false");
     window.cameraStops = 0;
@@ -242,7 +245,10 @@ try {
     "PASS: scanner positioning guide, two scanned computers, desktop names, rename, switch and remove in mobile UI",
   );
   await context.close();
-  const denied = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const denied = await browser.newContext({
+    locale: "zh-CN",
+    viewport: { width: 390, height: 844 },
+  });
   await denied.addInitScript(() => {
     localStorage.setItem("lumo.telemetry", "false");
     navigator.mediaDevices.getUserMedia = async () => {

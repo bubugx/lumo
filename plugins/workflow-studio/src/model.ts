@@ -1,3 +1,4 @@
+import { uiText as t } from "@lumo/ui/locale";
 import {
   CircleCheck,
   GitBranch,
@@ -9,39 +10,116 @@ import {
 } from "lucide-react";
 
 export const types: Record<string, any> = {
-  role: { label: "角色", icon: UserRound, description: "交给特定角色执行" },
-  workflow: { label: "子工作流", icon: Layers3, description: "运行一条已保存的工作流" },
-  tool: { label: "工具", icon: Plug, description: "交给 Agent 调用指定 MCP 工具" },
-  ask: {
-    label: "询问用户",
-    icon: MessageCircleQuestion,
-    description: "等待用户补充内容、确认或选择",
+  role: {
+    get label() {
+      return t("角色", "Role");
+    },
+    icon: UserRound,
+    get description() {
+      return t("交给特定角色执行", "Assign work to a specific role");
+    },
   },
-  review: { label: "审查", icon: GitBranch, description: "根据标准选择通过或返工" },
-  custom: { label: "自定义", icon: SquarePen, description: "编写指令并交给 Agent 执行" },
+  workflow: {
+    get label() {
+      return t("子工作流", "Sub-workflow");
+    },
+    icon: Layers3,
+    get description() {
+      return t("运行一条已保存的工作流", "Run a saved workflow");
+    },
+  },
+  tool: {
+    get label() {
+      return t("工具", "Tool");
+    },
+    icon: Plug,
+    get description() {
+      return t("交给 Agent 调用指定 MCP 工具", "Have an agent call a specific MCP tool");
+    },
+  },
+  ask: {
+    get label() {
+      return t("询问用户", "Ask the user");
+    },
+    icon: MessageCircleQuestion,
+    get description() {
+      return t("等待用户补充内容、确认或选择", "Wait for input, confirmation, or a choice");
+    },
+  },
+  review: {
+    get label() {
+      return t("审查", "Review");
+    },
+    icon: GitBranch,
+    get description() {
+      return t("根据标准选择通过或返工", "Pass or request rework based on the criteria");
+    },
+  },
+  custom: {
+    get label() {
+      return t("自定义", "Custom");
+    },
+    icon: SquarePen,
+    get description() {
+      return t("编写指令并交给 Agent 执行", "Give an agent custom instructions");
+    },
+  },
 };
 export const nodeType = (kind) => types[kind] || types.custom;
 export const endTypes: Record<string, any> = {
-  finish: { name: "完成工作流", icon: CircleCheck },
-  stop: { name: "停止工作流", icon: GitBranch },
+  finish: {
+    get name() {
+      return t("完成工作流", "Finish workflow");
+    },
+    icon: CircleCheck,
+  },
+  stop: {
+    get name() {
+      return t("停止工作流", "Stop workflow");
+    },
+    icon: GitBranch,
+  },
 };
 export const askModes: any[] = [
-  { id: "text", name: "补充内容" },
-  { id: "confirm", name: "执行确认" },
-  { id: "choice", name: "条件选择（单选）" },
-  { id: "multiple", name: "多选收集" },
+  {
+    id: "text",
+    get name() {
+      return t("补充内容", "Text response");
+    },
+  },
+  {
+    id: "confirm",
+    get name() {
+      return t("执行确认", "Confirmation");
+    },
+  },
+  {
+    id: "choice",
+    get name() {
+      return t("条件选择（单选）", "Single choice");
+    },
+  },
+  {
+    id: "multiple",
+    get name() {
+      return t("多选收集", "Multiple choice");
+    },
+  },
 ];
 export function portLabel(node, port) {
   if (port.startsWith("choice:"))
-    return node.choices.find((option) => "choice:" + option.id === port)?.label || "未命名选项";
-  if (port === "next") return node.kind === "ask" ? "已回答" : "下一步";
+    return (
+      node.choices.find((option) => "choice:" + option.id === port)?.label ||
+      t("未命名选项", "Untitled option")
+    );
+  if (port === "next") return node.kind === "ask" ? t("已回答", "Answered") : t("下一步", "Next");
   return node.kind === "ask"
     ? port === "pass"
-      ? "确认"
-      : "拒绝"
+      ? t("确认", "Confirm")
+      : t("拒绝", "Decline")
     : port === "pass"
-      ? "通过"
-      : "未通过";
+      ? t("通过", "Pass")
+      : t("未通过", "Needs rework");
 }
 export const resourceKeys: Record<string, any> = {
   skill: "skillIds",
@@ -51,14 +129,19 @@ export const resourceKeys: Record<string, any> = {
 export const resourceLabels: Record<string, any> = {
   skill: "Skill",
   mcp: "MCP",
-  knowledge: "知识库",
+  get knowledge() {
+    return t("知识库", "Knowledge");
+  },
 };
 
 export function makeNode(kind, count) {
   return {
     id: crypto.randomUUID(),
     kind,
-    name: kind === "ask" ? "询问用户" : nodeType(kind).label + "节点",
+    name:
+      kind === "ask"
+        ? t("询问用户", "Ask the user")
+        : t("{0}节点", "{0} node", nodeType(kind).label),
     ...(kind === "ask" ? { askMode: "text" } : {}),
     prompt: "",
     roleId: "",

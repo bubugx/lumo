@@ -7,6 +7,7 @@ import { computerRequest, useComputerWorkspace } from "./computer-workspace";
 import { devices } from "./devices";
 import { uploadAttachment } from "@lumo/protocol/attachment-upload";
 import { referenceBlock, type TextReference } from "./text-references";
+import { isActiveSideChat } from "./tool-dock";
 
 export type ComputerDraft = {
   creationId?: string;
@@ -275,7 +276,10 @@ export function appendComputerDraft(
   files: ComposerFile[] = [],
 ) {
   const active = useComputerWorkspace.getState().active;
-  if (active?.deviceId !== deviceId || active.sessionId !== sessionId)
+  if (
+    (active?.deviceId !== deviceId || active.sessionId !== sessionId) &&
+    !isActiveSideChat(computerObjectId(deviceId, sessionId))
+  )
     throw Error("请在目标会话中重新添加内容");
   const draft = computerDraft(deviceId, sessionId);
   validateComposerFiles([...draft.files, ...files]);

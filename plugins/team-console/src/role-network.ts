@@ -1,9 +1,16 @@
+import { uiText } from "@lumo/ui/locale";
 const waitStates = new Set(["retrying", "checkpoint", "model_wait", "tool_wait"]);
 
 export const relationshipLabels: Record<string, any> = {
-  assignment: "派工",
-  handoff: "交接",
-  dependency: "依赖",
+  get assignment() {
+    return uiText("派工", "Assignment");
+  },
+  get handoff() {
+    return uiText("交接", "Handoff");
+  },
+  get dependency() {
+    return uiText("依赖", "Dependency");
+  },
 };
 
 export function roleNetwork(view, model) {

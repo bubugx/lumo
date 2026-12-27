@@ -1,3 +1,4 @@
+import { getLocale, t as translate, useLocale } from "../lib/i18n";
 import { useMemo, useRef, useState, type PointerEvent } from "react";
 import {
   CalendarClock,
@@ -12,7 +13,12 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@lumo/ui";
-import { lumoWorkState, lumoWorkStatus, type LumoWork } from "@lumo/protocol/lumo";
+import {
+  lumoWorkNeedsAttention,
+  lumoWorkState,
+  lumoWorkStatus,
+  type LumoWork,
+} from "@lumo/protocol/lumo";
 import { LumoAppearanceImage } from "./LumoAppearanceImage";
 import { useHub } from "../lib/store";
 import { deletedLumoTaskNotice, useLumoWork, openLumoWork } from "../lib/lumo-work";
@@ -51,14 +57,14 @@ function readConciergePosition(): ConciergePosition | undefined {
 }
 
 function activityDate(at: number) {
-  if (!at) return "较早";
+  if (!at) return translate("较早", "Earlier");
   const date = new Date(at);
   const today = new Date();
   const yesterday = new Date(today);
   yesterday.setDate(today.getDate() - 1);
-  if (date.toDateString() === today.toDateString()) return "今天";
-  if (date.toDateString() === yesterday.toDateString()) return "昨天";
-  return date.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" });
+  if (date.toDateString() === today.toDateString()) return translate("今天", "Today");
+  if (date.toDateString() === yesterday.toDateString()) return translate("昨天", "Yesterday");
+  return date.toLocaleDateString(getLocale(), { month: "long", day: "numeric", weekday: "short" });
 }
 
 function activityIcon(item: ActivityItem) {
@@ -68,11 +74,11 @@ function activityIcon(item: ActivityItem) {
 }
 
 function activityTone(item: ActivityItem) {
-  if (!item.status || item.kind === "schedule" || item.work?.status === "deleted") return "neutral";
-  if (["已完成", "已成功"].includes(item.status)) return "success";
-  if (["等待回答", "等待授权", "待审核", "待澄清", "待你处理"].includes(item.status))
-    return "attention";
-  if (["执行失败", "已停止"].includes(item.status)) return "error";
+  if (!item.work || item.work.status === "deleted") return "neutral";
+  const state = lumoWorkState(item.work);
+  if (state === "completed" || state === "succeeded") return "success";
+  if (lumoWorkNeedsAttention(state)) return "attention";
+  if (["error", "failed", "interrupted", "cancelled"].includes(state)) return "error";
   return "running";
 }
 
@@ -99,9 +105,9 @@ function buildActivities(
       item.status === "deleted"
         ? item.notice || deletedLumoTaskNotice
         : item.kind === "task"
-          ? "已分配任务"
-          : "已创建执行会话",
-    status: lumoWorkStatus(lumoWorkState(item)),
+          ? translate("已分配任务", "Task assigned")
+          : translate("已创建执行会话", "Created executable session"),
+    status: lumoWorkStatus(lumoWorkState(item), translate),
     kind: item.kind,
     work: item,
   }));
@@ -115,8 +121,8 @@ function buildActivities(
       id: `schedule:${schedule.id}`,
       at: schedule.createdAt || schedule.updatedAt || 0,
       title: schedule.name,
-      detail: "已创建定时任务",
-      status: schedule.enabled ? "已启用" : "已暂停",
+      detail: translate("已创建定时任务", "Scheduled task created"),
+      status: schedule.enabled ? translate("已启用", "Enabled") : translate("已暂停", "Paused"),
       kind: "schedule",
     });
   }
@@ -215,8 +221,16 @@ function LumoConciergeButton({ open, onToggle }: { open: boolean; onToggle: () =
   return (
     <Button
       className={`lumo-concierge-trigger${open ? " is-open" : ""}`}
-      aria-label={open ? "关闭管家活动" : "打开管家活动"}
-      title={open ? "关闭管家活动" : "查看管家活动"}
+      aria-label={
+        open
+          ? translate("关闭管家活动", "Close assistant activity")
+          : translate("打开管家活动", "Open assistant activity")
+      }
+      title={
+        open
+          ? translate("关闭管家活动", "Close assistant activity")
+          : translate("查看管家活动", "View assistant activity")
+      }
       style={
         position && {
           left: `clamp(0px, calc(${position.x}% - var(--concierge-size) / 2), calc(100% - var(--concierge-size)))`,
@@ -252,6 +266,7 @@ function LumoConciergeButton({ open, onToggle }: { open: boolean; onToggle: () =
 }
 
 export function LumoActivity({ sessionId }: { sessionId: string }) {
+  const locale = useLocale();
   const [open, setOpen] = useState(false);
   const work = useLumoWork(sessionId);
   const sessions = useHub((state) => state.sessions);
@@ -261,7 +276,7 @@ export function LumoActivity({ sessionId }: { sessionId: string }) {
   );
   const activities = useMemo(
     () => buildActivities(sessionId, work, sessions, schedules, legacyScheduleCreations),
-    [sessionId, work, sessions, schedules, legacyScheduleCreations],
+    [sessionId, work, sessions, schedules, legacyScheduleCreations, locale],
   );
   const groups = useMemo(() => {
     const grouped = new Map<string, ActivityItem[]>();
@@ -280,15 +295,19 @@ export function LumoActivity({ sessionId }: { sessionId: string }) {
       <div className="lumo-activity-scrim" hidden={!open} onClick={() => setOpen(false)} />
       <aside
         className={`lumo-activity-drawer${open ? " is-open" : ""}`}
-        aria-label="管家活动"
+        aria-label={translate("管家活动", "Assistant activity")}
         aria-hidden={!open}
         inert={!open || undefined}
       >
         <header className="lumo-activity-header">
           <div>
-            <h2>活动</h2>
+            <h2>{translate("活动", "Activities")}</h2>
           </div>
-          <Button className="icon-button" aria-label="关闭管家活动" onClick={() => setOpen(false)}>
+          <Button
+            className="icon-button"
+            aria-label={translate("关闭管家活动", "Close assistant activity")}
+            onClick={() => setOpen(false)}
+          >
             <X size={17} />
           </Button>
         </header>
@@ -305,8 +324,13 @@ export function LumoActivity({ sessionId }: { sessionId: string }) {
           ) : (
             <div className="lumo-activity-empty">
               <Sparkles size={24} />
-              <strong>还没有管家活动</strong>
-              <span>告诉管家你的目标，任务和执行会话会显示在这里。</span>
+              <strong>{translate("还没有管家活动", "No assistant activity yet")}</strong>
+              <span>
+                {translate(
+                  "告诉管家你的目标，任务和执行会话会显示在这里。",
+                  "Tell Lumo Assistant your goal. Tasks and sessions it starts appear here.",
+                )}
+              </span>
             </div>
           )}
         </div>

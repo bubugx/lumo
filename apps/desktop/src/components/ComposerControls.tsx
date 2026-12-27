@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { workspaceResourceFilter } from "../lib/resource-scope";
 import { useShallow } from "zustand/react/shallow";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
@@ -32,20 +33,41 @@ import { concurrencyLabel, TeamConcurrencyDialog } from "./TeamConcurrencyDialog
 export const permissionModes = [
   {
     id: "ask" as const,
-    name: "请求批准",
-    description: "使用 Agent 的严格审批模式，操作前请求确认",
+    get name() {
+      return translate("请求批准", "Request approval");
+    },
+    get description() {
+      return translate(
+        "使用 Agent 的严格审批模式，操作前请求确认",
+        "Request confirmation before operation using Agent 's strict approval mode",
+      );
+    },
     icon: Hand,
   },
   {
     id: "auto" as const,
-    name: "自动审批",
-    description: "允许常规项目操作，越界操作由 Agent 请求批准",
+    get name() {
+      return translate("自动审批", "Auto-approve");
+    },
+    get description() {
+      return translate(
+        "允许常规项目操作，越界操作由 Agent 请求批准",
+        "Allows for regular project operations, overstepping by Agents requires approval",
+      );
+    },
     icon: Shield,
   },
   {
     id: "full" as const,
-    name: "完全访问",
-    description: "允许 Agent 自主操作文件和网络，无需逐次审批",
+    get name() {
+      return translate("完全访问", "Full access");
+    },
+    get description() {
+      return translate(
+        "允许 Agent 自主操作文件和网络，无需逐次审批",
+        "Allow Agent to operate files and networks on an autonomous basis without having to approve them one by one",
+      );
+    },
     icon: ShieldAlert,
   },
 ];
@@ -64,7 +86,7 @@ export function PermissionPicker({
   const current = permissionModes.find((m) => m.id === value)!;
   return (
     <Popover
-      label="权限审批"
+      label={translate("权限审批", "Permissions")}
       open={open}
       onOpenChange={setOpen}
       trigger={
@@ -72,14 +94,16 @@ export function PermissionPicker({
           type="button"
           className={`plain permission-trigger ${value === "full" ? "full-access" : ""}`}
           disabled={disabled}
-          aria-label={`权限审批：${current.name}`}
+          aria-label={translate("权限审批：{0}", "Approval required: {0}", current.name)}
         >
           <current.icon size={14} />
           <span>{current.name}</span>
         </UiButton>
       }
     >
-      <div className="popover-heading">Agent 应如何执行操作？</div>
+      <div className="popover-heading">
+        {translate("Agent 应如何执行操作？", "How should the agent execute the operation?")}
+      </div>
       {permissionModes.map((m) => (
         <UiButton
           type="button"
@@ -99,8 +123,16 @@ export function PermissionPicker({
         </UiButton>
       ))}
       <p className="popover-footnote">
-        {running ? "运行中的 Agent 沙箱权限从下一轮任务生效。" : "按当前 Agent 协议生效。"}
-        人工问答仍会等待你的回复。
+        {running
+          ? translate(
+              "运行中的 Agent 沙箱权限从下一轮任务生效。",
+              "Active Agent sandbox privileges take effect from the next round.",
+            )
+          : translate("按当前 Agent 协议生效。", "Enforced by current Agent protocol.")}
+        {translate(
+          "人工问答仍会等待你的回复。",
+          "The manual question and answer will still await your response.",
+        )}
       </p>
     </Popover>
   );
@@ -137,7 +169,7 @@ export function RoleDirectory({
   );
   const directory = (
     <Popover
-      label="角色目录"
+      label={translate("角色目录", "Role directory")}
       className="role-directory-popover"
       align="end"
       open={open}
@@ -146,8 +178,16 @@ export function RoleDirectory({
         <UiButton
           type="button"
           className="plain role-directory-trigger"
-          aria-label={`查看角色目录，${automatic.length} 个角色可自动调用${pending ? `，下轮并发${concurrencyLabel(pending)}` : ""}`}
-          title="查看角色目录与并发设置"
+          aria-label={translate(
+            "查看角色目录，{0} 个角色可自动调用{1}",
+            "View role directory, {0} characters can be automatically called {1}",
+            automatic.length,
+            pending ? translate("，下轮并发{0}", "Next round, {0}", concurrencyLabel(pending)) : "",
+          )}
+          title={translate(
+            "查看角色目录与并发设置",
+            "View role directory and send parallel settings",
+          )}
         >
           {previews.length ? (
             <span className="role-directory-avatars" aria-hidden="true">
@@ -162,8 +202,12 @@ export function RoleDirectory({
           )}
           <span className="role-directory-label">
             {pending
-              ? `下轮并发 · ${pending.mode === "custom" ? pending.limit : concurrencyLabel(pending)}`
-              : "自动协作"}
+              ? translate(
+                  "下轮并发 · {0}",
+                  "Next Round of Concurrency · {0}",
+                  pending.mode === "custom" ? pending.limit : concurrencyLabel(pending),
+                )
+              : translate("自动协作", "AutoCoordination")}
           </span>
           {!pending && (
             <span className="role-directory-count" aria-hidden="true">
@@ -174,11 +218,11 @@ export function RoleDirectory({
       }
     >
       <div className="popover-heading">
-        角色目录{" "}
+        {translate("角色目录", "Role directory")}{" "}
         <UiButton
           type="button"
           className="icon-button"
-          title="新建角色"
+          title={translate("新建角色", "New role")}
           disabled={disabled}
           onClick={() => {
             setOpen(false);
@@ -192,25 +236,35 @@ export function RoleDirectory({
         <UiButton
           className="plain"
           type="button"
-          aria-label="当前会话并发设置"
+          aria-label={translate("当前会话并发设置", "Current session with settings")}
           onClick={() => {
             setOpen(false);
             setShowConcurrency(true);
           }}
         >
           <Settings2 size={13} />
-          {pending ? "下轮并发" : "并发"} ·{" "}
+          {pending
+            ? translate("下轮并发", "Next concurrent")
+            : translate("并发", "Concurrent")} ·{" "}
           {concurrencyLabel(pending ?? resolveTeamConcurrency(s, session))}
         </UiButton>
         <span>
-          {automatic.length} 个可自动调用{active.length ? ` · ${active.length} 个已参与` : ""}
+          {automatic.length}
+          {translate(" 个可自动调用", " One can be called automatically")}
+          {active.length
+            ? translate(
+                " · {0} 个已参与",
+                " ComposerControls. · {0} tasks participating",
+                active.length,
+              )
+            : ""}
         </span>
       </div>
       {searchable && (
         <UiInput
           autoFocus
-          aria-label="搜索角色"
-          placeholder="搜索角色"
+          aria-label={translate("搜索角色", "Search role")}
+          placeholder={translate("搜索角色", "Search role")}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -228,18 +282,24 @@ export function RoleDirectory({
                 {session.teamRun?.tasks.filter(
                   (task) => task.roleId === r.id && task.status === "running",
                 ).length || 0}{" "}
-                项执行中 ·{" "}
+                {translate("项执行中 ·", " running ·")}{" "}
                 {r.execution?.allowedDeviceIds === undefined
-                  ? "沿用会话电脑"
-                  : `允许 ${r.execution.allowedDeviceIds.length} 台协作电脑`}
+                  ? translate("沿用会话电脑", "Use the session’s computer")
+                  : translate(
+                      "允许 {0} 台协作电脑",
+                      "{0} computers are allowed to collaborate.",
+                      r.execution.allowedDeviceIds.length,
+                    )}
               </small>
             </span>
-            {participants.has(r.id) && <span className="role-directory-status">已参与</span>}
+            {participants.has(r.id) && (
+              <span className="role-directory-status">{translate("已参与", "Participation")}</span>
+            )}
             <UiButton
               type="button"
               className="icon-button"
-              title={`与 ${r.name} 对话`}
-              aria-label={`与 ${r.name} 对话`}
+              title={translate("与 {0} 对话", "Dialogue with {0}", r.name)}
+              aria-label={translate("与 {0} 对话", "Dialogue with {0}", r.name)}
               disabled={
                 disabled ||
                 !session.workspaceId ||
@@ -257,8 +317,16 @@ export function RoleDirectory({
             <UiButton
               type="button"
               className="icon-button"
-              title={`查看 ${r.name} 的工作记录与资料`}
-              aria-label={`查看 ${r.name} 的工作记录与资料`}
+              title={translate(
+                "查看 {0} 的工作记录与资料",
+                "View work records and information on {0}",
+                r.name,
+              )}
+              aria-label={translate(
+                "查看 {0} 的工作记录与资料",
+                "View work records and information on {0}",
+                r.name,
+              )}
               onClick={() => {
                 setOpen(false);
                 useHub
@@ -271,8 +339,8 @@ export function RoleDirectory({
             <UiButton
               type="button"
               className="icon-button"
-              title={`编辑角色 ${r.name}`}
-              aria-label={`编辑角色 ${r.name}`}
+              title={translate("编辑角色 {0}", "Edit Role {0}", r.name)}
+              aria-label={translate("编辑角色 {0}", "Edit Role {0}", r.name)}
               disabled={disabled}
               onClick={() => {
                 setOpen(false);
@@ -286,12 +354,20 @@ export function RoleDirectory({
         {!roles.length && (
           <p className="popover-empty">
             {searchable && query.trim()
-              ? "未找到匹配的角色"
-              : "没有可用角色，可先创建角色并配置 Agent"}
+              ? translate("未找到匹配的角色", "No matching role found")
+              : translate(
+                  "没有可用角色，可先创建角色并配置 Agent",
+                  "No role available, create a character and configure Agent",
+                )}
           </p>
         )}
       </div>
-      <small className="popover-footnote">Agent 自动调用角色；输入 @ 可直接指派。</small>
+      <small className="popover-footnote">
+        {translate(
+          "Agent 自动调用角色；输入 @ 可直接指派。",
+          "Agent automatically calls the role; enter @ that can be assigned directly.",
+        )}
+      </small>
     </Popover>
   );
   return (
@@ -327,10 +403,10 @@ export function ComposerContexts({
         const resource = resources.find((item) => item.id === id);
         return (
           <span className="context-chip" key={id} title={resource?.path}>
-            {resource?.name || "资源已移除"}
+            {resource?.name || translate("资源已移除", "Resource Removed")}
             <UiButton
               type="button"
-              title={`移除引用 ${resource?.name || id}`}
+              title={translate("移除引用 {0}", "Remove Reference {0}", resource?.name || id)}
               disabled={disabled}
               onClick={() => onRemove(id)}
             >
@@ -345,8 +421,12 @@ export function ComposerContexts({
 export type ContextKind = "skill" | "rule" | "knowledge";
 export const contextLabels = {
   skill: "Skill",
-  rule: "文件引导",
-  knowledge: "知识库",
+  get rule() {
+    return translate("文件引导", "File guide");
+  },
+  get knowledge() {
+    return translate("知识库", "Knowledge base");
+  },
 };
 export function ContextPicker({
   kind,
@@ -393,10 +473,10 @@ export function ContextPicker({
   const importResource = async () => {
     try {
       const path = await open({
-        title: `添加${contextLabels[kind]}`,
+        title: translate("添加{0}", "Add {0}", contextLabels[kind]),
         filters: [
           {
-            name: "文档",
+            name: translate("文档", "Document"),
             extensions: kind === "knowledge" ? knowledgeExtensions : ["md", "txt", "mdx"],
           },
         ],
@@ -426,22 +506,25 @@ export function ContextPicker({
       onOpenChange={(v) => {
         if (!v) onClose();
       }}
-      label={`添加${contextLabels[kind]}`}
+      label={translate("添加{0}", "Add {0}", contextLabels[kind])}
       trigger={
         <UiButton
           type="button"
           className="context-picker-anchor"
-          aria-label="资源选择锚点"
+          aria-label={translate("资源选择锚点", "Resource selection anchor")}
           tabIndex={-1}
         />
       }
     >
-      <div className="popover-heading">添加{contextLabels[kind]}</div>
+      <div className="popover-heading">
+        {translate("添加", "Add")}
+        {contextLabels[kind]}
+      </div>
       {searchable && (
         <UiInput
-          aria-label="搜索资源"
+          aria-label={translate("搜索资源", "Searching resources")}
           autoFocus
-          placeholder={`搜索${contextLabels[kind]}`}
+          placeholder={translate("搜索{0}", "Searching {0}", contextLabels[kind])}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -476,8 +559,11 @@ export function ContextPicker({
         ))}
         {!resources.length && (
           <p className="popover-empty">
-            暂无{contextLabels[kind]}
-            {catalog ? "，可在执行电脑添加。" : "，可从本地文档添加。"}
+            {translate("暂无", "None")}
+            {contextLabels[kind]}
+            {catalog
+              ? translate("，可在执行电脑添加。", ". Add them on the execution computer.")
+              : translate("，可从本地文档添加。", ". Add them from local documents.")}
           </p>
         )}
       </div>
@@ -489,7 +575,7 @@ export function ContextPicker({
           onClick={() => void importResource()}
         >
           <FilePlus2 size={15} />
-          从文件添加…
+          {translate("从文件添加…", "Add From File...")}
         </UiButton>
       )}
     </Popover>

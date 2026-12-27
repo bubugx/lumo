@@ -25,6 +25,7 @@
     "git.read",
     "git.write",
     "computer.control",
+    "skydive.voice",
     "tools.read",
     "tools.call"
   ],

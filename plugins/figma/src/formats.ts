@@ -1,3 +1,4 @@
+import { getLocale, t as tr } from "./locale.ts";
 import { textLines } from "./text-layout.ts";
 import { layoutSizing } from "@open-pencil/scene-graph/layout";
 import { SceneGraph, imageMimeType } from "@open-pencil/scene-graph";
@@ -157,7 +158,10 @@ export function fromScene(graph, name) {
     ]),
   );
   d.warnings = [
-    "导入保留原始图层数据；当前画布的复杂矢量、蒙版、渐变、组件变体和字体排版可能与源软件不同。请在目标软件复核导出效果。",
+    tr(
+      "导入保留原始图层数据；当前画布的复杂矢量、蒙版、渐变、组件变体和字体排版可能与源软件不同。请在目标软件复核导出效果。",
+      "Original layer data is preserved. Complex vectors, masks, gradients, component variants, and typography may render differently here. Check the export in the destination app.",
+    ),
   ];
   d.sceneResources = safePlain({
     variables: [...graph.variables],
@@ -343,7 +347,7 @@ function boundedUnzip(bytes) {
     filter(entry) {
       total += entry.originalSize;
       if (total > 128 * 1024 * 1024 || entry.originalSize > 64 * 1024 * 1024)
-        throw Error("解压后的设计文件过大");
+        throw Error(tr("解压后的设计文件过大", "The uncompressed design file is too large."));
       return true;
     },
   });
@@ -352,7 +356,13 @@ export function importSketch(bytes, name) {
   const files = boundedUnzip(bytes),
     read = (path) => (files[path] ? JSON.parse(strFromU8(files[path])) : null);
   const source = read("document.tson");
-  if (!source) throw Error("不是有效的 Sketch 文件：缺少 document.tson");
+  if (!source)
+    throw Error(
+      tr(
+        "不是有效的 Sketch 文件：缺少 document.tson",
+        "Invalid Sketch file: document.tson is missing.",
+      ),
+    );
   const d = emptyDocument(name);
   d.pageIds = [];
   d.nodes = {};
@@ -453,9 +463,13 @@ export function importSketch(bytes, name) {
       d.pageIds.push(n.id);
     }
   }
-  if (!d.pageIds.length) throw Error("Sketch 文件没有可导入页面");
+  if (!d.pageIds.length)
+    throw Error(tr("Sketch 文件没有可导入页面", "The Sketch file has no pages to import."));
   d.warnings = [
-    "Sketch 基础图层、文本、图片和颜色已导入；复杂路径、蒙版、符号覆盖与原型交互需要复核。",
+    tr(
+      "Sketch 基础图层、文本、图片和颜色已导入；复杂路径、蒙版、符号覆盖与原型交互需要复核。",
+      "Basic Sketch layers, text, images, and colors were imported. Review complex paths, masks, symbol overrides, and prototype interactions.",
+    ),
   ];
   return d;
 }
@@ -731,7 +745,8 @@ export function exportSvg(doc, pageId = doc.pageIds[0], options: any = {}) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${options.width || b.width}" height="${options.height || b.height}" viewBox="${b.x} ${b.y} ${b.width} ${b.height}">${content}</svg>`;
 }
 export function imageExportSize(width, height) {
-  if (![width, height].every((n) => Number.isFinite(n) && n > 0)) throw Error("导出区域尺寸无效");
+  if (![width, height].every((n) => Number.isFinite(n) && n > 0))
+    throw Error(tr("导出区域尺寸无效", "The export area has invalid dimensions."));
   const scale = Math.min(1, 8192 / width, 8192 / height, Math.sqrt(16e6 / width / height));
   return {
     width: Math.max(1, Math.floor(width * scale)),
@@ -740,7 +755,8 @@ export function imageExportSize(width, height) {
   };
 }
 export async function importFile(file) {
-  if (file.size > 32 * 1024 * 1024) throw Error("单个导入文件不能超过 32 MB");
+  if (file.size > 32 * 1024 * 1024)
+    throw Error(tr("单个导入文件不能超过 32 MB", "Each import file must be 32 MB or smaller."));
   if (
     typeof window !== "undefined" &&
     typeof Worker !== "undefined" &&
@@ -759,7 +775,14 @@ export async function importFile(file) {
       };
       const timer = setTimeout(() => {
         finish();
-        reject(Error("设计文件解析超过 45 秒，已停止。请减少文件页面或图层后重试。"));
+        reject(
+          Error(
+            tr(
+              "设计文件解析超过 45 秒，已停止。请减少文件页面或图层后重试。",
+              "Import timed out after 45 seconds. Reduce the number of pages or layers and try again.",
+            ),
+          ),
+        );
       }, 45000);
       worker.onmessage = ({ data }) => {
         finish();
@@ -768,9 +791,16 @@ export async function importFile(file) {
       };
       worker.onerror = () => {
         finish();
-        reject(Error("设计文件解析失败，请检查文件是否完整"));
+        reject(
+          Error(
+            tr(
+              "设计文件解析失败，请检查文件是否完整",
+              "Could not read the design file. Check that it is complete.",
+            ),
+          ),
+        );
       };
-      worker.postMessage({ file });
+      worker.postMessage({ file, locale: getLocale() });
     });
   }
   const bytes = new Uint8Array(await file.arrayBuffer()),
@@ -790,8 +820,19 @@ export async function importFile(file) {
   if (ext === "sketch") return importSketch(bytes, name);
   if (ext === "json" || ext === "design") {
     const d = JSON.parse(strFromU8(bytes));
-    if (!d.nodes || !d.pageIds) throw Error("请选择 Lumo Design 文档；设计令牌请通过设计系统导入");
+    if (!d.nodes || !d.pageIds)
+      throw Error(
+        tr(
+          "请选择 Lumo Design 文档；设计令牌请通过设计系统导入",
+          "Choose a Lumo Design document. Use Design System to import design tokens.",
+        ),
+      );
     return d;
   }
-  throw Error("支持 .fig、.sketch、.design 和设计文档 JSON；其他软件可先导出这些格式或 SVG。");
+  throw Error(
+    tr(
+      "支持 .fig、.sketch、.design 和设计文档 JSON；其他软件可先导出这些格式或 SVG。",
+      "Import a .fig, .sketch, .design, or design document JSON file. From other apps, export to one of these formats or SVG first.",
+    ),
+  );
 }

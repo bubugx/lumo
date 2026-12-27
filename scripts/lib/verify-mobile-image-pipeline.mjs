@@ -79,6 +79,9 @@ export async function verifyMobileImagePipeline({ page, smoke, output, engine })
   try {
     assert.ok(smoke.image.length > 196608, "fixture must span encrypted pages");
     await button("切换会话").click();
+    await button("打开会话：切换用会话").click();
+    await page.getByText("切回原会话检查图片缓存。", { exact: true }).waitFor();
+    await button("切换会话").click();
     await button("打开会话：多图分页读取").click();
     await page.getByRole("dialog", { name: "会话列表", exact: true }).waitFor({ state: "hidden" });
     await loadedImages();
@@ -105,12 +108,15 @@ export async function verifyMobileImagePipeline({ page, smoke, output, engine })
     );
     assert.equal(smoke.media.length, 9);
     await page.screenshot({ path: join(output, `mobile-image-preview-${engine}.png`) });
-    await button("关闭图片预览").click();
+    await page.goBack();
+    await large.waitFor({ state: "hidden" });
+    assert.equal(new URL(page.url()).hash, "#/chat/image-conversation");
+    await loadedImages();
     await button("查看大图：压力图-1.png").click();
     await large.waitFor();
     assert.equal(smoke.media.length, 9);
     await button("关闭图片预览").click();
-    pass("大图完整显示，关闭后重开复用缓存", { nativeDecodes: smoke.media.length });
+    pass("浏览器返回关闭大图并留在原会话，重开复用缓存", { nativeDecodes: smoke.media.length });
     for (const name of ["切换用会话", "多图分页读取"]) {
       await button("切换会话").click();
       await button(`打开会话：${name}`).click();

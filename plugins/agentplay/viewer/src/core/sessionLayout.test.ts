@@ -1489,6 +1489,10 @@ describe("axisTickLabels", () => {
     ]);
   });
 
+  it("formats a midnight tick in the selected language", () => {
+    expect(axisTickLabels(start, [0, 19.3 * H], "zh-CN")).toEqual(["07:04", "10月22日 02:22"]);
+  });
+
   it("flips at midnight, not after 24h", () => {
     const late = "2026-10-21T23:50:00Z";
     expect(axisTickLabels(late, [0, 9 * 60_000, 11 * 60_000])).toEqual([

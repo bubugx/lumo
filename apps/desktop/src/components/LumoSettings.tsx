@@ -1,3 +1,5 @@
+import { officialPluginMetadata } from "@lumo/i18n/official-plugins";
+import { t as translate, useLocale } from "../lib/i18n";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { Button, Checkbox, MessageFeedback, Textarea } from "@lumo/ui";
 import { Check, Info, Upload } from "lucide-react";
@@ -32,6 +34,7 @@ function SettingsHelp({ label, children }: { label: string; children: ReactNode 
 }
 
 export function LumoSettingsPanel() {
+  const locale = useLocale();
   const hub = useHub();
   const formId = useId();
   const [form, setForm] = useState<LumoSettings>(() => normalizeLumoSettings(hub.lumoSettings));
@@ -51,11 +54,19 @@ export function LumoSettingsPanel() {
     setUploadError("");
     try {
       const image = await avatarFromFile(file);
-      if (!isCustomLumoAppearance(image)) throw Error("图片无法用作管家形象");
+      if (!isCustomLumoAppearance(image))
+        throw Error(
+          translate("图片无法用作管家形象", "This image cannot be used as the assistant avatar."),
+        );
       setAppearance(image);
     } catch (error) {
       setUploadError(
-        error instanceof DOMException ? "无法读取图片，请选择有效的图片文件" : errorText(error),
+        error instanceof DOMException
+          ? translate(
+              "无法读取图片，请选择有效的图片文件",
+              "Could not read the image. Select a valid image file.",
+            )
+          : errorText(error),
       );
     } finally {
       setUploading(false);
@@ -82,14 +93,19 @@ export function LumoSettingsPanel() {
     <section className="lumo-settings-panel">
       <div className="settings-heading">
         <div className="lumo-settings-title">
-          <h1>Lumo 管家</h1>
-          <SettingsHelp label="管家工作方式说明">
-            管家直接处理问答和简单操作；需要独立执行时，按目标安排会话或任务。
+          <h1>{translate("Lumo 管家", "Lumo Assistant")}</h1>
+          <SettingsHelp
+            label={translate("管家工作方式说明", "Description of how the housekeeper works")}
+          >
+            {translate(
+              "管家直接处理问答和简单操作；需要独立执行时，按目标安排会话或任务。",
+              "Lumo Assistant handles questions and simple actions directly. It starts a session or task when work needs a separate run.",
+            )}
           </SettingsHelp>
         </div>
         <div className="heading-actions lumo-settings-save">
           <Button className="primary" type="submit" form={formId} disabled={!canSave}>
-            保存管家设置
+            {translate("保存管家设置", "Save housekeeper settings")}
           </Button>
         </div>
       </div>
@@ -105,7 +121,7 @@ export function LumoSettingsPanel() {
             setForm(settings);
             try {
               await hub.save();
-              hub.notify("已关闭插件唤醒");
+              hub.notify(translate("已关闭插件唤醒", "Plugin wake-ups turned off"));
             } catch (error) {
               hub.notify(errorText(error));
             }
@@ -119,7 +135,7 @@ export function LumoSettingsPanel() {
             hub.update({ lumoAppearance: appearance });
             try {
               await hub.save();
-              hub.notify("已保存管家形象");
+              hub.notify(translate("已保存管家形象", "Assistant avatar saved"));
             } catch (error) {
               hub.notify(errorText(error));
             }
@@ -142,14 +158,14 @@ export function LumoSettingsPanel() {
           setForm(settings);
           try {
             await hub.save();
-            hub.notify("已保存，下次执行生效");
+            hub.notify(translate("已保存，下次执行生效", "Saved. Changes apply on the next run."));
           } catch (error) {
             hub.notify(errorText(error));
           }
         }}
       >
         <fieldset className="lumo-appearance" disabled={uploading}>
-          <legend>管家形象</legend>
+          <legend>{translate("管家形象", "Assistant avatar")}</legend>
           <div className="lumo-appearance-options">
             {lumoAppearances.map(({ id, label }) => (
               <Button
@@ -166,13 +182,13 @@ export function LumoSettingsPanel() {
             ))}
           </div>
           <section className="lumo-appearance-upload" aria-labelledby={customAppearanceHeading}>
-            <h3 id={customAppearanceHeading}>自定义形象</h3>
+            <h3 id={customAppearanceHeading}>{translate("自定义形象", "Custom avatar")}</h3>
             <div className="lumo-appearance-upload-row">
               {customAppearance && (
                 <img
                   className="lumo-appearance-custom-preview"
                   src={appearance}
-                  alt="自定义形象预览"
+                  alt={translate("自定义形象预览", "Custom Image Preview")}
                 />
               )}
               <div className="lumo-appearance-upload-details">
@@ -184,15 +200,24 @@ export function LumoSettingsPanel() {
                     onClick={() => fileInput.current?.click()}
                   >
                     <Upload size={14} aria-hidden="true" />
-                    {customAppearance ? "更换图片" : "上传图片"}
+                    {customAppearance
+                      ? translate("更换图片", "Replace Pictures")
+                      : translate("上传图片", "Upload pictures")}
                   </Button>
                   {customAppearance && (
                     <span className="form-hint" role="status">
-                      {appearanceChanged ? "保存后生效" : "当前使用"}
+                      {appearanceChanged
+                        ? translate("保存后生效", "Takes effect after saving")
+                        : translate("当前使用", "Current Use")}
                     </span>
                   )}
                 </div>
-                <span className="form-hint">PNG、JPEG、WebP 或 GIF，最大 5 MB</span>
+                <span className="form-hint">
+                  {translate(
+                    "PNG、JPEG、WebP 或 GIF，最大 5 MB",
+                    "PNG, JPEG, WebP, or GIF, up to 5 MB in size.",
+                  )}
+                </span>
               </div>
             </div>
           </section>
@@ -200,7 +225,7 @@ export function LumoSettingsPanel() {
             ref={fileInput}
             hidden
             type="file"
-            aria-label="上传管家形象"
+            aria-label={translate("上传管家形象", "Upload assistant avatar")}
             accept="image/png,image/jpeg,image/webp,image/gif"
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];
@@ -211,11 +236,15 @@ export function LumoSettingsPanel() {
           {uploadError && <MessageFeedback>{uploadError}</MessageFeedback>}
         </fieldset>
         <label>
-          管家使用的 Agent
+          {translate("管家使用的 Agent", "Agent Used by Manager.")}
           <Select
-            label="管家 Agent"
+            label={translate("管家 Agent", "Lumo Assistant")}
             value={selected}
-            placeholder={installedAgents.length ? "选择已安装的 Agent" : "暂无已安装的 Agent"}
+            placeholder={
+              installedAgents.length
+                ? translate("选择已安装的 Agent", "Choose an installed Agent.")
+                : translate("暂无已安装的 Agent", "No Agent installed")
+            }
             options={installedAgents.map((a) => ({ value: a.id, label: a.name }))}
             onValueChange={(agentId) =>
               patch({
@@ -242,17 +271,17 @@ export function LumoSettingsPanel() {
           patch={(data) => patch(data)}
         />
         <label>
-          执行权限
+          {translate("执行权限", "Execute Permissions")}
           <SelectField
-            aria-label="管家执行权限"
+            aria-label={translate("管家执行权限", "Assistant permissions")}
             value={form.permissionMode || hub.defaultPermissionMode || "auto"}
             onChange={(event) =>
               patch({ permissionMode: event.target.value as LumoSettings["permissionMode"] })
             }
           >
-            <option value="auto">自动审批</option>
-            <option value="ask">逐次询问</option>
-            <option value="full">完全访问</option>
+            <option value="auto">{translate("自动审批", "Auto-approve")}</option>
+            <option value="ask">{translate("逐次询问", "Is sequentially asking")}</option>
+            <option value="full">{translate("完全访问", "Full access")}</option>
           </SelectField>
         </label>
         <div className="lumo-settings-label">
@@ -261,10 +290,15 @@ export function LumoSettingsPanel() {
               checked={!!form.confirmDispatch}
               onChange={(event) => patch({ confirmDispatch: event.target.checked })}
             />
-            每次派发前确认
+            {translate("每次派发前确认", "Confirm before each dispatch")}
           </label>
-          <SettingsHelp label="派发确认说明">
-            开启后，创建并启动任务或独立执行会话前会请你确认。执行权限为「逐次询问」时，派发和继续工作也会按权限弹出审批。
+          <SettingsHelp
+            label={translate("派发确认说明", "Confirmation instructions for dispatching")}
+          >
+            {translate(
+              "开启后，创建并启动任务或独立执行会话前会请你确认。执行权限为「逐次询问」时，派发和继续工作也会按权限弹出审批。",
+              'After enabling, you will be prompted to confirm creating and starting tasks or independent sessions. Execution permissions of "ask sequentially" will also prompt for approval when dispatching and continuing work.',
+            )}
           </SettingsHelp>
         </div>
         <div className="lumo-settings-group">
@@ -275,34 +309,51 @@ export function LumoSettingsPanel() {
                 disabled={!agent && !form.allowPluginWake}
                 onChange={(event) => patch({ allowPluginWake: event.target.checked })}
               />
-              允许插件唤醒 Lumo 管家自动处理事件
+              {translate(
+                "允许插件唤醒 Lumo 管家自动处理事件",
+                "Let plugins wake Lumo Assistant for events",
+              )}
             </label>
-            <SettingsHelp label="插件唤醒说明">
-              已授权插件可以推送静默卡片。开启后允许插件唤醒管家；关闭后，尚未开始的插件唤醒会从队列移除。
+            <SettingsHelp label={translate("插件唤醒说明", "Plugin wake-up instructions")}>
+              {translate(
+                "已授权插件可以推送静默卡片。开启后允许插件唤醒管家；关闭后，尚未开始的插件唤醒会从队列移除。",
+                "Authorized plugins can post quiet cards. This setting lets them wake Lumo Assistant. Turning it off removes queued plugin wake-ups that have not started.",
+              )}
             </SettingsHelp>
           </div>
           {pushPlugins.length > 0 && (
             <p className="lumo-settings-hint">
-              已授权插件：
-              {pushPlugins.map((plugin) => plugin.manifest.name || plugin.id).join("、")}
+              {translate("已授权插件：", "Authorized plugins:")}
+              {pushPlugins
+                .map(
+                  (plugin) =>
+                    officialPluginMetadata(locale, plugin.id, plugin.manifest).name || plugin.id,
+                )
+                .join(translate("、", ", "))}
             </p>
           )}
         </div>
         <label>
-          管家的工作偏好
+          {translate("管家的工作偏好", "Assistant work preferences")}
           <Textarea
-            aria-label="管家工作偏好"
+            aria-label={translate("管家工作偏好", "Assistant work preferences")}
             rows={3}
             maxLength={4000}
             value={form.instructions || ""}
-            placeholder="例如：补充要求沿用原任务，多角色分工先确认角色，交付时附上验证结果。"
+            placeholder={translate(
+              "例如：补充要求沿用原任务，多角色分工先确认角色，交付时附上验证结果。",
+              "For example, the supplement requires that the original mandate be followed, with multi-role division of labour identifying roles and delivery accompanied by validation results.",
+            )}
             onChange={(event) => patch({ instructions: event.target.value })}
           />
         </label>
         <div className="lumo-settings-label lumo-settings-section-heading">
-          <h3>可自动选派的角色</h3>
-          <SettingsHelp label="角色选派说明">
-            复用角色的职责、Agent、模型与思考深度。在左侧「团队角色」中管理角色职责与模型，说明擅长的任务与复杂度，管家据此选派。
+          <h3>{translate("可自动选派的角色", "Roles available for automatic assignment")}</h3>
+          <SettingsHelp label={translate("角色选派说明", "Role Selection Description")}>
+            {translate(
+              "复用角色的职责、Agent、模型与思考深度。在左侧「团队角色」中管理角色职责与模型，说明擅长的任务与复杂度，管家据此选派。",
+              "Reuse the roles' responsibilities, agents, models, and depth of thought. Manage roles' responsibilities and models on the left side, specifying tasks and complexity. The assistant selects based on this.",
+            )}
           </SettingsHelp>
         </div>
         <label className="lumo-checkbox-row">
@@ -310,7 +361,7 @@ export function LumoSettingsPanel() {
             checked={form.roleIds === undefined}
             onChange={(event) => patch({ roleIds: event.target.checked ? undefined : [] })}
           />
-          使用所有可自动调用的角色
+          {translate("使用所有可自动调用的角色", "Use all automatically callable roles.")}
         </label>
         {form.roleIds !== undefined && (
           <div className="lumo-role-pool">
@@ -333,8 +384,10 @@ export function LumoSettingsPanel() {
                     {hub.agents.find((a) => a.id === r.agentId)?.name} ·{" "}
                     {r.nativeModel ||
                       hub.profiles.find((p) => p.id === r.profileId)?.name ||
-                      "默认模型"}
-                    {r.automaticPaused ? " · 自动调用已暂停" : ""}
+                      translate("默认模型", "Default Model")}
+                    {r.automaticPaused
+                      ? translate(" · 自动调用已暂停", " · Auto-call is paused")
+                      : ""}
                   </small>
                 </span>
               </label>

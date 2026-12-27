@@ -1,3 +1,4 @@
+import { getUiLocale, uiText } from "@lumo/ui/locale";
 import { framesFor, labels } from "./model.ts";
 
 const terminal = new Set(["completed", "error", "cancelled", "superseded"]);
@@ -5,12 +6,18 @@ const timestamp = (value) => (Number.isFinite(value) ? value : undefined);
 export function durationLabel(ms) {
   if (ms === undefined) return "—";
   const seconds = Math.max(0, Math.floor(ms / 1000));
-  if (seconds < 60) return `${seconds}秒`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}分${seconds % 60}秒`;
-  return `${Math.floor(seconds / 3600)}小时${Math.floor((seconds % 3600) / 60)}分`;
+  if (seconds < 60) return uiText("{0}秒", "{0}s", seconds);
+  if (seconds < 3600)
+    return uiText("{0}分{1}秒", "{0}m {1}s", Math.floor(seconds / 60), seconds % 60);
+  return uiText(
+    "{0}小时{1}分",
+    "{0}h {1}m",
+    Math.floor(seconds / 3600),
+    Math.floor((seconds % 3600) / 60),
+  );
 }
 export function timeLabel(at) {
-  return at === undefined ? "—" : new Date(at).toLocaleTimeString("zh-CN", { hour12: false });
+  return at === undefined ? "—" : new Date(at).toLocaleTimeString(getUiLocale(), { hour12: false });
 }
 
 /** Host event times, capped by replay time. Repeated metadata frames cannot
@@ -211,11 +218,21 @@ export function taskGraph(view) {
   };
 }
 const phaseLabels = {
-  plan: "正在规划分工",
-  work: "成员执行中",
-  coordinate: "正在汇总交付",
-  review: "正在复核交付",
-  deliver: "正在交付结果",
+  get plan() {
+    return uiText("正在规划分工", "Planning assignments");
+  },
+  get work() {
+    return uiText("成员执行中", "Team running");
+  },
+  get coordinate() {
+    return uiText("正在汇总交付", "Combining deliverables");
+  },
+  get review() {
+    return uiText("正在复核交付", "Reviewing deliverables");
+  },
+  get deliver() {
+    return uiText("正在交付结果", "Delivering results");
+  },
 };
 
 export function pipelineSummary(view, timings, clock = Date.now()) {
@@ -230,10 +247,13 @@ export function pipelineSummary(view, timings, clock = Date.now()) {
     !view.historical && allCompleted && (run?.status === "complete" || awaitingNextRun);
   const current = running[0] || tasks.find((task) => task.status === "pending");
   const phase = awaitingNextRun
-    ? "本轮完成 · 等待下一轮"
+    ? uiText("本轮完成 · 等待下一轮", "Run complete · Waiting for the next run")
     : run?.status === "active"
-      ? phaseLabels[current?.phase] || (work.length ? "正在确认后续阶段" : "正在准备分工")
-      : labels[run?.status] || "等待开工";
+      ? phaseLabels[current?.phase] ||
+        (work.length
+          ? uiText("正在确认后续阶段", "Confirming the next stage")
+          : uiText("正在准备分工", "Preparing assignments"))
+      : labels[run?.status] || uiText("等待开工", "Waiting to start");
 
   // Dispatch can add tasks after every known task has finished. Show the
   // transition state in this gap and reserve 100% for the host's terminal state.

@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { useEffect, useState } from "react";
 import { Platform } from "react-native";
 import Constants from "expo-constants";
@@ -12,7 +13,13 @@ export function useAndroidUpdate() {
   const check = async (manual = true) => {
     if (Platform.OS !== "android") return;
     if (!service) {
-      if (manual) setMessage("此版本未配置更新服务，请向发布者获取新版安装包");
+      if (manual)
+        setMessage(
+          localize(
+            "此版本未配置更新服务，请向发布者获取新版安装包",
+            "This version has no update service configured. Get the latest installer from the distributor.",
+          ),
+        );
       return;
     }
     setChecking(true);
@@ -45,10 +52,13 @@ export function useAndroidUpdate() {
         });
       } else {
         setUpdate(undefined);
-        if (manual) setMessage("已是最新版本");
+        if (manual) setMessage(localize("已是最新版本", "You're up to date"));
       }
     } catch {
-      if (manual) setMessage("暂时无法检查更新，请稍后重试");
+      if (manual)
+        setMessage(
+          localize("暂时无法检查更新，请稍后重试", "Could not check for updates. Try again later."),
+        );
     } finally {
       setChecking(false);
     }

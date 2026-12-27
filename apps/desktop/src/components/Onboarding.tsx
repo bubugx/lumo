@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { t as translate } from "../lib/i18n";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Button } from "@lumo/ui";
-import { ArrowRight, BookOpen, Download, Sparkles } from "lucide-react";
+import { ArrowRight, BookOpen, Download, RefreshCw, Sparkles } from "lucide-react";
 import { useHub, refreshAgentDetections } from "../lib/store";
 import { call, desktop, errorText, uid } from "../lib/bridge";
 import { agentSelection, lastAgentSelection, rememberAgentSelection } from "../lib/agent-selection";
@@ -9,46 +10,92 @@ import { agentDetectionKey } from "../lib/agent-detection";
 import { instanceAgent, supportsInstances } from "../lib/provider-instances";
 import {
   canStartLaunch,
+  detectedLaunchAgents,
   inspectLaunchSelection,
   recommendedLaunchSelection,
+  supportsCustomModel,
   type LaunchSelection,
+  type LaunchState,
 } from "../lib/launch-selection";
 import { loadOnboardingProgress, saveOnboardingProgress, useOnboarding } from "../lib/onboarding";
-import { defaultA2aConnection } from "../lib/a2a";
 import type { Agent, Detection, Profile } from "../lib/types";
+import { A2aConnectionForm, newA2aAgent } from "./A2aAgents";
 import { CliManager } from "./CliManager";
 import { ProviderAccounts } from "./ProviderAccounts";
 import { ModelProfileForm } from "./ModelProfileForm";
-import { A2aAgents } from "./A2aAgents";
 import { FeatureTour } from "./FeatureTour";
 import { SetupConnection } from "./SetupConnection";
 import { SetupImport } from "./SetupImport";
 import "../setup-guide.less";
 
+function localLaunchState({
+  agents,
+  detections,
+  profiles,
+  providerInstances,
+}: LaunchState): LaunchState {
+  return {
+    agents: agents.filter((agent) => agent.protocol !== "a2a"),
+    detections,
+    profiles,
+    providerInstances,
+  };
+}
+
 export function Onboarding({ onClose }: { onClose: () => void }) {
   const s = useHub();
   const { progress, loaded, error: storageError } = useOnboarding();
-  const [choice, setChoice] = useState<LaunchSelection>({ agentId: "", profileId: "" });
-  const [panel, setPanel] = useState<"install" | "account" | "model" | "tour" | "a2a" | "import">();
+  const [requestedChoice, setChoice] = useState<LaunchSelection>({ agentId: "", profileId: "" });
+  const [a2aActive, setA2aActive] = useState(false);
+  const [a2aId, setA2aId] = useState("");
+  const [addingA2a, setAddingA2a] = useState<Agent>();
+  const [panel, setPanel] = useState<"install" | "tour" | "import">();
+  const [installAgentId, setInstallAgentId] = useState<string>();
+  const [account, setAccount] = useState<{ agent: Agent; choice: LaunchSelection }>();
+  const [model, setModel] = useState<{ profile: Profile; choice: LaunchSelection }>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [accountChecks, setAccountChecks] = useState<Record<string, Detection>>({});
-  const [a2a, setA2a] = useState<Agent>();
   const dialog = useRef<HTMLDivElement>(null);
   const acting = useRef(false);
   const request = useRef(0);
-  const agent = s.agents.find((item) => item.id === choice.agentId);
+  const local = localLaunchState(s);
+  const detected = detectedLaunchAgents(local);
+  const localChoice =
+    detected.length && !detected.some(({ agent }) => agent.id === requestedChoice.agentId)
+      ? recommendedLaunchSelection(local) || { agentId: detected[0].agent.id, profileId: "" }
+      : requestedChoice;
+  const agent = local.agents.find((item) => item.id === localChoice.agentId);
+  const a2aAgents = s.agents.filter((item) => item.protocol === "a2a");
+  const a2aAgent = a2aAgents.find((item) => item.id === a2aId) || a2aAgents[0];
+  const a2aChoice = { agentId: a2aAgent?.id || "", profileId: "" };
+  const choice = a2aActive ? a2aChoice : localChoice;
   let accountKey = "";
   try {
     if (agent)
       accountKey = agentDetectionKey(
-        instanceAgent(agent, s.providerInstances, choice.providerInstanceId),
+        instanceAgent(agent, s.providerInstances, localChoice.providerInstanceId),
       );
   } catch {
     /* The connection view explains a removed account. */
   }
-  const accountDetection = accountChecks[accountKey];
-  const status = inspectLaunchSelection(s, choice, accountDetection);
+  const accountDetection = detected.some(({ agent }) => agent.id === localChoice.agentId)
+    ? accountChecks[accountKey]
+    : undefined;
+  const localStatus = inspectLaunchSelection(local, localChoice, accountDetection);
+  const status = a2aActive ? inspectLaunchSelection(s, a2aChoice) : localStatus;
+  const a2aNeedsConnection = a2aActive && !canStartLaunch(status);
+  const a2aHint =
+    !a2aNeedsConnection || !a2aAgent
+      ? ""
+      : s.detecting
+        ? translate("正在检测连接…", "Checking connection…")
+        : status.state === "unavailable"
+          ? status.reason
+          : translate("请重新检测 A2A 连接。", "Check the A2A connection again.");
+  const apiNeedsConfiguration =
+    !a2aActive && Boolean(choice.profileId) && status.state === "configure";
+  const apiNeedsAgent = apiNeedsConfiguration && !supportsCustomModel(agent?.protocol);
   const act = (operation: () => Promise<void>) => {
     if (acting.current) return;
     acting.current = true;
@@ -64,10 +111,10 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   const refresh = async () => {
     const current = ++request.current;
     await refreshAgentDetections();
-    if (agent && choice.providerInstanceId && accountKey) {
+    if (!a2aActive && agent && localChoice.providerInstanceId && accountKey) {
       const [detection] = await call<Detection[]>("detect_agents", {
         agents: [
-          instanceAgent(agent, useHub.getState().providerInstances, choice.providerInstanceId),
+          instanceAgent(agent, useHub.getState().providerInstances, localChoice.providerInstanceId),
         ],
       });
       if (request.current === current && detection)
@@ -79,20 +126,30 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
     void (async () => {
       try {
         await loadOnboardingProgress();
-        await refreshAgentDetections();
+        await refreshAgentDetections().catch((error) => {
+          if (active) setError(errorText(error));
+        });
         if (!active) return;
-        const hub = useHub.getState();
+        const state = useHub.getState();
+        const local = localLaunchState(state);
         const saved = useOnboarding.getState().progress.selection;
+        if (
+          saved &&
+          state.agents.some((item) => item.id === saved.agentId && item.protocol === "a2a")
+        ) {
+          setA2aId(saved.agentId);
+          setA2aActive(true);
+        }
         const recommended = recommendedLaunchSelection(
-          hub,
-          Object.fromEntries(hub.agents.map((item) => [item.id, agentSelection(item.id)])),
+          local,
+          Object.fromEntries(local.agents.map((item) => [item.id, agentSelection(item.id)])),
           lastAgentSelection(),
         );
         setChoice(
-          saved ||
+          (saved && local.agents.some((item) => item.id === saved.agentId) ? saved : undefined) ||
             recommended || {
               agentId:
-                hub.agents.find((item) => item.id === "claude")?.id || hub.agents[0]?.id || "",
+                local.agents.find((item) => item.id === "claude")?.id || local.agents[0]?.id || "",
               profileId: "",
             },
         );
@@ -109,14 +166,45 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
       request.current++;
     };
   }, []);
-  const change = (next: LaunchSelection) => {
+  const persistSelection = (next: LaunchSelection) => {
     request.current++;
-    setChoice(next);
     setError("");
     if (loaded && !useOnboarding.getState().error)
       void saveOnboardingProgress({ selection: next }).catch((error) => setError(errorText(error)));
   };
+  const change = (next: LaunchSelection) => {
+    setA2aActive(false);
+    setChoice(next);
+    persistSelection(next);
+  };
+  const selectA2a = (agentId: string) => {
+    setA2aActive(true);
+    setA2aId(agentId);
+    persistSelection({ agentId, profileId: "" });
+  };
+  const rememberAccountDetection = useCallback((checkedAgent: Agent, detection: Detection) => {
+    const key = agentDetectionKey(checkedAgent);
+    setAccountChecks((checks) => ({ ...checks, [key]: detection }));
+  }, []);
   const closePanel = () => setPanel(undefined);
+  const openAccount = () => {
+    if (agent) setAccount({ agent, choice: localChoice });
+  };
+  const openModel = (selection: LaunchSelection) => {
+    const profile = s.profiles.find((item) => item.id === selection.profileId) || {
+      id: uid(),
+      name: "",
+      protocol: "auto",
+      baseUrl: "https://api.openai.com/v1",
+      model: "",
+      hasKey: false,
+    };
+    setModel({ profile, choice: selection });
+  };
+  const openInstaller = (agentId?: string) => {
+    setInstallAgentId(agentId);
+    setPanel("install");
+  };
   const closeConnectionPanel = () => {
     closePanel();
     setAccountChecks({});
@@ -130,7 +218,15 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
           dismissed: true,
         });
       } catch (error) {
-        useHub.getState().notify(`暂时无法保存引导进度：${errorText(error)}`);
+        useHub
+          .getState()
+          .notify(
+            translate(
+              "暂时无法保存引导进度：{0}",
+              "Could not save setup progress: {0}",
+              errorText(error),
+            ),
+          );
       } finally {
         onClose();
       }
@@ -138,31 +234,31 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   const proceed = () =>
     act(async () => {
       if (!canStartLaunch(status)) {
-        if (agent?.protocol === "a2a") {
-          setA2a(agent);
-          setPanel("a2a");
-          return;
-        }
+        if (a2aActive) return;
         if (status.state === "login" && !supportsInstances(agent)) {
-          throw Error(`${status.reason} 完成官方登录后，点击「重新检测连接」。`);
+          throw Error(
+            translate(
+              "{0} 完成官方登录后，点击「重新检测连接」。",
+              "After signing in to {0}, select Check connection again.",
+              status.reason,
+            ),
+          );
         }
         if (
-          choice.providerInstanceId &&
+          localChoice.providerInstanceId &&
           !s.providerInstances?.some(
-            (item) => item.id === choice.providerInstanceId && item.agentId === choice.agentId,
+            (item) =>
+              item.id === localChoice.providerInstanceId && item.agentId === localChoice.agentId,
           ) &&
           supportsInstances(agent)
         ) {
-          setPanel("account");
+          openAccount();
           return;
         }
-        setPanel(
-          status.state === "install" || status.state === "unavailable"
-            ? "install"
-            : status.state === "login" && supportsInstances(agent)
-              ? "account"
-              : "model",
-        );
+        if (apiNeedsAgent) openInstaller(local.agents.find((item) => item.id === "claude")?.id);
+        else if (status.state === "install" || status.state === "unavailable")
+          openInstaller(choice.agentId);
+        else if (status.state === "login" && supportsInstances(agent)) openAccount();
         return;
       }
       await saveOnboardingProgress({
@@ -173,64 +269,23 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
       });
       rememberAgentSelection(choice);
       const session = useHub.getState().newSession("single", "", { selection: choice });
-      if (!session) throw Error("无法创建会话，请重试。");
+      if (!session)
+        throw Error(translate("无法创建会话，请重试。", "Could not create a session. Try again."));
       await useHub.getState().save();
       onClose();
     });
   if (panel === "tour") return <FeatureTour onClose={closePanel} />;
   if (panel === "import")
-    return <SetupImport agentId={choice.agentId} onClose={closePanel} onOpenSession={onClose} />;
+    return (
+      <SetupImport agentId={localChoice.agentId} onClose={closePanel} onOpenSession={onClose} />
+    );
   if (panel === "install")
-    return <CliManager initialAgent={choice.agentId} onClose={closeConnectionPanel} />;
-  if (panel === "account" && agent)
-    return (
-      <ProviderAccounts
-        agent={agent}
-        initialInstanceId={choice.providerInstanceId}
-        onSelect={(providerInstanceId) => {
-          change({ ...choice, providerInstanceId, nativeModel: undefined });
-          setPanel(undefined);
-          setAccountChecks({});
-        }}
-        onClose={closeConnectionPanel}
-      />
-    );
-  if (panel === "model") {
-    const profile: Profile = s.profiles.find((item) => item.id === choice.profileId) || {
-      id: uid(),
-      name: "",
-      protocol: "auto",
-      baseUrl: "https://api.openai.com/v1",
-      model: "",
-      hasKey: false,
-    };
-    return (
-      <ModelProfileForm
-        profile={profile}
-        onSaved={(profileId) => change({ ...choice, profileId })}
-        onClose={closePanel}
-      />
-    );
-  }
-  if (panel === "a2a")
-    return (
-      <A2aAgents
-        editing={a2a}
-        onEdit={(value) => {
-          if (value) setA2a(value);
-          else {
-            if (a2a && useHub.getState().agents.some((item) => item.id === a2a.id))
-              change({ agentId: a2a.id, profileId: "" });
-            closeConnectionPanel();
-          }
-        }}
-      />
-    );
+    return <CliManager initialAgent={installAgentId} onClose={closeConnectionPanel} />;
   return (
     <Dialog.Root
       open
       onOpenChange={(open) => {
-        if (!open && !busy) skip();
+        if (!open && !busy && !account && !model && !addingA2a) skip();
       }}
     >
       <Dialog.Portal>
@@ -238,7 +293,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
         <Dialog.Content
           ref={dialog}
           className={`setup-guide${desktop && /Mac/.test(navigator.platform) ? " native-mac" : ""}`}
-          aria-describedby="setup-description"
+          aria-describedby={undefined}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             dialog.current?.focus();
@@ -249,7 +304,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
               <Sparkles size={19} /> Lumo
             </span>
             <Button className="text-button" disabled={busy} onClick={skip}>
-              暂时跳过
+              {translate("暂时跳过", "Skip for now")}
             </Button>
           </header>
           <main className="setup-body">
@@ -257,23 +312,19 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
               <div className="setup-companion">
                 <img src="/mascot/lumo.png" alt="" width="200" height="200" />
               </div>
-              <p className="setup-eyebrow">从一个 Agent 开始</p>
-              <Dialog.Title>开始你的第一项工作</Dialog.Title>
-              <Dialog.Description id="setup-description">
-                连接已有的 Agent 或模型，在同一个工作台查看执行过程与成果。
-              </Dialog.Description>
+              <Dialog.Title>{translate("开始使用 Lumo", "Get started with Lumo")}</Dialog.Title>
               <div className="setup-entry-list">
                 <Button
                   className="secondary setup-entry"
                   aria-labelledby="setup-tour-title"
-                  aria-describedby="setup-tour-description"
                   disabled={busy}
                   onClick={() => setPanel("tour")}
                 >
                   <BookOpen size={20} aria-hidden="true" />
                   <span>
-                    <strong id="setup-tour-title">了解 Lumo 的功能</strong>
-                    <small id="setup-tour-description">工作台 · 角色协作 · 自动化</small>
+                    <strong id="setup-tour-title">
+                      {translate("了解 Lumo 的功能", "Explore Lumo")}
+                    </strong>
                   </span>
                   <ArrowRight size={18} aria-hidden="true" />
                 </Button>
@@ -286,41 +337,61 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
                 >
                   <Download size={20} aria-hidden="true" />
                   <span>
-                    <strong id="setup-import-title">从其他 Agent 导入</strong>
-                    <small id="setup-import-description">MCP · Skills · 规则 · 历史会话</small>
+                    <strong id="setup-import-title">
+                      {translate("从其他 Agent 导入", "Import from another agent")}
+                    </strong>
+                    <small id="setup-import-description">
+                      {translate(
+                        "MCP · Skills · 规则 · 历史会话",
+                        "MCP · Skills · Rules · Session history",
+                      )}
+                    </small>
                   </span>
                   <ArrowRight size={18} aria-hidden="true" />
                 </Button>
               </div>
             </div>
-            <section className="setup-panel" aria-label="连接 Agent">
-              <h2>连接你的 Agent</h2>
+            <section
+              className="setup-panel"
+              aria-label={translate("连接 Agent", "Connect an agent")}
+            >
+              <div className="setup-panel-header">
+                <h2>{translate("连接 Agent", "Connect an agent")}</h2>
+                <Button
+                  className="icon-button"
+                  disabled={busy}
+                  onClick={() => act(refresh)}
+                  aria-label={translate("重新检测连接", "Check connection again")}
+                  title={translate("重新检测连接", "Check connection again")}
+                >
+                  <RefreshCw size={15} className={busy ? "spin" : ""} />
+                </Button>
+              </div>
               {!loaded || (busy && !choice.agentId) ? (
-                <p role="status">正在检测这台电脑上的工具与配置……</p>
+                <p role="status">
+                  {translate(
+                    "正在检测这台电脑上的工具与配置……",
+                    "Checking tools and settings on this computer…",
+                  )}
+                </p>
               ) : (
                 <SetupConnection
-                  choice={choice}
+                  agent={agent}
+                  choice={localChoice}
                   onChange={change}
-                  accountDetection={accountDetection}
+                  detected={detected}
+                  status={localStatus}
                   busy={busy}
-                  onRefresh={() => act(refresh)}
-                  onInstall={() => setPanel("install")}
-                  onAccount={() => setPanel("account")}
-                  onModel={() => setPanel("model")}
-                  onA2a={() => {
-                    setA2a({
-                      id: uid(),
-                      name: "",
-                      command: "",
-                      args: [],
-                      env: {},
-                      protocol: "a2a",
-                      a2a: defaultA2aConnection,
-                      description: "",
-                      color: "var(--lumo-brand)",
-                    });
-                    setPanel("a2a");
+                  a2a={{
+                    active: a2aActive,
+                    agents: a2aAgents,
+                    selectedId: a2aChoice.agentId,
+                    hint: a2aHint,
+                    onSelect: selectA2a,
+                    onAdd: () => setAddingA2a(newA2aAgent()),
                   }}
+                  onAccount={openAccount}
+                  onModel={openModel}
                 />
               )}
               {(error || storageError) && (
@@ -347,32 +418,68 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
                     )
                   }
                 >
-                  重新开始设置
+                  {translate("重新开始设置", "Restart setup")}
                 </Button>
               )}
               <Button
                 className="primary setup-primary"
-                disabled={busy || !loaded || !choice.agentId || !!storageError}
+                disabled={
+                  busy ||
+                  !loaded ||
+                  !!storageError ||
+                  a2aNeedsConnection ||
+                  (apiNeedsConfiguration && !apiNeedsAgent)
+                }
                 loading={busy}
                 onClick={proceed}
               >
                 {canStartLaunch(status)
-                  ? "进入工作台"
-                  : status.state === "install"
-                    ? "安装并连接"
+                  ? translate("进入工作台", "Open workspace")
+                  : !a2aActive && (status.state === "install" || apiNeedsAgent)
+                    ? translate("安装并连接", "Install and connect")
                     : status.state === "login"
-                      ? "连接账号"
-                      : "完成连接配置"}
+                      ? translate("连接账号", "Connect account")
+                      : translate("完成连接配置", "Finish connection setup")}
                 <ArrowRight size={16} />
               </Button>
-              <p className="setup-hint">模型费用遵循所选供应商。检测不会自动发起模型任务。</p>
             </section>
           </main>
-          <footer className="setup-footer">
-            连接 Agent<span>→</span>开始任务<span>→</span>查看成果
-          </footer>
         </Dialog.Content>
       </Dialog.Portal>
+      {account && (
+        <ProviderAccounts
+          agent={account.agent}
+          initialInstanceId={account.choice.providerInstanceId ?? ""}
+          accountDetections={accountChecks}
+          onAccountDetection={rememberAccountDetection}
+          onSelect={(providerInstanceId) => {
+            if (providerInstanceId !== account.choice.providerInstanceId)
+              change({ ...account.choice, providerInstanceId, nativeModel: undefined });
+            setAccount(undefined);
+          }}
+          onClose={() => setAccount(undefined)}
+          className="setup-modal"
+          overlayClassName="setup-modal-shade"
+        />
+      )}
+      {model && (
+        <ModelProfileForm
+          profile={model.profile}
+          onSaved={(profileId) => change({ ...model.choice, profileId })}
+          onClose={() => setModel(undefined)}
+          className="setup-modal"
+          overlayClassName="setup-modal-shade"
+        />
+      )}
+      {addingA2a && (
+        <A2aConnectionForm
+          agent={addingA2a}
+          onSaved={(saved) => selectA2a(saved.id)}
+          onClose={() => setAddingA2a(undefined)}
+          className="setup-modal"
+          overlayClassName="setup-modal-shade"
+        />
+      )}
     </Dialog.Root>
   );
 }

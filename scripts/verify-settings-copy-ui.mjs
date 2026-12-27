@@ -105,7 +105,10 @@ console.log("SETTINGS_QA_URL " + server.resolvedUrls.local[0]);
 if (process.argv.includes("--serve")) await new Promise(() => {});
 else {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const context = await browser.newContext({
+    locale: "zh-CN",
+    viewport: { width: 1440, height: 1000 },
+  });
   const page = await context.newPage(),
     errors = [],
     checks = [],

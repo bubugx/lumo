@@ -1,16 +1,23 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton } from "@lumo/ui";
 import * as Dialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import {
   Children,
   cloneElement,
+  createContext,
   isValidElement,
+  useContext,
   useRef,
+  type CSSProperties,
   type ReactElement,
   type ReactNode,
   type FormHTMLAttributes,
 } from "react";
 import { useFloatingDrag } from "../lib/use-floating-drag";
+
+const ModalDepth = createContext(0);
+
 function splitContent(children: ReactNode) {
   const items = Children.toArray(children);
   const footerIndex = items.findIndex(
@@ -84,6 +91,8 @@ export function Modal({
   onExitComplete?: () => void;
 }) {
   const drag = useFloatingDrag();
+  const depth = useContext(ModalDepth);
+  const layer = { "--modal-depth": depth } as CSSProperties;
   const returnFocus = useRef<HTMLElement | null>(null);
   return (
     <Dialog.Root
@@ -95,12 +104,15 @@ export function Modal({
       <Dialog.Portal>
         <Dialog.Overlay
           className={`modal-shade ${overlayClassName}`}
+          style={layer}
+          data-nested={depth > 0 || undefined}
           data-preparing={preparing || undefined}
         />
         <Dialog.Content
           ref={drag.ref}
-          style={drag.style}
+          style={{ ...layer, ...drag.style }}
           className={`modal ${className}`}
+          data-nested={depth > 0 || undefined}
           data-preparing={preparing || undefined}
           onOpenAutoFocus={() => {
             returnFocus.current = document.activeElement as HTMLElement | null;
@@ -145,12 +157,12 @@ export function Modal({
           <div className="modal-header floating-drag-handle" {...drag.handle}>
             <Dialog.Title>{title}</Dialog.Title>
             <Dialog.Close asChild>
-              <UiButton className="icon-button" title="关闭弹窗">
+              <UiButton className="icon-button" title={translate("关闭弹窗", "Close the window")}>
                 <X size={18} />
               </UiButton>
             </Dialog.Close>
           </div>
-          {content(children)}
+          <ModalDepth.Provider value={depth + 1}>{content(children)}</ModalDepth.Provider>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

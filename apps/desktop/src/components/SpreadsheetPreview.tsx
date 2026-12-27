@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { Button, ErrorState } from "@lumo/ui";
 import { Select } from "./Select";
@@ -10,7 +11,7 @@ const cellsPerPage = 5000;
 export default function SpreadsheetPreview({
   data,
   delimiter,
-  sheetName = "表格",
+  sheetName = translate("表格", "Spreadsheet"),
 }: {
   data: Uint8Array | string;
   delimiter?: "," | "\t";
@@ -32,7 +33,13 @@ export default function SpreadsheetPreview({
         setSheets([{ name: sheetName, ...parseDelimitedSpreadsheet(data, delimiter) }]);
         return;
       }
-      if (typeof data === "string") throw Error("工作簿需要以二进制格式读取。");
+      if (typeof data === "string")
+        throw Error(
+          translate(
+            "工作簿需要以二进制格式读取。",
+            "The workbook needs to be read in binary format.",
+          ),
+        );
       worker = new Worker(new URL("../lib/spreadsheet.worker.ts", import.meta.url), {
         type: "module",
       });
@@ -43,7 +50,7 @@ export default function SpreadsheetPreview({
       };
       worker.onerror = () => {
         worker?.terminate();
-        setError("无法加载工作簿解析器。");
+        setError(translate("无法加载工作簿解析器。", "Could not load the spreadsheet viewer."));
       };
       const buffer = data.slice().buffer;
       worker.postMessage(buffer, [buffer]);
@@ -52,14 +59,22 @@ export default function SpreadsheetPreview({
     }
     return () => worker?.terminate();
   }, [data, delimiter, sheetName]);
-  if (error) return <ErrorState error={error} title="无法预览表格" />;
+  if (error)
+    return (
+      <ErrorState error={error} title={translate("无法预览表格", "Unable to preview table")} />
+    );
   if (!sheets)
     return (
       <div className="tool-empty" role="status">
-        正在读取表格…
+        {translate("正在读取表格…", "Is reading the spreadsheet…")}
       </div>
     );
-  if (!sheets.length) return <div className="tool-empty">此工作簿没有工作表</div>;
+  if (!sheets.length)
+    return (
+      <div className="tool-empty">
+        {translate("此工作簿没有工作表", "This workbook does not have a sheet")}
+      </div>
+    );
   const sheet = sheets[Number(active)] || sheets[0];
   const rowsPerPage = Math.floor(cellsPerPage / Math.max(1, sheet.columns));
   const firstRow = page * rowsPerPage;
@@ -75,11 +90,14 @@ export default function SpreadsheetPreview({
     return text;
   };
   return (
-    <section className="spreadsheet-preview" aria-label="电子表格预览">
+    <section
+      className="spreadsheet-preview"
+      aria-label={translate("电子表格预览", "Spreadsheet Preview")}
+    >
       <header>
         {sheets.length > 1 ? (
           <Select
-            label="工作表"
+            label={translate("工作表", "Worksheet")}
             value={active}
             options={sheets.map((s, i) => ({ value: String(i), label: s.name }))}
             onValueChange={(value) => {
@@ -91,34 +109,46 @@ export default function SpreadsheetPreview({
           <strong className="spreadsheet-sheet-name">{sheet.name}</strong>
         )}
         <span>
-          {sheet.totalRows === undefined ? `前 ${spreadsheetRowLimit} 行` : `${sheet.totalRows} 行`}
-          {` · ${sheet.truncatedColumns ? "前 " : ""}${sheet.columns} 列`}
+          {sheet.totalRows === undefined
+            ? translate("前 {0} 行", "Former {0} line", spreadsheetRowLimit)
+            : translate("{0} 行", "{0} row", sheet.totalRows)}
+          {translate(
+            " · {0}{1} 列",
+            " {0} {1} column",
+            sheet.truncatedColumns ? translate("前 ", "Front ") : "",
+            sheet.columns,
+          )}
           {sheet.totalRows !== undefined && sheet.totalRows > spreadsheetRowLimit
-            ? ` · 预览前 ${spreadsheetRowLimit} 行`
+            ? translate(" · 预览前 {0} 行", " • {0} line prior to preview", spreadsheetRowLimit)
             : ""}
         </span>
       </header>
       {sheet.rows.length > rowsPerPage && (
-        <div className="preview-pagination" role="group" aria-label="表格行分页">
+        <div
+          className="preview-pagination"
+          role="group"
+          aria-label={translate("表格行分页", "Spreadsheet row pagination")}
+        >
           <Button disabled={page === 0} onClick={() => goToPage(page - 1)}>
-            上一页
+            {translate("上一页", "Previous Page")}
           </Button>
           <span>
-            {firstRow + 1}–{lastRow} / {sheet.rows.length} 行
+            {firstRow + 1}–{lastRow} / {sheet.rows.length}
+            {translate(" 行", " Row")}
           </span>
           <Button disabled={lastRow === sheet.rows.length} onClick={() => goToPage(page + 1)}>
-            下一页
+            {translate("下一页", "Next page")}
           </Button>
         </div>
       )}
       <div className="spreadsheet-scroll" ref={scroll}>
         {!sheet.rows.length ? (
-          <div className="tool-empty">此表格没有数据</div>
+          <div className="tool-empty">{translate("此表格没有数据", "Shows no data")}</div>
         ) : (
           <table>
             <thead>
               <tr>
-                <th aria-label="行号" />
+                <th aria-label={translate("行号", "Row number")} />
                 {Array.from({ length: sheet.columns }, (_, i) => (
                   <th key={i}>{columnName(i)}</th>
                 ))}

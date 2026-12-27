@@ -302,7 +302,7 @@ pub(super) async fn reply(
     match c.kind.as_str() {
         "wechat" => super::super::wechat::send(c, notice, None).await,
         "telegram" => {
-            let mut body = json!({"chat_id":item.conversation,"text":providers::truncate(&raw,3800),"reply_parameters":{"message_id":route["messageId"],"allow_sending_without_reply":true}});
+            let mut body = json!({"chat_id":item.conversation,"text":notice.truncate(&raw,3800),"reply_parameters":{"message_id":route["messageId"],"allow_sending_without_reply":true}});
             if route["threadId"].is_number() {
                 body["message_thread_id"] = route["threadId"].clone();
             }
@@ -329,10 +329,10 @@ pub(super) async fn reply(
                 route["messageId"].as_str().ok_or("飞书消息 ID 无效")?,
                 "reply",
             ]);
-            accepted(&request(u.as_str(),Some(&token),json!({"msg_type":"text","content":json!({"text":providers::truncate(&raw,28000)}).to_string()})).await?,"code")
+            accepted(&request(u.as_str(),Some(&token),json!({"msg_type":"text","content":json!({"text":notice.truncate(&raw,28000)}).to_string()})).await?,"code")
         }
         "slack" => {
-            let v=request("https://slack.com/api/chat.postMessage",Some(c.get("botToken")),json!({"channel":item.conversation,"thread_ts":route["threadTs"],"text":providers::truncate(&raw,28000),"mrkdwn":false,"unfurl_links":false,"unfurl_media":false})).await?;
+            let v=request("https://slack.com/api/chat.postMessage",Some(c.get("botToken")),json!({"channel":item.conversation,"thread_ts":route["threadTs"],"text":notice.truncate(&raw,28000),"mrkdwn":false,"unfurl_links":false,"unfurl_media":false})).await?;
             if v["ok"] == true {
                 Ok(())
             } else {
@@ -358,7 +358,7 @@ pub(super) async fn reply(
                 "result" => 3,
                 _ => 4,
             };
-            let req=providers::client(&u)?.post(u).header("Authorization",format!("QQBot {token}")).header("X-Union-Appid",c.get("appId")).json(&json!({"msg_type":0,"content":providers::truncate(&raw,1500),"msg_id":route["messageId"],"msg_seq":seq}));
+            let req=providers::client(&u)?.post(u).header("Authorization",format!("QQBot {token}")).header("X-Union-Appid",c.get("appId")).json(&json!({"msg_type":0,"content":notice.truncate(&raw,1500),"msg_id":route["messageId"],"msg_seq":seq}));
             let v = providers::parse_json(&providers::response(req).await?)?;
             if v["id"].is_string() || v["message_id"].is_string() {
                 Ok(())
@@ -400,7 +400,7 @@ pub(super) async fn reply(
                 &request(
                     u.as_str(),
                     None,
-                    json!({"msgtype":"text","text":{"content":providers::truncate(&raw,3800)}}),
+                    json!({"msgtype":"text","text":{"content":notice.truncate(&raw,3800)}}),
                 )
                 .await?,
                 "errcode",
@@ -417,7 +417,7 @@ pub(super) async fn reply(
                 .ok_or("企微机器人尚未连接")?;
             let (ack, receive) = tokio::sync::oneshot::channel();
             let request_id = format!("lumo-reply-{}", uuid::Uuid::new_v4());
-            tx.send((json!({"cmd":"aibot_send_msg","headers":{"req_id":request_id},"body":{"chatid":item.conversation,"msgtype":"markdown","markdown":{"content":providers::truncate(&raw,14000)}}}),ack)).await.map_err(|_|"企微连接已关闭")?;
+            tx.send((json!({"cmd":"aibot_send_msg","headers":{"req_id":request_id},"body":{"chatid":item.conversation,"msgtype":"markdown","markdown":{"content":notice.truncate(&raw,14000)}}}),ack)).await.map_err(|_|"企微连接已关闭")?;
             tokio::time::timeout(std::time::Duration::from_secs(15), receive)
                 .await
                 .map_err(|_| "企微回复回执超时")?

@@ -1,4 +1,5 @@
 import { emptyImage } from "./empty-art.ts";
+import { uiText } from "./locale-source.ts";
 export { emptyImage };
 const escape = (value: unknown) =>
   String(value ?? "").replace(
@@ -13,7 +14,7 @@ const icons = {
 };
 /** Safe markup for template-based plugins. Action IDs are escaped, never evaluated. */
 export function emptyMarkup({
-  title = "暂无内容",
+  title = uiText("暂无内容", "No content yet"),
   description = "",
   size = "default",
   action,

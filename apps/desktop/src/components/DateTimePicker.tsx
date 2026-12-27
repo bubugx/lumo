@@ -1,5 +1,13 @@
+import { t as translate, useLocale } from "../lib/i18n";
 import { Button as UiButton } from "@lumo/ui";
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Clock3 } from "lucide-react";
 import { Popover } from "./Popover";
 import { Select } from "./Select";
@@ -9,7 +17,19 @@ const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d
 const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const monthStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), 1);
 const localValue = (d: Date) => `${dayKey(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-const weekday = ["日", "一", "二", "三", "四", "五", "六"];
+function pickerDate(value: string) {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date : new Date();
+}
+const weekday = () => [
+  translate("日", "Sun"),
+  translate("一", "Mon"),
+  translate("二", "Tue"),
+  translate("三", "Wed"),
+  translate("四", "Thu"),
+  translate("五", "Fri"),
+  translate("六", "Sat"),
+];
 /** A shared calendar/time popover. The value is local time, never a UTC ISO string. */
 export function DateTimePicker({
   value,
@@ -28,15 +48,31 @@ export function DateTimePicker({
   max?: Date;
   triggerIcon?: ReactNode;
 }) {
+  const locale = useLocale();
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(() => new Date(value));
-  const [month, setMonth] = useState(() => monthStart(new Date(value)));
-  const [focus, setFocus] = useState(() => dayKey(new Date(value)));
+  const [draft, setDraft] = useState(() => pickerDate(value));
+  const [month, setMonth] = useState(() => monthStart(draft));
+  const [focus, setFocus] = useState(() => dayKey(draft));
   const cells = useRef(new Map<string, HTMLButtonElement>());
+  const format = useMemo(
+    () => ({
+      month: new Intl.DateTimeFormat(locale, { year: "numeric", month: "long" }),
+      day: new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", day: "numeric" }),
+      dateTime: new Intl.DateTimeFormat(locale, {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+    }),
+    [locale],
+  );
+  const monthLabel = format.month.format(month);
+  const currentValue = new Date(value);
   function changeOpen(next: boolean) {
     if (next) {
-      const initial = new Date(value);
-      const date = Number.isFinite(initial.getTime()) ? initial : new Date();
+      const date = pickerDate(value);
       setDraft(date);
       setMonth(monthStart(date));
       setFocus(dayKey(date));
@@ -130,7 +166,7 @@ export function DateTimePicker({
     });
   return (
     <Popover
-      label={`选择${label}`}
+      label={translate("选择{0}", "Select {0}", label)}
       onOpenAutoFocus={(event) => {
         event.preventDefault();
         cells.current.get(focus)?.focus();
@@ -150,7 +186,11 @@ export function DateTimePicker({
           {triggerIcon ?? (
             <>
               <CalendarDays size={15} />
-              <span>{value.replaceAll("-", "/").replace("T", " ") || "选择日期和时间"}</span>
+              <span>
+                {Number.isFinite(currentValue.getTime())
+                  ? format.dateTime.format(currentValue)
+                  : translate("选择日期和时间", "Select date and time")}
+              </span>
               <ChevronDown size={13} />
             </>
           )}
@@ -158,13 +198,11 @@ export function DateTimePicker({
       }
     >
       <div className="date-time-month">
-        <span aria-live="polite">
-          {month.getFullYear()} 年 {month.getMonth() + 1} 月
-        </span>
+        <span aria-live="polite">{monthLabel}</span>
         <div>
           <UiButton
             type="button"
-            aria-label="上个月"
+            aria-label={translate("上个月", "Previous month")}
             disabled={previousEnd.getTime() < minimum}
             onClick={() => moveMonth(-1)}
           >
@@ -172,7 +210,7 @@ export function DateTimePicker({
           </UiButton>
           <UiButton
             type="button"
-            aria-label="下个月"
+            aria-label={translate("下个月", "Next Month")}
             disabled={nextStart.getTime() > maximum}
             onClick={() => moveMonth(1)}
           >
@@ -180,13 +218,9 @@ export function DateTimePicker({
           </UiButton>
         </div>
       </div>
-      <div
-        className="date-time-calendar"
-        role="grid"
-        aria-label={`${month.getFullYear()} 年 ${month.getMonth() + 1} 月`}
-      >
+      <div className="date-time-calendar" role="grid" aria-label={monthLabel}>
         <div className="date-time-weekdays" role="row">
-          {weekday.map((day) => (
+          {weekday().map((day) => (
             <span role="columnheader" key={day}>
               {day}
             </span>
@@ -205,7 +239,7 @@ export function DateTimePicker({
                   }}
                   type="button"
                   role="gridcell"
-                  aria-label={`${day.getFullYear()}年${day.getMonth() + 1}月${day.getDate()}日`}
+                  aria-label={format.day.format(day)}
                   aria-selected={key === selected}
                   aria-current={key === today ? "date" : undefined}
                   className={`${day.getMonth() !== month.getMonth() ? "outside" : ""} ${key === today ? "today" : ""}`}
@@ -223,16 +257,16 @@ export function DateTimePicker({
       </div>
       <div className="date-time-clock">
         <Clock3 size={15} />
-        <span>时间</span>
+        <span>{translate("时间", "Time")}</span>
         <Select
-          label={`${label}小时`}
+          label={translate("{0}小时", "{0} hour", label)}
           value={String(draft.getHours())}
           onValueChange={(v) => timePart("hour", v)}
           options={timeOptions("hour", 24)}
         />
         <span>:</span>
         <Select
-          label={`${label}分钟`}
+          label={translate("{0}分钟", "{0} minute", label)}
           value={String(draft.getMinutes())}
           onValueChange={(v) => timePart("minute", v)}
           options={timeOptions("minute", 60)}
@@ -250,7 +284,7 @@ export function DateTimePicker({
             setFocus(dayKey(next));
           }}
         >
-          此刻
+          {translate("此刻", "Now")}
         </UiButton>
         <UiButton
           type="button"
@@ -261,7 +295,7 @@ export function DateTimePicker({
             setOpen(false);
           }}
         >
-          确定
+          {translate("确定", "OK")}
         </UiButton>
       </div>
     </Popover>

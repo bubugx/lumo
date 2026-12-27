@@ -1,3 +1,4 @@
+import { getUiLocale, uiText, useUiLocale } from "@lumo/ui/locale";
 import { isReducedMotion } from "@lumo/ui/motion";
 import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
@@ -57,6 +58,7 @@ import {
   Maximize2,
 } from "lucide-react";
 import { documentIndex, selectedAnchor } from "./anchors.ts";
+import { requirementStages, requirementStatus } from "./workflow-copy.ts";
 const api = (a, args: any = {}) => lumo.invoke("requirements." + a, args);
 const uid = () => crypto.randomUUID();
 // Serialize draft writes, including the last write on a panel/session switch.
@@ -69,14 +71,6 @@ function storeDraft(key, value) {
   job.catch(report);
   return job;
 }
-const statusList: any[] = [
-  ["draft", "草稿"],
-  ["ready", "待开发"],
-  ["developing", "开发中"],
-  ["testing", "测试中"],
-  ["done", "已完成"],
-];
-const statusName = Object.fromEntries(statusList);
 const transitions: Record<string, any> = {
   draft: ["ready"],
   ready: ["draft", "developing"],
@@ -85,20 +79,65 @@ const transitions: Record<string, any> = {
   done: ["developing"],
 };
 const priorityList: any[] = [
-  { value: "low", label: "低优先级" },
-  { value: "normal", label: "普通优先级" },
-  { value: "high", label: "高优先级" },
-  { value: "urgent", label: "紧急" },
+  {
+    value: "low",
+    get label() {
+      return uiText("低优先级", "Low priority");
+    },
+  },
+  {
+    value: "normal",
+    get label() {
+      return uiText("普通优先级", "Normal priority");
+    },
+  },
+  {
+    value: "high",
+    get label() {
+      return uiText("高优先级", "High priority");
+    },
+  },
+  {
+    value: "urgent",
+    get label() {
+      return uiText("紧急", "Urgent");
+    },
+  },
 ];
 const kindList: any[] = [
-  { value: "discussion", label: "讨论" },
-  { value: "development", label: "开发记录" },
-  { value: "testing", label: "测试验收" },
-  { value: "review", label: "需求评审" },
-  { value: "delivery", label: "交付记录" },
+  {
+    value: "discussion",
+    get label() {
+      return uiText("讨论", "Discussion");
+    },
+  },
+  {
+    value: "development",
+    get label() {
+      return uiText("开发记录", "Development note");
+    },
+  },
+  {
+    value: "testing",
+    get label() {
+      return uiText("测试验收", "Test and acceptance");
+    },
+  },
+  {
+    value: "review",
+    get label() {
+      return uiText("需求评审", "Requirements review");
+    },
+  },
+  {
+    value: "delivery",
+    get label() {
+      return uiText("交付记录", "Delivery note");
+    },
+  },
 ];
 const date = (v) =>
-  new Intl.DateTimeFormat("zh-CN", {
+  new Intl.DateTimeFormat(getUiLocale(), {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -116,7 +155,7 @@ function Status({ value, workflow }: any) {
   return (
     <span className={"status status-" + value}>
       <span aria-hidden="true" />
-      {workflow?.states?.find((s) => s.id === value)?.label || statusName[value] || value}
+      {requirementStatus(value, workflow?.states?.find((s) => s.id === value)?.label)}
     </span>
   );
 }
@@ -133,12 +172,14 @@ function AssociationPicker({ value, onChange, catalog, ctx, disabled = false }: 
     [tab, setTab] = useState("sessions"),
     [search, setSearch] = useState("");
   const groups: any[] = [
-    ["sessionIds", "sessions", "会话"],
-    ["projectIds", "projects", "项目"],
+    ["sessionIds", "sessions", uiText("会话", "Session")],
+    ["projectIds", "projects", uiText("项目", "Project")],
   ];
   const label = (key, id) =>
     (catalog[key] || []).find((t) => t.id === id)?.name ||
-    (key === "sessions" && id === ctx.sessionId ? ctx.sessionName : "已移除或归档的关联");
+    (key === "sessions" && id === ctx.sessionId
+      ? ctx.sessionName
+      : uiText("已移除或归档的关联", "Removed or archived association"));
   const toggle = (key, id) =>
     onChange({
       ...value,
@@ -155,18 +196,26 @@ function AssociationPicker({ value, onChange, catalog, ctx, disabled = false }: 
       <Button
         type="button"
         className="association-trigger"
-        aria-label="选择关联会话或项目"
+        aria-label={uiText("选择关联会话或项目", "Link sessions or projects")}
         aria-expanded={expanded}
         disabled={disabled}
         onClick={() => setExpanded(!expanded)}
       >
         <Link2 size={17} />
         <span>
-          <strong>关联会话与项目</strong>
+          <strong>{uiText("关联会话与项目", "Linked sessions and projects")}</strong>
           <small>
             {value.sessionIds.length || value.projectIds.length
-              ? `${value.sessionIds.length} 个会话 · ${value.projectIds.length} 个项目`
-              : "选择已有会话或项目，可多选"}
+              ? uiText(
+                  "{0} 个会话 · {1} 个项目",
+                  "Sessions: {0} · Projects: {1}",
+                  value.sessionIds.length,
+                  value.projectIds.length,
+                )
+              : uiText(
+                  "选择已有会话或项目，可多选",
+                  "Select one or more existing sessions or projects",
+                )}
           </small>
         </span>
         <ChevronDown size={16} />
@@ -180,7 +229,7 @@ function AssociationPicker({ value, onChange, catalog, ctx, disabled = false }: 
                 <span>{label(group, id)}</span>
                 <IconButton
                   icon={X}
-                  label={`移除${title}关联 ${label(group, id)}`}
+                  label={uiText("移除{0}关联 {1}", "Unlink {0} {1}", title, label(group, id))}
                   disabled={disabled}
                   onClick={() => toggle(key, id)}
                 />
@@ -191,10 +240,14 @@ function AssociationPicker({ value, onChange, catalog, ctx, disabled = false }: 
       )}
       {expanded && (
         <div className="association-options">
-          <div className="association-tabs" role="tablist" aria-label="关联目标类型">
+          <div
+            className="association-tabs"
+            role="tablist"
+            aria-label={uiText("关联目标类型", "Association type")}
+          >
             {[
-              ["sessions", "会话"],
-              ["projects", "项目"],
+              ["sessions", uiText("会话", "Session")],
+              ["projects", uiText("项目", "Project")],
             ].map(([id, title]) => (
               <Button
                 key={id}
@@ -216,25 +269,33 @@ function AssociationPicker({ value, onChange, catalog, ctx, disabled = false }: 
             <div className="association-search">
               <Search size={15} />
               <Input
-                aria-label="搜索关联目标"
+                aria-label={uiText("搜索关联目标", "Search link targets")}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder={tab === "sessions" ? "搜索已有会话…" : "搜索已有项目…"}
+                placeholder={
+                  tab === "sessions"
+                    ? uiText("搜索已有会话…", "Search sessions…")
+                    : uiText("搜索已有项目…", "Search projects…")
+                }
               />
             </div>
           )}
           <div
             className="association-results"
             role="group"
-            aria-label={tab === "sessions" ? "可关联会话" : "可关联项目"}
+            aria-label={
+              tab === "sessions"
+                ? uiText("可关联会话", "Available sessions")
+                : uiText("可关联项目", "Available projects")
+            }
           >
             {!rows.length && (
               <p className="association-empty">
                 {searchable && search
-                  ? "没有匹配的结果"
+                  ? uiText("没有匹配的结果", "No matching results")
                   : tab === "sessions"
-                    ? "暂无可关联会话"
-                    : "暂无可关联项目"}
+                    ? uiText("暂无可关联会话", "No sessions to link")
+                    : uiText("暂无可关联项目", "No projects to link")}
               </p>
             )}
             {rows.map((t) => (
@@ -242,7 +303,12 @@ function AssociationPicker({ value, onChange, catalog, ctx, disabled = false }: 
                 key={t.id}
                 type="button"
                 className="association-option"
-                aria-label={`关联${tab === "sessions" ? "会话" : "项目"} ${t.name}`}
+                aria-label={uiText(
+                  "关联{0} {1}",
+                  "Link {0} {1}",
+                  tab === "sessions" ? uiText("会话", "Session") : uiText("项目", "Project"),
+                  t.name,
+                )}
                 aria-pressed={value[key].includes(t.id)}
                 disabled={disabled}
                 onClick={() => toggle(key, t.id)}
@@ -251,12 +317,12 @@ function AssociationPicker({ value, onChange, catalog, ctx, disabled = false }: 
                   {value[key].includes(t.id) && <Check size={13} />}
                 </span>
                 <span className="association-option-name">
-                  <strong>{t.name || "未命名"}</strong>
+                  <strong>{t.name || uiText("未命名", "Untitled")}</strong>
                   {tab === "sessions" && (
                     <small>
                       {(catalog.projects || []).find((p) => p.id === t.workspaceId)?.name ||
-                        "独立会话"}
-                      {t.id === ctx.sessionId ? " · 当前会话" : ""}
+                        uiText("独立会话", "Standalone session")}
+                      {t.id === ctx.sessionId ? uiText(" · 当前会话", " · Current session") : ""}
                     </small>
                   )}
                 </span>
@@ -266,7 +332,10 @@ function AssociationPicker({ value, onChange, catalog, ctx, disabled = false }: 
         </div>
       )}
       <p className="association-help">
-        一个需求可以关联多个会话与项目。关联项目后，该项目的会话也可打开此需求。
+        {uiText(
+          "一个需求可以关联多个会话与项目。关联项目后，该项目的会话也可打开此需求。",
+          "A requirement can link to multiple sessions and projects. When you link a project, its sessions can open the requirement.",
+        )}
       </p>
     </div>
   );
@@ -315,7 +384,7 @@ function commentExtension(comments, onSelect) {
                     {
                       class: "comment-highlight",
                       "data-comment": c.id,
-                      title: "查看段落讨论",
+                      title: uiText("查看段落讨论", "View paragraph discussion"),
                     },
                   ),
                 );
@@ -340,6 +409,7 @@ function commentExtension(comments, onSelect) {
   });
 }
 function App() {
+  useUiLocale();
   const [ctx, setCtx] = useState<any>({ sessionId: "", surface: "sidebar" }),
     [items, setItems] = useState<any>([]),
     [availableStates, setAvailableStates] = useState<any>([]),
@@ -509,7 +579,7 @@ function App() {
       setCreateTitle("");
       setBound(d.associations?.sessionIds?.includes(ctx.sessionId) ? d.id : "");
       void refresh();
-      message("需求已创建", "success");
+      message(uiText("需求已创建", "Requirement created"), "success");
     } catch (e) {
       report(e);
     } finally {
@@ -527,7 +597,7 @@ function App() {
                 <FileText size={22} />
               </span>
               <div>
-                <h1>需求空间</h1>
+                <h1>{uiText("需求空间", "Requirements")}</h1>
               </div>
             </div>
             <div className="hub-header-actions">
@@ -536,7 +606,7 @@ function App() {
                 onClick={() => setGroupEditor({ name: "", create: true })}
               >
                 <Tags size={16} />
-                新建分组
+                {uiText("新建分组", "New group")}
               </Button>
               <Button
                 className="primary"
@@ -545,39 +615,41 @@ function App() {
                 onClick={startCreate}
               >
                 <Plus size={16} />
-                新建需求
+                {uiText("新建需求", "New requirement")}
               </Button>
             </div>
           </header>
           <main className="hub-content">
             <div className="management-summary">
-              <span>{total} 份需求</span>
+              <span>
+                {total} {uiText("份需求", "requirements")}
+              </span>
               <div className="view-switch">
                 <Button aria-pressed={listMode === "list"} onClick={() => setListMode("list")}>
-                  需求列表
+                  {uiText("需求列表", "Requirements list")}
                 </Button>
                 <Button aria-pressed={listMode === "gantt"} onClick={() => setListMode("gantt")}>
                   <CalendarDays size={14} />
-                  甘特图
+                  {uiText("甘特图", "Gantt chart")}
                 </Button>
               </div>
             </div>
             <div className="filters">
               <Select
-                label="需求分组方式"
+                label={uiText("需求分组方式", "Group requirements by")}
                 value={groupMode}
                 onValueChange={setGroupMode}
                 options={[
-                  { value: "project", label: "按项目分组" },
-                  { value: "tag", label: "按自定义分组" },
+                  { value: "project", label: uiText("按项目分组", "Group by project") },
+                  { value: "tag", label: uiText("按自定义分组", "Use custom groups") },
                 ]}
               />
 
               <div className="search">
                 <Search size={16} />
                 <Input
-                  aria-label="搜索需求"
-                  placeholder="搜索标题、编号或正文…"
+                  aria-label={uiText("搜索需求", "Search requirements")}
+                  placeholder={uiText("搜索标题、编号或正文…", "Search title, number, or content…")}
                   value={query}
                   onChange={(e) => {
                     setQuery(e.target.value);
@@ -586,17 +658,17 @@ function App() {
                 />
               </div>
               <Select
-                label="筛选需求状态"
+                label={uiText("筛选需求状态", "Filter requirements by status")}
                 value={filter}
                 onValueChange={(v) => {
                   setFilter(v);
                   setPage(0);
                 }}
                 options={[
-                  { value: "", label: "所有状态" },
+                  { value: "", label: uiText("所有状态", "All statuses") },
                   ...availableStates.map((s) => ({
                     value: s.id,
-                    label: s.label,
+                    label: requirementStatus(s.id, s.label),
                   })),
                 ]}
               />
@@ -609,18 +681,23 @@ function App() {
                 }}
               >
                 <Archive size={15} />
-                已归档
+                {uiText("已归档", "Archived")}
               </Button>
             </div>
             {error ? (
               <div className="empty">
                 <MessageFeedback>{error}</MessageFeedback>
-                <p>暂时无法读取需求，请重试。</p>
-                <Button onClick={() => void refresh()}>重试</Button>
+                <p>
+                  {uiText(
+                    "暂时无法读取需求，请重试。",
+                    "Requirements could not be loaded. Try again.",
+                  )}
+                </p>
+                <Button onClick={() => void refresh()}>{uiText("重试", "Retry")}</Button>
               </div>
             ) : loading ? (
               <div className="empty" role="status">
-                正在读取需求…
+                {uiText("正在读取需求…", "Loading requirements…")}
               </div>
             ) : !items.length &&
               !(groupMode === "tag" && customGroups.length && !query && !filter && !archived) ? (
@@ -628,15 +705,21 @@ function App() {
                 <FileText size={35} />
                 <h3>
                   {query || filter
-                    ? "没有匹配的需求"
+                    ? uiText("没有匹配的需求", "No matching requirements")
                     : archived
-                      ? "暂无已归档需求"
-                      : "把下一个好想法写下来"}
+                      ? uiText("暂无已归档需求", "No archived requirements")
+                      : uiText("把下一个好想法写下来", "Capture your next idea")}
                 </h3>
                 <p>
                   {query || filter || archived
-                    ? "调整关键词或筛选条件后，再查看需求列表。"
-                    : "创建需求文档，与团队讨论细节，再跟进开发和验收。"}
+                    ? uiText(
+                        "调整关键词或筛选条件后，再查看需求列表。",
+                        "Change the search or filters to see matching requirements.",
+                      )
+                    : uiText(
+                        "创建需求文档，与团队讨论细节，再跟进开发和验收。",
+                        "Create a requirement, discuss the details with your team, and follow development and acceptance.",
+                      )}
                 </p>
                 <Button
                   disabled={loading || saving}
@@ -651,15 +734,19 @@ function App() {
                       : startCreate
                   }
                 >
-                  {query || filter || archived ? "清除筛选" : "创建第一份需求"}
+                  {query || filter || archived
+                    ? uiText("清除筛选", "Clear filters")
+                    : uiText("创建第一份需求", "Create a requirement")}
                   <ArrowUpRight size={15} />
                 </Button>
               </div>
             ) : (
               <>
                 <div className="list-label">
-                  <span>需求文档 · {total}</span>
-                  <span>最近更新</span>
+                  <span>
+                    {uiText("需求文档 ·", "Requirements ·")} {total}
+                  </span>
+                  <span>{uiText("最近更新", "Last updated")}</span>
                 </div>
                 {listMode === "gantt" ? (
                   <Gantt items={items} onOpen={open} />
@@ -677,15 +764,19 @@ function App() {
                   />
                 )}
                 {total > 50 && (
-                  <div className="pagination" aria-label="需求列表分页">
+                  <div
+                    className="pagination"
+                    aria-label={uiText("需求列表分页", "Requirements pagination")}
+                  >
                     <span>
-                      第 {page * 50 + 1}–{Math.min(total, (page + 1) * 50)} 份，共 {total} 份
+                      {uiText("第", "Showing")} {page * 50 + 1}–{Math.min(total, (page + 1) * 50)}{" "}
+                      {uiText("份，共", "of")} {total} {uiText("份", "requirements")}
                     </span>
                     <Button disabled={page === 0} onClick={() => setPage(page - 1)}>
-                      上一页
+                      {uiText("上一页", "Previous page")}
                     </Button>
                     <Button disabled={(page + 1) * 50 >= total} onClick={() => setPage(page + 1)}>
-                      下一页
+                      {uiText("下一页", "Next page")}
                     </Button>
                   </div>
                 )}
@@ -694,9 +785,9 @@ function App() {
             <footer className="hub-footer">
               <span>
                 <span className="online-dot" />
-                本机持久保存
+                {uiText("本机持久保存", "Saved locally")}
               </span>
-              <span>需求 · 讨论 · 交付</span>
+              <span>{uiText("需求 · 讨论 · 交付", "Requirements · Discussion · Delivery")}</span>
             </footer>
           </main>
         </>
@@ -718,22 +809,33 @@ function App() {
         />
       )}
       {create && (
-        <Dialog title="新建需求" onClose={() => !saving && setCreate(false)}>
+        <Dialog
+          title={uiText("新建需求", "New requirement")}
+          onClose={() => !saving && setCreate(false)}
+        >
           <form onSubmit={createDoc}>
             <div className="modal-body">
               <label>
-                需求标题
+                {uiText("需求标题", "Requirement title")}
                 <Input
                   autoFocus
-                  aria-label="需求标题"
-                  placeholder="例如：支持团队共享任务看板"
+                  aria-label={uiText("需求标题", "Requirement title")}
+                  placeholder={uiText(
+                    "例如：支持团队共享任务看板",
+                    "Example: Share task boards across the team",
+                  )}
                   value={createTitle}
                   maxLength={160}
                   onChange={(e) => setCreateTitle(e.target.value)}
                   required
                 />
               </label>
-              <p className="form-help">先给想法一个名字，创建后完善正文、验收标准和讨论。</p>
+              <p className="form-help">
+                {uiText(
+                  "先给想法一个名字，创建后完善正文、验收标准和讨论。",
+                  "Give your idea a title. Then add details, acceptance criteria, and discussion.",
+                )}
+              </p>
               <AssociationPicker
                 value={createAssociations}
                 onChange={setCreateAssociations}
@@ -744,7 +846,7 @@ function App() {
             </div>
             <footer>
               <Button type="button" onClick={() => setCreate(false)} disabled={saving}>
-                取消
+                {uiText("取消", "Cancel")}
               </Button>
               <Button
                 className="primary"
@@ -752,7 +854,9 @@ function App() {
                 loading={saving}
                 disabled={saving || !createTitle.trim()}
               >
-                {saving ? "正在创建…" : "创建需求"}
+                {saving
+                  ? uiText("正在创建…", "Creating…")
+                  : uiText("创建需求", "Create requirement")}
               </Button>
             </footer>
           </form>
@@ -760,7 +864,11 @@ function App() {
       )}
       {groupEditor && (
         <Dialog
-          title={groupEditor.create ? "新建分组" : "管理分组"}
+          title={
+            groupEditor.create
+              ? uiText("新建分组", "New group")
+              : uiText("管理分组", "Manage group")
+          }
           onClose={() => setGroupEditor(null)}
         >
           <GroupEditor
@@ -791,7 +899,13 @@ function GroupEditor({ group, onClose, onSaved }: any) {
     let live = true;
     (async () => {
       const current = (await api("groups")).groups.find((g) => g.name === group.name);
-      if (!current) throw Error("分组已移除，请关闭后重试");
+      if (!current)
+        throw Error(
+          uiText(
+            "分组已移除，请关闭后重试",
+            "This group was removed. Close the dialog and try again.",
+          ),
+        );
       const all: any[] = [];
       for (const archived of [false, true]) {
         let offset = 0;
@@ -828,7 +942,12 @@ function GroupEditor({ group, onClose, onSaved }: any) {
         commandId: uid(),
       });
       await onSaved();
-      message(group.create ? "分组已创建" : "分组已更新", "success");
+      message(
+        group.create
+          ? uiText("分组已创建", "Group created")
+          : uiText("分组已更新", "Group updated"),
+        "success",
+      );
     } catch (e) {
       setError(e.message);
     } finally {
@@ -837,11 +956,17 @@ function GroupEditor({ group, onClose, onSaved }: any) {
   }
   async function remove() {
     if (
-      !(await confirmAction("删除分组后，需求文档和讨论仍会保留，仅移除此分组归属。", {
-        title: "删除分组",
-        confirmText: "删除分组",
-        danger: true,
-      }))
+      !(await confirmAction(
+        uiText(
+          "删除分组后，需求文档和讨论仍会保留，仅移除此分组归属。",
+          "Deleting the group removes its memberships. The requirements and discussions remain available.",
+        ),
+        {
+          title: uiText("删除分组", "Delete group"),
+          confirmText: uiText("删除分组", "Delete group"),
+          danger: true,
+        },
+      ))
     )
       return;
     setBusy(true);
@@ -853,7 +978,7 @@ function GroupEditor({ group, onClose, onSaved }: any) {
         commandId: uid(),
       });
       await onSaved();
-      message("分组已删除", "success");
+      message(uiText("分组已删除", "Group deleted"), "success");
     } catch (e) {
       setError(e.message);
     } finally {
@@ -864,9 +989,9 @@ function GroupEditor({ group, onClose, onSaved }: any) {
     <form onSubmit={submit}>
       <div className="modal-body group-editor-body">
         <label>
-          分组名称
+          {uiText("分组名称", "Group name")}
           <Input
-            aria-label="分组名称"
+            aria-label={uiText("分组名称", "Group name")}
             value={name}
             maxLength={80}
             required
@@ -878,18 +1003,23 @@ function GroupEditor({ group, onClose, onSaved }: any) {
         {!group.create && (
           <>
             <label>
-              分组内需求
+              {uiText("分组内需求", "Group requirements")}
               <Input
-                aria-label="搜索分组需求"
-                placeholder="搜索标题或编号"
+                aria-label={uiText("搜索分组需求", "Search group requirements")}
+                placeholder={uiText("搜索标题或编号", "Search title or number")}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
             </label>
-            <span className="group-selection-count">已选择 {members.length} 份需求</span>
-            <div className="group-document-picker" aria-label="选择分组需求">
+            <span className="group-selection-count">
+              {uiText("已选择", "Selected")} {members.length} {uiText("份需求", "requirements")}
+            </span>
+            <div
+              className="group-document-picker"
+              aria-label={uiText("选择分组需求", "Select requirements for this group")}
+            >
               {loading ? (
-                <p role="status">正在读取需求…</p>
+                <p role="status">{uiText("正在读取需求…", "Loading requirements…")}</p>
               ) : (
                 docs
                   .filter((d) => (d.title + d.number).toLowerCase().includes(query.toLowerCase()))
@@ -909,20 +1039,30 @@ function GroupEditor({ group, onClose, onSaved }: any) {
                       <span>
                         <small>
                           {d.number}
-                          {d.archived ? " · 已归档" : ""}
+                          {d.archived ? uiText(" · 已归档", " · Archived") : ""}
                         </small>
                         <strong>{d.title}</strong>
                       </span>
                     </label>
                   ))
               )}
-              {!loading && !docs.length && <p>暂无需求，创建需求后可在这里加入分组。</p>}
+              {!loading && !docs.length && (
+                <p>
+                  {uiText(
+                    "暂无需求，创建需求后可在这里加入分组。",
+                    "Create a requirement, then add it to this group.",
+                  )}
+                </p>
+              )}
             </div>
           </>
         )}
         {group.create && (
           <p className="association-help">
-            创建后可在分组行点击“管理”，选择已有需求加入。空分组也会保留。
+            {uiText(
+              "创建后可在分组行点击“管理”，选择已有需求加入。空分组也会保留。",
+              "After creating the group, choose Manage in its row to add requirements. Empty groups are preserved.",
+            )}
           </p>
         )}
         {error && <MessageFeedback>{error}</MessageFeedback>}
@@ -935,14 +1075,18 @@ function GroupEditor({ group, onClose, onSaved }: any) {
             onClick={remove}
             disabled={busy || loading || !!error}
           >
-            删除分组
+            {uiText("删除分组", "Delete group")}
           </Button>
         )}
         <Button type="button" disabled={busy} onClick={onClose}>
-          取消
+          {uiText("取消", "Cancel")}
         </Button>
         <Button className="primary" type="submit" disabled={busy || loading || !name.trim()}>
-          {busy ? "保存中…" : group.create ? "创建分组" : "保存分组"}
+          {busy
+            ? uiText("保存中…", "Saving…")
+            : group.create
+              ? uiText("创建分组", "Create group")
+              : uiText("保存分组", "Save group")}
         </Button>
       </footer>
     </form>
@@ -1025,12 +1169,14 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
     };
   }, []);
   const flow = doc.workflow || {
-    states: statusList.map(([id, label]) => ({ id, label })),
+    states: requirementStages,
     transitions: Object.entries(transitions).flatMap(([from, targets]) =>
       targets.map((to) => ({ from, to })),
     ),
   };
-  const stageNames = Object.fromEntries(flow.states.map((s) => [s.id, s.label]));
+  const stageNames = Object.fromEntries(
+    flow.states.map((s) => [s.id, requirementStatus(s.id, s.label)]),
+  );
   const comments = useRef(doc.comments);
   comments.current = doc.comments;
   const selectComment = useRef<any>(null);
@@ -1054,12 +1200,12 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
   const loaded = useRef(doc.revision);
   const editor = useDocumentEditor({
     extensions: [commentExtension(comments, selectComment)],
-    label: "需求正文",
+    label: uiText("需求正文", "Requirement content"),
     content: doc.document,
     editable: false,
     editorProps: {
       attributes: {
-        "aria-label": "需求正文",
+        "aria-label": uiText("需求正文", "Requirement content"),
         class: "lde-prose requirement-prose",
       },
     },
@@ -1182,7 +1328,7 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
       setBase(d.revision);
       loaded.current = d.revision;
       onDoc(d);
-      message("需求已保存", "success");
+      message(uiText("需求已保存", "Requirement saved"), "success");
     } catch (e) {
       report(e);
       setConflict(true);
@@ -1191,7 +1337,13 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
     }
   }
   async function back() {
-    if (dirty && !(await confirmAction("正文尚未保存，确认放弃本次修改？"))) return;
+    if (
+      dirty &&
+      !(await confirmAction(
+        uiText("正文尚未保存，确认放弃本次修改？", "Discard unsaved changes to the content?"),
+      ))
+    )
+      return;
     if (!pendingDraft) {
       draftState.current = null;
       await storeDraft(draftKey, null);
@@ -1210,14 +1362,20 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
       isDirty.current = true;
       setConflict(pendingDraft.base !== doc.revision);
       setPendingDraft(null);
-      message("已恢复本机未保存的草稿", "info");
+      message(uiText("已恢复本机未保存的草稿", "The unsaved local draft was restored"), "info");
     }
     editor.setEditable(true, false);
     setEditing(true);
   }
   async function cancelEdit() {
     if (!editing) return;
-    if (dirty && !(await confirmAction("放弃当前未保存的修改？"))) return;
+    if (
+      dirty &&
+      !(await confirmAction(
+        uiText("放弃当前未保存的修改？", "Discard the current unsaved changes?"),
+      ))
+    )
+      return;
     draftState.current = null;
     if (dirty) editor?.commands.setContent(doc.document, { emitUpdate: false });
     setTitle(doc.title);
@@ -1233,7 +1391,10 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
   async function addComment(e) {
     e.preventDefault();
     if (dirty) {
-      message("请先保存正文，再添加讨论", "info");
+      message(
+        uiText("请先保存正文，再添加讨论", "Save the content before adding a discussion"),
+        "info",
+      );
       return;
     }
     const args: Record<string, any> = {
@@ -1249,12 +1410,18 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
       setAnchor(null);
       setReply(null);
       setSide("comments");
-      message("讨论已记录", "success");
+      message(uiText("讨论已记录", "Discussion added"), "success");
     }
   }
   async function sendToAgent() {
     try {
-      if (!ctx.sessionId) throw Error("请先创建或选择会话，再关联此需求");
+      if (!ctx.sessionId)
+        throw Error(
+          uiText(
+            "请先创建或选择会话，再关联此需求",
+            "Create or select a session before linking this requirement",
+          ),
+        );
       if (!bound) {
         const d = await mutate("bind", {});
         if (!d) return;
@@ -1263,9 +1430,18 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
       await lumo.invoke("composer.write", {
         mode: "append",
         references: [{ sourceId: "documents", itemId: doc.id }],
-        text: "请处理此需求。执行开发、测试或评审时，请记录过程、产出和验收结论，并按实际进度更新需求状态。",
+        text: uiText(
+          "请处理此需求。执行开发、测试或评审时，请记录过程、产出和验收结论，并按实际进度更新需求状态。",
+          "Work on this requirement. Record progress, results, and acceptance decisions during development, testing, or review. Update the requirement status as work progresses.",
+        ),
       });
-      message("已添加到会话输入框，请确认后发送", "success");
+      message(
+        uiText(
+          "已添加到会话输入框，请确认后发送",
+          "Added to the session composer. Review it before sending.",
+        ),
+        "success",
+      );
     } catch (e) {
       report(e);
     }
@@ -1275,8 +1451,12 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
     <div className="detail">
       <header className="detail-nav">
         <div>
-          <IconButton icon={ArrowLeft} label="返回需求列表" onClick={() => void back()} />
-          <span>需求空间</span>
+          <IconButton
+            icon={ArrowLeft}
+            label={uiText("返回需求列表", "Back to requirements")}
+            onClick={() => void back()}
+          />
+          <span>{uiText("需求空间", "Requirements")}</span>
           <ChevronRight size={13} />
           <strong>{doc.number}</strong>
           <div className="header-metadata">
@@ -1288,7 +1468,7 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
         <div className="header-actions">
           {editing && (
             <Select
-              label="需求优先级"
+              label={uiText("需求优先级", "Requirement priority")}
               value={priority}
               options={priorityList}
               onValueChange={(v) => {
@@ -1299,7 +1479,7 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
           )}
           <Button
             className="header-binding"
-            aria-label="管理关联"
+            aria-label={uiText("管理关联", "Manage associations")}
             disabled={saving || dirty || doc.archived}
             onClick={() =>
               setAssociationEdit({
@@ -1310,7 +1490,7 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
             }
           >
             <Link2 size={14} />
-            管理关联
+            {uiText("管理关联", "Manage associations")}
             <span>
               {(doc.associations?.sessionIds?.length || 0) +
                 (doc.associations?.projectIds?.length || 0)}
@@ -1318,17 +1498,21 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
           </Button>
           <IconButton
             icon={Settings2}
-            label="需求属性与排期"
+            label={uiText("需求属性与排期", "Requirement properties and schedule")}
             disabled={dirty || saving || doc.archived}
             onClick={() => setProperties(true)}
           />
-          <IconButton icon={RefreshCw} label="刷新需求" onClick={() => void onRefresh()} />
+          <IconButton
+            icon={RefreshCw}
+            label={uiText("刷新需求", "Refresh requirement")}
+            onClick={() => void onRefresh()}
+          />
         </div>
         <div className="detail-controls">
           <div className="view-switch">
             <Button aria-pressed={!editing} onClick={() => void cancelEdit()}>
               <Eye size={14} />
-              阅读
+              {uiText("阅读", "Read")}
             </Button>
             <Button
               aria-pressed={editing}
@@ -1336,13 +1520,15 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
               onClick={startEdit}
             >
               <Pencil size={14} />
-              编辑
+              {uiText("编辑", "Edit")}
             </Button>
           </div>
           <div className="toolbar-actions">
             {editing && (
               <>
-                <span className="save-hint">{dirty ? "未保存" : "已保存"}</span>
+                <span className="save-hint">
+                  {dirty ? uiText("未保存", "Unsaved") : uiText("已保存", "Saved")}
+                </span>
                 <Button
                   className="primary"
                   onClick={() => void save()}
@@ -1350,21 +1536,24 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
                   disabled={saving || !dirty}
                 >
                   <Save size={14} />
-                  {saving ? "保存中…" : "保存"}
+                  {saving ? uiText("保存中…", "Saving…") : uiText("保存", "Save")}
                 </Button>
               </>
             )}
             {ctx.surface === "tool" && (
               <Button onClick={() => void sendToAgent()} disabled={saving || dirty || doc.archived}>
                 <ArrowUpRight size={15} />
-                交给 Agent
+                {uiText("交给 Agent", "Assign to Agent")}
               </Button>
             )}
           </div>
         </div>
       </header>
       {properties && (
-        <Dialog title="需求属性与排期" onClose={() => setProperties(false)}>
+        <Dialog
+          title={uiText("需求属性与排期", "Requirement properties and schedule")}
+          onClose={() => setProperties(false)}
+        >
           <PropertiesForm
             doc={doc}
             roles={roles}
@@ -1382,7 +1571,7 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
       {workflowEdit && (
         <Dialog
           className="workflow-modal"
-          title="配置需求状态流程"
+          title={uiText("配置需求状态流程", "Configure requirement workflow")}
           onClose={() => setWorkflowEdit(false)}
         >
           <WorkflowForm
@@ -1400,7 +1589,7 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
       )}
       {ganttExpanded && (
         <Dialog
-          title="需求执行甘特图"
+          title={uiText("需求执行甘特图", "Requirement execution chart")}
           className="gantt-expanded"
           onClose={() => setGanttExpanded(false)}
         >
@@ -1435,13 +1624,13 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
           <section className="document-heading">
             <div className="document-kicker">
               <span>{doc.number}</span>
-              <span>需求文档</span>
-              {doc.archived && <span>已归档</span>}
+              <span>{uiText("需求文档", "Requirement document")}</span>
+              {doc.archived && <span>{uiText("已归档", "Archived")}</span>}
             </div>
             {editing ? (
               <Input
                 className="title-input"
-                aria-label="编辑需求标题"
+                aria-label={uiText("编辑需求标题", "Edit requirement title")}
                 value={title}
                 maxLength={160}
                 onChange={(e) => {
@@ -1471,7 +1660,7 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
               ctx.surface === "tool" && (
                 <div className="related-requirements">
                   <Select
-                    label="切换关联需求"
+                    label={uiText("切换关联需求", "Switch linked requirement")}
                     disabled={dirty || saving}
                     value={doc.id}
                     onValueChange={async (id) => {
@@ -1500,17 +1689,31 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
           </section>
           {conflict && (
             <div className="conflict" role="status">
-              <strong>其他成员更新了这份需求</strong>
-              <p>你的修改仍保留在编辑器中。可复制内容后重新载入，合并后保存，避免覆盖团队更新。</p>
+              <strong>
+                {uiText("其他成员更新了这份需求", "Another team member updated this requirement")}
+              </strong>
+              <p>
+                {uiText(
+                  "你的修改仍保留在编辑器中。可复制内容后重新载入，合并后保存，避免覆盖团队更新。",
+                  "Your edits remain in the editor. Copy them before reloading, then merge the updates before saving.",
+                )}
+              </p>
               <Button
                 onClick={async () => {
-                  if (await confirmAction("确认载入最新版本？当前未保存的正文会被替换。")) {
+                  if (
+                    await confirmAction(
+                      uiText(
+                        "确认载入最新版本？当前未保存的正文会被替换。",
+                        "Load the latest version? This replaces the unsaved content.",
+                      ),
+                    )
+                  ) {
                     await cancelEdit();
                     setEditing(true);
                   }
                 }}
               >
-                载入最新版本
+                {uiText("载入最新版本", "Load latest version")}
               </Button>
             </div>
           )}
@@ -1520,12 +1723,15 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
               toolbarContainer={toolbarContainer}
               roles={roles}
               onSave={save}
-              label="需求正文"
+              label={uiText("需求正文", "Requirement content")}
               contextTitle={title}
             />
             {!editing && !doc.plainText.trim() && (
               <p className="document-empty">
-                还没有正文，点击「编辑」完善需求目标、功能范围和验收标准。
+                {uiText(
+                  "还没有正文，点击「编辑」完善需求目标、功能范围和验收标准。",
+                  "Add the goals, scope, and acceptance criteria with Edit.",
+                )}
               </p>
             )}
             {!editing && anchor && !doc.archived && (
@@ -1546,8 +1752,11 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
                       <RoleInput
                         roles={roles}
                         id="inline-comment-body"
-                        aria-label="划线评论内容"
-                        placeholder="针对选中文字发表评论，@ 关注角色…"
+                        aria-label={uiText("划线评论内容", "Comment on the selection")}
+                        placeholder={uiText(
+                          "针对选中文字发表评论，@ 关注角色…",
+                          "Comment on the selection or @mention a role…",
+                        )}
                         value={body}
                         maxLength={10000}
                         onChange={setBody}
@@ -1559,14 +1768,17 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
                         aria-busy={saving}
                       >
                         <Send size={14} />
-                        {saving ? "提交中…" : "发布"}
+                        {saving ? uiText("提交中…", "Submitting…") : uiText("发布", "Post")}
                       </Button>
                     </div>
                   </form>
                 ) : (
                   <>
                     <Quote size={14} />
-                    <span>已选择 {anchor.quote.length} 个字符</span>
+                    <span>
+                      {uiText("已选择", "Selected")} {anchor.quote.length}{" "}
+                      {uiText("个字符", "characters")}
+                    </span>
                     <Button
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
@@ -1577,9 +1789,13 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
                         );
                       }}
                     >
-                      评论选中文字
+                      {uiText("评论选中文字", "Comment on selected text")}
                     </Button>
-                    <IconButton icon={X} label="取消选区" onClick={() => setAnchor(null)} />
+                    <IconButton
+                      icon={X}
+                      label={uiText("取消选区", "Clear selection")}
+                      onClick={() => setAnchor(null)}
+                    />
                   </>
                 )}
               </DocumentSelectionPopover>
@@ -1587,14 +1803,21 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
           </article>
           <footer className="document-footer">
             <span>
-              {doc.plainText.trim().length.toLocaleString()} 字符 · {doc.comments.length} 条讨论
+              {doc.plainText.trim().length.toLocaleString(getUiLocale())}{" "}
+              {uiText("字符 ·", "characters ·")} {doc.comments.length}{" "}
+              {uiText("条讨论", "discussions")}
             </span>
             <Button
               disabled={saving || dirty}
               onClick={async () => {
                 if (
                   await confirmAction(
-                    doc.archived ? "恢复这份需求？" : "归档后文档和讨论仍保留，确认归档？",
+                    doc.archived
+                      ? uiText("恢复这份需求？", "Restore this requirement?")
+                      : uiText(
+                          "归档后文档和讨论仍保留，确认归档？",
+                          "Archive this requirement and keep its document and discussion?",
+                        ),
                   )
                 ) {
                   await mutate("archive", { archived: !doc.archived });
@@ -1603,7 +1826,9 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
               }}
             >
               {doc.archived ? <RotateCcw size={14} /> : <Archive size={14} />}{" "}
-              {doc.archived ? "恢复需求" : "归档需求"}
+              {doc.archived
+                ? uiText("恢复需求", "Restore requirement")
+                : uiText("归档需求", "Archive requirement")}
             </Button>
           </footer>
         </main>
@@ -1611,7 +1836,7 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
           className="discussion-resizer"
           role="separator"
           tabIndex={0}
-          aria-label="调整需求右侧栏宽度"
+          aria-label={uiText("调整需求右侧栏宽度", "Resize the requirement sidebar")}
           aria-orientation="vertical"
           aria-valuemin={280}
           aria-valuemax={680}
@@ -1650,11 +1875,12 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
         <aside className="discussion-panel">
           <section className="status-panel">
             <div>
-              <span className="section-label">交付进度</span>
+              <span className="section-label">{uiText("交付进度", "Delivery progress")}</span>
               <Status value={doc.status} workflow={flow} />
             </div>
-            <div className="stage-track" aria-label="需求阶段">
+            <div className="stage-track" aria-label={uiText("需求阶段", "Requirement stage")}>
               {flow.states.map((stage) => {
+                const name = requirementStatus(stage.id, stage.label);
                 const active = stage.id === doc.status;
                 const allowed = flow.transitions.some(
                   (edge) => edge.from === doc.status && edge.to === stage.id,
@@ -1664,33 +1890,36 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
                     key={stage.id}
                     type="button"
                     className={active ? "stage-current" : allowed ? "stage-available" : ""}
-                    aria-label={"流转到 " + stage.label}
+                    aria-label={uiText("流转到 ", "Move to ") + name}
                     aria-current={active ? "step" : undefined}
                     disabled={active || !allowed || saving || dirty || doc.archived}
                     title={
                       active
-                        ? "当前状态"
+                        ? uiText("当前状态", "Current status")
                         : allowed
-                          ? "切换到「" + stage.label + "」"
-                          : "当前阶段未配置到此状态的流转"
+                          ? uiText("切换到「{0}」", "Move to “{0}”", name)
+                          : uiText(
+                              "当前阶段未配置到此状态的流转",
+                              "The current stage has no transition to this status",
+                            )
                     }
                     onClick={async () => {
                       if (
                         await mutate("status", {
                           status: stage.id,
-                          note:
-                            "手动将需求从「" +
-                            stageNames[doc.status] +
-                            "」切换为「" +
-                            stage.label +
-                            "」",
+                          note: uiText(
+                            "手动将需求从「{0}」切换为「{1}」",
+                            "Manually moved the requirement from “{0}” to “{1}”",
+                            stageNames[doc.status],
+                            name,
+                          ),
                         })
                       )
-                        message("已切换为「" + stage.label + "」", "success");
+                        message(uiText("已切换为「{0}」", "Moved to “{0}”", name), "success");
                     }}
                   >
                     <span aria-hidden="true">{active ? <Check size={12} /> : null}</span>
-                    {stage.label}
+                    {name}
                   </Button>
                 );
               })}
@@ -1701,17 +1930,22 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
               onClick={() => setWorkflowEdit(true)}
             >
               <Settings2 size={13} />
-              配置状态流程
+              {uiText("配置状态流程", "Configure workflow")}
             </Button>
           </section>
-          <div className="discussion-tabs" role="tablist" aria-label="讨论与活动">
+          <div
+            className="discussion-tabs"
+            role="tablist"
+            aria-label={uiText("讨论与活动", "Discussion and activity")}
+          >
             <Button
               role="tab"
               aria-selected={side === "comments"}
               onClick={() => setSide("comments")}
             >
               <MessageSquare size={15} />
-              讨论<span>{doc.comments.filter((c) => !c.parentId).length}</span>
+              {uiText("讨论", "Discussion")}
+              <span>{doc.comments.filter((c) => !c.parentId).length}</span>
             </Button>
             <Button
               role="tab"
@@ -1719,11 +1953,11 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
               onClick={() => setSide("activity")}
             >
               <History size={15} />
-              活动
+              {uiText("活动", "Activity")}
             </Button>
             <Button role="tab" aria-selected={side === "gantt"} onClick={() => setSide("gantt")}>
               <CalendarDays size={15} />
-              甘特图
+              {uiText("甘特图", "Gantt chart")}
             </Button>
           </div>
           <div className="discussion-scroll">
@@ -1745,20 +1979,27 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
             ) : side === "comments" ? (
               <>
                 <div className="discussion-filter">
-                  <span>围绕需求展开讨论</span>
+                  <span>{uiText("围绕需求展开讨论", "Discuss this requirement")}</span>
                   <Button
                     className="secondary"
                     aria-pressed={showResolved}
                     onClick={() => setShowResolved(!showResolved)}
                   >
-                    {showResolved ? "隐藏已解决" : "显示已解决"}
+                    {showResolved
+                      ? uiText("隐藏已解决", "Hide resolved")
+                      : uiText("显示已解决", "Show resolved")}
                   </Button>
                 </div>
                 {!threads.length && (
                   <div className="discussion-empty">
                     <MessageSquare size={26} />
-                    <h3>让细节更清晰</h3>
-                    <p>选择正文的字词或段落发表评论，也可以在下方讨论整体需求。</p>
+                    <h3>{uiText("让细节更清晰", "Clarify the details")}</h3>
+                    <p>
+                      {uiText(
+                        "选择正文的字词或段落发表评论，也可以在下方讨论整体需求。",
+                        "Select a word or paragraph to comment, or discuss the whole requirement below.",
+                      )}
+                    </p>
                   </div>
                 )}
                 {threads.map((c) => (
@@ -1777,7 +2018,13 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
                         className="quote-anchor"
                         onClick={() => {
                           if (c.anchor.detached) {
-                            message("引用段落已变更，原始引用保留供核对", "info");
+                            message(
+                              uiText(
+                                "引用段落已变更，原始引用保留供核对",
+                                "The referenced passage changed. The original quote is available for review.",
+                              ),
+                              "info",
+                            );
                             return;
                           }
                           const { positions } = documentIndex(editor.state.doc);
@@ -1791,14 +2038,26 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
                       >
                         <Quote size={13} />
                         <span>{c.anchor.quote}</span>
-                        {c.anchor.detached && <small>原文已变更</small>}
+                        {c.anchor.detached && (
+                          <small>{uiText("原文已变更", "Original text changed")}</small>
+                        )}
                       </button>
                     )}
                     <p className="comment-body">{renderRoleText(c.body)}</p>
                     {(c.runId || c.artifact) && (
                       <div className="activity-resource">
-                        {c.runId && <span>执行：{c.runId}</span>}
-                        {c.artifact && <span>产出：{c.artifact}</span>}
+                        {c.runId && (
+                          <span>
+                            {uiText("执行：", "Action:")}
+                            {c.runId}
+                          </span>
+                        )}
+                        {c.artifact && (
+                          <span>
+                            {uiText("产出：", "Output:")}
+                            {c.artifact}
+                          </span>
+                        )}
                       </div>
                     )}
                     {doc.comments
@@ -1818,7 +2077,7 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
                           document.getElementById("comment-body")?.focus();
                         }}
                       >
-                        回复
+                        {uiText("回复", "Reply")}
                       </Button>
                       <Button
                         disabled={saving || doc.archived || dirty}
@@ -1830,7 +2089,7 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
                         }
                       >
                         <Check size={13} />
-                        {c.resolved ? "重新打开" : "标记解决"}
+                        {c.resolved ? uiText("重新打开", "Reopen") : uiText("标记解决", "Resolve")}
                       </Button>
                     </div>
                   </section>
@@ -1843,17 +2102,25 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
                     <span className="activity-dot" />
                     <div>
                       <header>
-                        <strong>{a.actor.role || a.actor.name || "团队成员"}</strong>
+                        <strong>
+                          {a.actor.role || a.actor.name || uiText("团队成员", "Team member")}
+                        </strong>
                         <time>{date(a.at)}</time>
                       </header>
                       <p>
                         {a.kind === "status"
                           ? `${stageNames[a.details.from] || a.details.from} → ${stageNames[a.details.to] || a.details.to}`
                           : {
-                              created: "创建了需求",
-                              edited: "更新了正文或属性",
-                              commented: "添加了讨论",
-                              resolved: "更新了讨论处理状态",
+                              created: uiText("创建了需求", "Created the requirement"),
+                              edited: uiText(
+                                "更新了正文或属性",
+                                "Updated the content or properties",
+                              ),
+                              commented: uiText("添加了讨论", "Added a discussion"),
+                              resolved: uiText(
+                                "更新了讨论处理状态",
+                                "Updated the discussion status",
+                              ),
                               bound: a.body,
                               archived: a.body,
                             }[a.kind] || a.kind}
@@ -1861,7 +2128,11 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
                       {["status", "commented"].includes(a.kind) && (
                         <blockquote>{a.body}</blockquote>
                       )}
-                      {a.sessionId && <small>关联会话 · {a.sessionId.slice(0, 8)}</small>}
+                      {a.sessionId && (
+                        <small>
+                          {uiText("关联会话 ·", "Linked session ·")} {a.sessionId.slice(0, 8)}
+                        </small>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -1874,24 +2145,36 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
                 <div className="compose-context">
                   <Quote size={13} />
                   <span>{anchor.quote}</span>
-                  <IconButton icon={X} label="取消划词评论" onClick={() => setAnchor(null)} />
+                  <IconButton
+                    icon={X}
+                    label={uiText("取消划词评论", "Cancel selection comment")}
+                    onClick={() => setAnchor(null)}
+                  />
                 </div>
               )}
               {reply && (
                 <div className="compose-context">
                   <MessageSquare size={13} />
                   <span>
-                    回复 {reply.actor.role || reply.actor.name}：{reply.body}
+                    {uiText("回复", "Reply")} {reply.actor.role || reply.actor.name}：{reply.body}
                   </span>
-                  <IconButton icon={X} label="取消回复" onClick={() => setReply(null)} />
+                  <IconButton
+                    icon={X}
+                    label={uiText("取消回复", "Cancel reply")}
+                    onClick={() => setReply(null)}
+                  />
                 </div>
               )}
               <div className="comment-input-shell">
                 <RoleInput
                   roles={roles}
                   id="comment-body"
-                  aria-label="评论内容"
-                  placeholder={anchor ? "针对选中文字提出意见…" : "输入评论，@ 关注角色…"}
+                  aria-label={uiText("评论内容", "Comment")}
+                  placeholder={
+                    anchor
+                      ? uiText("针对选中文字提出意见…", "Comment on the selected text…")
+                      : uiText("输入评论，@ 关注角色…", "Enter a comment or @mention a role…")
+                  }
                   value={body}
                   maxLength={10000}
                   onChange={setBody}
@@ -1903,7 +2186,7 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
                   disabled={!body.trim() || saving || dirty}
                 >
                   <Send size={14} />
-                  {saving ? "提交中…" : "发布"}
+                  {saving ? uiText("提交中…", "Submitting…") : uiText("发布", "Post")}
                 </Button>
               </div>
             </form>
@@ -1911,7 +2194,10 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
         </aside>
       </div>
       {associationEdit && (
-        <Dialog title="管理需求关联" onClose={() => !saving && setAssociationEdit(null)}>
+        <Dialog
+          title={uiText("管理需求关联", "Manage requirement associations")}
+          onClose={() => !saving && setAssociationEdit(null)}
+        >
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -1919,13 +2205,16 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
               if (d) {
                 setAssociationEdit(null);
                 await onRefresh();
-                message("需求关联已更新", "success");
+                message(uiText("需求关联已更新", "Requirement associations updated"), "success");
               }
             }}
           >
             <div className="modal-body">
               <p className="form-help">
-                选择参与此需求的会话和项目。取消选择只移除关联，保留会话与需求内容。
+                {uiText(
+                  "选择参与此需求的会话和项目。取消选择只移除关联，保留会话与需求内容。",
+                  "Select the sessions and projects associated with the requirement. Unlinking keeps the session and requirement contents.",
+                )}
               </p>
               <AssociationPicker
                 value={associationEdit}
@@ -1937,10 +2226,10 @@ function Detail({ doc, ctx, bound, catalog, related, onOpen, onDoc, onRefresh, o
             </div>
             <footer>
               <Button type="button" disabled={saving} onClick={() => setAssociationEdit(null)}>
-                取消
+                {uiText("取消", "Cancel")}
               </Button>
               <Button type="submit" className="primary" disabled={saving}>
-                {saving ? "保存中…" : "保存关联"}
+                {saving ? uiText("保存中…", "Saving…") : uiText("保存关联", "Save associations")}
               </Button>
             </footer>
           </form>
@@ -1953,18 +2242,19 @@ function Comment({ c }: any) {
   return (
     <header className="comment-author">
       <span className={"avatar " + (c.actor.source === "agent" ? "agent" : "")}>
-        {(c.actor.role || c.actor.name || "团").slice(0, 1)}
+        {(c.actor.role || c.actor.name || uiText("团", "T")).slice(0, 1)}
       </span>
       <div>
         <strong>
-          {c.actor.role || c.actor.name || "团队成员"}
+          {c.actor.role || c.actor.name || uiText("团队成员", "Team member")}
           {c.actor.source === "agent" && <small>Agent</small>}
         </strong>
         <time>
-          {date(c.at)} · {kindList.find((k) => k.value === c.kind)?.label || "讨论"}
+          {date(c.at)} ·{" "}
+          {kindList.find((k) => k.value === c.kind)?.label || uiText("讨论", "Discussion")}
         </time>
       </div>
-      {c.resolved && <CheckCircle2 size={15} aria-label="已解决" />}
+      {c.resolved && <CheckCircle2 size={15} aria-label={uiText("已解决", "Resolved")} />}
     </header>
   );
 }

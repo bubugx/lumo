@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useRef, type ReactNode, type RefObject } from "react";
 import { ArrowDown, FilePlus2 } from "lucide-react";
 import { Button } from "@lumo/ui";
@@ -26,10 +27,19 @@ export function ConversationWelcome({
       <div className="welcome-mascot">
         <Companion interactive />
       </div>
-      <h1>{lumo ? "交给 Lumo 来安排" : mode === "team" ? "让角色协作完成任务" : "想做些什么？"}</h1>
+      <h1>
+        {lumo
+          ? translate("交给 Lumo 来安排", "Let Lumo take it from here")
+          : mode === "team"
+            ? translate("让角色协作完成任务", "Work with your team")
+            : translate("想做些什么？", "What would you like to do?")}
+      </h1>
       {lumo && (
         <p className="lumo-welcome-description">
-          告诉我你的目标。我会选择项目、安排任务，跟进执行并汇总结果。
+          {translate(
+            "告诉我你的目标。我会选择项目、安排任务，跟进执行并汇总结果。",
+            "Tell me your goal. I’ll choose a project, coordinate the work, and summarize the results.",
+          )}
         </p>
       )}
       <QuickStarts onChoose={onChoose} />
@@ -51,12 +61,12 @@ export function ConversationModePicker({
   return (
     <Select
       className="conversation-mode"
-      label="会话模式"
+      label={translate("会话模式", "Session mode")}
       value={mode}
       disabled={disabled}
       options={[
-        { value: "single", label: "对话模式" },
-        { value: "team", label: "角色模式", disabled: teamDisabled },
+        { value: "single", label: translate("对话模式", "Single agent") },
+        { value: "team", label: translate("角色模式", "Role mode"), disabled: teamDisabled },
       ]}
       onValueChange={(value) => onChange(value === "team" ? "team" : "single")}
     />
@@ -117,12 +127,12 @@ export function ConversationComposerArea({
         {hasMessages && !layout.atBottom && (
           <Button
             className={`conversation-bottom ${busy ? "working" : ""}`}
-            title="滚动到最新消息"
-            aria-label="滚动到最新消息"
+            title={translate("滚动到最新消息", "Scroll to the latest message")}
+            aria-label={translate("滚动到最新消息", "Scroll to the latest message")}
             onClick={layout.bottom}
           >
             {busy && (
-              <span className="scroll-working" aria-label="正在执行">
+              <span className="scroll-working" aria-label={translate("正在执行", "Running")}>
                 <i />
                 <i />
                 <i />
@@ -153,7 +163,7 @@ export function ConversationComposerFrame({
       {fileDrop && (
         <div className="conversation-file-drop-hint" role="status">
           <FilePlus2 size={16} aria-hidden="true" />
-          <span>松开即可添加到当前会话</span>
+          <span>{translate("松开即可添加到当前会话", "Drop to add to this session")}</span>
         </div>
       )}
     </div>

@@ -78,6 +78,8 @@ async fn restored_history_seeds_through_actual_stdio_and_recovers_lost_ack_witho
                 request.session_id
             );
             p.connection.close();
+            #[cfg(windows)]
+            p.connection.wait_closed().await.unwrap();
         }
         let native: Value =
             serde_json::from_slice(&std::fs::read(repo.dir.join("native-history.json")).unwrap())
@@ -94,7 +96,8 @@ async fn restored_history_seeds_through_actual_stdio_and_recovers_lost_ack_witho
         for round in 1..3 {
             let text = native[round]["items"][0]["content"][0]["text"].as_str().unwrap();
             assert_eq!(text.split("\n\n[Lumo 文件归属]").next().unwrap(), format!("CURRENT_REQUEST_{round}"));
-            assert!(text.contains(&format!("artifacts/native-seed-{round}")), "each turn must receive its own output path");
+            let separator = std::path::MAIN_SEPARATOR;
+            assert!(text.contains(&format!("artifacts{separator}native-seed-{round}")), "each turn must receive its own output path");
             assert!(!text.contains(&format!("CURRENT_REQUEST_{}", round - 1)), "prior requests must not be replayed");
         }
         let wire = std::fs::read_to_string(repo.dir.join("native-wire.jsonl")).unwrap();

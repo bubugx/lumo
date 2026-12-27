@@ -1,3 +1,4 @@
+import { uiText } from "@lumo/ui/locale";
 const call = <T>(command: string, args: Record<string, unknown> = {}): Promise<T> =>
   window.lumo.invoke("git.forge." + command.slice("forge_".length), args);
 export type ForgeProvider = "github" | "gitlab" | "gitee";
@@ -108,14 +109,18 @@ export interface ForgeWriteReceipt {
   updatedAt: number;
 }
 export const forgeWriteStatus = (status: ForgeWriteReceipt["status"]) =>
-  ({ uncertain: "待核对", succeeded: "已成功", rejected: "未接受" })[status];
+  ({
+    uncertain: uiText("待核对", "Verification pending"),
+    succeeded: uiText("已成功", "Succeeded"),
+    rejected: uiText("未接受", "Rejected"),
+  })[status];
 export const forgeWriteLabel = (kind: string) =>
   ({
-    create: "创建请求",
-    comment: "发表评论",
-    review: "提交评审",
-    merge: "合并请求",
-  })[kind] || "托管操作";
+    create: uiText("创建请求", "Create request"),
+    comment: uiText("发表评论", "Post comment"),
+    review: uiText("提交评审", "Submit review"),
+    merge: uiText("合并请求", "Merge changes"),
+  })[kind] || uiText("托管操作", "Hosting operation");
 export const forgeHosts = {
   github: "github.com",
   gitlab: "gitlab.com",
@@ -132,9 +137,16 @@ export function forgeHost(raw: string): string {
     .replace(/^https:\/\//, "")
     .replace(/\/$/, "")
     .toLowerCase();
-  if (!host || /[\s/?#@\\]/.test(host)) throw Error("请输入服务域名或 HTTPS 地址，不包含仓库路径");
+  if (!host || /[\s/?#@\\]/.test(host))
+    throw Error(
+      uiText(
+        "请输入服务域名或 HTTPS 地址，不包含仓库路径",
+        "Enter the service domain or HTTPS base URL without a repository path",
+      ),
+    );
   const url = new URL(`https://${host}`);
-  if (!url.hostname || url.username || url.password) throw Error("托管服务地址无效");
+  if (!url.hostname || url.username || url.password)
+    throw Error(uiText("托管服务地址无效", "Invalid hosting service URL"));
   return url.host;
 }
 export function forgeTokenUrl(
@@ -146,30 +158,30 @@ export function forgeTokenUrl(
 }
 export const forgeState = (value: string) =>
   ({
-    open: "待处理",
-    opened: "待处理",
-    closed: "已关闭",
-    merged: "已合并",
-    success: "通过",
-    failure: "失败",
-    failed: "失败",
-    error: "错误",
-    pending: "等待中",
-    queued: "排队中",
-    in_progress: "执行中",
-    running: "执行中",
-    completed: "已完成",
-    cancelled: "已取消",
-    canceled: "已取消",
-    skipped: "已跳过",
-    neutral: "中立",
-    timed_out: "已超时",
-    action_required: "需要操作",
-    APPROVED: "已通过评审",
-    CHANGES_REQUESTED: "请求修改",
-    COMMENTED: "已评审",
-    DISMISSED: "已撤销",
-  })[value] || "未知状态";
+    open: uiText("待处理", "Open"),
+    opened: uiText("待处理", "Open"),
+    closed: uiText("已关闭", "Closed"),
+    merged: uiText("已合并", "Merged"),
+    success: uiText("通过", "Passed"),
+    failure: uiText("失败", "Failed"),
+    failed: uiText("失败", "Failed"),
+    error: uiText("错误", "Error"),
+    pending: uiText("等待中", "Waiting"),
+    queued: uiText("排队中", "Queued"),
+    in_progress: uiText("执行中", "Running"),
+    running: uiText("执行中", "Running"),
+    completed: uiText("已完成", "Completed"),
+    cancelled: uiText("已取消", "Canceled"),
+    canceled: uiText("已取消", "Canceled"),
+    skipped: uiText("已跳过", "Skipped"),
+    neutral: uiText("中立", "Neutral"),
+    timed_out: uiText("已超时", "Timed out"),
+    action_required: uiText("需要操作", "Action required"),
+    APPROVED: uiText("已通过评审", "Approved"),
+    CHANGES_REQUESTED: uiText("请求修改", "Request changes"),
+    COMMENTED: uiText("已评审", "Reviewed"),
+    DISMISSED: uiText("已撤销", "Revoked"),
+  })[value] || uiText("未知状态", "Unknown status");
 
 /** Credentials never live in a shared frontend store, snapshot or query key. */
 export class ForgeClient {
@@ -258,13 +270,21 @@ export function forgeRepository(
     .replace(/\/+$/, "")
     .replace(/\.git$/, "");
   const match = raw.match(/^https:\/\/([^/]+)\/(.+)$/);
-  if (!match || match[1].toLowerCase() !== host) throw Error(`请使用 ${host} 的仓库首页链接`);
+  if (!match || match[1].toLowerCase() !== host)
+    throw Error(
+      uiText("请使用 {0} 的仓库首页链接", "Use the repository homepage URL from {0}", host),
+    );
   const parts = match[2].split("/");
   if (
     parts.length < 2 ||
     (provider !== "gitlab" && parts.length !== 2) ||
     parts.some((part) => !/^[\w.-]{1,200}$/.test(part) || [".", ".."].includes(part))
   )
-    throw Error("请粘贴仓库首页链接，不要包含分支、请求编号或查询参数");
+    throw Error(
+      uiText(
+        "请粘贴仓库首页链接，不要包含分支、请求编号或查询参数",
+        "Paste the repository homepage URL without a branch, request number, or query parameters",
+      ),
+    );
   return `https://${host}/${parts.join("/")}`;
 }

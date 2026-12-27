@@ -5,6 +5,7 @@ mod providers;
 mod tests;
 pub mod wechat;
 
+use crate::language::{current_locale, Locale};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -61,8 +62,26 @@ impl Channel {
 pub struct Notice {
     pub title: String,
     pub text: String,
+    #[serde(skip, default = "default_notice_locale")]
+    pub(crate) locale: Locale,
 }
+
+fn default_notice_locale() -> Locale {
+    Locale::Chinese
+}
+
 impl Notice {
+    fn truncate(&self, text: &str, limit: usize) -> String {
+        providers::truncate_with_suffix(
+            text,
+            limit,
+            self.locale.text(
+                "\n…（完整结果见 Lumo）",
+                "\n… (See the full result in Lumo.)",
+            ),
+        )
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.title.trim().is_empty() || self.title.len() > 1024 || self.text.len() > 64 * 1024 {
             return Err("通知标题或正文长度无效".into());
@@ -251,10 +270,19 @@ impl Notifications {
         self.write(&channels)
     }
 
-    pub(crate) async fn public_test(&self, app: &AppHandle, channel_id: &str) -> Result<(), String> {
+    pub(crate) async fn public_test(
+        &self,
+        app: &AppHandle,
+        channel_id: &str,
+    ) -> Result<(), String> {
+        let locale = current_locale(app);
         let notice = Notice {
-            title: "Lumo · 通知连接测试".into(),
-            text: "通知渠道已连接。定时任务绑定此渠道后，你将在这里收到任务结果。".into(),
+            title: locale.text("Lumo · 通知连接测试", "Lumo · Test notification").into(),
+            text: locale.text(
+                "通知渠道已连接。定时任务绑定此渠道后，你将在这里收到任务结果。",
+                "This channel is connected. You will receive results here when a scheduled task uses this channel.",
+            ).into(),
+            locale,
         };
         if channel_id == "system" {
             return system(app, &notice);
@@ -275,10 +303,13 @@ impl Notifications {
         app: &AppHandle,
         delivery_id: String,
         channel_ids: Vec<String>,
-        notice: Notice,
+        mut notice: Notice,
     ) -> Result<Vec<Delivery>, String> {
-        self.deliver(delivery_id, channel_ids, notice, |notice| system(app, notice))
-            .await
+        notice.locale = current_locale(app);
+        self.deliver(delivery_id, channel_ids, notice, |notice| {
+            system(app, notice)
+        })
+        .await
     }
     fn receipt_path(&self, key: &str, channel_id: &str) -> PathBuf {
         let hash = Sha256::digest(format!("{}:{key}:{channel_id}", key.len()).as_bytes());
@@ -393,7 +424,7 @@ fn now() -> u64 {
         .as_millis() as u64
 }
 fn system(app: &AppHandle, notice: &Notice) -> Result<(), String> {
-    show_system(app, &notice.title, &providers::truncate(&notice.text, 500))
+    show_system(app, &notice.title, &notice.truncate(&notice.text, 500))
 }
 pub(crate) fn show_system(app: &AppHandle, title: &str, text: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
@@ -528,9 +559,14 @@ impl Notifications {
             let fallback = Notice {
                 title: notice.title.clone(),
                 text: format!(
-                    "外部通知未全部送达，请在定时任务执行详情中查看。\n\n{}",
+                    "{}\n\n{}",
+                    notice.locale.text(
+                        "外部通知未全部送达，请在定时任务执行详情中查看。",
+                        "Some external notifications were not delivered. Check the scheduled run details.",
+                    ),
                     notice.text
                 ),
+                locale: notice.locale,
             };
             results.push(
                 self.deliver_one(&delivery_id, "system", &fallback, &system)

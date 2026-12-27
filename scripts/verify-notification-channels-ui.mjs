@@ -4,9 +4,13 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve, join, extname } from "node:path";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-const output = resolve("work/notifications-2026-11-15/ui");
+const output = resolve(
+  process.env.LUMO_NOTIFICATION_QA_OUTPUT || "work/notifications-2026-11-15/ui",
+);
+const bundle = resolve(process.env.LUMO_NOTIFICATION_QA_BUNDLE || output);
 await mkdir(output, { recursive: true });
-const source = `import React from 'react';import{createRoot}from'react-dom/client';import{SettingsPage}from'./components/Management';import{SchedulesPage}from'./components/Schedules';import{useHub}from'./lib/store';import{flushScheduledNotifications}from'./lib/schedule-notifications';import'./styles.less';import'./theme.less';
+const source = `import React from 'react';import{createRoot}from'react-dom/client';import{SettingsPage}from'./components/Management';import{SchedulesPage}from'./components/Schedules';import{useHub}from'./lib/store';import{flushScheduledNotifications}from'./lib/schedule-notifications';import{setLanguagePreference,initializeLocale,getLocale,subscribeLocale}from'./lib/i18n';import{configureUiLocale}from'@lumo/ui/locale';import'./styles.less';import'./theme.less';import'@lumo/ui/style.less';
+configureUiLocale({getLocale,subscribe:subscribeLocale});void initializeLocale();
 const secretKeys=['webhookUrl','secret','token','appSecret','contextToken','syncBuf','appToken','botToken','botSecret'];let channels=JSON.parse(localStorage.getItem('notify-channels')||'[]'),failure=false;const notices=[];const pub=c=>({...c,config:Object.fromEntries(Object.entries(c.config).filter(([k])=>!secretKeys.includes(k))),configuredSecrets:secretKeys.filter(k=>c.config[k])});const persist=()=>localStorage.setItem('notify-channels',JSON.stringify(channels));
 window.__notifyMock=async(command,args)=>{
 if(command==='notification_channels')return channels.map(pub);
@@ -22,11 +26,11 @@ throw Error('Unexpected notification command '+command);
 };
 const now=Date.now();const task={id:'daily',name:'通知链路验收',prompt:'生成日报并输出总结',agentId:'codex',profileId:'',workspaceId:'',permissionMode:'auto',frequency:'daily',time:'09:00',intervalMinutes:60,nextRun:now+86400000,enabled:true,runs:[]};let saved;try{saved=JSON.parse(localStorage.getItem('notify-schedules'))}catch{}
 useHub.setState({schedules:saved?.schedules||[task],sessions:saved?.sessions||[],workspaces:[{id:'qa-control-workspace',name:'任务控制工作区',path:'/tmp/lumo-qa'}],detections:[{id:'codex',installed:true}],page:'settings',save:async()=>{const s=useHub.getState();localStorage.setItem('notify-schedules',JSON.stringify({schedules:s.schedules,sessions:s.sessions}));},notify:()=>{},send:async(text,files,options)=>{useHub.getState().update({sessions:useHub.getState().sessions.map(s=>s.id===options.sessionId?{...s,status:'completed',messages:[{id:'reply',runId:'run-'+s.id,role:'assistant',name:'Codex',time:now,status:'completed',finishedAt:Date.now(),blocks:[{id:'text',type:'text',text:'日报已完成，所有事项均有清晰记录。'}]}]}:s)});}});
-window.__qa={hub:useHub,notices,setFailure:v=>failure=v,flush:flushScheduledNotifications};function App(){const s=useHub();return <div style={{height:'100vh',display:'flex',flexDirection:'column'}}><nav className='qa-top' style={{display:'flex',gap:16,padding:12,borderBottom:'1px solid var(--border)'}}><button onClick={()=>s.update({page:'settings'})}>通知设置验收</button><button onClick={()=>s.update({page:'schedules'})}>定时任务验收</button></nav><div style={{minHeight:0,flex:1,display:'flex'}}>{s.page==='settings'?<SettingsPage/>:<SchedulesPage/>}</div></div>};createRoot(document.getElementById('root')).render(<App/>);`;
+window.__qa={hub:useHub,notices,setFailure:v=>failure=v,flush:flushScheduledNotifications,setLanguagePreference};function App(){const s=useHub();return <div style={{height:'100vh',display:'flex',flexDirection:'column'}}><nav className='qa-top' style={{display:'flex',gap:16,padding:12,borderBottom:'1px solid var(--border)'}}><button onClick={()=>s.update({page:'settings'})}>通知设置验收</button><button onClick={()=>s.update({page:'schedules'})}>定时任务验收</button></nav><div style={{minHeight:0,flex:1,display:'flex'}}>{s.page==='settings'?<SettingsPage/>:<SchedulesPage/>}</div></div>};createRoot(document.getElementById('root')).render(<App/>);`;
 await build({
   root: resolve("apps/desktop"),
   configFile: resolve("apps/desktop/vite.config.ts"),
-  build: { outDir: output, emptyOutDir: true, reportCompressedSize: false },
+  build: { outDir: bundle, emptyOutDir: true, reportCompressedSize: false },
   plugins: [
     {
       name: "notification-qa",
@@ -45,8 +49,8 @@ await build({
 const server = createServer(async (req, res) => {
   try {
     const path = new URL(req.url, "http://localhost").pathname;
-    const file = join(output, path === "/" ? "index.html" : path);
-    if (!file.startsWith(output + "/")) throw Error();
+    const file = join(bundle, path === "/" ? "index.html" : path);
+    if (!file.startsWith(bundle + "/")) throw Error();
     res.setHeader(
       "Content-Type",
       {
@@ -64,7 +68,7 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const browser = await chromium.launch({ channel: "chrome", headless: true });
-const page = await browser.newPage({ viewport: { width: 1360, height: 1000 } }),
+const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1360, height: 1000 } }),
   errors = [],
   checks = [];
 page.on("pageerror", (e) => errors.push(e.message));
@@ -253,6 +257,34 @@ try {
   await page.evaluate(() => window.__qa.flush());
   assert.equal(await page.evaluate(() => window.__qa.notices.length), 0);
   checks.push("持久化重开保留绑定及回执，历史通知不重复发送");
+  await page.getByRole("button", { name: "通知设置验收", exact: true }).click();
+  await page.getByRole("button", { name: "消息通知", exact: true }).click();
+  await page.getByRole("heading", { name: "消息通知", exact: true }).waitFor();
+  await page.evaluate(() => window.__qa.setFailure(true));
+  await page.getByRole("button", { name: "测试系统通知", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "平台拒绝通知（错误码 403）" }).waitFor();
+  await page.evaluate(() => window.__qa.setLanguagePreference("en"));
+  await page.getByRole("heading", { name: "Notifications", exact: true }).waitFor();
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "The platform rejected delivery (code 403)." })
+    .waitFor();
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "平台拒绝通知（错误码 403）" })
+    .waitFor({ state: "hidden" });
+  for (const width of [1050, 1360]) {
+    await page.setViewportSize({ width, height: 820 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    const cardOverflow = await page
+      .locator(".notification-channel")
+      .evaluateAll((cards) => cards.some((card) => card.scrollWidth > card.clientWidth + 1));
+    assert.equal(cardOverflow, false, `Channel card overflows at ${width}px`);
+    await page.screenshot({ path: join(output, `notification-error-en-${width}.png`) });
+  }
+  await page.evaluate(() => window.__qa.setLanguagePreference("zh-CN"));
+  await page.getByRole("alert").filter({ hasText: "平台拒绝通知（错误码 403）" }).waitFor();
+  checks.push("已显示的原生错误可随语言切换，英文通知渠道和错误状态在 1050px、1360px 无横向溢出");
   assert.deepEqual(errors, []);
   await writeFile(
     join(output, "result.json"),

@@ -68,7 +68,7 @@ impl Execution {
         if self.kind == "loop" {
             return "每次只执行一次检查或操作并报告实际结果；不要在 CLI 内再次创建计时器或循环。";
         }
-        "当前处于持续目标模式。持续推进实现和验证，不能只给计划。仅当目标已经实现并通过相关验证时，在回复最后单独输出 <lumo-goal>complete</lumo-goal>；需要用户提供无法自行取得的信息或外部条件时输出 <lumo-goal>blocked</lumo-goal> 并说明原因；还有可执行工作时输出 <lumo-goal>continue</lumo-goal>。不要因单次回复结束而宣称目标已完成。"
+        "当前处于持续目标模式。按用户的目标和验收要求推进实现和验证，不能只给计划。目标已实现且所需验证通过时，在回复最后单独输出 <lumo-goal>complete</lumo-goal>。还有可执行工作时输出 <lumo-goal>continue</lumo-goal>。只有缺少达成目标必需的信息或外部条件且无法自行补齐时，才在最后输出 <lumo-goal>blocked</lumo-goal>，并在标记前一行用“阻塞原因：”说明具体缺什么。补充验证的限制可以在结果中注明。"
     }
     fn prompt(&self) -> String {
         if self.kind == "loop" {
@@ -504,8 +504,20 @@ impl HostStore {
         if value.cleared || value.spec.execution.status == "complete" {
             return Ok((value, vec![], false));
         }
+        let time = now();
         if value.spec.execution.status != "active" {
-            return Err("持续任务当前没有执行，请先恢复任务。".into());
+            if restart
+                && value.spec.execution.kind == "goal"
+                && matches!(value.spec.execution.status.as_str(), "paused" | "blocked")
+            {
+                value.spec.execution.status = "active".into();
+                value.spec.execution.resumed_at = Some(time);
+                value.spec.execution.next_run = None;
+                value.spec.execution.detail = None;
+                value.spec.execution.origin = Some("user".into());
+            } else {
+                return Err("持续任务当前没有执行，请先恢复任务。".into());
+            }
         }
         if value.guidance.len() >= 100 {
             return Err("本次目标的补充消息已达上限，请结束目标后新建。".into());
@@ -517,7 +529,6 @@ impl HostStore {
             value.spec.execution.next_run = None;
         }
         let mut events = write(&tx, &value, None)?;
-        let time = now();
         let data = json!({"message":user});
         tx.execute("INSERT INTO host_events(command_id,session_id,kind,data,at) VALUES(?1,?2,'execution.guidance',?3,?4)",params![id,session,data.to_string(),time as i64]).map_err(database)?;
         events.push(StoredEvent {
@@ -687,6 +698,24 @@ fn outcome(text: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+fn blocker(text: &str) -> Option<String> {
+    if outcome(text) != Some("blocked") {
+        return None;
+    }
+    let line = text
+        .trim()
+        .lines()
+        .rev()
+        .skip(1)
+        .find(|line| !line.trim().is_empty())?
+        .trim();
+    let reason = line
+        .strip_prefix("阻塞原因：")
+        .or_else(|| line.strip_prefix("阻塞原因:"))
+        .or_else(|| line.strip_prefix("Blocker:"))?
+        .trim();
+    (!reason.is_empty()).then(|| reason.chars().take(240).collect())
+}
 fn advance(mut value: Workflow, result: TurnResult) -> Workflow {
     if let Some(thread) = result.thread {
         value.resume_id = Some(thread)
@@ -724,8 +753,19 @@ fn advance(mut value: Workflow, result: TurnResult) -> Workflow {
     };
     match state {
         Some("complete") => task.pause("complete", None),
-        Some("blocked" | "paused") => task.pause(
-            state.unwrap(),
+        Some("blocked") => {
+            let detail = match result.goal.as_deref() {
+                Some("budgetLimited") => Some("已达到 Token 预算".into()),
+                Some("usageLimited") => Some("已达到模型用量限制".into()),
+                _ => blocker(&result.text),
+            };
+            task.pause(
+                "blocked",
+                Some(detail.unwrap_or_else(|| "需要补充信息或外部条件，处理后继续。".into())),
+            );
+        }
+        Some("paused") => task.pause(
+            "paused",
             Some("需要补充信息或外部条件，处理后继续。".into()),
         ),
         _ => {
@@ -1137,6 +1177,7 @@ mod tests {
         assert!(events[0].data["execution"].is_null());
         assert_eq!(store.execution_get("goal").unwrap().unwrap().spec.execution.status, "complete");
         assert!(store.execution_reconcile_completed(&snapshot).unwrap().is_empty());
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1191,6 +1232,7 @@ mod tests {
                 assert!(cold.prompt.contains("第 2 次"));
                 assert!(!cold.prompt.contains("第 1 次"));
             }
+            drop(store);
             std::fs::remove_dir_all(root).unwrap();
         }
     }
@@ -1200,6 +1242,7 @@ mod tests {
         store.seal_unaccepted_session("s").unwrap();
         assert!(store.execution_submit(spec()).is_err());
         assert!(store.execution_get("goal").unwrap().is_none());
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1219,6 +1262,7 @@ mod tests {
         assert_eq!(store.get("loop").unwrap().unwrap().status, "cancelled");
         let reopened = HostStore::open(&root).unwrap();
         assert_eq!(reopened.execution_get("loop").unwrap().unwrap().view()["lifecycle"], "cleared");
+        drop((reopened, store));
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1238,6 +1282,7 @@ mod tests {
         assert!(!serde_json::to_string(&store.replay(0, None, 100).unwrap())
             .unwrap()
             .contains("LOCAL_SECRET"));
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1247,6 +1292,7 @@ mod tests {
         assert!(store.execution_submit(spec()).is_err());
         assert!(store.execution_get("goal").unwrap().is_none());
         assert!(store.get("goal").unwrap().is_none());
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1286,6 +1332,7 @@ mod tests {
             .execution_control("resume", "goal", "s", "resume")
             .is_err());
         assert!(store.execution_get("goal").unwrap().unwrap().cleared);
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1323,6 +1370,7 @@ mod tests {
         let finished = advance(paused, reopened.execution_result("first").unwrap().unwrap());
         assert_eq!(finished.spec.execution.status, "complete");
         assert_eq!(finished.spec.execution.iterations, 1);
+        drop((reopened, store));
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1343,6 +1391,7 @@ mod tests {
                 .unwrap();
             assert!(value.run_id.is_none());
             assert_eq!(value.started, 1);
+            drop(store);
             std::fs::remove_dir_all(root).unwrap();
         }
     }
@@ -1364,6 +1413,21 @@ mod tests {
             result("succeeded", "explanation\n<lumo-goal>blocked</lumo-goal>"),
         );
         assert_eq!(blocked.spec.execution.status, "blocked");
+        let mut native_blocked = result(
+            "succeeded",
+            "桌面端和 Android 已验收。\n\n阻塞原因：缺少 iOS 模拟器。\n\n<lumo-goal>blocked</lumo-goal>",
+        );
+        native_blocked.goal = Some("blocked".into());
+        let blocked = advance(value.clone(), native_blocked);
+        assert_eq!(blocked.view()["lifecycle"], "blocked");
+        assert_eq!(blocked.view()["execution"]["detail"], "缺少 iOS 模拟器。");
+        assert!(blocked.spec.execution.next_run.is_none());
+        let completed = advance(
+            value.clone(),
+            result("succeeded", "所需验证已通过。\n<lumo-goal>complete</lumo-goal>"),
+        );
+        assert_eq!(completed.view()["lifecycle"], "complete");
+        assert!(completed.view()["execution"].is_null());
         let mut looped = value;
         looped.spec.execution.kind = "loop".into();
         looped.spec.execution.interval_ms = Some(10000);
@@ -1373,6 +1437,7 @@ mod tests {
         );
         assert_eq!(looped.spec.execution.status, "active");
         assert!(looped.spec.execution.next_run.unwrap() >= now() + 9900);
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1387,6 +1452,65 @@ mod tests {
         assert!(!accepted);
         assert!(events.is_empty());
         assert_eq!(finished.view()["lifecycle"], "complete");
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn guidance_resumes_a_blocked_goal_without_replacing_its_execution_id() {
+        let (root, store) = store();
+        let (value, _) = store.execution_submit(spec()).unwrap();
+        let revision = value.revision;
+        let blocked = advance(
+            value,
+            result(
+                "succeeded",
+                "阻塞原因：缺少环境信息\n<lumo-goal>blocked</lumo-goal>",
+            ),
+        );
+        store.execution_update(revision, blocked, None).unwrap();
+
+        let user = json!({
+            "id":"clarification",
+            "role":"user",
+            "blocks":[{"type":"text","text":"补充环境信息"}]
+        });
+        let (resumed, events, accepted) = store
+            .execution_guide("goal", "s", user.clone(), true)
+            .unwrap();
+
+        assert!(accepted);
+        assert_eq!(resumed.spec.execution.id, "goal");
+        assert_eq!(resumed.spec.execution.status, "active");
+        assert!(resumed.spec.execution.resumed_at.is_some());
+        assert!(resumed.spec.execution.detail.is_none());
+        assert!(!resumed.restart_requested);
+        assert_eq!(resumed.guidance, vec![user]);
+        assert_eq!(events.last().unwrap().kind, "execution.guidance");
+
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn guidance_can_steer_an_active_loop_without_resuming_a_paused_loop() {
+        let (root, store) = store();
+        let mut spec = spec();
+        spec.execution.kind = "loop".into();
+        spec.execution.interval_ms = Some(10000);
+        store.execution_submit(spec).unwrap();
+        let user = json!({"id":"u","role":"user","blocks":[{"type":"text","text":"更新循环任务要求"}]});
+        let (active, _, accepted) = store.execution_guide("goal", "s", user, true).unwrap();
+        assert!(accepted);
+        assert_eq!(active.guidance.len(), 1);
+
+        store.execution_control("pause", "goal", "s", "pause").unwrap();
+        let other = json!({"id":"other","role":"user","blocks":[{"type":"text","text":"普通会话消息"}]});
+        assert!(store.execution_guide("goal", "s", other, true).is_err());
+        let paused = store.execution_get("goal").unwrap().unwrap();
+        assert_eq!(paused.spec.execution.status, "paused");
+        assert_eq!(paused.guidance.len(), 1);
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1425,6 +1549,7 @@ mod tests {
         assert_eq!(next.spec.execution.status, "active");
         assert!(!next.restart_requested);
         assert!(next.run_id.is_none());
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

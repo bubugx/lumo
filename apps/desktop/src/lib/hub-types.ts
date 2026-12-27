@@ -27,12 +27,13 @@ export interface Hub extends Snapshot {
   notice: string;
   detections: Detection[];
   detecting: boolean;
+  detectionFailed: boolean;
   tool: "changes" | "terminal" | "browser" | "files" | "activity" | null;
   pluginId: string;
   pluginSurface: "sidebar" | "tool" | "";
   reportedCommands: Record<string, AgentCommand[]>;
   init: () => Promise<void>;
-  update: (data: Partial<Hub>) => void;
+  update: (data: Partial<Hub>, options?: { replayableOutput?: boolean }) => void;
   notify: (text: string) => void;
   addWorkspace: (
     kind?: "directory" | "file",

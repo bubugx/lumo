@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import type { VoiceEvent } from "@lumo/protocol/voice-input";
 import { SpeechTranscript, type SpeechResult } from "./speech-transcript";
 export type SpeechModule = {
@@ -30,13 +31,35 @@ type Run = {
 };
 const friendlyError = (code: string) =>
   ({
-    "not-allowed": "请在系统设置中允许 Lumo 使用麦克风和语音识别。",
-    network: "语音识别网络中断，已保留识别文字，请重试。",
-    "language-not-supported": "系统没有安装当前识别语言，请检查语音识别语言包。",
-    "no-speech": "没有识别到语音，检查麦克风后重试。",
-    "speech-timeout": "没有检测到语音，可以重新开始。",
-    interrupted: "语音输入已中断，已保留文字。",
-  })[code] || "语音识别暂不可用，已保留文字，请检查系统语音服务后重试。";
+    "not-allowed": localize(
+      "请在系统设置中允许 Lumo 使用麦克风和语音识别。",
+      "Allow microphone access and speech recognition for Lumo in system settings.",
+    ),
+    network: localize(
+      "语音识别网络中断，已保留识别文字，请重试。",
+      "The speech recognition connection dropped. Your text is saved. Try again.",
+    ),
+    "language-not-supported": localize(
+      "系统没有安装当前识别语言，请检查语音识别语言包。",
+      "The speech language is missing from the system. Check your speech recognition language packs.",
+    ),
+    "no-speech": localize(
+      "没有识别到语音，检查麦克风后重试。",
+      "Could not recognize speech. Check the microphone and try again.",
+    ),
+    "speech-timeout": localize(
+      "没有检测到语音，可以重新开始。",
+      "No speech was detected. You can start again.",
+    ),
+    interrupted: localize(
+      "语音输入已中断，已保留文字。",
+      "Dictation was interrupted. Your text is saved.",
+    ),
+  })[code] ||
+  localize(
+    "语音识别暂不可用，已保留文字，请检查系统语音服务后重试。",
+    "Speech recognition is unavailable. Your text is saved. Check the system speech service and try again.",
+  );
 export class MobileSpeechTransport {
   private active?: Run;
   private nativeRun?: Run;
@@ -82,22 +105,37 @@ export class MobileSpeechTransport {
           clearTimeout(timeout);
         }
         if (run.cancelled) return;
-        if (!previous.ended) throw Error("麦克风仍在释放，请稍后重试。");
+        if (!previous.ended)
+          throw Error(
+            localize(
+              "麦克风仍在释放，请稍后重试。",
+              "The microphone is still being released. Try again in a moment.",
+            ),
+          );
       }
       const module = await this.load();
       if (run.cancelled) return;
       run.module = module;
       if (!module.isRecognitionAvailable())
         throw Error(
-          "当前设备或浏览器不支持语音识别。可以使用键盘听写，或在系统设置中安装语音服务。",
+          localize(
+            "当前设备或浏览器不支持语音识别。可以使用键盘听写，或在系统设置中安装语音服务。",
+            "This device or browser does not support speech recognition. Use keyboard dictation or install a speech service in system settings.",
+          ),
         );
       const permission = await module.requestPermissionsAsync();
       if (run.cancelled) return;
       if (!permission.granted)
         throw Error(
           permission.canAskAgain
-            ? "需要麦克风与语音识别权限，允许后可重试。"
-            : "请在系统设置中允许 Lumo 使用麦克风与语音识别。",
+            ? localize(
+                "需要麦克风与语音识别权限，允许后可重试。",
+                "Microphone and speech recognition permissions are required. Grant access and try again.",
+              )
+            : localize(
+                "请在系统设置中允许 Lumo 使用麦克风与语音识别。",
+                "Allow microphone and speech recognition access for Lumo in system settings.",
+              ),
         );
       const on = (name: string, fn: (event: any) => void) =>
         run.subscriptions.push(
@@ -180,7 +218,14 @@ export class MobileSpeechTransport {
     run.timer = setTimeout(() => {
       if (run.ended) return;
       if (!run.cancelled)
-        this.emit({ id, kind: "error", text: "系统未能结束识别，文字已保留，请手动发送。" });
+        this.emit({
+          id,
+          kind: "error",
+          text: localize(
+            "系统未能结束识别，文字已保留，请手动发送。",
+            "Speech recognition could not finish. Your text is saved. Send it manually.",
+          ),
+        });
       run.cancelled = true;
       module.abort();
       // Keep the generation fenced until the real native end event arrives.

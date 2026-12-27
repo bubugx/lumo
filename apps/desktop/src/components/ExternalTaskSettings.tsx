@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, confirmAction, Input, message, Textarea } from "@lumo/ui";
 import { ChevronDown } from "lucide-react";
@@ -12,12 +13,26 @@ import {
 
 const taskPermissions = {
   "lumo:propose": {
-    label: "提交任务",
-    description: "可提交待澄清或待执行的任务。待执行任务遵循执行电脑的自动调度设置。",
+    get label() {
+      return translate("提交任务", "Submit task");
+    },
+    get description() {
+      return translate(
+        "可提交待澄清或待执行的任务。待执行任务遵循执行电脑的自动调度设置。",
+        "Submit tasks for clarification or execution. Ready tasks follow the execution computer’s auto-dispatch settings.",
+      );
+    },
   },
   "lumo:task-record": {
-    label: "登记进度与交付",
-    description: "可将外部执行的工作登记为执行中、待审核或已完成，并附上依据。",
+    get label() {
+      return translate("登记进度与交付", "Registration progress and delivery");
+    },
+    get description() {
+      return translate(
+        "可将外部执行的工作登记为执行中、待审核或已完成，并附上依据。",
+        "Externally executed work can be registered as being ongoing, pending audit or completed, with a basis attached.",
+      );
+    },
   },
 };
 const isTaskScope = (scope: string): scope is keyof typeof taskPermissions =>
@@ -110,7 +125,12 @@ export function ExternalTaskSettings({
     run(async () => {
       const current = await controlMcp.status(true);
       if (!current.pending.some((item) => item.id === request.id && item.expiresAt > Date.now()))
-        throw Error("授权申请已过期或已处理。");
+        throw Error(
+          translate(
+            "授权申请已过期或已处理。",
+            "Authorization request has expired or has been processed.",
+          ),
+        );
       returnFocus.current = "request";
       setConsent(request);
       setProjects(current.projects || []);
@@ -142,28 +162,31 @@ export function ExternalTaskSettings({
   const copy = async (value: string, label: string) => {
     try {
       await navigator.clipboard.writeText(value);
-      message(`已复制${label}`, "success");
+      message(translate("已复制{0}", "Copied {0}", label), "success");
     } catch (reason) {
       message(errorText(reason), "error");
     }
   };
 
   return (
-    <section aria-label="外部任务接口" className="external-task-settings">
+    <section
+      aria-label={translate("外部任务接口", "External Task Interface")}
+      className="external-task-settings"
+    >
       {!register && !consent && (
         <>
           <section className="external-task-service">
             <div className="external-task-row">
               <div>
-                <h3>接口服务</h3>
+                <h3>{translate("接口服务", "Interface services")}</h3>
                 <p role="status">
                   {status
                     ? resource
-                      ? "接口运行中"
-                      : "接口已关闭"
+                      ? translate("接口运行中", "Interface Running")
+                      : translate("接口已关闭", "Interface closed")
                     : statusError
-                      ? "接口状态暂不可用"
-                      : "正在读取接口状态…"}
+                      ? translate("接口状态暂不可用", "Interface status not available")
+                      : translate("正在读取接口状态…", "Reading interface status...")}
                 </p>
               </div>
               <Button
@@ -179,14 +202,21 @@ export function ExternalTaskSettings({
                   )
                 }
               >
-                {resource ? "关闭接口" : status || !statusError ? "开启接口" : "重试"}
+                {resource
+                  ? translate("关闭接口", "Close Interface")
+                  : status || !statusError
+                    ? translate("开启接口", "Enable Interface")
+                    : translate("重试", "Try again")}
               </Button>
             </div>
             {resource && (
               <dl className="external-task-addresses">
                 {[
-                  { label: "MCP 地址", url: resource },
-                  { label: "HTTP 提交地址", url: new URL("/v1/task-inbox/items", resource).href },
+                  { label: translate("MCP 地址", "MCP Address"), url: resource },
+                  {
+                    label: translate("HTTP 提交地址", "HTTP submission address"),
+                    url: new URL("/v1/task-inbox/items", resource).href,
+                  },
                 ].map(({ label, url }) => (
                   <div className="external-task-row" key={label}>
                     <div>
@@ -196,7 +226,8 @@ export function ExternalTaskSettings({
                       </dd>
                     </div>
                     <Button className="secondary" onClick={() => void copy(url, label)}>
-                      复制 {label}
+                      {translate("复制 ", "Copy ")}
+                      {label}
                     </Button>
                   </div>
                 ))}
@@ -205,13 +236,13 @@ export function ExternalTaskSettings({
             {status && !resource && (
               <details className="inbox-source-disclosure">
                 <summary>
-                  端口与 HTTPS 入口
+                  {translate("端口与 HTTPS 入口", "Port and HTTPS entrance")}
                   <ChevronDown size={14} aria-hidden="true" />
                 </summary>
                 <div className="inbox-source-detail-body">
                   <div className="external-task-fields external-task-network">
                     <label>
-                      <span>本机端口</span>
+                      <span>{translate("本机端口", "Host Port")}</span>
                       <Input
                         type="number"
                         min={1024}
@@ -222,7 +253,9 @@ export function ExternalTaskSettings({
                       />
                     </label>
                     <label>
-                      <span>外部 HTTPS 入口（可选）</span>
+                      <span>
+                        {translate("外部 HTTPS 入口（可选）", "Optional external HTTPS entry.")}
+                      </span>
                       <Input
                         type="url"
                         value={origin}
@@ -231,13 +264,21 @@ export function ExternalTaskSettings({
                       />
                     </label>
                   </div>
-                  <p>同一台电脑直接使用本机地址。跨设备调用时可填写已配置的 HTTPS 反向代理入口。</p>
+                  <p>
+                    {translate(
+                      "同一台电脑直接使用本机地址。跨设备调用时可填写已配置的 HTTPS 反向代理入口。",
+                      "Use the local address for direct use on the same computer. For cross-device calls, fill in the configured HTTPS reverse proxy entry.",
+                    )}
+                  </p>
                 </div>
               </details>
             )}
             {status && !resource && !portValid && (
               <p role="alert" className="external-task-error">
-                请在「端口与 HTTPS 入口」中填写 1024–65535 之间的端口。
+                {translate(
+                  "请在「端口与 HTTPS 入口」中填写 1024–65535 之间的端口。",
+                  "Please fill in the port between 1024–65535 on the Port and HTTPS portal.",
+                )}
               </p>
             )}
             {(error || statusError) && (
@@ -250,8 +291,13 @@ export function ExternalTaskSettings({
             <section className="external-task-clients">
               <div className="external-task-row">
                 <div>
-                  <h3>外部客户端</h3>
-                  <p>为调用方登记 OAuth 回调地址，再用客户端 ID 和接口地址发起连接。</p>
+                  <h3>{translate("外部客户端", "External Client")}</h3>
+                  <p>
+                    {translate(
+                      "为调用方登记 OAuth 回调地址，再用客户端 ID 和接口地址发起连接。",
+                      "Register OAuth callback addresses for the caller, then use client ID and interface addresses to initiate connections.",
+                    )}
+                  </p>
                 </div>
                 <Button
                   ref={clientButton}
@@ -263,7 +309,7 @@ export function ExternalTaskSettings({
                     setRegister(true);
                   }}
                 >
-                  添加客户端
+                  {translate("添加客户端", "Add Client")}
                 </Button>
               </div>
               {clients.map((client) => (
@@ -274,8 +320,11 @@ export function ExternalTaskSettings({
                       <code>{client.id}</code>
                     </p>
                   </div>
-                  <Button className="secondary" onClick={() => void copy(client.id, "客户端 ID")}>
-                    复制客户端 ID
+                  <Button
+                    className="secondary"
+                    onClick={() => void copy(client.id, translate("客户端 ID", "Client ID"))}
+                  >
+                    {translate("复制客户端 ID", "Copy Client ID")}
                   </Button>
                 </div>
               ))}
@@ -284,17 +333,23 @@ export function ExternalTaskSettings({
           {((resource && clients.length > 0) || pending.length > 0 || grants.length > 0) && (
             <section className="external-task-access">
               <h3 ref={requestHeading} tabIndex={-1}>
-                任务授权
+                {translate("任务授权", "Task Authorization")}
               </h3>
               {!pending.length && !grants.length && (
-                <p>客户端发起 OAuth 连接后，返回这里选择允许的项目和操作。</p>
+                <p>
+                  {translate(
+                    "客户端发起 OAuth 连接后，返回这里选择允许的项目和操作。",
+                    "After the client initiates the OAuth connection, returns here to select the permitted items and operations.",
+                  )}
+                </p>
               )}
               {pending.map((request) => (
                 <div className="external-task-row external-task-list-row" key={request.id}>
                   <div>
                     <strong>{request.clientName}</strong>
                     <p>
-                      待批准 · {request.scopes.filter(isTaskScope).map(permissionLabel).join("、")}
+                      {translate("待批准 · ", "Pending approval ")}
+                      {request.scopes.filter(isTaskScope).map(permissionLabel).join("、")}
                     </p>
                   </div>
                   <Button
@@ -302,7 +357,7 @@ export function ExternalTaskSettings({
                     disabled={busy}
                     onClick={() => void openConsent(request)}
                   >
-                    审核接入申请
+                    {translate("审核接入申请", "Reviewing access application")}
                   </Button>
                 </div>
               ))}
@@ -310,7 +365,10 @@ export function ExternalTaskSettings({
                 <div className="external-task-row external-task-list-row" key={grant.id}>
                   <div>
                     <strong>{grant.clientName}</strong>
-                    <p>已授权 · {grant.scopes.map(permissionLabel).join("、")}</p>
+                    <p>
+                      {translate("已授权 · ", "Authorized. ")}
+                      {grant.scopes.map(permissionLabel).join("、")}
+                    </p>
                     <ul className="external-task-projects">
                       {grant.projects.map((project) => (
                         <li key={project.id}>
@@ -325,14 +383,21 @@ export function ExternalTaskSettings({
                     onClick={async () => {
                       if (
                         await confirmAction(
-                          `撤销后，${grant.clientName} 使用这份授权的请求会被拒绝。`,
-                          { title: "撤销客户端授权", confirmText: "撤销授权" },
+                          translate(
+                            "撤销后，{0} 使用这份授权的请求会被拒绝。",
+                            "When withdrawn, {0} ' s request to use this authorization will be denied.",
+                            grant.clientName,
+                          ),
+                          {
+                            title: translate("撤销客户端授权", "Revocation client authorization"),
+                            confirmText: translate("撤销授权", "Unauthorization"),
+                          },
                         )
                       )
                         await run(() => controlMcp.revoke(grant.id, false));
                     }}
                   >
-                    撤销授权
+                    {translate("撤销授权", "Unauthorization")}
                   </Button>
                 </div>
               ))}
@@ -361,16 +426,23 @@ export function ExternalTaskSettings({
           }}
         >
           <h3 ref={formHeading} tabIndex={-1}>
-            添加外部客户端
+            {translate("添加外部客户端", "Add External Client")}
           </h3>
-          <p>回调地址由调用方提供，用于在你批准后将 OAuth 授权结果交还给它。</p>
+          <p>
+            {translate(
+              "回调地址由调用方提供，用于在你批准后将 OAuth 授权结果交还给它。",
+              "Callback address provided by the caller, used to return OAuth authorization results to them after approval.",
+            )}
+          </p>
           <div className="external-task-fields">
             <label>
-              <span>客户端名称</span>
+              <span>{translate("客户端名称", "Client Name")}</span>
               <Input value={clientName} onChange={(event) => setClientName(event.target.value)} />
             </label>
             <label>
-              <span>OAuth 回调地址，每行一个</span>
+              <span>
+                {translate("OAuth 回调地址，每行一个", "OAuth callback address, one per line.")}
+              </span>
               <Textarea value={callbacks} onChange={(event) => setCallbacks(event.target.value)} />
             </label>
           </div>
@@ -382,14 +454,14 @@ export function ExternalTaskSettings({
               disabled={busy}
               onClick={() => setRegister(false)}
             >
-              取消
+              {translate("取消", "Cancel")}
             </Button>
             <Button
               className="primary"
               type="submit"
               disabled={busy || !clientName.trim() || !callbacks.trim()}
             >
-              添加客户端
+              {translate("添加客户端", "Add Client")}
             </Button>
           </div>
         </form>
@@ -397,11 +469,19 @@ export function ExternalTaskSettings({
       {consent && (
         <div className="external-task-form">
           <h3 ref={formHeading} tabIndex={-1}>
-            审核 {consent.clientName} 的接入申请
+            {translate("审核 ", "Review ")}
+            {consent.clientName}
+            {translate(" 的接入申请", " Access request")}
           </h3>
-          <p>授权有效期间，客户端可凭令牌调用你选中的项目和操作。</p>
           <p>
-            OAuth 回调地址 <code>{consent.redirectUri}</code>
+            {translate(
+              "授权有效期间，客户端可凭令牌调用你选中的项目和操作。",
+              "During the period of validity of the authorization, the client can call on the items and operations you select with a token.",
+            )}
+          </p>
+          <p>
+            {translate("OAuth 回调地址 ", "OAuth return address. ")}
+            <code>{consent.redirectUri}</code>
           </p>
           <TaskAuthorizationProjectPicker
             projects={projects}
@@ -410,7 +490,7 @@ export function ExternalTaskSettings({
             disabled={busy}
           />
           <fieldset className="external-task-fields" disabled={busy}>
-            <legend>允许哪些操作</legend>
+            <legend>{translate("允许哪些操作", "Which operations are allowed")}</legend>
             {consent.scopes.filter(isTaskScope).map((scope) => (
               <label className="external-task-checkbox" key={scope}>
                 <Input
@@ -428,21 +508,21 @@ export function ExternalTaskSettings({
           {error && <p role="alert">{error}</p>}
           <div className="inbox-source-actions">
             <Button className="secondary" disabled={busy} onClick={() => setConsent(undefined)}>
-              返回
+              {translate("返回", "Return")}
             </Button>
             <Button
               className="secondary"
               disabled={busy}
               onClick={() => void resolveConsent(false)}
             >
-              拒绝申请
+              {translate("拒绝申请", "Reject Application")}
             </Button>
             <Button
               className="primary"
               disabled={busy || !selectedProjects.length || !selectedScopes.length}
               onClick={() => void resolveConsent(true)}
             >
-              授权客户端
+              {translate("授权客户端", "Authorise Client")}
             </Button>
           </div>
         </div>

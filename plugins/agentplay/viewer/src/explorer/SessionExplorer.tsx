@@ -624,7 +624,8 @@ function MapPlayerBody({
       >
         {map.session.timingApproximate && (
           <p className="text-xs text-ds-text-subtle">
-            来自 Lumo 已有消息记录；历史工具时序为近似值，未记录的用量保持未知。
+            Based on Lumo’s existing messages. Historical tool timings are approximate, and
+            unrecorded usage stays unknown.
           </p>
         )}
         <SessionHeader

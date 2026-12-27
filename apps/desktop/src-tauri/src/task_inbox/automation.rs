@@ -1425,9 +1425,10 @@ pub(super) fn reserve_notice(store: &HostStore, key: &str, task: &str) -> Result
 }
 async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<(), String> {
     let hub = app.state::<crate::Hub>();
+    let locale = crate::language::current_locale(app);
     for item in items.iter().filter(|i| i.management.archived_at.is_none()) {
         let kind = if item.execution_waiting.is_some() {
-            "需要处理执行请求"
+            ("需要处理执行请求", "Approval requested")
         } else if item.management.error.is_some()
             || item.management.checkpoint_error.is_some()
             || item
@@ -1437,11 +1438,11 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
                 .is_some_and(|w| w.error.is_some())
             || item.execution_status.as_deref() == Some("error")
         {
-            "执行异常待处理"
+            ("执行异常待处理", "Run needs attention")
         } else if item.stage.as_deref() == Some("review")
             && (item.recorded_stage.is_none() || item.source.kind == "manual")
         {
-            "交付等待验收"
+            ("交付等待验收", "Output ready for review")
         } else {
             continue;
         };
@@ -1458,7 +1459,7 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
                 item.id,
                 item.run_id,
                 request,
-                kind,
+                kind.0,
                 item.management.error
             ]));
             Ok::<_, String>(reserve_notice(&store, &key, &item.id)?.then_some(key))
@@ -1471,15 +1472,24 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
         let mut channels = config.notification_channel_ids.clone();
         channels.push("system".into());
         let notice = crate::notifications::Notice {
-            title: format!("Lumo · {} · {kind}", item.draft.title),
+            title: format!("Lumo · {} · {}", item.draft.title, locale.text(kind.0, kind.1)),
             text: format!(
-                "任务：{}\n{}\n请打开 Lumo 的任务管理 → 需要我处理。",
+                "{}{}\n{}\n{}",
+                locale.text("任务：", "Task: "),
                 item.draft.title,
                 item.management
                     .error
                     .as_deref()
-                    .unwrap_or("现场已保留，其他符合条件的任务可继续。")
+                    .unwrap_or(locale.text(
+                        "现场已保留，其他符合条件的任务可继续。",
+                        "Lumo saved the task state. Other eligible tasks can continue.",
+                    )),
+                locale.text(
+                    "请打开 Lumo 的任务管理 → 需要我处理。",
+                    "In Lumo, open Task management → Needs attention.",
+                )
             ),
+            locale,
         };
         // Delivery latency must not delay task scheduling. The durable reservation prevents replay.
         tauri::async_runtime::spawn(async move {

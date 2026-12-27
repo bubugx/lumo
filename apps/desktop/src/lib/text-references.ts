@@ -13,6 +13,9 @@ export interface TextReference {
 
 export type DraftReference = TextReference & { attachment?: Attachment };
 
+const wholeFileReferenceText = (path: string, name: string) =>
+  `文件：${path}\n请参阅随本条消息发送的附件 ${name}。`;
+
 export function wholeFileReference(
   id: string,
   sessionId: string,
@@ -25,7 +28,7 @@ export function wholeFileReference(
     sessionId,
     source: path,
     file: { name, excerpt: false },
-    text: `文件：${path}\n请参阅随本条消息发送的附件 ${attachment.name}。`,
+    text: wholeFileReferenceText(path, attachment.name),
     attachment,
   };
 }
@@ -44,7 +47,7 @@ const captionFor = ({
         ? `${file.excerpt ? "引用的文件片段" : "引用的文件"}（仅供理解本次请求）`
         : caption;
 
-export function referenceBlock({ id, text, ...textReference }: TextReference): ToolBlock {
+export function referenceBlock({ id, text, ...textReference }: DraftReference): ToolBlock {
   return {
     id,
     type: "text",
@@ -59,7 +62,7 @@ export function referenceBlock({ id, text, ...textReference }: TextReference): T
   };
 }
 
-export function messageReferences(message: Pick<Message, "blocks">): TextReference[] {
+export function messageReferences(message: Pick<Message, "blocks">): DraftReference[] {
   return message.blocks.flatMap((block) => {
     if (!block.textReference) return [];
     const prefix = captionFor(block.textReference) + "\n";
@@ -75,6 +78,20 @@ export function messageReferences(message: Pick<Message, "blocks">): TextReferen
           .join("\n"),
       },
     ];
+  });
+}
+
+export function visibleMessageReferences(message: Pick<Message, "blocks" | "attachments">) {
+  return messageReferences(message).filter((reference) => {
+    if (reference.file?.excerpt !== false) return true;
+    return !message.attachments?.some(({ id, name }) => {
+      if (reference.attachment) return id === reference.attachment.id;
+      // Older messages kept the attachment name in the generated reference text.
+      return (
+        reference.source !== undefined &&
+        reference.text === wholeFileReferenceText(reference.source, name)
+      );
+    });
   });
 }
 

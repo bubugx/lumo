@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Button } from "@lumo/ui";
@@ -10,10 +11,10 @@ import { Select } from "./Select";
 const unassignedProject = "__unassigned__";
 export const scopeLabel = (scope: ResourceScope, label: string) =>
   scope.kind === "global"
-    ? `全局${label}`
+    ? translate("全局{0}", "Global {0}", label)
     : scope.workspace
-      ? `项目${label} · ${scope.workspace.name}`
-      : "未关联项目";
+      ? translate("项目{0} · {1}", "Project {0} · {1}", label, scope.workspace.name)
+      : translate("未关联项目", "Unbound projects");
 
 /** Keep a management selection independent of the conversation's active project. */
 export function useResourceScope(kind: Resource["kind"]) {
@@ -128,7 +129,11 @@ export function ResourceScopeControls({
   };
   return (
     <>
-      <div className="plugin-view-tabs rule-scope-tabs" role="tablist" aria-label={`${label}范围`}>
+      <div
+        className="plugin-view-tabs rule-scope-tabs"
+        role="tablist"
+        aria-label={translate("{0}范围", "{0} Scope", label)}
+      >
         {(["global", "project"] as const).map((view) => (
           <Button
             key={view}
@@ -153,7 +158,9 @@ export function ResourceScopeControls({
               document.getElementById(`${id}-${next}`)?.focus();
             }}
           >
-            {view === "global" ? `全局${label}` : `项目${label}`}
+            {view === "global"
+              ? translate("全局{0}", "Global {0}", label)
+              : translate("项目{0}", "Project {0}", label)}
           </Button>
         ))}
       </div>
@@ -170,7 +177,7 @@ export function ResourceScopeControls({
           <div className="rule-project-scope">
             {!!state.projectId && (
               <Select
-                label="所属项目"
+                label={translate("所属项目", "Associated project")}
                 value={state.projectId}
                 onValueChange={(value) => {
                   state.setProjectId(value);
@@ -186,8 +193,11 @@ export function ResourceScopeControls({
                     ? [
                         {
                           value: unassignedProject,
-                          label: "未关联项目",
-                          description: "目录尚未添加为项目",
+                          label: translate("未关联项目", "Unbound projects"),
+                          description: translate(
+                            "目录尚未添加为项目",
+                            "Project directory not added yet.",
+                          ),
                         },
                       ]
                     : []),
@@ -206,7 +216,7 @@ export function ResourceScopeInfo({ scope, label }: { scope: ResourceScope; labe
   return (
     <div className="rule-form-scope">
       <strong>{scopeLabel(scope, label)}</strong>
-      <span>{scope.root || "适用于所有会话"}</span>
+      <span>{scope.root || translate("适用于所有会话", "Applies to all sessions.")}</span>
     </div>
   );
 }

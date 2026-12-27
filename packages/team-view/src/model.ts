@@ -1,31 +1,86 @@
+import { uiText } from "@lumo/ui/locale";
 export const labels = {
-  visual_design: "视觉设计",
-  ui_implementation: "界面实现",
-  visual_review: "视觉验收",
-  pending: "等待任务",
-  running: "专注工作",
-  completed: "已完成",
-  error: "需要帮助",
-  cancelled: "已暂停",
-  superseded: "已调整",
-  idle: "休息中",
-  active: "协作中",
-  paused: "已暂停",
-  waiting: "等待补充",
-  complete: "已完成",
-  plan: "规划",
-  work: "执行",
-  review: "评审",
-  coordinate: "交流",
-  deliver: "交付",
+  get visual_design() {
+    return uiText("视觉设计", "Visual design");
+  },
+  get ui_implementation() {
+    return uiText("界面实现", "Interface implementation");
+  },
+  get visual_review() {
+    return uiText("视觉验收", "Visual acceptance");
+  },
+  get pending() {
+    return uiText("等待任务", "Awaiting task");
+  },
+  get running() {
+    return uiText("专注工作", "Working");
+  },
+  get completed() {
+    return uiText("已完成", "Completed");
+  },
+  get error() {
+    return uiText("需要帮助", "Needs help");
+  },
+  get cancelled() {
+    return uiText("已暂停", "Paused");
+  },
+  get superseded() {
+    return uiText("已调整", "Revised");
+  },
+  get idle() {
+    return uiText("休息中", "Resting");
+  },
+  get active() {
+    return uiText("协作中", "Collaborating");
+  },
+  get paused() {
+    return uiText("已暂停", "Paused");
+  },
+  get waiting() {
+    return uiText("等待补充", "Awaiting input");
+  },
+  get complete() {
+    return uiText("已完成", "Completed");
+  },
+  get plan() {
+    return uiText("规划", "Planning");
+  },
+  get work() {
+    return uiText("执行", "Execution");
+  },
+  get review() {
+    return uiText("评审", "Review");
+  },
+  get coordinate() {
+    return uiText("交流", "Messages");
+  },
+  get deliver() {
+    return uiText("交付", "Delivery");
+  },
 };
 export const colors = ["#e2b77e", "#a6bdb0", "#bcaace", "#e1a8a1", "#9db9cf", "#d0c184"];
 export const kindLabels = {
-  general: "综合任务",
-  development: "开发任务",
-  presentation: "演示文稿",
+  get general() {
+    return uiText("综合任务", "General task");
+  },
+  get development() {
+    return uiText("开发任务", "Development task");
+  },
+  get presentation() {
+    return uiText("演示文稿", "Presentation");
+  },
 };
-export const complexityLabels = { simple: "简单", standard: "常规", complex: "复杂" };
+export const complexityLabels = {
+  get simple() {
+    return uiText("简单", "Simple");
+  },
+  get standard() {
+    return uiText("常规", "Standard");
+  },
+  get complex() {
+    return uiText("复杂", "Complex");
+  },
+};
 export function pipelineFor(view) {
   const tasks = (view.run?.tasks || []).filter((t) => t.status !== "superseded");
   return ["plan", "work", "coordinate", "review", "deliver"].map((phase) => {
@@ -34,11 +89,11 @@ export function pipelineFor(view) {
     return {
       phase,
       label: {
-        plan: "规划选人",
-        work: "分工执行",
-        coordinate: "汇总整合",
-        review: "独立复核",
-        deliver: "总结交付",
+        plan: uiText("规划选人", "Plan and select roles"),
+        work: uiText("分工执行", "Assign and run"),
+        coordinate: uiText("汇总整合", "Combine results"),
+        review: uiText("独立复核", "Independent review"),
+        deliver: uiText("总结交付", "Summarize and deliver"),
       }[phase],
       status: items.some((t) => t.status === "running")
         ? "running"
@@ -126,7 +181,14 @@ export function timelineFor(data) {
             at: m.finishedAt || m.time,
             roleId: m.roleId,
             to: [...ids],
-            title: `${m.name || "用户"} 向 ${[...ids].map((id) => data.roles.find((r) => r.id === id)?.name || "成员").join("、")} 发起交流`,
+            title: uiText(
+              "{0} 向 {1} 发起交流",
+              "{0} started a conversation with {1}",
+              m.name || uiText("用户", "User"),
+              [...ids]
+                .map((id) => data.roles.find((r) => r.id === id)?.name || uiText("成员", "Member"))
+                .join("、"),
+            ),
             messageId: m.id,
           },
         ]
@@ -157,7 +219,13 @@ export function stateAt(data, events, cursor) {
     .map((m) =>
       m.role === "user" || (m.finishedAt && m.finishedAt <= event.at)
         ? m
-        : { ...m, text: "此时输出尚未完成", tools: [], finishedAt: undefined, status: "thinking" },
+        : {
+            ...m,
+            text: uiText("此时输出尚未完成", "Output was still in progress at this point"),
+            tools: [],
+            finishedAt: undefined,
+            status: "thinking",
+          },
     );
   const roles =
     data.run?.selectionMode === "auto"
@@ -189,7 +257,7 @@ export function roleState(view, id) {
     task,
     state,
     label: live?.label || labels[state] || state,
-    detail: live?.detail || task?.title || "随时准备加入协作",
+    detail: live?.detail || task?.title || uiText("随时准备加入协作", "Ready to join the team"),
     working: ["running", "thinking", "working", "connecting"].includes(state),
   };
 }

@@ -1,10 +1,12 @@
+import { t as translate, useLocale } from "../lib/i18n";
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { Checkbox } from "@lumo/ui";
 import { ShareSelection, hasShareTextSelection } from "@lumo/ui/share-selection";
-import { shareRoleLabels } from "@lumo/protocol/conversation-share";
+import { shareRoleLabel } from "@lumo/protocol/conversation-share";
 import { useConversationShareMode } from "../lib/conversation-share-mode";
 import {
+  isFollowingConversation,
   reconcileConversationScroll,
   preserveConversationScroll,
 } from "@lumo/ui/conversation-scroll";
@@ -16,6 +18,7 @@ import {
 } from "../lib/history-window";
 import { revealHistoryMessage, useMessageFocus } from "../lib/message-focus";
 import { diagnostic } from "../lib/diagnostics";
+import { markdownCache } from "../lib/markdown-cache";
 import type { TextReference } from "../lib/text-references";
 import type { Message, Session } from "../lib/types";
 import { computerObjectId, computerReference } from "../lib/computer-identity";
@@ -109,6 +112,7 @@ export const MessageHistory = memo(function MessageHistory({
   footer?: ReactNode;
   readOlderForFind?: (signal: AbortSignal) => Promise<boolean>;
 }) {
+  useLocale();
   const source = useConversationSource();
   const share = useConversationShareMode(
     source ? computerReference(session.id)?.id : session.id,
@@ -154,7 +158,7 @@ export const MessageHistory = memo(function MessageHistory({
   const focused =
     target === undefined
       ? { first: range.first + prepended, end: range.end + prepended }
-      : historyViewportRange(offsets, offsets[target], 800);
+      : historyViewportRange(offsets, offsets[target], 800, true, messages);
   const first = Math.min(focused.first, Math.max(0, last - 2));
   const end = Math.min(last, focused.end);
   const retained =
@@ -189,10 +193,14 @@ export const MessageHistory = memo(function MessageHistory({
     const before = top.getBoundingClientRect();
     const after = bottom.getBoundingClientRect();
     const height = viewport.clientHeight;
-    const atEnd = viewport.scrollHeight - viewport.scrollTop - height < 2;
+    const atEnd =
+      isFollowingConversation(viewport) ?? viewport.scrollHeight - viewport.scrollTop - height < 2;
     const restoreFollowRange = atEnd && focused.end !== Infinity;
-    const forward = end < last && after.top - viewportTop - height < 2300;
-    const backward = first > 0 && viewportTop - before.bottom < 2300;
+    const forwardGap = after.top - viewportTop - height;
+    const backwardGap = viewportTop - before.bottom;
+    const forward = end < last && forwardGap < 2300;
+    const backward = first > 0 && backwardGap < 2300;
+    const cover = (forward && forwardGap < 0) || (backward && backwardGap < 0);
     const active = indexOf(document.activeElement);
     const retainedId =
       active !== undefined && (active < first || active >= end) ? messages[active].id : undefined;
@@ -221,12 +229,15 @@ export const MessageHistory = memo(function MessageHistory({
     // Spacer bounds and offsets belong to the same committed layout.
     const estimate = offsets[first] + viewportTop - before.bottom;
     const index = visible ?? historyIndexAt(offsets, estimate);
-    // A freshly expanded row can be taller than its estimate until ResizeObserver runs.
+    // The old spacer selects a row. Use its position within that row to
+    // target the new geometry when ResizeObserver has already measured it.
+    const nextOffsets = geometryChanged
+      ? historyOffsets(messages, measured.current, width)
+      : offsets;
+    const offset = visible === undefined ? estimate - offsets[index] : viewportTop - rowBounds!.top;
     const position =
-      visible === undefined
-        ? estimate
-        : Math.min(offsets[index + 1] - 1, offsets[index] + viewportTop - rowBounds!.top);
-    let next = historyViewportRange(offsets, position, height);
+      nextOffsets[index] + Math.min(offset, nextOffsets[index + 1] - nextOffsets[index] - 1);
+    let next = historyViewportRange(nextOffsets, position, height, cover, messages);
     if (atEnd) next = { first: Math.min(next.first, historyWindowStart(messages)), end: Infinity };
 
     // Rows spanning a DOM selection need to stay mounted for native copy and references.
@@ -254,20 +265,15 @@ export const MessageHistory = memo(function MessageHistory({
       if (geometryChanged) refreshGeometry();
       return;
     }
-    preserveConversationScroll(
-      viewport,
-      atEnd
-        ? "bottom"
-        : {
-            id: rowId(index),
-            offset:
-              visible === undefined ? offsets[index] - position : rowBounds!.top - viewportTop,
-          },
-    );
+    preserveConversationScroll(viewport, atEnd ? "bottom" : { id: rowId(index), offset: -offset });
     const started = performance.now();
-    flushSync(() => {
-      if (geometryChanged) refreshGeometry();
-      setRange({ ...next, firstId: messages[0]?.id, retainedId: nextRetainedId });
+    // WebKit needs the new rows and their anchor in the same commit. Cold
+    // formatting can follow that commit without leaving empty row space.
+    markdownCache.deferSynchronousParse(() => {
+      flushSync(() => {
+        if (geometryChanged) refreshGeometry();
+        setRange({ ...next, firstId: messages[0]?.id, retainedId: nextRetainedId });
+      });
     });
     const elapsed = performance.now() - started;
     if (elapsed > 50 && started - lastSlowCommit.current > 30_000) {
@@ -359,12 +365,21 @@ export const MessageHistory = memo(function MessageHistory({
           selectable && draft ? (
             <div className="share-message-control">
               <Checkbox
-                aria-label={`选择这条${shareRoleLabels[message.role]}消息`}
+                aria-label={translate(
+                  "选择这条{0}消息",
+                  "Select this {0} message",
+                  shareRoleLabel(message.role, translate),
+                )}
                 checked={!!row?.included}
                 disabled={draft.working}
                 onChange={() => draft.include(message.id, !row?.included)}
               />
-              {row?.kept && <span title="仅分享选区" aria-label="仅分享选区" />}
+              {row?.kept && (
+                <span
+                  title={translate("仅分享选区", "Shared only the selection")}
+                  aria-label={translate("仅分享选区", "Shared only the selection")}
+                />
+              )}
             </div>
           ) : undefined
         }
@@ -478,7 +493,15 @@ export function LumoDiscussionPanel({
     () => (history ? conversationRows(history, true, false).assignments : undefined),
     [history],
   );
-  if (!session || !discussion) return <div className="tool-empty">这组相关对话已不可用</div>;
+  if (!session || !discussion)
+    return (
+      <div className="tool-empty">
+        {translate(
+          "这组相关对话已不可用",
+          "This set of related conversations is no longer available",
+        )}
+      </div>
+    );
   return (
     <MessageContextMenu
       key={discussion[0].id}
@@ -502,7 +525,11 @@ export function LumoDiscussionPanel({
           : undefined
       }
     >
-      <section className="lumo-discussion-messages" aria-label="相关对话" tabIndex={0}>
+      <section
+        className="lumo-discussion-messages"
+        aria-label={translate("相关对话", "Related dialogue")}
+        tabIndex={0}
+      >
         {discussion.map((message) => (
           <MessageView
             key={message.id}

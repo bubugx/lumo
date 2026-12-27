@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import type { MobileSession } from "@lumo/protocol/remote-types";
 
 type ConnectionScope = { activeDeviceId?: string; connectionEpoch?: number };
@@ -54,7 +55,12 @@ export function historyPageDisposition(
   page: MobileSession,
 ) {
   if (page?.id !== sessionId || !Array.isArray(page.messages))
-    throw Error("电脑返回的历史消息无效，请重新同步会话。");
+    throw Error(
+      localize(
+        "电脑返回的历史消息无效，请重新同步会话。",
+        "The computer returned invalid message history. Resync the conversation.",
+      ),
+    );
   if (
     current?.id !== sessionId ||
     current.detailVersion !== version ||
@@ -68,11 +74,23 @@ export function historyPageDisposition(
 
 export function approvalResponseIssue(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
-  const rejected = message === "审批已过期" || message === "该审批正在处理，请核对最新状态。";
+  const rejected = [
+    "审批已过期",
+    "该审批正在处理，请核对最新状态。",
+    "Approval expired",
+    "This approval is being processed. Check its latest status.",
+  ].includes(message);
   return {
     rejected,
     message: rejected
-      ? "这条审批的状态已变化，未重复提交；正在同步最新状态。"
-      : `审批结果尚未确认，请连接恢复后核对审批状态，再手动重试。${message}`,
+      ? localize(
+          "这条审批的状态已变化，未重复提交；正在同步最新状态。",
+          "This approval has changed. Your response was not sent again. Syncing the latest status.",
+        )
+      : localize(
+          "审批结果尚未确认，请连接恢复后核对审批状态，再手动重试。{1}",
+          "The approval result is unconfirmed. Reconnect and check its status before trying again. {1}",
+          message,
+        ),
   };
 }

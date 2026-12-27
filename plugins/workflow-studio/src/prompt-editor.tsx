@@ -1,3 +1,4 @@
+import { uiText as t } from "@lumo/ui/locale";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Extension, Node } from "@tiptap/core";
@@ -9,7 +10,7 @@ import { Button } from "@lumo/ui";
 import { BookOpen, Braces, Plug, Sparkles } from "lucide-react";
 import { resourceKeys, resourceLabels } from "./model";
 
-const labelFor = (kind) => resourceLabels[kind] || "变量";
+const labelFor = (kind) => resourceLabels[kind] || t("变量", "Variable");
 const icons: Record<string, any> = {
   variable: Braces,
   skill: Sparkles,
@@ -186,21 +187,30 @@ export function PromptEditor({ node, workflow, library, resources, onChange }: a
   const [index, setIndex] = useState(0);
   const label =
     node.kind === "ask"
-      ? "向用户提问"
+      ? t("向用户提问", "Question to ask")
       : node.kind === "review"
-        ? "审查标准"
+        ? t("审查标准", "Review criteria")
         : node.kind === "workflow"
-          ? "传入子工作流的内容"
-          : "节点指令";
+          ? t("传入子工作流的内容", "Sub-workflow input")
+          : t("节点指令", "Node instructions");
   const hint =
     node.kind === "ask"
-      ? "填写对话里显示的问题，输入 @ 引用变量"
+      ? t(
+          "填写对话里显示的问题，输入 @ 引用变量",
+          "Enter the question to show in the chat. Type @ to reference a variable.",
+        )
       : node.kind === "workflow"
-        ? "输入 @ 引用变量，留空时传入上一步输出"
-        : "编写指令，输入 @ 引用资源或变量";
+        ? t(
+            "输入 @ 引用变量，留空时传入上一步输出",
+            "Type @ to reference a variable. Leave this blank to pass through the previous output.",
+          )
+        : t(
+            "编写指令，输入 @ 引用资源或变量",
+            "Write instructions, or type @ to reference resources and variables.",
+          );
   const candidates: any[] = [
-    { id: "input", kind: "variable", name: "工作流输入" },
-    { id: "previous", kind: "variable", name: "上一个执行节点的输出" },
+    { id: "input", kind: "variable", name: t("工作流输入", "Workflow input") },
+    { id: "previous", kind: "variable", name: t("上一个执行节点的输出", "Previous node output") },
     ...workflow.nodes
       .filter((item) => item.id !== node.id && item.outputKey)
       .map((item) => ({
@@ -214,7 +224,11 @@ export function PromptEditor({ node, workflow, library, resources, onChange }: a
           item.nodes.flatMap((step) => (step.shareKey ? [step.shareKey] : [])),
         ),
       ),
-    ].map((key) => ({ id: "context." + key, kind: "variable", name: key + " · 共享上下文" })),
+    ].map((key) => ({
+      id: "context." + key,
+      kind: "variable",
+      name: key + t(" · 共享上下文", " · Shared context"),
+    })),
     ...resources.filter((item) => isReference(item.kind, item.id)),
   ];
   latest.current = { node, onChange, candidates, hint };
@@ -417,7 +431,7 @@ function ReferenceMenu({ popup, index, menuId, pick, editor }: any) {
       ref={menu}
       id={menuId}
       role="listbox"
-      aria-label="可引用的资源和变量"
+      aria-label={t("可引用的资源和变量", "Resources and variables")}
       className="reference-menu"
       style={position}
     >
@@ -443,7 +457,7 @@ function ReferenceMenu({ popup, index, menuId, pick, editor }: any) {
           );
         })
       ) : (
-        <p role="status">没有匹配的引用</p>
+        <p role="status">{t("没有匹配的引用", "No matching references")}</p>
       )}
     </div>,
     document.getElementById("root"),

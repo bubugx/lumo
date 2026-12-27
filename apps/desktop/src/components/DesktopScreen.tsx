@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import type { RemoteWindowFrame, RemoteScreenInput } from "@lumo/protocol/remote-types";
 
@@ -157,13 +158,16 @@ export function DesktopScreen({
         onError={({ currentTarget }) => {
           if (currentTarget.complete && !currentTarget.naturalWidth) onFrameError(frame);
         }}
-        alt="远程电脑桌面"
+        alt={translate("远程电脑桌面", "Remote computer desktop")}
         width={frame.width}
         height={frame.height}
         style={{ width, touchAction: "none", userSelect: "none" }}
         draggable={false}
         tabIndex={live ? 0 : -1}
-        title="键盘输入将发往远程电脑，按 Esc 退出"
+        title={translate(
+          "键盘输入将发往远程电脑，按 Esc 退出",
+          "Keyboard input will be sent to remote computer, press Esc to exit",
+        )}
         onFocus={(event) => {
           if (live) setInterrupted(false);
           else event.currentTarget.blur();
@@ -260,7 +264,11 @@ export function DesktopScreen({
       />
       {(error || interrupted) && (
         <p className="remote-player-error" role="alert">
-          {error || "输入已中断，请核对画面后重新点击"}
+          {error ||
+            translate(
+              "输入已中断，请核对画面后重新点击",
+              "The input has been interrupted. Please reclick after checking the image.",
+            )}
         </p>
       )}
     </>

@@ -1,6 +1,7 @@
+import { t } from "./i18n";
 import { useMemo } from "react";
 import { createStore } from "zustand/vanilla";
-import type { MobileSession, Snapshot } from "@lumo/protocol/remote-types";
+import type { MobileSession, RemoteComposerCatalog, Snapshot } from "@lumo/protocol/remote-types";
 import { computerObjectId } from "./computer-identity";
 import {
   computerRequest,
@@ -8,7 +9,7 @@ import {
   useComputerConnection,
   useComputerWorkspace,
 } from "./computer-workspace";
-import { refreshComputerConversation } from "./computer-conversation";
+import { refreshComputerConversation, uploadComputerFile } from "./computer-conversation";
 import { devices } from "./devices";
 import { errorText } from "./bridge";
 import { readRemotePreview } from "./remote-preview";
@@ -42,7 +43,7 @@ export function computerSessionView(deviceId: string, session: MobileSession): S
       return {
         ...message,
         role: message.role === "user" ? "user" : message.role === "system" ? "system" : "assistant",
-        name: message.role === "user" ? "你" : message.name || "执行助手",
+        name: message.role === "user" ? t("你", "You") : message.name || t("执行助手", "Assistant"),
         agentId: message.agentId || session.agentId,
         status: message.status as Message["status"],
         blocks: message.blocks?.length
@@ -55,7 +56,7 @@ export function computerSessionView(deviceId: string, session: MobileSession): S
           ? {
               ...approval,
               id: approval.id || message.id,
-              title: approval.title || "操作审批",
+              title: approval.title || t("操作审批", "Approval"),
               question: !!approval.question,
               input: {
                 ...approval.input,
@@ -84,12 +85,21 @@ export async function readComputerBlock(
       nextOffset: number | null;
     }>(deviceId, "get_message", { sessionId, messageId, blockId: block.id, offset, revision });
     if (revision !== undefined && page.revision !== revision)
-      throw Error("内容已变化，请重新读取。");
+      throw Error(t("内容已变化，请重新读取。", "The content changed. Reload it."));
     revision = page.revision;
     text += page.text;
-    if (text.length > 16 * 1024 * 1024) throw Error("执行记录过大，请在执行电脑查看。");
+    if (text.length > 16 * 1024 * 1024)
+      throw Error(
+        t(
+          "执行记录过大，请在执行电脑查看。",
+          "This run log is too large to retrieve. Open it on the host computer.",
+        ),
+      );
     if (page.nextOffset === null) return { ...block, text, textSource: undefined };
-    if (page.nextOffset <= offset) throw Error("内容传输未完成，请重新读取。");
+    if (page.nextOffset <= offset)
+      throw Error(
+        t("内容传输未完成，请重新读取。", "Content transfer was interrupted. Reload it."),
+      );
     offset = page.nextOffset;
   }
 }
@@ -214,14 +224,21 @@ export async function readComputerFile<T>(
       { ...args, offset, text },
     );
     if (page.missing) return null as T;
-    if (page.bytes > 128 * 1024 * 1024) throw Error("文件超过远程取回上限，请在执行电脑处理。");
+    if (page.bytes > 128 * 1024 * 1024)
+      throw Error(
+        t(
+          "文件超过远程取回上限，请在执行电脑处理。",
+          "This file is too large to retrieve remotely. Open it on the host computer.",
+        ),
+      );
     if (size !== undefined && (size !== page.bytes || revision !== page.revision))
-      throw Error("文件已变化，请重新读取。");
+      throw Error(t("文件已变化，请重新读取。", "The file changed. Reload it."));
     size = page.bytes;
     revision = page.revision;
     chunks.push(page.data);
     if (page.nextOffset === null) break;
-    if (page.nextOffset <= offset) throw Error("文件传输未完成，请重新读取。");
+    if (page.nextOffset <= offset)
+      throw Error(t("文件传输未完成，请重新读取。", "File transfer was interrupted. Reload it."));
     offset = page.nextOffset;
   }
   // Binary pages are independently padded base64 strings.
@@ -273,8 +290,9 @@ export function useComputerSessionSource(
         ),
       readBlock: (messageId: string, block: ToolBlock) =>
         readComputerBlock(deviceId, sessionId, messageId, block),
-      readUserMessage: async (messageId: string) =>
-        (await request<{ text: string }>("get_message", { messageId })).text,
+      readUserMessage: (messageId: string) =>
+        request<{ text: string; mentionIds?: string[] }>("get_message", { messageId, edit: true }),
+      editCatalog: () => request<RemoteComposerCatalog>("composer_catalog", {}),
       readChanges: (messageId, offset) => request("get_message_changes", { messageId, offset }),
       readImage: async (messageId: string, reference: string, attachment: boolean) => {
         let data = "",
@@ -295,26 +313,39 @@ export function useComputerSessionSource(
             offset,
             ...(revision ? { revision } : {}),
           });
-          if (offset && page.revision !== revision) throw Error("图片已更新，请重新读取。");
+          if (offset && page.revision !== revision)
+            throw Error(t("图片已更新，请重新读取。", "The image changed. Reload it."));
           revision = page.revision;
           data += page.data;
           mime = page.mime;
           if (page.nextOffset === null) return { data, mime };
-          if (page.nextOffset <= offset) throw Error("图片传输未完成，请重新读取。");
+          if (page.nextOffset <= offset)
+            throw Error(
+              t("图片传输未完成，请重新读取。", "Image transfer was interrupted. Reload it."),
+            );
           offset = page.nextOffset;
         }
       },
-      send: async (text, attachments, options) => {
-        await request("send_message", {
-          text,
-          sourceMessageId: options?.editMessageId || options?.retryMessageId,
-          retry: !!options?.retryMessageId,
-          edit: !!options?.editMessageId,
-          attachmentIds: attachments?.map((file) => file.id),
-          clientMessageId: crypto.randomUUID(),
-        });
+      send: async (text, attachments, options, files = []) => {
+        const uploaded: string[] = [];
+        try {
+          for (const file of files) uploaded.push((await uploadComputerFile(deviceId, file)).id);
+          await request("send_message", {
+            text,
+            sourceMessageId: options?.editMessageId || options?.retryMessageId,
+            retry: !!options?.retryMessageId,
+            edit: !!options?.editMessageId,
+            attachmentIds: [...(attachments || []).map((file) => file.id), ...uploaded],
+            mentionIds: options?.mentionIds,
+            clientMessageId: options?.clientMessageId || crypto.randomUUID(),
+          });
+        } catch (error) {
+          for (const uploadId of uploaded)
+            void request("upload_remove", { uploadId }).catch(() => {});
+          throw error;
+        }
         options?.onAccepted?.();
-        await refresh();
+        await refresh().catch(() => {});
       },
       fork: async (fromMessageId, toMessageId) => {
         const result = await request<{ id: string; snapshot: Snapshot }>("fork_session", {

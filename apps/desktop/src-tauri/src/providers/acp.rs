@@ -65,29 +65,23 @@ impl ProviderAdapter for Acp {
                 |message| p.emit("notice", json!({"message":message})),
             );
             let mut params = json!({"cwd":r.cwd,"mcpServers":mcp});
-            let method = if let Some(id) = &r.resume_id {
-                if p.reused_thread.is_none() && init["agentCapabilities"]["loadSession"] != true {
-                    return Err("该 ACP Agent 不支持恢复，请新建会话".into());
-                }
-                params["sessionId"] = json!(id);
-                "session/load"
+            let result = if let Some(id) = &p.reused_thread {
+                json!({"sessionId":id})
             } else {
-                "session/new"
-            };
-            let result = if let Some(id) = &p.reused_thread { json!({"sessionId":id}) } else { start_with_optional_mcp(&p, params, |params| {
-                acp_session(&p, &init, method, params)
-            }).await? };
-            if r.agent.id == "deveco"
-                && result["configOptions"].as_array().is_some_and(|options| {
-                    options.iter().any(|option| {
-                        option["category"] == "model"
-                            && option["currentValue"] == "unknown/unknown"
-                            && option["options"].as_array().is_some_and(Vec::is_empty)
-                    })
+                let method = if let Some(id) = &r.resume_id {
+                    params["sessionId"] = json!(id);
+                    restore_method(&init["agentCapabilities"])
+                        .ok_or("该 ACP Agent 不支持恢复，请新建会话")?
+                } else {
+                    "session/new"
+                };
+                start_with_optional_mcp(&p, params, |params| {
+                    acp_session(&p, &init, method, params)
                 })
-            {
-                return Err("DevEco Code 没有可用模型。请在「设置 → Agents → DevEco Code → 使用设置」中登录华为账号，或在 DevEco Code 中配置其他模型后重试。".into());
-            }
+                .await?
+            };
+            let product = crate::agent_products::adapter(&r.agent);
+            product.validate_acp_session(&result)?;
             if let (Some(expected), Some(actual)) =
                 (r.resume_id.as_deref(), result["sessionId"].as_str())
             {
@@ -122,8 +116,9 @@ impl ProviderAdapter for Acp {
                 )
                 .await?;
             let warning = p.acp_prompt_warning.lock().unwrap().take();
-            let diagnostic = warning.as_deref().and_then(antigravity_bad_request);
-            let outcome = match (result["stopReason"].as_str(), diagnostic) {
+            let stop_reason = result["stopReason"].as_str();
+            let diagnostic = product.acp_prompt_error(stop_reason, warning.as_deref());
+            let outcome = match (stop_reason, diagnostic) {
                 (Some("cancelled"), _) => json!({"status":"cancelled"}),
                 (_, Some(error)) => json!({"status":"error","error":error}),
                 (Some("end_turn"), None) => json!({"status":"completed","error":null}),
@@ -148,20 +143,36 @@ impl ProviderAdapter for Acp {
 
     fn incoming(&self, p: Arc<Process>, v: Value) -> EventFuture {
         Box::pin(async move {
+            let method = v["method"].as_str().unwrap_or("");
+            let data = &v["params"];
+            // A reconnect may receive session events before the agent replies.
+            let thread = p.thread.lock().await.clone();
+            let expected = (!thread.is_empty())
+                .then_some(thread.as_str())
+                .or(p.reused_thread.as_deref())
+                .or(p.request.resume_id.as_deref());
+            // Some older agents send permission requests without a sessionId.
+            // Preserve their normal approval flow, but never route a different ID.
+            let scoped = method == "session/update"
+                || (method == "session/request_permission" && data.get("sessionId").is_some());
+            if scoped
+                && expected.is_some_and(|id| data["sessionId"].as_str() != Some(id))
+            {
+                // Requests need a response even when their session is no longer active.
+                if method == "session/request_permission" && v.get("id").is_some() {
+                    let _ = p
+                        .reply(v["id"].clone(), json!({"outcome":{"outcome":"cancelled"}}))
+                        .await;
+                }
+                return;
+            }
             if handle_client_request(&p, &v).await {
                 return;
             }
-            let method = v["method"].as_str().unwrap_or("");
-            let data = &v["params"];
             match method {
                 "session/update" => {
                     let u = &data["update"];
                     let update = u["sessionUpdate"].as_str().unwrap_or("");
-                    let thread = p.thread.lock().await.clone();
-                    let expected = (!thread.is_empty()).then_some(thread.as_str()).or(p.reused_thread.as_deref());
-                    if expected.is_some_and(|id| data["sessionId"].as_str() != Some(id)) {
-                        return;
-                    }
                     if update == "config_option_update" && expected.is_some() {
                         acp_models::adopt_options(&mut *p.connection.acp_options.lock().await, u);
                         return;
@@ -178,7 +189,7 @@ impl ProviderAdapter for Acp {
                     match update {
                         "agent_message_chunk" => {
                             if let Some(text) = u["content"]["text"].as_str() {
-                                emit_message_chunk(&p, text);
+                                emit_message_chunk(&p, u, text);
                             }
                         }
                         "agent_thought_chunk" => {
@@ -205,35 +216,49 @@ impl ProviderAdapter for Acp {
     }
 }
 
-fn antigravity_bad_request(text: &str) -> Option<&str> {
-    let diagnostic = text.strip_prefix("\n⚠")?.strip_suffix('\n')?;
-    let diagnostic = diagnostic.trim_start_matches('\u{fe0f}').trim_start();
-    let message = diagnostic.strip_prefix("INVALID_ARGUMENT (code 400): ")?;
-    (!message.is_empty() && !message.contains(['\r', '\n'])).then_some(diagnostic)
+fn emit_message_chunk(p: &Process, update: &Value, text: &str) {
+    let product = crate::agent_products::adapter(&p.request.agent);
+    let (previous, current) = product.acp_message(
+        update,
+        text,
+        &mut p.acp_prompt_warning.lock().unwrap(),
+    );
+    if let Some(previous) = previous {
+        p.emit("text", json!({"id":"acp","text":previous,"delta":true}));
+    }
+    if let Some(current) = current {
+        p.emit("text", json!({"id":"acp","text":current,"delta":true}));
+    }
 }
 
-fn emit_message_chunk(p: &Process, text: &str) {
-    if p.request.agent.id == "antigravity" {
-        // The CLI can send a standalone model warning and still return end_turn.
-        // Wait for the terminal response, allowing any later reply to proceed.
-        let is_warning = text.len() <= 2048 && antigravity_bad_request(text).is_some();
-        let mut pending = p.acp_prompt_warning.lock().unwrap();
-        if pending.is_some() && text.trim().is_empty() {
-            return;
-        }
-        let previous = pending.take();
-        if is_warning {
-            *pending = Some(text.to_owned());
-        }
-        drop(pending);
-        if let Some(previous) = previous {
-            p.emit("text", json!({"id":"acp","text":previous,"delta":true}));
-        }
-        if is_warning {
-            return;
-        }
+// ACP v1 resume continues a session without replay. History import still requires loadSession.
+fn restore_method(capabilities: &Value) -> Option<&'static str> {
+    if capabilities["loadSession"] == true {
+        Some("session/load")
+    } else if capabilities["sessionCapabilities"]["resume"].is_object() {
+        Some("session/resume")
+    } else {
+        None
     }
-    p.emit("text", json!({"id":"acp","text":text,"delta":true}));
+}
+
+#[test]
+fn restore_only_uses_advertised_acp_methods() {
+    let mut caps = json!({"sessionCapabilities":{"resume":{}}});
+    assert_eq!(restore_method(&caps), Some("session/resume"));
+    caps["loadSession"] = json!(true);
+    assert_eq!(restore_method(&caps), Some("session/load"));
+    assert_eq!(
+        restore_method(&json!({"loadSession":true})),
+        Some("session/load")
+    );
+    assert_eq!(restore_method(&json!({})), None);
+    for invalid in [Value::Null, json!(false), json!("yes")] {
+        assert_eq!(
+            restore_method(&json!({"sessionCapabilities":{"resume":invalid}})),
+            None
+        );
+    }
 }
 
 async fn authenticate_acp(p: &Process, init: &Value) -> Result<(), String> {

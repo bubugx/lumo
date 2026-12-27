@@ -6,6 +6,7 @@ mod agent_import;
 mod agent_history;
 mod agent_storage;
 mod agent_usage;
+mod agent_products;
 mod antigravity_quota;
 mod attachments;
 mod browser;
@@ -30,6 +31,8 @@ mod device_controller;
 mod device_tools;
 mod diagnostics;
 mod deveco_auth;
+mod deveco_quota;
+mod deveco_server;
 mod embeddings;
 mod engine;
 mod execution_snapshot;
@@ -67,6 +70,7 @@ mod host_team_runtime;
 mod html_preview;
 mod installations;
 mod knowledge;
+mod language;
 #[cfg(target_os = "macos")]
 mod macos;
 mod marketplace;
@@ -122,6 +126,10 @@ mod terminal;
 mod terminal_tools;
 mod types;
 mod user_home;
+#[cfg(windows)]
+mod opencode_desktop;
+#[cfg(windows)]
+mod qwen_desktop;
 #[cfg(any(windows, target_os = "macos"))]
 mod zcode_desktop;
 use serde_json::{json, Value};
@@ -234,7 +242,6 @@ struct Hub {
     save_preparation: Mutex<()>,
     lifecycle: Mutex<()>,
     quota_reads: provider_accounts::QuotaReads,
-    deveco_agreement_update: Arc<Mutex<()>>,
     deveco_login_sessions: deveco_auth::LoginSessions,
     checkpoint_ops: Mutex<()>,
     path: String,
@@ -490,19 +497,43 @@ async fn prepare_agent_launch(agent: &mut Agent, base: &str) -> Result<String, S
         }
         return Ok(search);
     }
-    let (command, search) = agent_launch_path(&agent.command, base).await?;
+    let (command, search) = agent_entry(agent, base).await?;
     agent.command = command;
     Ok(search)
+}
+
+// Keep desktop fallback scoped to the built-in agent. The CLI installer
+// must still be able to tell that there is no standalone command.
+async fn agent_entry(agent: &Agent, base: &str) -> Result<(String, String), String> {
+    #[cfg(windows)]
+    if opencode_desktop::default_agent(agent) || qwen_desktop::default_agent(agent) {
+        let local = local_search_path(base);
+        if let Some(command) = resolve_command(&agent.command, &local) {
+            return Ok((command, local));
+        }
+        let search = refreshed_agent_path(base).await;
+        let command = if agent.id == "qwen" {
+            qwen_desktop::command(&search)?
+        } else {
+            opencode_desktop::command(&search)?
+        };
+        return Ok((command, search));
+    }
+    agent_launch_path(&agent.command, base).await
+}
+
+fn local_search_path(base: &str) -> String {
+    std::env::join_paths(local_agent_path(base))
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 // Normal turns already know the CLI. Resolve locally first; only an explicit
 // re-detection or a missing executable needs a Windows registry PATH refresh.
 // Keep the full search path for child tools (including Node/npm wrappers).
 async fn agent_launch_path(command: &str, base: &str) -> Result<(String, String), String> {
-    let local = std::env::join_paths(local_agent_path(base))
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
+    let local = local_search_path(base);
     if let Some(command) = resolve_command(command, &local) {
         return Ok((command, local));
     }
@@ -648,36 +679,54 @@ async fn save_workspace(
     let (snapshot, prepared) = prepared?;
     let waiting = std::time::Instant::now();
     let lock = hub.save_lock.clone().lock_owned().await;
+    let acquired = std::time::Instant::now();
     let file = hub.file.clone();
     let host = hub.host.clone();
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let _lock = lock;
         let log = app.state::<diagnostics::Diagnostics>();
-        if waiting.elapsed() >= std::time::Duration::from_secs(1) {
-            log.phase("snapshot_save_wait", waiting);
-        }
         let started = std::time::Instant::now();
+        let slow = std::time::Duration::from_secs(1);
         let generation = prepared.generation().map(str::to_owned);
         let saved = host_snapshot::commit_save(&file, &host, &snapshot, prepared);
-        if saved.is_err() || started.elapsed() >= std::time::Duration::from_secs(1) {
-            log.outcome("snapshot_save_persist", started, saved.is_ok());
+        let persist = started.elapsed();
+        let mut projection_timing = None;
+        let result = saved.map(|projection| {
+            let projection_started = std::time::Instant::now();
+            let snapshot = projection.as_ref().unwrap_or(&snapshot);
+            let projections = host_team::role_policy::publish(&host, snapshot)
+                .and_then(|_| host.execution_reconcile_completed(snapshot));
+            let post_commit_error = match projections {
+                Ok(events) => {
+                    if !events.is_empty() { host_execution::publish(&app, events); }
+                    None
+                }
+                Err(error) => Some(error),
+            };
+            projection_timing = Some((projection_started.elapsed(), post_commit_error.is_none()));
+            SaveReceipt { generation, post_commit_error }
+        });
+        let held = acquired.elapsed();
+        drop(lock);
+        for (operation, elapsed) in [
+            ("snapshot_save_wait", started.duration_since(waiting)),
+            ("snapshot_save_lock_wait", acquired.duration_since(waiting)),
+            ("snapshot_save_dispatch", started.duration_since(acquired)),
+            ("snapshot_save_lock_hold", held),
+        ] {
+            if elapsed >= slow {
+                log.duration(operation, elapsed, true);
+            }
         }
-        let projection = saved?;
-        let snapshot = projection.as_ref().unwrap_or(&snapshot);
-        let projections = host_team::role_policy::publish(&host, snapshot)
-            .and_then(|_| host.execution_reconcile_completed(snapshot));
-        let post_commit_error = match projections {
-            Ok(events) => {
-                if !events.is_empty() { host_execution::publish(&app, events); }
-                None
+        if persist >= slow || result.is_err() {
+            log.duration("snapshot_save_persist", persist, result.is_ok());
+        }
+        if let Some((duration, success)) = projection_timing {
+            if duration >= slow || !success {
+                log.duration("snapshot_save_projection", duration, success);
             }
-            Err(error) => {
-                log.outcome("snapshot_save_projection", started, false);
-                Some(error)
-            }
-        };
-        Ok(SaveReceipt { generation, post_commit_error })
+        }
+        result
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -704,6 +753,14 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
                 #[cfg(any(windows, target_os = "macos"))]
                 if zcode_desktop::default_agent(&a) {
                     return zcode_desktop::detect().await;
+                }
+                #[cfg(windows)]
+                if opencode_desktop::default_agent(&a) {
+                    return opencode_desktop::detect(&path).await;
+                }
+                #[cfg(windows)]
+                if qwen_desktop::default_agent(&a) {
+                    return qwen_desktop::detect(&path).await;
                 }
                 return json!({"id":a.id,"installed":false});
             };
@@ -738,20 +795,7 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
             let ver: String = String::from_utf8_lossy(&output.stdout).trim().chars().take(160).collect();
             let auth = provider_accounts::Auth::for_agent(&a);
             let (readiness, detail) = if let Some(args) = auth.and_then(|auth| auth.status) {
-                let mut check=Command::new(&command);
-                check.args(args).env("PATH", &path).envs(&a.env).kill_on_drop(true);
-                agent_storage::configure(&mut check,&prepared,&a);
-                if cursor_models::is_cursor(&a) {
-                    check.env("NO_OPEN_BROWSER", "1");
-                }
-                match cli_process::output(&mut check, std::time::Duration::from_secs(8)).await {
-                    Ok(output) => {
-                        let stdout = String::from_utf8_lossy(&output.stdout);
-                        let stderr = String::from_utf8_lossy(&output.stderr);
-                        auth_readiness(output.status.success(), &stdout, &stderr)
-                    }
-                    _ => ("unknown".to_string(), "登录状态检查超时或不可用，可在「账号」中重新检查。".into()),
-                }
+                provider_accounts::read_status(args, &a, &command, &path, &prepared, None).await
             } else if a.id == "deveco" {
                 ("unknown".to_string(), "在「使用设置」中登录华为账号，以使用 DevEco Code 内置模型。".to_string())
             } else { ("unknown".into(), "当前 CLI 暂不支持在 Lumo 中检查登录状态。".into()) };
@@ -815,9 +859,12 @@ fn resolve_command(command: &str, path: &str) -> Option<String> {
     if command.contains(std::path::MAIN_SEPARATOR) {
         return None;
     }
+    #[cfg(windows)]
+    let accept = |file: &std::path::Path| command != "opencode" || !opencode_desktop::is_gui(file);
+    #[cfg(not(windows))]
+    let accept = |_: &std::path::Path| true;
     for dir in std::env::split_paths(path) {
-        let candidate = dir.join(command);
-        if let Some(found) = executable_candidate(&candidate) {
+        if let Some(found) = executable_candidate_matching(&dir.join(command), accept) {
             return Some(found);
         }
     }
@@ -833,6 +880,12 @@ fn resolve_command(command: &str, path: &str) -> Option<String> {
     None
 }
 fn executable_candidate(candidate: &std::path::Path) -> Option<String> {
+    executable_candidate_matching(candidate, |_| true)
+}
+fn executable_candidate_matching(
+    candidate: &std::path::Path,
+    accept: impl Fn(&std::path::Path) -> bool,
+) -> Option<String> {
     #[cfg(windows)]
     if candidate.extension().is_none() {
         // npm installs both a Unix shell file and a Windows .cmd shim. Never
@@ -850,7 +903,8 @@ fn executable_candidate(candidate: &std::path::Path) -> Option<String> {
             let mut name = candidate.as_os_str().to_os_string();
             name.push(extension);
             let expanded = PathBuf::from(name);
-            if expanded.is_file() {
+            // A rejected GUI can have a CLI shim later in PATHEXT in this same directory.
+            if expanded.is_file() && accept(&expanded) {
                 return Some(expanded.to_string_lossy().into());
             }
         }
@@ -862,11 +916,9 @@ fn executable_candidate(candidate: &std::path::Path) -> Option<String> {
             .and_then(|mut file| file.read_exact(&mut magic))
             .is_ok()
             && magic == *b"MZ";
-        return native.then(|| candidate.to_string_lossy().into());
+        return (native && accept(candidate)).then(|| candidate.to_string_lossy().into());
     }
-    candidate
-        .is_file()
-        .then(|| candidate.to_string_lossy().into())
+    (candidate.is_file() && accept(candidate)).then(|| candidate.to_string_lossy().into())
 }
 
 #[cfg(all(test, windows))]
@@ -972,7 +1024,7 @@ async fn discover_agent_models(
         .await
 }
 #[tauri::command]
-async fn agent_quota(state: State<'_, Hub>, mut agent: Agent) -> Result<Value, String> {
+async fn agent_quota(app: AppHandle, state: State<'_, Hub>, agent: Agent) -> Result<Value, String> {
     agent_storage::validate_instance(&agent)?;
     let _reading = {
         let _lifecycle = state.lifecycle.lock().await;
@@ -983,29 +1035,41 @@ async fn agent_quota(state: State<'_, Hub>, mut agent: Agent) -> Result<Value, S
         }
         state.quota_reads.begin(agent.instance_id.as_deref())?
     };
-    let usage = state.installations.use_cli(&agent.id)?;
-    let path = cli_install::managed_path(state.file.parent().ok_or("应用目录不存在")?, &state.path);
-    let (command, search) = agent_launch_path(&agent.command, &path).await?;
-    agent.command = command;
-    let root = state.file.parent().ok_or("应用目录不存在")?;
-    let cwd = root.join("usage-discovery");
-    std::fs::create_dir_all(&cwd).map_err(|e| e.to_string())?;
-    let state_root = root.join("agent-state").to_string_lossy().into_owned();
-    usage
-        .run(async move {
-            engine::read_quota(
-                agent,
-                cwd.to_string_lossy().into(),
-                search,
-                Some(state_root),
-            )
-            .await
-        })
-        .await
+    agent_products::read_quota(&state, agent, language::current_locale(&app)).await
 }
 #[tauri::command]
-fn provider_account_options(agent: Agent) -> Option<Value> {
-    provider_accounts::Auth::for_agent(&agent).map(|auth| auth.options())
+fn provider_account_options(state: State<'_, Hub>, agent: Agent) -> Result<Option<Value>, String> {
+    agent_storage::validate_instance(&agent)?;
+    let Some(auth) = provider_accounts::Auth::for_agent(&agent) else {
+        return Ok(None);
+    };
+    let mut options = auth.options();
+    options["login"] = json!(provider_accounts::latest_login(&state.terminals, &agent)?);
+    Ok(Some(options))
+}
+
+#[tauri::command]
+async fn provider_account_status(state: State<'_, Hub>, agent: Agent) -> Result<Value, String> {
+    agent_storage::validate_instance(&agent)?;
+    let args = provider_accounts::Auth::for_agent(&agent)
+        .and_then(|auth| auth.status)
+        .ok_or("当前 CLI 暂不支持在 Lumo 中检查登录状态。")?;
+    let usage = state.installations.use_cli(&agent.id)?;
+    let root = state.file.parent().ok_or("应用目录不存在")?;
+    let path = cli_install::managed_path(root, &state.path);
+    let Ok((command, search)) = agent_launch_path(&agent.command, &path).await else {
+        return Ok(json!({"id":agent.id,"installed":false}));
+    };
+    let root = root.join("agent-state");
+    usage.run(async move {
+        let prepared = agent_storage::prepare_agent(&root, &agent)?;
+        let cwd = provider_accounts::account_directory(&root, &agent, &prepared)?;
+        provider_connections::invalidate_account(&agent);
+        let (readiness, detail) = provider_accounts::read_status(
+            args, &agent, &command, &search, &prepared, Some(&cwd),
+        ).await;
+        Ok(json!({"id":agent.id,"path":command,"installed":true,"readiness":readiness,"detail":detail}))
+    }).await
 }
 #[tauri::command]
 async fn provider_account_login(
@@ -1019,7 +1083,7 @@ async fn provider_account_login(
     let usage = state.installations.use_cli(&agent.id)?;
     let root = state.file.parent().ok_or("应用目录不存在")?;
     let path = cli_install::managed_path(root, &state.path);
-    let (command, search) = agent_launch_path(&agent.command, &path).await?;
+    let (command, search) = agent_entry(&agent, &path).await?;
     // The Pi adapter has no interactive mode. Use its companion from the
     // same installation first, including managed Node launchers.
     let command = if agent.id == "pi" {
@@ -1075,9 +1139,7 @@ async fn provider_account_login(
     let next = id.clone();
     let directory = cwd.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if restarting {
-            provider_accounts::close_previous_login(&app, &terminals, &options.session_id)?;
-        }
+        provider_accounts::close_previous_login(&app, &terminals, &options.session_id)?;
         terminal::open(app, directory, next, terminals, search, options)
     })
     .await
@@ -1241,7 +1303,9 @@ async fn launch_agent(
     let model_snapshot = if !a2a {
         let file = state.file.clone();
         let host = state.host.clone();
+        let waiting = std::time::Instant::now();
         let save = state.save_lock.clone().lock_owned().await;
+        let loading = std::time::Instant::now();
         let (admitted, snapshot, skydive, intent) = tauri::async_runtime::spawn_blocking(move || {
             let snapshot = host_snapshot::load_compact(&file, &host)?;
             drop(save);
@@ -1249,8 +1313,8 @@ async fn launch_agent(
             let session = snapshot["sessions"].as_array().into_iter().flatten()
                 .find(|session| session["id"] == request.session_id && session["skydive"] == true);
             let skydive = cfg!(target_os = "macos") && session.is_some();
-            if skydive && !computer_tools::skydive::enabled_at(&file) {
-                return Err("Skydive 插件已停用".into());
+            if skydive {
+                computer_tools::skydive::require_voice(&file)?;
             }
             let intent = session.filter(|_| skydive).and_then(|session| {
                 engine::skydive_apps::queued_intent(&host, &request, session).ok().flatten()
@@ -1259,6 +1323,11 @@ async fn launch_agent(
         }).await.map_err(|e| e.to_string())??;
         request = admitted;
         skydive_tools = skydive;
+        if skydive {
+            let log = app.state::<diagnostics::Diagnostics>();
+            log.duration("skydive_launch_wait_for_save", loading.duration_since(waiting), true);
+            log.phase("skydive_launch_snapshot", loading);
+        }
         if direct_model {
             engine::skydive_direct::authorize(&request, &snapshot, skydive)?;
         }
@@ -1385,7 +1454,7 @@ async fn launch_agent(
     if !a2a && !direct_model {
         request.instructions.push_str(crate::tool_catalog::INSTRUCTIONS);
         if skydive_tools {
-            request.instructions.push_str("\nSkydive 桌面指令直接使用 lumo_tools 中的电脑操作工具。列出应用用 computer_apps，读取界面用 computer_snapshot；用已知 bundleId 后台打开应用时用 computer_open，明确要求切到前台时用 computer_activate。已知多步操作用 computer_batch，检查回执并在结果不确定时先读取界面。只有需要其他工具时才搜索和加载。完成后简短回复。");
+            request.instructions.push_str("\nSkydive 的普通问答和算式直接回答，输入疑似缺少运算符时先确认。桌面指令直接使用 lumo_tools 中的电脑操作工具。已知 bundleId 时直接用 computer_snapshot 读取运行中的应用，需要打开并操作界面时用 computer_open 的 snapshot:true 一次完成打开和读取。查找未知应用用 computer_apps，明确要求切到前台时用 computer_activate。已知多步操作用 computer_batch，需核对结果时附带 snapshotBundleId。结果不确定时先读取界面。只有需要其他工具时才搜索和加载。完成后简短回复。");
         }
     }
     checkpoint_request.instructions = request.instructions.clone();
@@ -3195,7 +3264,8 @@ pub fn run() {
         .on_menu_event(|app, event| menu::action(app, event.id().as_ref()))
         .setup(move |app| {
             let setup_started = std::time::Instant::now();
-            menu::install(app.handle())?;
+            let locale = language::install(app.handle())?;
+            menu::install(app.handle(), locale)?;
             #[cfg(target_os = "macos")]
             {
                 macos::observe_application_activation(app.handle().clone());
@@ -3298,7 +3368,6 @@ pub fn run() {
                 save_preparation: Mutex::new(()),
                 lifecycle: Mutex::new(()),
                 quota_reads: provider_accounts::QuotaReads::default(),
-                deveco_agreement_update: Arc::new(Mutex::new(())),
                 deveco_login_sessions: deveco_auth::LoginSessions::default(),
                 checkpoint_ops: Mutex::new(()),
                 path,
@@ -3362,28 +3431,42 @@ pub fn run() {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                     let hub = app_handle.state::<Hub>();
-                    if let Ok(_lock) = hub.save_lock.try_lock() {
+                    let slow = std::time::Duration::from_secs(1);
+                    let diagnostics = app_handle.state::<diagnostics::Diagnostics>();
+                    if let Ok(lock) = hub.save_lock.try_lock() {
+                        let started = std::time::Instant::now();
                         let file = hub.file.clone();
                         let host = hub.host.clone();
-                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let result = tauri::async_runtime::spawn_blocking(move || {
                             host_snapshot::maintain(&file, &host)
                         })
                         .await;
+                        drop(lock);
+                        let success = matches!(result, Ok(Ok(())));
+                        if !success || started.elapsed() >= slow {
+                            diagnostics.outcome("host_event_maintenance", started, success);
+                        }
                     }
                     // Maintenance yields to UI saves, restore preparation and
                     // launch admission, using the same lock order as recovery.
-                    if let Ok(_operation) = hub.checkpoint_ops.try_lock() {
-                        if let Ok(_lifecycle) = hub.lifecycle.try_lock() {
-                            if let Ok(_save) = hub.save_lock.try_lock() {
-                                let file = hub.file.clone();
-                                let host = hub.host.clone();
-                                let _ = tauri::async_runtime::spawn_blocking(move || {
-                                    checkpoints::retention::maintain(&file, &host)
-                                })
-                                .await;
-                            }
+                    let checkpoint_maintenance = async {
+                        let _operation = hub.checkpoint_ops.try_lock().ok()?;
+                        let _lifecycle = hub.lifecycle.try_lock().ok()?;
+                        let _save = hub.save_lock.try_lock().ok()?;
+                        let started = std::time::Instant::now();
+                        let file = hub.file.clone();
+                        let host = hub.host.clone();
+                        let result = tauri::async_runtime::spawn_blocking(move || {
+                            checkpoints::retention::maintain(&file, &host)
+                        })
+                        .await;
+                        Some((started, matches!(result, Ok(Ok(())))))
+                    }.await;
+                    if let Some((started, success)) = checkpoint_maintenance {
+                        if !success || started.elapsed() >= slow {
+                            diagnostics.outcome("checkpoint_retention_maintenance", started, success);
                         }
-                    };
+                    }
                     let host = hub.host.clone();
                     let _ = tauri::async_runtime::spawn_blocking(move || {
                         checkpoints::retention::collect(&host)
@@ -3446,6 +3529,7 @@ pub fn run() {
             client_updates::client_update_install,
             client_updates::client_update_discard,
             storage_inventory::storage_inventory,
+            storage_inventory::cancel_storage_inventory,
             storage_inventory::clear_storage_web_cache,
             storage_maintenance::compact_storage_database,
             storage_cleanup::clear_storage_directory,
@@ -3512,9 +3596,12 @@ pub fn run() {
             discover_agent_models,
             agent_quota,
             provider_account_options,
+            provider_account_status,
             provider_account_login,
+            deveco_auth::deveco_setup_status,
             deveco_auth::deveco_agreement,
             deveco_auth::deveco_login,
+            deveco_auth::deveco_login_status,
             run_agent,
             host_command_receipt,
             host_schedule_seal_unaccepted,
@@ -3701,6 +3788,8 @@ pub fn run() {
             watch_pet_overlay,
             focus_main,
             set_app_theme,
+            language::get_app_language,
+            language::set_app_language,
             menu::set_app_shortcuts,
             menu::set_app_shortcut_recording,
             open_browser,

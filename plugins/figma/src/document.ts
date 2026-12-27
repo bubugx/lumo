@@ -1,3 +1,4 @@
+import { t as tr } from "./locale.ts";
 export interface DesignDocument {
   schemaVersion: number;
   id: string;
@@ -32,21 +33,28 @@ export const newId = () =>
   typeof crypto.randomUUID === "function" ? crypto.randomUUID() : uuidFallback();
 export const canvasFontFamily = (family) =>
   `${family || "Inter"}, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif`;
+const nodeTypes: Record<string, readonly [string, string]> = {
+  PAGE: ["页面", "Page"],
+  DOCUMENT: ["文档", "Document"],
+  FRAME: ["画框", "Frame"],
+  RECTANGLE: ["矩形", "Rectangle"],
+  ELLIPSE: ["椭圆", "Ellipse"],
+  TEXT: ["文本", "Text"],
+  LINE: ["直线", "Line"],
+  GROUP: ["分组", "Group"],
+  COMPONENT: ["组件", "Component"],
+  INSTANCE: ["实例", "Instance"],
+  VECTOR: ["路径", "Path"],
+  IMAGE: ["图片", "Image"],
+};
+export function nodeTypeLabel(type: string) {
+  const names = Object.hasOwn(nodeTypes, type) ? nodeTypes[type] : undefined;
+  return names ? tr(names[0], names[1]) : type;
+}
 export const baseNode = (type, parentId = null, props: any = {}) => ({
   id: newId(),
   type,
-  name:
-    {
-      PAGE: "页面",
-      FRAME: "画框",
-      RECTANGLE: "矩形",
-      ELLIPSE: "椭圆",
-      TEXT: "文本",
-      LINE: "直线",
-      GROUP: "分组",
-      COMPONENT: "组件",
-      INSTANCE: "实例",
-    }[type] || type,
+  name: nodeTypeLabel(type),
   parentId,
   children: [],
   x: 0,
@@ -67,8 +75,8 @@ export const baseNode = (type, parentId = null, props: any = {}) => ({
   locked: false,
   ...props,
 });
-export function emptyDocument(name: string = "未命名设计"): DesignDocument {
-  const p = baseNode("PAGE", null, { name: "页面 1", fill: "#f4f5f7" });
+export function emptyDocument(name: string = tr("未命名设计", "Untitled design")): DesignDocument {
+  const p = baseNode("PAGE", null, { name: tr("页面 1", "Page 1"), fill: "#f4f5f7" });
   return {
     schemaVersion: 1,
     id: newId(),
@@ -81,11 +89,11 @@ export function emptyDocument(name: string = "未命名设计"): DesignDocument 
     warnings: [],
   };
 }
-export function starterDocument(name = "新的设计项目") {
+export function starterDocument(name = tr("新的设计项目", "New design project")) {
   const d = emptyDocument(name),
     page = d.nodes[d.pageIds[0]];
   const frame = baseNode("FRAME", page.id, {
-    name: "桌面 · 1440",
+    name: tr("桌面 · 1440", "Desktop · 1440"),
     x: 80,
     y: 80,
     width: 1440,
@@ -103,7 +111,7 @@ export function starterDocument(name = "新的设计项目") {
   d.nodes[frame.id] = frame;
   page.children.push(frame.id);
   add("TEXT", {
-    name: "品牌",
+    name: tr("品牌", "Brand"),
     x: 72,
     y: 48,
     width: 250,
@@ -115,40 +123,43 @@ export function starterDocument(name = "新的设计项目") {
     fill: "#182231",
   });
   add("TEXT", {
-    name: "眉题",
+    name: tr("眉题", "Eyebrow"),
     x: 72,
     y: 220,
     width: 500,
     height: 30,
-    text: "一个想法，无限可能",
+    text: tr("一个想法，无限可能", "One idea, endless possibilities"),
     fontSize: 18,
     fontWeight: 500,
     fill: "#5267df",
   });
   add("TEXT", {
-    name: "主标题",
+    name: tr("主标题", "Headline"),
     x: 72,
     y: 276,
     width: 1000,
     height: 192,
-    text: "让下一个好设计\n从这里开始。",
+    text: tr("让下一个好设计\n从这里开始。", "Your next great design\nstarts here."),
     fontSize: 76,
     fontWeight: 700,
     lineHeight: 1.2,
     fill: "#182231",
   });
   add("TEXT", {
-    name: "说明",
+    name: tr("说明", "Description"),
     x: 76,
     y: 510,
     width: 760,
     height: 66,
-    text: "导入灵感，编排图层，与 Agent 一起把想法变成作品。",
+    text: tr(
+      "导入灵感，编排图层，与 Agent 一起把想法变成作品。",
+      "Import references, arrange layers, and bring ideas to life with your agent.",
+    ),
     fontSize: 22,
     fill: "#687385",
   });
   const button = add("FRAME", {
-    name: "主要按钮",
+    name: tr("主要按钮", "Primary button"),
     x: 76,
     y: 624,
     width: 224,
@@ -163,12 +174,12 @@ export function starterDocument(name = "新的设计项目") {
   add(
     "TEXT",
     {
-      name: "按钮文字",
+      name: tr("按钮文字", "Button text"),
       x: 24,
       y: 18,
       width: 192,
       height: 30,
-      text: "开始探索  →",
+      text: tr("开始探索  →", "Start exploring  →"),
       fontSize: 22,
       fontWeight: 600,
       fill: "#ffffff",
@@ -176,7 +187,7 @@ export function starterDocument(name = "新的设计项目") {
     button,
   );
   add("RECTANGLE", {
-    name: "装饰卡片",
+    name: tr("装饰卡片", "Accent card"),
     x: 1040,
     y: 220,
     width: 280,
@@ -186,7 +197,7 @@ export function starterDocument(name = "新的设计项目") {
     rotation: 8,
   });
   add("ELLIPSE", {
-    name: "圆形",
+    name: tr("圆形", "Circle"),
     x: 1090,
     y: 290,
     width: 176,
@@ -254,17 +265,25 @@ export function duplicateOperations(doc, ids, parentId?: string) {
   };
   const roots = ids.filter((id) => !ids.includes(doc.nodes[id]?.parentId));
   for (const id of roots) clone(id, parentId || doc.nodes[id].parentId, 24);
-  if (ops.length > 200) throw Error("一次最多复制 200 个图层，请缩小选择范围");
+  if (ops.length > 200)
+    throw Error(
+      tr(
+        "一次最多复制 200 个图层，请缩小选择范围",
+        "You can copy up to 200 layers at a time. Reduce the selection.",
+      ),
+    );
   return { operations: ops, ids: roots.map((id) => mapping.get(id)) };
 }
 export function importTokens(value) {
   const result: any[] = [],
     lookup = new Map<any, any>();
   const visit = (v, path: string[] = [], inheritedType?: string) => {
-    if (path.length > 32) throw Error("令牌嵌套不能超过 32 层");
+    if (path.length > 32)
+      throw Error(tr("令牌嵌套不能超过 32 层", "Token nesting is limited to 32 levels."));
     if (path.some((p) => ["__proto__", "constructor", "prototype"].includes(p)))
-      throw Error("令牌名称无效");
-    if (result.length > 5000) throw Error("设计令牌不能超过 5,000 项");
+      throw Error(tr("令牌名称无效", "Invalid token name."));
+    if (result.length > 5000)
+      throw Error(tr("设计令牌不能超过 5,000 项", "A design can contain up to 5,000 tokens."));
     if (!v || typeof v !== "object") return;
     const type = v.$type || v.type || inheritedType;
     if ("$value" in v || "value" in v) {
@@ -284,12 +303,14 @@ export function importTokens(value) {
   const resolve = (value, seen = new Set()) => {
     if (typeof value !== "string" || !/^\{[^{}]+\}$/.test(value)) return value;
     const key = value.slice(1, -1);
-    if (seen.has(key)) throw Error(`令牌引用循环：${key}`);
-    if (!lookup.has(key)) throw Error(`令牌引用不存在：${key}`);
+    if (seen.has(key)) throw Error(tr("令牌引用循环：{0}", "Circular token reference: {0}", key));
+    if (!lookup.has(key))
+      throw Error(tr("令牌引用不存在：{0}", "Missing token reference: {0}", key));
     return resolve(lookup.get(key), new Set([...seen, key]));
   };
   for (const t of result) t.value = resolve(t.value);
-  if (result.length > 5000) throw Error("设计令牌不能超过 5,000 项");
+  if (result.length > 5000)
+    throw Error(tr("设计令牌不能超过 5,000 项", "A design can contain up to 5,000 tokens."));
   return result;
 }
 export function exportTokens(tokens) {
@@ -298,12 +319,14 @@ export function exportTokens(tokens) {
     const parts = t.name.split(".");
     let v = root;
     for (const p of parts.slice(0, -1)) {
-      if (["__proto__", "constructor", "prototype"].includes(p)) throw Error("令牌名称无效");
+      if (["__proto__", "constructor", "prototype"].includes(p))
+        throw Error(tr("令牌名称无效", "Invalid token name."));
       v[p] ??= {};
       v = v[p];
     }
     const key = parts.at(-1);
-    if (["__proto__", "constructor", "prototype"].includes(key)) throw Error("令牌名称无效");
+    if (["__proto__", "constructor", "prototype"].includes(key))
+      throw Error(tr("令牌名称无效", "Invalid token name."));
     v[key] = { $type: t.type, $value: t.value };
   }
   return root;

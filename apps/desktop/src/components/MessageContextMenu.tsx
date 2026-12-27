@@ -1,7 +1,9 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import * as Context from "@radix-ui/react-context-menu";
 import {
   Copy,
+  FilePlus2,
   FileText,
   FolderOpen,
   Globe,
@@ -17,10 +19,11 @@ import { ConversationSessionScope } from "../lib/conversation-scope";
 import { openArtifact } from "../lib/file-preview";
 import { useScopeDismiss } from "../lib/overlay-scope";
 import { useHub } from "../lib/store";
-import { useToolDock } from "../lib/tool-dock";
+import { isActiveSideChat, useToolDock } from "../lib/tool-dock";
+import { canFocusTool } from "../lib/tool-navigation";
 import { openSources, restoreToolTab } from "../lib/tool-resources";
 import type { TextReference } from "../lib/text-references";
-import { copyReferenceFile } from "./FileReferenceMenu";
+import { addFileReference, copyReferenceFile } from "./FileReferenceMenu";
 import { messageTextReference, openMessageSideChat, selectedMessageText } from "./MessageSelection";
 import "./MessageContextMenu.less";
 
@@ -33,7 +36,7 @@ type MenuTarget = {
   selectionRange?: Range;
   code?: boolean;
   url?: string;
-  file?: { path: string; attachmentId?: string };
+  file?: { path: string; attachmentId?: string; messageId?: string; deleted?: boolean };
 };
 
 function selectionAt(host: HTMLElement, x: number, y: number) {
@@ -139,6 +142,14 @@ export function MessageContextMenu({
   const file = target?.file;
   const localFile = desktop && !source;
   const canOpenFile = !source || source.online;
+  const archived = useHub(
+    (state) => !!state.sessions.find((entry) => entry.id === sessionId)?.archivedAt,
+  );
+  const canAddFile =
+    (desktop || !!source) &&
+    canOpenFile &&
+    !(source?.session.archivedAt || archived) &&
+    (canFocusTool(sessionId, "user") || isActiveSideChat(sessionId));
   const cwdFor = async () => {
     const { sessions, workspaces } = useHub.getState();
     const session = sessions.find((entry) => entry.id === sessionId);
@@ -147,6 +158,29 @@ export function MessageContextMenu({
       workspaces.find((entry) => entry.id === session?.workspaceId)?.path ||
       (await call<string>("session_directory", { id: sessionId }))
     );
+  };
+  const addFile = async () => {
+    if (!file) return;
+    const readAsset = file.attachmentId
+      ? async () => {
+          if (!source) await useHub.getState().save();
+          return (source?.call || call)<{ data: string }>("read_chat_attachment", {
+            sessionId,
+            attachmentId: file.attachmentId,
+          });
+        }
+      : source &&
+        (() =>
+          source.call<{ data: string }>("read_preview_asset", {
+            path: file.path,
+            artifactMessageId: file.messageId,
+          }));
+    await addFileReference({
+      ...file,
+      sessionId,
+      cwd: readAsset ? "" : await cwdFor(),
+      readAsset,
+    });
   };
 
   return (
@@ -205,7 +239,12 @@ export function MessageContextMenu({
               code: !!code,
               url,
               file: path
-                ? { path, attachmentId: fileElement?.dataset.messageAttachment }
+                ? {
+                    path,
+                    attachmentId: fileElement?.dataset.messageAttachment,
+                    messageId: article.dataset.messageId,
+                    deleted: fileElement?.hasAttribute("data-message-file-deleted"),
+                  }
                 : undefined,
             });
             event.stopPropagation();
@@ -235,7 +274,7 @@ export function MessageContextMenu({
         <Context.Portal>
           <Context.Content
             className="menu-content message-context-menu"
-            aria-label="消息右键菜单"
+            aria-label={translate("消息右键菜单", "Message Right Key Menu")}
             collisionPadding={10}
             onCloseAutoFocus={(event) => {
               if (movingFocus.current) event.preventDefault();
@@ -243,19 +282,25 @@ export function MessageContextMenu({
             onContextMenu={(event) => event.preventDefault()}
           >
             {target?.text && (
-              <Context.Group aria-label="消息操作">
+              <Context.Group aria-label={translate("消息操作", "Message operations")}>
                 <Context.Item className="menu-item" onSelect={() => copy(target.text!)}>
                   <Copy size={15} />{" "}
-                  {target.selectionRange ? "复制所选文字" : target.code ? "复制代码" : "复制消息"}
+                  {target.selectionRange
+                    ? translate("复制所选文字", "Copy selected text")
+                    : target.code
+                      ? translate("复制代码", "Copy code")
+                      : translate("复制消息", "Copy message")}
                 </Context.Item>
                 {onReference && (
                   <Context.Item className="menu-item" onSelect={() => quote(onReference)}>
-                    <Quote size={15} /> 添加到对话
+                    <Quote size={15} />
+                    {translate(" 添加到对话", " Add to Dialogue")}
                   </Context.Item>
                 )}
                 {onReference && !sideDisabled && (
                   <Context.Item className="menu-item" onSelect={() => quote(onSideReference)}>
-                    <MessagesSquare size={15} /> 在侧边聊天中提问
+                    <MessagesSquare size={15} />
+                    {translate(" 在侧边聊天中提问", " Ask in side chat")}
                   </Context.Item>
                 )}
               </Context.Group>
@@ -264,22 +309,24 @@ export function MessageContextMenu({
               <Context.Separator className="menu-separator" />
             )}
             {target?.url && (
-              <Context.Group aria-label="链接操作">
+              <Context.Group aria-label={translate("链接操作", "Link Operation")}>
                 <Context.Item
                   className="menu-item"
                   onSelect={() =>
                     perform(() => openWorkspaceBrowser(target.url!, undefined, sessionId))
                   }
                 >
-                  <Globe size={15} /> 在浏览器中预览
+                  <Globe size={15} />
+                  {translate(" 在浏览器中预览", " Preview in browser")}
                 </Context.Item>
                 <Context.Item className="menu-item" onSelect={() => copy(target.url!)}>
-                  <Link2 size={15} /> 复制链接
+                  <Link2 size={15} />
+                  {translate(" 复制链接", " Copy link")}
                 </Context.Item>
               </Context.Group>
             )}
             {file && (
-              <Context.Group aria-label="文件操作">
+              <Context.Group aria-label={translate("文件操作", "File Operation")}>
                 {canOpenFile && (
                   <Context.Item
                     className="menu-item"
@@ -293,12 +340,24 @@ export function MessageContextMenu({
                               sessionId,
                               "user",
                               undefined,
-                              target?.messageId,
+                              file.messageId,
                             ),
                       )
                     }
                   >
-                    <FileText size={15} /> 在文件查看器中预览
+                    <FileText size={15} />
+                    {translate(" 在文件查看器中预览", " Preview in File Viewer")}
+                  </Context.Item>
+                )}
+                {canAddFile && (
+                  <Context.Item
+                    className="menu-item"
+                    disabled={file.deleted}
+                    title={file.deleted ? translate("文件已删除", "File Deleted") : undefined}
+                    onSelect={() => perform(addFile, true)}
+                  >
+                    <FilePlus2 size={15} />
+                    {translate(" 将文件添加到会话", " Add File to Session")}
                   </Context.Item>
                 )}
                 {localFile && (
@@ -321,7 +380,8 @@ export function MessageContextMenu({
                         })
                       }
                     >
-                      <FolderOpen size={15} /> 在文件夹中显示
+                      <FolderOpen size={15} />
+                      {translate(" 在文件夹中显示", " Show in Folder")}
                     </Context.Item>
                     <Context.Item
                       className="menu-item"
@@ -338,7 +398,8 @@ export function MessageContextMenu({
                         }, true)
                       }
                     >
-                      <Terminal size={15} /> 在终端中打开
+                      <Terminal size={15} />
+                      {translate(" 在终端中打开", " Open in Terminal")}
                     </Context.Item>
                   </>
                 )}
@@ -362,11 +423,15 @@ export function MessageContextMenu({
                       })
                     }
                   >
-                    <Copy size={15} /> 复制文件
+                    <Copy size={15} />
+                    {translate(" 复制文件", " Copy File")}
                   </Context.Item>
                 )}
                 <Context.Item className="menu-item" onSelect={() => copy(file.path)}>
-                  <Link2 size={15} /> {file.attachmentId ? "复制文件名" : "复制文件路径"}
+                  <Link2 size={15} />{" "}
+                  {file.attachmentId
+                    ? translate("复制文件名", "Copy File Name")
+                    : translate("复制文件路径", "Copy File Path")}
                 </Context.Item>
               </Context.Group>
             )}

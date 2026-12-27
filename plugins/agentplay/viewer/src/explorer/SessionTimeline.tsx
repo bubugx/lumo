@@ -4,11 +4,13 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { parseAsStringEnum, useQueryState } from "nuqs";
 import type { SessionMap } from "@/core/schema";
 import { cn } from "@/lib/utils";
+import { getViewerLocale, subscribeViewerLocale } from "@/locales/presentation";
 import { resolveCssColor } from "@/core/eventColors";
 import type { Category } from "@/core/sessionLayout";
 import { llmTokens } from "@/core/sessionMapModel";
@@ -171,6 +173,7 @@ export function SessionTimeline({
   const width = useWidth(wrapRef);
   const [hover, setHover] = useState<Hover | null>(null);
   const themeVersion = useThemeVersion();
+  const locale = useSyncExternalStore(subscribeViewerLocale, getViewerLocale);
   const [axis] = useTimelineAxis();
 
   const events = map.events;
@@ -197,6 +200,7 @@ export function SessionTimeline({
     const family = getComputedStyle(canvas).fontFamily || "sans-serif";
     const g: DrawEnv = {
       ctx,
+      locale,
       col: (v) => {
         let c = cache.get(v);
         if (c == null) {
@@ -242,6 +246,7 @@ export function SessionTimeline({
     plotW,
     N,
     p,
+    locale,
     pos,
     axis,
     lanes,

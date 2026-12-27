@@ -1,3 +1,5 @@
+import { t as translate } from "../lib/i18n";
+import { settingsMessage } from "../lib/settings-messages";
 import { Button } from "@lumo/ui";
 import { Pencil, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -22,8 +24,18 @@ import { Modal } from "./Modal";
 import "./ShortcutSettings.less";
 
 const groups: { title: string; ids: ShortcutId[] }[] = [
-  { title: "通用", ids: ["new", "close", "search", "findMessage", "project", "settings"] },
-  { title: "视图", ids: ["sidebar", "tools"] },
+  {
+    get title() {
+      return translate("通用", "General");
+    },
+    ids: ["new", "close", "search", "findMessage", "project", "settings"],
+  },
+  {
+    get title() {
+      return translate("视图", "View");
+    },
+    ids: ["sidebar", "tools"],
+  },
 ];
 
 function Keys({ binding }: { binding: string }) {
@@ -79,24 +91,37 @@ function ShortcutEditor({ id, onClose }: { id: ShortcutId; onClose: () => void }
 
   return (
     <Modal
-      title={`编辑快捷键 · ${shortcutLabels[id]}`}
+      title={translate("编辑快捷键 · {0}", "Edit shortcut · {0}", shortcutLabels[id])}
       className="shortcut-editor"
       onClose={() => {
         if (!saving) onClose();
       }}
     >
       <p className="shortcut-instruction">
-        按下新的组合键，需包含 {macShortcuts ? "⌘ 或 Control" : "Ctrl"}。
+        {translate(
+          "按下新的组合键，需包含 {0}。",
+          "Press a new key combination that includes {0}.",
+          macShortcuts ? translate("⌘ 或 Control", "⌘ or Control") : "Ctrl",
+        )}
       </p>
       <div className="shortcut-recording" aria-live="polite">
         <Keys binding={candidate} />
       </div>
       <div className="shortcut-editor-feedback">
         {conflict || error ? (
-          <p role="alert">{conflict ? `此组合键已用于「${conflict}」。` : error}</p>
+          <p role="alert">
+            {conflict
+              ? translate(
+                  "此组合键已用于「{0}」。",
+                  "This shortcut is already assigned to “{0}”.",
+                  conflict,
+                )
+              : settingsMessage(error)}
+          </p>
         ) : (
           <span>
-            默认 <Keys binding={defaultShortcuts[id]} />
+            {translate("默认 ", "Default ")}
+            <Keys binding={defaultShortcuts[id]} />
           </span>
         )}
         <Button
@@ -107,12 +132,12 @@ function ShortcutEditor({ id, onClose }: { id: ShortcutId; onClose: () => void }
             setError("");
           }}
         >
-          使用默认
+          {translate("使用默认", "Use default")}
         </Button>
       </div>
       <div className="modal-actions">
         <Button className="secondary" disabled={saving} onClick={onClose}>
-          取消
+          {translate("取消", "Cancel")}
         </Button>
         <Button
           className="primary"
@@ -120,7 +145,7 @@ function ShortcutEditor({ id, onClose }: { id: ShortcutId; onClose: () => void }
           disabled={!!conflict || candidate === bindings[id]}
           onClick={() => void save()}
         >
-          保存
+          {translate("保存", "Save")}
         </Button>
       </div>
     </Modal>
@@ -140,7 +165,10 @@ export function ShortcutSettings() {
       matchesSearch(query, title, shortcutLabels[id], bindings[id], formatShortcut(bindings[id])),
     ),
   }));
-  const showGesture = matchesSearch(query, "双击 Shift 全局搜索");
+  const showGesture = matchesSearch(
+    query,
+    translate("双击 Shift 全局搜索", "Double-click Shift Global Search"),
+  );
   const hasResults = showGesture || results.some(({ ids }) => ids.length > 0);
 
   async function resetAll(bindings: ShortcutBindings) {
@@ -155,19 +183,23 @@ export function ShortcutSettings() {
   return (
     <div className="shortcut-settings">
       <div className="shortcut-toolbar">
-        <ManagementSearch value={query} onChange={setQuery} label="搜索快捷键" />
+        <ManagementSearch
+          value={query}
+          onChange={setQuery}
+          label={translate("搜索快捷键", "Search shortcuts")}
+        />
         <Button
           className="secondary"
           disabled={!changed || saving}
           onClick={() => void resetAll(defaultShortcuts)}
         >
           <RotateCcw size={14} aria-hidden="true" />
-          恢复全部默认
+          {translate("恢复全部默认", "Restore All Defaults")}
         </Button>
       </div>
       {error && (
         <p className="shortcut-error" role="alert">
-          {error}
+          {settingsMessage(error)}
         </p>
       )}
       {results.map(
@@ -182,13 +214,19 @@ export function ShortcutSettings() {
                       {shortcutLabels[id]}
                       {bindings[id] !== defaultShortcuts[id] && (
                         <span className="shortcut-default">
-                          默认 {formatShortcut(defaultShortcuts[id])}
+                          {translate("默认 ", "Default ")}
+                          {formatShortcut(defaultShortcuts[id])}
                         </span>
                       )}
                     </div>
                     <Button
                       className="shortcut-edit"
-                      aria-label={`编辑${shortcutLabels[id]}快捷键，当前 ${formatShortcut(bindings[id])}`}
+                      aria-label={translate(
+                        "编辑{0}快捷键，当前 {1}",
+                        "Edit the shortcut for {0}, current {1}.",
+                        shortcutLabels[id],
+                        formatShortcut(bindings[id]),
+                      )}
                       disabled={saving}
                       onClick={() => setEditing(id)}
                     >
@@ -203,13 +241,14 @@ export function ShortcutSettings() {
       )}
       {showGesture && (
         <section className="shortcut-group">
-          <h2>内置快捷键</h2>
+          <h2>{translate("内置快捷键", "Built-in shortcuts")}</h2>
           <ul>
             {showGesture && (
               <li className="shortcut-row shortcut-fixed">
-                <div>全局搜索手势</div>
+                <div>{translate("全局搜索手势", "Global search gestures")}</div>
                 <span className="shortcut-keys">
-                  双击 <kbd>Shift</kbd>
+                  {translate("双击 ", "Double-click ")}
+                  <kbd>Shift</kbd>
                 </span>
               </li>
             )}
@@ -218,7 +257,7 @@ export function ShortcutSettings() {
       )}
       {!hasResults && (
         <p className="shortcut-empty" role="status">
-          没有匹配的快捷键
+          {translate("没有匹配的快捷键", "No shortcuts matching")}
         </p>
       )}
       {editing && <ShortcutEditor id={editing} onClose={() => setEditing(undefined)} />}

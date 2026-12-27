@@ -1,5 +1,6 @@
+import { localize, mobileLanguage } from "./mobile-copy";
 import React from "react";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Text, View } from "react-native";
 import { lumoMessageTime, lumoStoppedReplyText, lumoSummary } from "@lumo/protocol/lumo-discussion";
 import {
   lumoWorkNeedsAttention,
@@ -14,14 +15,15 @@ import { LumoLinkNavigation, MarkdownMessage, type LumoLinkActions } from "./Mar
 import { MessageAttachments, MessageContent } from "./MessageContent";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { colors, navigationColors as nav } from "./mobile-theme";
+import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 
 type Message = MobileSession["messages"][number];
-const clock = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
+const clock = (time: number) =>
+  new Intl.DateTimeFormat(mobileLanguage.getLocale(), {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(time);
 
 export function LumoMessage({
   message,
@@ -52,6 +54,8 @@ export function LumoMessage({
   onOpenWork?: (item: LumoWork) => void;
   links?: LumoLinkActions;
 }) {
+  const { colors } = useMobileTheme();
+  const s = useStyles();
   const { status, runId, lumoWorkIds, approval, pluginPush } = message;
   const user = message.role === "user" && !pluginPush;
   const settled = status === undefined || ["completed", "cancelled", "error"].includes(status);
@@ -66,7 +70,7 @@ export function LumoMessage({
     !!(runId || message.blocks?.some((block) => block.type !== "text")) &&
     !message.lumoProgress &&
     onExecution;
-  const time = clock.format(lumoMessageTime(message));
+  const time = clock(lumoMessageTime(message));
   const source = pluginPush?.sourceRef;
   const sourceUrl = source?.url;
 
@@ -75,23 +79,31 @@ export function LumoMessage({
       {(!user || onRelated) && (
         <View style={[s.heading, user && s.end]}>
           <Text numberOfLines={1} style={s.name}>
-            {pluginPush?.pluginName ?? (user ? "你" : message.name || "Lumo")}
+            {pluginPush?.pluginName ?? (user ? localize("你", "You") : message.name || "Lumo")}
           </Text>
           {pluginPush && (
-            <Text style={s.time}>{pluginPush.mode === "wake" ? "事件唤醒" : "插件推送"}</Text>
+            <Text style={s.time}>
+              {pluginPush.mode === "wake"
+                ? localize("事件唤醒", "Event trigger")
+                : localize("插件推送", "Plugin notification")}
+            </Text>
           )}
           {!user && <Text style={s.time}>{time}</Text>}
           {onRelated && (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`查看相关对话 · ${relatedCount} 条`}
+              accessibilityLabel={localize(
+                "查看相关对话 · {1} 条",
+                "View related conversations · {1}",
+                relatedCount,
+              )}
               onPress={onRelated}
               hitSlop={6}
               style={s.action}
             >
               <Ionicons name="chatbubbles-outline" size={13} color={colors.muted} />
               <Text numberOfLines={1} style={s.actionText}>
-                查看相关对话
+                {localize("查看相关对话", "View related conversations")}
               </Text>
             </Pressable>
           )}
@@ -130,14 +142,17 @@ export function LumoMessage({
               ))}
             <Text style={s.statusText}>
               {waiting
-                ? "有一项需要你确认。"
+                ? localize("有一项需要你确认。", "One item needs your confirmation.")
                 : status === "error"
-                  ? "这次处理遇到了问题，可以打开执行详情查看原因。"
+                  ? localize(
+                      "这次处理遇到了问题，可以打开执行详情查看原因。",
+                      "Something went wrong. Open execution details for more information.",
+                    )
                   : status === "cancelled" || stopped
-                    ? lumoStoppedReplyText(message)
+                    ? lumoStoppedReplyText(message, localize)
                     : loading
-                      ? "正在处理…"
-                      : "本轮处理已结束。"}
+                      ? localize("正在处理…", "Working…")
+                      : localize("本轮处理已结束。", "This turn has finished.")}
             </Text>
           </View>
         )}
@@ -152,31 +167,35 @@ export function LumoMessage({
           {showExecution && (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="查看执行详情"
+              accessibilityLabel={localize("查看执行详情", "View execution details")}
               onPress={onExecution}
               style={s.action}
             >
               <Ionicons name="terminal-outline" size={15} color={colors.muted} />
               <Text numberOfLines={1} style={s.actionText}>
-                执行详情
+                {localize("执行详情", "Execution details")}
               </Text>
             </Pressable>
           )}
           {!user && settled && !!summary && onReply && (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="回复管家"
+              accessibilityLabel={localize("回复管家", "Reply to Assistant")}
               onPress={() => onReply(summary)}
               style={s.action}
             >
               <Ionicons name="arrow-undo-outline" size={15} color={colors.muted} />
-              <Text style={s.actionText}>回复</Text>
+              <Text style={s.actionText}>{localize("回复", "Reply")}</Text>
             </Pressable>
           )}
           {(user || pluginPush || (settled && !!summary)) && onCopy && (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={user || pluginPush ? "复制消息" : "复制回复"}
+              accessibilityLabel={
+                user || pluginPush
+                  ? localize("复制消息", "Copy message")
+                  : localize("复制回复", "Copy reply")
+              }
               onPress={() => onCopy(user || pluginPush ? undefined : summary)}
               style={s.action}
             >
@@ -188,15 +207,22 @@ export function LumoMessage({
       {!!work?.length && (
         <View style={s.work}>
           <Text style={s.time}>
-            {lumoWorkIds?.length ? "关联工作进度" : `已安排 ${work.length} 项工作`}
+            {lumoWorkIds?.length
+              ? localize("关联工作进度", "Related work progress")
+              : localize("已安排 {1} 项工作", "Scheduled work: {1}", work.length)}
           </Text>
           {work.map((item) => {
             const state = lumoWorkState(item);
-            const label = lumoWorkStatus(state);
+            const label = lumoWorkStatus(state, localize);
             const deleted = state === "deleted";
             const enabled =
               !!onOpenWork && !deleted && !!(item.sessionId || item.taskId || item.kind === "task");
-            const title = item.kind === "task" ? "任务" : item.teamId ? "团队会话" : "会话";
+            const title =
+              item.kind === "task"
+                ? localize("任务", "Tasks")
+                : item.teamId
+                  ? localize("团队会话", "Team conversation")
+                  : localize("会话", "Conversations");
             const agent =
               catalog.roles?.find((role) => role.id === item.roleId)?.name ||
               catalog.agents.find((entry) => entry.id === item.agentId)?.name;
@@ -204,7 +230,7 @@ export function LumoMessage({
               <Pressable
                 key={item.id}
                 accessibilityRole={deleted ? undefined : "button"}
-                accessibilityLabel={`${item.title}，${label}`}
+                accessibilityLabel={localize("{1}，{2}", "{1}, {2}", item.title, label)}
                 testID="mobile-lumo-message-work"
                 disabled={!enabled}
                 onPress={enabled ? () => onOpenWork(item) : undefined}
@@ -245,7 +271,7 @@ export function LumoMessage({
   );
 }
 
-const s = StyleSheet.create({
+const useStyles = createThemedStyles(({ colors, nav }) => ({
   heading: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 26, marginBottom: 4 },
   name: { flexShrink: 1, color: colors.text, fontSize: 12, fontWeight: "600" },
   pluginTitle: { color: colors.text, fontSize: 15, fontWeight: "600", marginBottom: 4 },
@@ -290,4 +316,4 @@ const s = StyleSheet.create({
   cardBody: { flex: 1, minWidth: 0, gap: 3 },
   cardTitle: { fontSize: 13, color: colors.text, fontWeight: "500" },
   attention: { color: nav.accent },
-});
+}));

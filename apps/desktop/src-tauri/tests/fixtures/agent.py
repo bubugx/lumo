@@ -16,6 +16,9 @@ if sys.argv[1:] == ['reasoning-cursor-catalog', 'models']:
 if sys.argv[1:] == ['reasoning-cursor-fallback', 'models']:
     sys.exit(1)
 protocol,mode=sys.argv[1:3]
+wait_for_switch = mode == 'permission-switch'
+if wait_for_switch:
+    mode = 'permission-ask'
 assert mode != 'reasoning-cursor-catalog', 'Cursor model discovery should use the CLI catalog'
 authenticated=False
 antigravity_prompt_count=0
@@ -95,6 +98,10 @@ def claude_indexed_snapshots():
     send({'type': 'result', 'is_error': False, 'result': 'Snapshot only.'})
 
 def output():
+    if wait_for_switch:
+        # The permission response was checked by the protocol handler below.
+        signal = json.loads(next(sys.stdin))
+        assert signal == {'fixture': 'permission-switched'}
     text='allowed' if mode!='deny' else 'denied'
     if mode=='title':text='<lumo-title>客户端架构评审</lumo-title>\n\n正常任务回复'
     if protocol=='codex':
@@ -234,6 +241,18 @@ for line in sys.stdin:
         else:prompt_id=v['id']
         if mode=='crash':sys.exit(9)
         if mode=='cancel':continue
+        if mode.startswith('deveco-'):
+            assert method=='session/prompt'
+            message='Review the product agreements in DevEco Code or run `deveco auth consent` on the server before continuing.'
+            if mode=='deveco-service-agreement':
+                message='The DevEco Code service agreements changed. Review and accept them before retrying your request.'
+            quoted=mode=='deveco-quoted-agreement'
+            update={'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':message}}
+            if not quoted:
+                update['_meta']={'error':{'name':'UnknownError'}}
+            notify('session/update',{'sessionId':v['params']['sessionId'],'update':update})
+            reply(v,{'stopReason':'end_turn' if quoted else 'refusal','usage':{'inputTokens':0,'outputTokens':0,'totalTokens':0},'_meta':{}})
+            continue
         if mode.startswith('antigravity-'):
             antigravity_prompt_count+=1
             assert method=='session/prompt' and antigravity_prompt_count==1

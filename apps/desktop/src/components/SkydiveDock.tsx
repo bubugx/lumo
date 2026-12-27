@@ -1,9 +1,10 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { Button } from "@lumo/ui";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
-import { skydiveEnabled } from "../lib/skydive-settings";
+import { skydiveVoiceEnabled } from "../lib/skydive-settings";
 import { skydiveStatus } from "../lib/skydive-history";
 import { preparePluginOverlay } from "../lib/plugins/overlay";
 import { closeVoice, openSkydive, skydiveAction, useVoice } from "../lib/voice";
@@ -16,10 +17,12 @@ import "../skydive-dock.less";
 const supported = desktop && /Mac/.test(navigator.platform);
 
 export function SkydiveLauncher() {
-  const available = useHub((hub) => hub.ready && skydiveEnabled(hub));
+  const available = useHub((hub) => hub.ready && skydiveVoiceEnabled(hub));
   const active = useVoice((voice) => voice.state.continuous === true);
   if (!available || !supported) return null;
-  const label = active ? "收起 Skydive" : "打开 Skydive";
+  const label = active
+    ? translate("收起 Skydive", "Close SkyDive")
+    : translate("打开 Skydive", "Open SkyDive");
   return (
     <Tooltip label={label} side="right">
       <Button

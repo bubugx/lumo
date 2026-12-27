@@ -498,6 +498,11 @@ pub(crate) fn sync_dev_plugins(file: &Path, host: &crate::host_store::HostStore,
     let mut changed = false;
     for mut plugin in local {
         let existing = installed.iter_mut().find(|item| item["id"] == plugin["id"]);
+        if existing.as_ref().is_some_and(|previous| {
+            !permissions_already_installed(&previous["manifest"], &plugin["manifest"])
+        }) {
+            continue;
+        }
         let dir = root.join("plugins").join(plugin["id"].as_str().ok_or("插件 ID 无效")?);
         let current = load_plugin(&dir.to_string_lossy()).ok();
         let matches = current.as_ref().is_some_and(|current| {
@@ -621,6 +626,13 @@ mod tests {
         sync_dev_plugins(&file, &host, &paths).unwrap();
         assert_eq!(fs::read(&file).unwrap(), previous);
         assert_eq!(load_plugin(installed.to_str().unwrap()).unwrap()["script"], "console.log('latest')");
+        manifest["minimumClientVersion"] = json!(env!("CARGO_PKG_VERSION"));
+        manifest["version"] = json!("1.0.1");
+        manifest["permissions"] = json!(["storage"]);
+        save(&good.join("lumo.plugin.json"), &manifest).unwrap();
+        sync_dev_plugins(&file, &host, &paths).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), previous);
+        assert_eq!(load_plugin(installed.to_str().unwrap()).unwrap()["manifest"]["version"], "1.0.0");
         drop(host);
         fs::remove_dir_all(root).unwrap();
     }
@@ -756,6 +768,14 @@ pub fn defer_managed_plugin_assets(file: &Path, snapshot: &mut Value) {
     }
 }
 
+fn permissions_already_installed(previous: &Value, next: &Value) -> bool {
+    previous["permissions"].as_array().is_some_and(|granted| {
+        next["permissions"].as_array().is_some_and(|required| {
+            required.iter().all(|permission| granted.contains(permission))
+        })
+    })
+}
+
 pub fn refresh_installed_plugins(file: &Path, snapshot: &mut Value) {
     let Some(root) = file.parent() else { return };
     let Some(plugins) = snapshot["plugins"].as_array_mut() else { return };
@@ -770,8 +790,7 @@ pub fn refresh_installed_plugins(file: &Path, snapshot: &mut Value) {
         let Ok(raw)=fs::read(dir.join("lumo.plugin.json")) else {continue};
         let Ok(manifest)=serde_json::from_slice::<Value>(&raw) else {continue};
         if manifest==plugin["manifest"] {continue;}
-        let Some(old)=plugin["manifest"]["permissions"].as_array() else {continue};
-        if !manifest["permissions"].as_array().is_some_and(|next|next.iter().all(|p|old.contains(p))){continue;}
+        if !permissions_already_installed(&plugin["manifest"], &manifest) {continue;}
         let Ok(latest)=load_plugin(&canonical.to_string_lossy()) else {continue};
         if latest["id"]!=plugin["id"] {continue;}
         for key in ["manifest","script","panelHtml","iconData"] {plugin[key]=latest[key].clone();}

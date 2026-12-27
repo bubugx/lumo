@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sessionExplorerSessionSchema } from "@/core/schema";
+import { installViewerLocale } from "@/locales/presentation";
 import { SessionList } from "./SessionList";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -94,7 +95,12 @@ describe("compact session navigation", () => {
     expect(host.textContent).not.toContain("internal-repo-id");
     expect(host.textContent).not.toContain("639");
     expect(host.textContent).not.toContain("42");
-    expect(host.querySelector('[aria-label="8 个执行错误"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="8 execution errors"]')).not.toBeNull();
+    const stopLocale = installViewerLocale(host);
+    expect(host.querySelector(".agentplay-session-errors")?.getAttribute("aria-label")).toBe(
+      "8 个执行错误",
+    );
+    stopLocale();
     act(() => host!.querySelector<HTMLButtonElement>(".agentplay-session-select")!.click());
     expect(onSelect).toHaveBeenCalledWith("s2");
     expect(onOpen).not.toHaveBeenCalled();

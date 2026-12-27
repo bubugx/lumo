@@ -27,7 +27,7 @@ test("settings show approved phones and computers without replaying the enable n
     useRemoteAccess.setState({ access: { id: "active", accepting: true } });
     await act(() => root.render(createElement(RemoteAccessSettings)));
     expect(document.querySelector(".lumo-message")).toBeNull();
-    expect(container.textContent).toContain("等待已配对设备连接");
+    expect(container.querySelector('[role="status"]')).toBeNull();
     await act(() => assisted.useRemote.setState({ approved: true }));
     expect(container.textContent).toContain("1 台远程设备已连接");
     await act(() => {
@@ -47,7 +47,7 @@ test("settings show approved phones and computers without replaying the enable n
       mobileRemote.useRemote.setState({ approved: false });
       desktopRemote.useRemote.setState({ approved: false });
     });
-    expect(container.textContent).toContain("等待已配对设备连接");
+    expect(container.querySelector('[role="status"]')).toBeNull();
     await act(() => useRemoteAccess.setState({ access: null }));
     expect(container.querySelector('[role="status"]')).toBeNull();
     expect(document.querySelector(".lumo-message")).toBeNull();
@@ -92,7 +92,7 @@ test("manually enabling remote access displays one notification that expires", a
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     const notices = document.querySelectorAll(".lumo-message");
     expect(notices).toHaveLength(1);
-    expect(notices[0].textContent).toContain("Lumo 远程连接已开启");
+    expect(notices[0].textContent).toContain("远程协作已开启");
 
     await vi.advanceTimersByTimeAsync(4500);
     expect(document.querySelector(".lumo-message")).toBeNull();

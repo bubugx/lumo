@@ -13,7 +13,13 @@ export function LumoAppearanceImage({
 
   return (
     <picture style={{ display: "contents" }}>
-      <source media="(prefers-reduced-motion: no-preference)" type="image/webp" srcSet={motion} />
+      {/* Keep the source out of flex layout when the picture uses display: contents. */}
+      <source
+        hidden
+        media="(prefers-reduced-motion: no-preference)"
+        type="image/webp"
+        srcSet={motion}
+      />
       {fallback}
     </picture>
   );

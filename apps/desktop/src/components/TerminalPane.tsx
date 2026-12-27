@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { lazy, Suspense, type ComponentProps } from "react";
 import { Loader2 } from "lucide-react";
 const Terminal = lazy(() =>
@@ -7,7 +8,11 @@ export function TerminalPane(props: ComponentProps<typeof Terminal>) {
   return (
     <Suspense
       fallback={
-        <div className="panel-loading" role="status" aria-label="正在加载终端">
+        <div
+          className="panel-loading"
+          role="status"
+          aria-label={translate("正在加载终端", "Loading terminal")}
+        >
           <Loader2 className="spin" size={18} />
         </div>
       }

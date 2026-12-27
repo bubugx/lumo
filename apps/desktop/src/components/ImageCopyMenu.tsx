@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useRef, useState, type ReactElement } from "react";
 import * as Context from "@radix-ui/react-context-menu";
 import { Copy, Image, Link } from "lucide-react";
@@ -5,6 +6,7 @@ import { errorText } from "../lib/bridge";
 import { copyImage, readImagePng, readImageUrlPng } from "../lib/image-clipboard";
 import { useScopeDismiss } from "../lib/overlay-scope";
 import { useHub } from "../lib/store";
+import { FileReferenceItem, type FileReferenceTarget } from "./FileReferenceMenu";
 
 export function ImageCopyMenu({
   children,
@@ -13,6 +15,7 @@ export function ImageCopyMenu({
   disabled = false,
   container,
   onPreview,
+  fileReference,
 }: {
   children: ReactElement;
   readPng?: () => Promise<Blob>;
@@ -20,14 +23,20 @@ export function ImageCopyMenu({
   disabled?: boolean;
   container?: HTMLElement | null;
   onPreview?: () => void;
+  fileReference?: FileReferenceTarget;
 }) {
   const trigger = useRef<HTMLElement | null>(null);
   const [open, setOpen] = useState(false);
 
   const copy = (action: () => Promise<unknown>, label: string) => {
     void (async () => action())().then(
-      () => useHub.getState().notify(`${label}已复制`),
-      (error) => useHub.getState().notify(`无法复制${label}：${errorText(error)}`),
+      () => useHub.getState().notify(translate("{0}已复制", "Copied {0}", label)),
+      (error) =>
+        useHub
+          .getState()
+          .notify(
+            translate("无法复制{0}：{1}", "Unable to copy {0}: {1}", label, errorText(error)),
+          ),
     );
   };
   const pixels = async () => {
@@ -36,7 +45,7 @@ export function ImageCopyMenu({
       element instanceof HTMLImageElement
         ? element
         : element?.querySelector<HTMLImageElement>("img:not([data-thumbnail])");
-    if (!image) throw Error("图片尚未加载");
+    if (!image) throw Error(translate("图片尚未加载", "Image has not loaded"));
     try {
       return await readImagePng(image);
     } catch (error) {
@@ -81,7 +90,7 @@ export function ImageCopyMenu({
       <Context.Portal container={container}>
         <Context.Content
           className={`menu-content image-copy-menu${onPreview ? " message-context-menu" : ""}`}
-          aria-label="图片右键菜单"
+          aria-label={translate("图片右键菜单", "Picture Right Key Menu")}
           collisionPadding={10}
           onClick={(event) => event.stopPropagation()}
         >
@@ -89,23 +98,26 @@ export function ImageCopyMenu({
           {onPreview && (
             <Context.Item className="menu-item" onSelect={() => requestAnimationFrame(onPreview)}>
               <Image size={15} aria-hidden="true" />
-              预览图片
+              {translate("预览图片", "Preview Pictures")}
             </Context.Item>
           )}
+          {fileReference && <FileReferenceItem target={fileReference} />}
           <Context.Item
             className="menu-item"
-            onSelect={() => copy(() => copyImage(readPng || pixels), "图片")}
+            onSelect={() => copy(() => copyImage(readPng || pixels), translate("图片", "Image"))}
           >
             <Copy size={14} aria-hidden="true" />
-            复制图片
+            {translate("复制图片", "Copy Pictures")}
           </Context.Item>
           {link && (
             <Context.Item
               className="menu-item"
-              onSelect={() => copy(() => navigator.clipboard.writeText(link), "图片链接")}
+              onSelect={() =>
+                copy(() => navigator.clipboard.writeText(link), translate("图片链接", "Image link"))
+              }
             >
               <Link size={14} aria-hidden="true" />
-              复制图片链接
+              {translate("复制图片链接", "Copy Picture Links")}
             </Context.Item>
           )}
         </Context.Content>

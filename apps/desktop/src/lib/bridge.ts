@@ -6,8 +6,8 @@ import { encodeSnapshot } from "./snapshot-encoding";
 import { decodeWorkspaceSnapshot } from "./snapshot-decoding";
 import { createSnapshotTransfer, type SnapshotReceipt } from "./snapshot-delta";
 import type { StartupPreview } from "./types";
+import { getLocale, t } from "./i18n";
 export const desktop = isLumoDesktop();
-export type DevecoLoginProgress = "browserOpened" | "browserRequested";
 const quietCommands = new Set([
   "client_log",
   "collect_client_logs",
@@ -41,14 +41,7 @@ export async function call<T>(command: string, args?: Record<string, unknown>): 
               ? await workspaceTransfer.save(args?.snapshot)
               : command === "host_prepare_single_fast"
                 ? await invoke<T>(command, await encodeSnapshot(args?.input))
-                : command === "deveco_login" && typeof args?.onProgress === "function"
-                  ? await invoke<T>(command, {
-                      ...args,
-                      onProgress: new Channel<DevecoLoginProgress>(
-                        args.onProgress as (progress: DevecoLoginProgress) => void,
-                      ),
-                    })
-                  : await invoke<T>(command, args);
+                : await invoke<T>(command, args);
       const elapsed = performance.now() - started;
       if (
         !quietCommands.has(command) &&
@@ -75,7 +68,20 @@ export async function call<T>(command: string, args?: Record<string, unknown>): 
       installed: false,
     })) as T;
   if (command === "library_directory") return "" as T;
-  throw new Error("请在 Lumo 桌面应用中使用此功能。浏览器预览不会执行本机命令。");
+  throw new Error(
+    t(
+      "请在 Lumo 桌面应用中使用此功能。浏览器预览不会执行本机命令。",
+      "Open Lumo on your desktop to use this feature. Local commands are unavailable in the browser preview.",
+    ),
+  );
+}
+
+export function callWithProgress<T, Progress>(
+  command: string,
+  args: Record<string, unknown>,
+  onProgress: (progress: Progress) => void,
+): Promise<T> {
+  return call<T>(command, desktop ? { ...args, onProgress: new Channel(onProgress) } : args);
 }
 
 function loadWorkspaceSnapshot<T>(args?: Record<string, unknown>): Promise<T> {
@@ -106,14 +112,18 @@ const workspaceTransfer = createSnapshotTransfer(async (snapshot) => {
   return receipt;
 });
 
-export async function chooseDirectory(title = "选择工作区"): Promise<string | null> {
-  if (!desktop) throw new Error("请在桌面应用中选择本地目录");
+export async function chooseDirectory(
+  title = t("选择工作区", "Select a workspace"),
+): Promise<string | null> {
+  if (!desktop)
+    throw new Error(t("请在桌面应用中选择本地目录", "Select a local folder in the desktop app."));
   return (await open({ title, directory: true, multiple: false })) as string | null;
 }
 export async function chooseFile(): Promise<string | null> {
-  if (!desktop) throw new Error("请在桌面应用中选择本地文件");
+  if (!desktop)
+    throw new Error(t("请在桌面应用中选择本地文件", "Select a local file in the desktop app."));
   return (await open({
-    title: "选择任务文件",
+    title: t("选择任务文件", "Select a task file"),
     directory: false,
     multiple: false,
   })) as string | null;
@@ -127,7 +137,7 @@ export function errorText(error: unknown) {
       : JSON.stringify(error);
 }
 export function formatTime(ms: number) {
-  return new Date(ms).toLocaleTimeString("zh-CN", {
+  return new Date(ms).toLocaleTimeString(getLocale(), {
     hour: "2-digit",
     minute: "2-digit",
   });

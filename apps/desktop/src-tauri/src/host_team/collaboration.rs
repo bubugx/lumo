@@ -332,6 +332,23 @@ fn directory(store: &HostStore, id: &str) -> Result<PathBuf, String> {
         .join(fingerprint(&json!(id))))
 }
 
+fn checkout_path(team_dir: &Path, key: &str) -> Result<PathBuf, String> {
+    let legacy = team_dir.join(key);
+    #[cfg(windows)]
+    {
+        // Every checkout key already hashes the workflow id. Avoid repeating its
+        // 64-character directory in Git's worktree paths, but reuse a checkout
+        // left by an older version (including an interrupted prepare).
+        if !legacy
+            .try_exists()
+            .map_err(|_| "无法检查已有协作工作副本")?
+        {
+            return Ok(team_dir.parent().ok_or("协作存储位置无效")?.join(key));
+        }
+    }
+    Ok(legacy)
+}
+
 pub fn new(spec: &Spec) -> Option<State> {
     (spec.workcopy_policy.as_deref() == Some(POLICY)).then(|| State {
         policy: POLICY.into(),
@@ -951,7 +968,7 @@ pub fn prepare(store: &HostStore, id: &str, run: &str) -> Result<Option<Prepared
         .collect::<Vec<_>>();
     let input = workcopy::merge(&source, &base, &commits)?;
     let workcopy_id = format!("workcopy-{}", fingerprint(&json!([id, run])));
-    let cwd = root.join(&workcopy_id);
+    let cwd = checkout_path(&root, &workcopy_id)?;
     workcopy::create(&source, &cwd, &input)?;
     let mut context_sources = task.context_sources.clone();
     context_sources.extend(manifests.iter().map(|m| format!("artifact:{}", m.id)));
@@ -1200,7 +1217,7 @@ pub fn prepare_integration(
         "integration-{}",
         fingerprint(&json!([id, &manifest_ids, &commit]))
     );
-    let path = directory(store, id)?.join(&integration_id);
+    let path = checkout_path(&directory(store, id)?, &integration_id)?;
     workcopy::create(source, &path, &commit)?;
     let integration = Integration {
         id: integration_id,
@@ -1442,6 +1459,14 @@ pub fn export_bundle(
     std::fs::create_dir_all(&root).map_err(|_| "无法建立成果传输目录")?;
     let path = root.join(format!("{}.bundle", uuid::Uuid::new_v4()));
     let source = Path::new(&state.source_root);
+    // Git for Windows can stat the full loose-ref path during bundle creation
+    // even with core.longpaths enabled. Keep both identities in one full key.
+    #[cfg(windows)]
+    let reference = format!(
+        "refs/lumo/export/{}",
+        fingerprint(&json!([id, manifest_id]))
+    );
+    #[cfg(not(windows))]
     let reference = format!(
         "refs/lumo/collaboration/{}/export-{}",
         fingerprint(&json!(id)),
@@ -1662,7 +1687,7 @@ pub fn import_bundle(
         );
         return Err(error);
     }
-    let imported_path = directory(store, id)?.join(&import_id);
+    let imported_path = checkout_path(&directory(store, id)?, &import_id)?;
     workcopy::create(&original, &imported_path, &manifest.commit)?;
     let imported = ImportedArtifact {
         id: import_id.clone(),

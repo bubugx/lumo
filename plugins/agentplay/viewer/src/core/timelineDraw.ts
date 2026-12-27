@@ -1,4 +1,4 @@
-import { translate } from "../locales/zh-CN";
+import { presentViewerText, type ViewerLocale } from "../locales/presentation";
 /**
  * Canvas painters for the Session Explorer timeline (`SessionTimeline`).
  * Each takes the shared draw environment and one lane; none keeps state.
@@ -124,6 +124,7 @@ export function laneSnap(
 /** Everything a painter needs: the context, colour resolver and x scale. */
 export interface DrawEnv {
   ctx: CanvasRenderingContext2D;
+  locale: ViewerLocale;
   col: (v: string) => string;
   /** event index -> x (CSS px) */
   x: (i: number) => number;
@@ -152,7 +153,11 @@ export function drawLaneFrames(
     }
     if (htmlLabels(ln)) continue;
     ctx.fillStyle = col("var(--ds-text-subtle)");
-    ctx.fillText(translate(ln.label), 4, ln.y + (chart ? ln.h / 2 - 6 : ln.h / 2));
+    ctx.fillText(
+      presentViewerText(ln.label, g.locale),
+      4,
+      ln.y + (chart ? ln.h / 2 - 6 : ln.h / 2),
+    );
   }
 }
 
@@ -166,8 +171,8 @@ export function drawTasks(
 ) {
   const { ctx, col, x, cw } = g;
   for (const w of windows) {
-    const x0 = x(w.start) - cw / 2;
-    const x1 = x(w.end) + cw / 2;
+    const x0 = Math.max(TL.labelW, x(w.start) - cw / 2);
+    const x1 = Math.min(TL.labelW + g.plotW, x(w.end) + cw / 2);
     const sel = task === w.n;
     ctx.globalAlpha = 1;
     // Was --ds-surface-white for an unselected bracket: on the timeline's
@@ -193,7 +198,7 @@ export function drawTasks(
     ctx.rect(x0 + 4, TK.y, room, TK.h);
     ctx.clip();
     ctx.fillStyle = col(sel ? "var(--ds-brand-default)" : "var(--ds-text-darker)");
-    ctx.fillText(`${w.n} · ${translate(w.name)}`, x0 + 6, TK.y + 11);
+    ctx.fillText(`${w.n} · ${presentViewerText(w.name, g.locale)}`, x0 + 6, TK.y + 11);
     ctx.fillStyle = col(sel ? "var(--ds-brand-default)" : "var(--ds-text-subtle)");
     ctx.font = g.mono;
     ctx.fillText(
@@ -241,7 +246,7 @@ export function drawContext(
   ctx.lineWidth = 1.4;
   ctx.stroke();
   ctx.fillStyle = col("var(--ds-text-subtle)");
-  ctx.fillText(`${fmtTok(series.max)} 最大`, 4, C.y + C.h / 2 + 8);
+  ctx.fillText(`${fmtTok(series.max)} ${g.locale === "en" ? "max" : "最大"}`, 4, C.y + C.h / 2 + 8);
   ctx.font = g.mono;
   ctx.fillStyle = col(KIND_META.compaction.color);
   events.forEach((e, i) => {
@@ -444,7 +449,11 @@ export function drawPlayhead(g: DrawEnv, p: number) {
  * ("Oct 22 02:23"), so a session that runs past midnight doesn't read as going
  * back in time.
  */
-export function axisTickLabels(startedAt: string, ts: number[]): string[] {
+export function axisTickLabels(
+  startedAt: string,
+  ts: number[],
+  locale: ViewerLocale = "en",
+): string[] {
   const base = Date.parse(startedAt);
   let prevDay = Math.floor(base / 86_400_000);
   return ts.map((t) => {
@@ -453,7 +462,7 @@ export function axisTickLabels(startedAt: string, ts: number[]): string[] {
     const day = Math.floor((base + t) / 86_400_000);
     if (day === prevDay) return clock;
     prevDay = day;
-    const date = new Date(base + t).toLocaleDateString("en-US", {
+    const date = new Date(base + t).toLocaleDateString(locale === "en" ? "en-US" : locale, {
       month: "short",
       day: "numeric",
       timeZone: "UTC",
@@ -468,16 +477,21 @@ export function drawAxis(g: DrawEnv, pos: Float64Array, startedAt: string, heigh
   const N = events.length;
   ctx.fillStyle = col("var(--ds-text-subtler)");
   ctx.font = g.mono;
-  const ticks = [0, 1, 2, 3, 4].map((q) => {
-    const i = pos.findIndex((v) => v >= q / 4);
-    return i < 0 ? N - 1 : i;
-  });
+  const ticks = [
+    ...new Set(
+      [0, 1, 2, 3, 4].map((q) => {
+        const i = pos.findIndex((v) => v >= q / 4);
+        return i < 0 ? N - 1 : i;
+      }),
+    ),
+  ];
   const labels = axisTickLabels(
     startedAt,
     ticks.map((i) => events[i]?.t ?? 0),
+    g.locale,
   );
   ticks.forEach((i, q) => {
-    ctx.textAlign = q === 0 ? "left" : q === 4 ? "right" : "center";
+    ctx.textAlign = q === 0 ? "left" : q === ticks.length - 1 ? "right" : "center";
     ctx.fillText(labels[q], x(i), height - 6);
   });
   ctx.textAlign = "left";

@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { useState } from "react";
 import { View, Text } from "react-native";
 import { deviceTaskStatus, type DeviceTask } from "@lumo/protocol/coordination";
@@ -5,9 +6,9 @@ import { connection } from "./connection";
 import { deviceCoordinator } from "./device-coordination";
 import { Action } from "./MobileControls";
 import { MarkdownMessage } from "./MarkdownMessage";
-import { styles } from "./mobile-styles";
+import { useMobileStyles } from "./mobile-styles";
 import Ionicons from "./MobileIcon";
-import { colors } from "./mobile-theme";
+import { useMobileTheme } from "./mobile-theme";
 
 export function DeviceTaskReply({
   task,
@@ -16,6 +17,8 @@ export function DeviceTaskReply({
   task: DeviceTask;
   onOpen: (deviceId: string, sessionId: string) => void;
 }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const state = connection.snapshotFor(task.deviceId);
@@ -42,7 +45,7 @@ export function DeviceTaskReply({
         <Text numberOfLines={1} style={styles.messageName}>
           {task.deviceName}
         </Text>
-        <Text style={styles.smallMuted}>{deviceTaskStatus(task, state)}</Text>
+        <Text style={styles.smallMuted}>{deviceTaskStatus(task, state, localize)}</Text>
       </View>
       {!!text && <MarkdownMessage text={text} assistant />}
       {!!(error || task.error) && (
@@ -51,14 +54,23 @@ export function DeviceTaskReply({
         </Text>
       )}
       {!!task.resultTruncated && (
-        <Text style={styles.smallMuted}>打开执行会话可查看完整结果。</Text>
+        <Text style={styles.smallMuted}>
+          {localize(
+            "打开执行会话可查看完整结果。",
+            "Open the execution conversation to view the full result.",
+          )}
+        </Text>
       )}
       <View style={styles.inlineActions}>
         {task.sessionId && (
           <Action
             secondary
             compact
-            title={task.status === "approval" ? "查看审批" : "打开执行会话"}
+            title={
+              task.status === "approval"
+                ? localize("查看审批", "View approval")
+                : localize("打开执行会话", "Open execution conversation")
+            }
             onPress={() => onOpen(task.deviceId, task.sessionId!)}
           />
         )}
@@ -66,7 +78,7 @@ export function DeviceTaskReply({
           <Action
             secondary
             compact
-            title="核对任务"
+            title={localize("核对任务", "Review task")}
             disabled={busy}
             onPress={() => void perform(() => deviceCoordinator.reconcile(task.id))}
           />
@@ -75,7 +87,7 @@ export function DeviceTaskReply({
           <Action
             secondary
             compact
-            title="停止任务"
+            title={localize("停止任务", "Stop task")}
             disabled={busy}
             onPress={() => void perform(() => deviceCoordinator.stop(task.id))}
           />

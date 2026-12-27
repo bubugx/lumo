@@ -1,3 +1,4 @@
+import { uiText as t } from "@lumo/ui/locale";
 import { useId, useRef, useState } from "react";
 import { Button, Checkbox, Input, MessageFeedback, Textarea } from "@lumo/ui";
 import { invoke } from "@lumo/plugin-sdk";
@@ -13,24 +14,34 @@ export function WorkflowKnowledge({ resources, selected, onChange, onImport }: a
   }
 
   return (
-    <section className="knowledge-section" aria-label="共享知识库">
+    <section className="knowledge-section" aria-label={t("共享知识库", "Shared knowledge")}>
       <div className="knowledge-heading">
         <h3>
           <BookOpen size={15} aria-hidden="true" />
-          共享知识库
+          {t("共享知识库", "Shared knowledge")}
         </h3>
         <Button type="button" className="secondary" onClick={() => dialog.current.showModal()}>
           <Plus size={14} aria-hidden="true" />
-          导入知识
+          {t("导入知识", "Import knowledge")}
         </Button>
       </div>
       <p className="help">
         {knowledge.length
-          ? "勾选后，整个工作流都可使用这些资料。"
-          : "导入文档或粘贴文本，供整个工作流使用。"}
+          ? t(
+              "勾选后，整个工作流都可使用这些资料。",
+              "Selected resources are available throughout the workflow.",
+            )
+          : t(
+              "导入文档或粘贴文本，供整个工作流使用。",
+              "Import documents or paste text to use throughout the workflow.",
+            )}
       </p>
       {(knowledge.length > 0 || missing.length > 0) && (
-        <div className="knowledge-list" role="group" aria-label="可绑定的知识库">
+        <div
+          className="knowledge-list"
+          role="group"
+          aria-label={t("可绑定的知识库", "Available knowledge sources")}
+        >
           {knowledge.map((item) => (
             <label className="knowledge-choice" key={item.id}>
               <Checkbox
@@ -43,7 +54,9 @@ export function WorkflowKnowledge({ resources, selected, onChange, onImport }: a
           {missing.map((id) => (
             <label className="knowledge-choice unavailable" key={id}>
               <Checkbox checked onChange={() => toggle(id, false)} />
-              <span title={id}>当前项目不可用 · {id}</span>
+              <span title={id}>
+                {t("当前项目不可用 · ", "Unavailable in this project · ")} {id}
+              </span>
             </label>
           ))}
         </div>
@@ -98,7 +111,7 @@ function KnowledgeImport({ dialog, onImport }: any) {
     if (phase) return;
     setError("");
     if (!name.trim() || (kind === "files" ? !paths.length : !content.trim())) {
-      setError("请填写知识库名称并提供资料。");
+      setError(t("请填写知识库名称并提供资料。", "Enter a name and add source material."));
       return;
     }
     setPhase("importing");
@@ -125,15 +138,15 @@ function KnowledgeImport({ dialog, onImport }: any) {
       onClose={reset}
     >
       <form onSubmit={submit}>
-        <h2 id={titleId}>导入共享知识</h2>
-        <div role="group" aria-label="资料类型" className="knowledge-types">
+        <h2 id={titleId}>{t("导入共享知识", "Import shared knowledge")}</h2>
+        <div role="group" aria-label={t("资料类型", "Source type")} className="knowledge-types">
           <Button
             type="button"
             aria-pressed={kind === "files"}
             disabled={Boolean(phase)}
             onClick={() => setKind("files")}
           >
-            文档
+            {t("文档", "Documents")}
           </Button>
           <Button
             type="button"
@@ -141,11 +154,11 @@ function KnowledgeImport({ dialog, onImport }: any) {
             disabled={Boolean(phase)}
             onClick={() => setKind("text")}
           >
-            文本
+            {t("文本", "Text")}
           </Button>
         </div>
         <label className="field">
-          <span>知识库名称</span>
+          <span>{t("知识库名称", "Knowledge source name")}</span>
           <Input
             required
             maxLength={100}
@@ -162,10 +175,14 @@ function KnowledgeImport({ dialog, onImport }: any) {
               disabled={Boolean(phase)}
               onClick={() => void chooseFiles()}
             >
-              {phase === "picking" ? "正在选择…" : paths.length ? "重新选择文档" : "选择文档"}
+              {phase === "picking"
+                ? t("正在选择…", "Selecting…")
+                : paths.length
+                  ? t("重新选择文档", "Choose different documents")
+                  : t("选择文档", "Choose documents")}
             </Button>
             {paths.length > 0 && (
-              <ul aria-label="已选文档">
+              <ul aria-label={t("已选文档", "Selected documents")}>
                 {paths.map((path) => (
                   <li key={path}>{path.split(/[\\/]/).at(-1)}</li>
                 ))}
@@ -174,7 +191,7 @@ function KnowledgeImport({ dialog, onImport }: any) {
           </div>
         ) : (
           <label className="field">
-            <span>资料内容</span>
+            <span>{t("资料内容", "Source content")}</span>
             <Textarea
               required
               disabled={Boolean(phase)}
@@ -191,10 +208,12 @@ function KnowledgeImport({ dialog, onImport }: any) {
             disabled={Boolean(phase)}
             onClick={() => dialog.current.close()}
           >
-            取消
+            {t("取消", "Cancel")}
           </Button>
           <Button type="submit" className="primary" disabled={Boolean(phase)}>
-            {phase === "importing" ? "正在导入…" : "导入并关联"}
+            {phase === "importing"
+              ? t("正在导入…", "Importing…")
+              : t("导入并关联", "Import and link")}
           </Button>
         </footer>
       </form>

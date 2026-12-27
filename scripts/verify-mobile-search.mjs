@@ -33,6 +33,7 @@ try {
     ...(engine === "chromium" ? { channel: "chrome" } : {}),
   });
   const context = await browser.newContext({
+    locale: "zh-CN",
     viewport: { width: 393, height: 852 },
     deviceScaleFactor: 2,
     isMobile: true,

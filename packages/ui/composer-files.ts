@@ -1,3 +1,4 @@
+import { uiText } from "./locale-source.ts";
 /** The same attachment limits as the conversation composer. */
 export const composerFileLimits = { count: 12, file: 20 * 1024 * 1024, total: 50 * 1024 * 1024 };
 
@@ -38,19 +39,24 @@ export function composerFileHistory<T extends { files?: ComposerFile[] }>(
 
 export function validateComposerFiles(files: { size: number }[]) {
   if (files.some((file) => file.size > composerFileLimits.file))
-    throw Error("单个附件不能超过 20 MB");
+    throw Error(uiText("单个附件不能超过 20 MB", "Each attachment must be 20 MB or smaller."));
   if (
     files.length > composerFileLimits.count ||
     files.reduce((total, file) => total + file.size, 0) > composerFileLimits.total
   )
-    throw Error("每次最多 12 个附件，总大小不能超过 50 MB");
+    throw Error(
+      uiText(
+        "每次最多 12 个附件，总大小不能超过 50 MB",
+        "Attach up to 12 files, with a combined size of 50 MB or less.",
+      ),
+    );
 }
 
 /** Validate untrusted plugin input before forwarding bytes to the native host. */
 export function composerWireFiles(value: unknown): ComposerWireFile[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > composerFileLimits.count)
-    throw Error("每次最多 12 个附件");
+    throw Error(uiText("每次最多 12 个附件", "Attach up to 12 files."));
   const files = value.map((file) => {
     if (
       !file ||
@@ -62,7 +68,7 @@ export function composerWireFiles(value: unknown): ComposerWireFile[] {
       file.data.length % 4 !== 0 ||
       !/^[A-Za-z0-9+/]*={0,2}$/.test(file.data)
     )
-      throw Error("附件内容无效");
+      throw Error(uiText("附件内容无效", "The attachment is invalid."));
     return { name: file.name, data: file.data };
   });
   validateComposerFiles(
@@ -80,7 +86,8 @@ export async function readComposerFile(file: File): Promise<ComposerFile> {
   const url = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(Error(`无法读取文件：${file.name}`));
+    reader.onerror = () =>
+      reject(Error(uiText(`无法读取文件：${file.name}`, `Could not read ${file.name}`)));
     reader.readAsDataURL(file);
   });
   return {

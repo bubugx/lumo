@@ -1,4 +1,6 @@
 //! Bounded Git object capture. Real index, branches and files are read only.
+#[cfg(windows)]
+mod windows;
 use super::{
     failure, Entry, Manifest, MAX_FILE, MAX_FILES, MAX_INDEX, MAX_OUTPUT, MAX_TOTAL, TIME_LIMIT,
 };
@@ -10,7 +12,7 @@ use std::{
     io::{Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
-    time::{Duration, Instant},
+    time::Instant,
 };
 pub(super) struct Git {
     pub(super) cwd: PathBuf,
@@ -53,11 +55,6 @@ impl Git {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
         cmd
     }
     pub(super) fn output(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
@@ -81,15 +78,28 @@ impl Git {
         if Instant::now() >= self.deadline {
             return Err("检查点保存超时，工作区未被修改".into());
         }
+        #[cfg(windows)]
+        let (mut child, mut job) = windows::spawn(self.command(args))?;
+        #[cfg(not(windows))]
         let mut child = self
             .command(args)
             .spawn()
             .map_err(|_| "无法启动 Git 保存检查点")?;
         let mut stdin = child.stdin.take().ok_or("Git 输入不可用")?;
         let bytes = input.to_vec();
-        let writer = std::thread::spawn(move || stdin.write_all(&bytes));
+        #[cfg(windows)]
+        let input_guard = job.watch_pipe(&stdin);
+        let writer = std::thread::spawn(move || {
+            #[cfg(windows)]
+            let _guard = input_guard;
+            stdin.write_all(&bytes)
+        });
         let output = child.stdout.take().ok_or("Git 输出不可用")?;
+        #[cfg(windows)]
+        let output_guard = job.watch_pipe(&output);
         let reader = std::thread::spawn(move || {
+            #[cfg(windows)]
+            let _guard = output_guard;
             let mut result = vec![];
             output
                 .take(limit + 1)
@@ -97,28 +107,7 @@ impl Git {
                 .map(|_| result)
         });
         #[cfg(windows)]
-        let status = {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::{
-                Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
-                System::Threading::WaitForSingleObject,
-            };
-            // A timed native process wait wakes immediately on exit. Polling
-            // with short sleeps can add one Windows scheduler tick to every
-            // Git query, consuming much of a small capture's deadline.
-            let remaining = self.deadline.saturating_duration_since(Instant::now());
-            let millis = remaining
-                .as_millis()
-                .saturating_add(1)
-                .min(u32::MAX as u128 - 1) as u32;
-            match unsafe { WaitForSingleObject(child.as_raw_handle(), millis) } {
-                WAIT_OBJECT_0 => child
-                    .wait()
-                    .map_err(|_| "无法读取 Git 检查点进程".to_string()),
-                WAIT_TIMEOUT => Err("检查点保存超时，工作区未被修改".to_string()),
-                _ => Err("无法等待 Git 检查点进程".to_string()),
-            }
-        };
+        let status = job.wait(&mut child, &writer, &reader, self.deadline);
         #[cfg(not(windows))]
         let status = loop {
             match child.try_wait() {
@@ -127,13 +116,18 @@ impl Git {
                 Ok(None) if Instant::now() >= self.deadline => {
                     break Err("检查点保存超时，工作区未被修改".to_string())
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(2)),
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(2)),
             }
         };
         if status.is_err() {
             let _ = child.kill();
             let _ = child.wait();
         }
+        // On Windows success includes both pipe threads. A failed wait may
+        // leave a worker between I/O calls in a restricted host. Never let an
+        // unbounded join hide that failure or extend the caller's deadline.
+        #[cfg(windows)]
+        let status = status?;
         let write = writer.join().map_err(|_| "Git 输入线程退出")?;
         let data = reader
             .join()
@@ -142,6 +136,7 @@ impl Git {
         if data.len() as u64 > limit {
             return Err("检查点文件列表超过处理上限".into());
         }
+        #[cfg(not(windows))]
         let status = status?;
         if (!status.success() && !(allow_absent && status.code() == Some(1))) || write.is_err() {
             return Err("Git 无法完成检查点操作；请检查仓库状态、对象完整性和磁盘空间".into());
@@ -311,24 +306,109 @@ pub(super) fn oid(format: &str, bytes: &[u8]) -> String {
         format!("{:x}", hash.finalize())
     }
 }
-fn store_blobs(git: &Git, pending: &[(Entry, Vec<u8>)]) -> Result<(), String> {
+#[cfg(windows)]
+fn local_batches(git: &Git) -> bool {
+    // Probe the effective config, including includes, without reading values.
+    // The marker requires explicit success even when no promisor keys exist.
+    // Older Git without --no-lazy-fetch falls back to one ordinary query.
+    const KEYS: &str = r"^(lumo\.checkpointprobe|extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$";
+    git.output_limited(
+        &[
+            "--no-lazy-fetch",
+            "-c",
+            "lumo.checkpointprobe=1",
+            "config",
+            "--name-only",
+            "--get-regexp",
+            KEYS,
+        ],
+        &[],
+        64,
+    )
+    .is_ok_and(|names| names.trim_ascii() == b"lumo.checkpointprobe")
+}
+#[cfg(windows)]
+fn parallel_blob_checks(git: &Git, count: usize) -> bool {
+    count >= 2048 && local_batches(git)
+}
+
+// When a level contains many loose Git objects, process only independent
+// siblings together. The next level must still wait for every child OID.
+#[cfg(windows)]
+fn split_batch<'a, T: Sync, U: Send>(
+    items: &'a [T],
+    limit: usize,
+    run: impl Fn(&'a [T]) -> Result<Vec<U>, String> + Sync,
+) -> Result<Vec<U>, String> {
+    // Leave CPU headroom for the desktop and the agent. The two pipe
+    // threads of each Git command can also be active during a transfer.
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get().div_ceil(2))
+        .min(limit);
+    if workers <= 1 {
+        return run(items);
+    }
+    let run = &run;
+    std::thread::scope(|scope| {
+        let workers = items
+            .chunks(items.len().div_ceil(workers).max(1))
+            .map(|part| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || run(part))
+                    .map_err(failure)
+            })
+            .collect::<Vec<_>>();
+        // Reap every worker before propagating errors, preserving input order.
+        let results = workers
+            .into_iter()
+            .map(|worker| {
+                worker.and_then(|handle| {
+                    handle
+                        .join()
+                        .map_err(|_| "检查点对象处理线程退出".to_string())?
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut output = Vec::new();
+        for result in results {
+            output.extend(result?);
+        }
+        Ok(output)
+    })
+}
+fn check_blobs<'a>(
+    git: &Git,
+    pending: &'a [(Entry, Vec<u8>)],
+    local_only: bool,
+) -> Result<Vec<(&'a Entry, &'a [u8])>, String> {
     let check = pending
         .iter()
         .map(|(entry, _)| format!("{}\n", entry.oid))
         .collect::<String>();
-    let known = String::from_utf8(git.output(&["cat-file", "--batch-check"], check.as_bytes())?)
-        .map_err(failure)?;
+    let known = if local_only {
+        // Even a SHA-256 name, type, u64 size and CRLF fit in 96 bytes.
+        git.output_limited(
+            &["--no-lazy-fetch", "cat-file", "--batch-check"],
+            check.as_bytes(),
+            96 * pending.len() as u64,
+        )?
+    } else {
+        git.output(&["cat-file", "--batch-check"], check.as_bytes())?
+    };
+    let known = String::from_utf8(known).map_err(failure)?;
     let lines = known.lines().collect::<Vec<_>>();
     if lines.len() != pending.len() {
         return Err("检查点对象查询不完整".into());
     }
-    let missing = lines
+    lines
         .iter()
         .zip(pending)
         .filter_map(|(line, (entry, bytes))| {
             let fields = line.split(' ').collect::<Vec<_>>();
-            if fields.get(1) == Some(&"missing") {
-                Some(Ok((entry, bytes)))
+            if fields.get(1) == Some(&"missing")
+                && (!local_only || (fields.len() == 2 && fields[0] == entry.oid))
+            {
+                Some(Ok((entry, bytes.as_slice())))
             } else if fields.len() == 3
                 && fields[0] == entry.oid
                 && fields[1] == "blob"
@@ -339,7 +419,17 @@ fn store_blobs(git: &Git, pending: &[(Entry, Vec<u8>)]) -> Result<(), String> {
                 Some(Err("检查点对象损坏或类型不匹配".to_string()))
             }
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+fn store_blobs(git: &Git, pending: &[(Entry, Vec<u8>)]) -> Result<(), String> {
+    #[cfg(windows)]
+    let missing = if parallel_blob_checks(git, pending.len()) {
+        split_batch(pending, 8, |part| check_blobs(git, part, true))?
+    } else {
+        check_blobs(git, pending, false)?
+    };
+    #[cfg(not(windows))]
+    let missing = check_blobs(git, pending, false)?;
     if missing.is_empty() {
         return Ok(());
     }
@@ -365,6 +455,9 @@ fn store_blobs(git: &Git, pending: &[(Entry, Vec<u8>)]) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(all(windows, test))]
+mod blob_tests;
+
 #[derive(Default)]
 struct Tree {
     files: BTreeMap<String, (String, String)>,
@@ -395,25 +488,58 @@ impl Tree {
         }
         Ok(())
     }
+    fn write_level(
+        git: &Git,
+        level: &[TreeRecord<'_>],
+        local_only: bool,
+    ) -> Result<Vec<String>, String> {
+        let mut input = Vec::new();
+        for tree in level {
+            input.extend_from_slice(&tree.input);
+            input.push(0);
+        }
+        let bytes = if local_only {
+            git.output_limited(
+                &["--no-lazy-fetch", "mktree", "-z", "--batch"],
+                &input,
+                66 * level.len() as u64,
+            )?
+        } else {
+            git.output(&["mktree", "-z", "--batch"], &input)?
+        };
+        let output = String::from_utf8(bytes).map_err(failure)?;
+        let hashes = output.lines().map(str::to_owned).collect::<Vec<_>>();
+        if hashes.len() != level.len()
+            || (local_only
+                && hashes.iter().any(|oid| {
+                    !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+                }))
+        {
+            return Err("Git 检查点文件树输出不完整".into());
+        }
+        Ok(hashes)
+    }
     fn write(&self, git: &Git) -> Result<String, String> {
         let mut levels = Vec::new();
         self.collect_levels(&mut levels, 0, "", 0);
-        // Each child OID is supplied by Git before writing the parent. A
-        // directory depth needs one process even with many sibling trees.
+        #[cfg(windows)]
+        let wide = levels.iter().any(|level| level.len() >= 128) && local_batches(git);
+        // Split only between entire trees. Children are complete before
+        // parents are built, and a narrow level still uses one invocation.
         while let Some(level) = levels.pop() {
-            let mut input = Vec::new();
-            for tree in &level {
-                input.extend_from_slice(&tree.input);
-                input.push(0);
-            }
-            let output = String::from_utf8(git.output(&["mktree", "-z", "--batch"], &input)?)
-                .map_err(failure)?;
-            let hashes = output.lines().collect::<Vec<_>>();
-            if hashes.len() != level.len() {
-                return Err("Git 检查点文件树输出不完整".into());
-            }
+            #[cfg(windows)]
+            let hashes = if wide && level.len() >= 16 {
+                split_batch(&level, 4, |part| Self::write_level(git, part, true))?
+            } else {
+                Self::write_level(git, &level, false)?
+            };
+            #[cfg(not(windows))]
+            let hashes = Self::write_level(git, &level, false)?;
             let Some(parents) = levels.last_mut() else {
-                return Ok(hashes[0].to_string());
+                return hashes
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| "Git 检查点文件树缺少根目录".into());
             };
             for (tree, hash) in level.into_iter().zip(hashes) {
                 write!(parents[tree.parent].input, "040000 tree {hash}\t{}\0", tree.name)
@@ -443,6 +569,62 @@ impl Tree {
         }
     }
 }
+// Each chunk of each pass owns one reader. Never share a directory handle
+// between the initial capture and the independent verification pass.
+struct WorktreeReader<'a> {
+    #[cfg(windows)]
+    root: &'a super::windows::Anchor,
+    #[cfg(windows)]
+    parent: Option<(String, super::windows::Anchor)>,
+    #[cfg(not(windows))]
+    root: &'a Path,
+}
+impl WorktreeReader<'_> {
+    fn validate_path(&mut self, path: &str) -> Result<(), String> {
+        valid_path(path)?;
+        // Also release a pinned parent when the next entry is absent or
+        // a symlink and won't pass through read().
+        #[cfg(windows)]
+        if let Some((old, _)) = &self.parent {
+            if path.rsplit_once('/').map(|(dir, _)| dir) != Some(old.as_str()) {
+                self.parent = None;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn read(&mut self, path: &str) -> Result<Vec<u8>, String> {
+        safe_read(self.root, path)
+    }
+
+    #[cfg(windows)]
+    fn read(&mut self, path: &str) -> Result<Vec<u8>, String> {
+        use super::windows::Lookup;
+        valid_path(path)?;
+        let missing = "Windows 检查点文件不存在或父目录已经改变";
+        // Sorted siblings can reuse their pinned, no-delete parent. Match the
+        // exact spelling, revalidate all ancestors and reopen every leaf.
+        let (base, leaf) = if let Some((dir, leaf)) = path.rsplit_once('/') {
+            if self.parent.as_ref().is_none_or(|(name, _)| name != dir) {
+                self.parent = None;
+                let Lookup::Found(node) = self.root.try_clone()?.lookup(dir)? else {
+                    return Err(missing.into());
+                };
+                self.parent = Some((dir.to_owned(), node.into_directory()?));
+            }
+            (&self.parent.as_ref().ok_or(missing)?.1, leaf)
+        } else {
+            self.parent = None;
+            (self.root, path)
+        };
+        match base.try_clone()?.lookup(leaf)? {
+            Lookup::Found(node) => node.read(MAX_FILE),
+            _ => Err(missing.into()),
+        }
+    }
+}
+
 pub(super) struct Captured {
     pub(super) manifest: Manifest,
     pub(super) commit: String,
@@ -506,16 +688,14 @@ pub(super) fn snapshot(cwd: &str, id: &str, namespace: &str) -> Result<Captured,
     // Keep reads handle-relative and retain all existing type/content checks.
     #[cfg(windows)]
     let worktree_anchor = super::windows::Anchor::open(&root)?;
-    #[cfg(windows)]
-    let read_worktree = |path: &str| -> Result<Vec<u8>, String> {
-        valid_path(path)?;
-        match worktree_anchor.try_clone()?.lookup(path)? {
-            super::windows::Lookup::Found(node) => node.read(MAX_FILE),
-            _ => Err("Windows 检查点文件不存在或父目录已经改变".into()),
-        }
+    let reader = || WorktreeReader {
+        #[cfg(windows)]
+        root: &worktree_anchor,
+        #[cfg(windows)]
+        parent: None,
+        #[cfg(not(windows))]
+        root: &root,
     };
-    #[cfg(not(windows))]
-    let read_worktree = |path: &str| safe_read(&root, path);
     let git = Git {
         cwd: root.clone(),
         deadline,
@@ -583,11 +763,11 @@ pub(super) fn snapshot(cwd: &str, id: &str, namespace: &str) -> Result<Captured,
         return Err("检查点文件超过 20000 个，本轮未保存".into());
     }
     let total = std::sync::atomic::AtomicU64::new(0);
-    let capture_file = |name: &str| -> Result<Option<(Entry, Vec<u8>)>, String> {
+    let capture_file = |reader: &mut WorktreeReader<'_>, name: &str| -> Result<_, String> {
         if Instant::now() >= deadline {
             return Err("检查点保存超时，工作区未被修改".into());
         }
-        valid_path(name)?;
+        reader.validate_path(name)?;
         // Refuse directory symlink traversal even if Git has a tracked child.
         let relative = Path::new(name);
         let mut parent = root.clone();
@@ -628,7 +808,7 @@ pub(super) fn snapshot(cwd: &str, id: &str, namespace: &str) -> Result<Captured,
             let executable = false;
             (
                 if executable { "100755" } else { "100644" },
-                read_worktree(name)?,
+                reader.read(name)?,
             )
         } else {
             return Err("工作区包含嵌套仓库或特殊文件，本轮检查点未创建".into());
@@ -664,9 +844,10 @@ pub(super) fn snapshot(cwd: &str, id: &str, namespace: &str) -> Result<Captured,
             .map(|chunk| {
                 let capture_file = &capture_file;
                 scope.spawn(move || {
+                    let mut reader = reader();
                     chunk
                         .iter()
-                        .map(|name| capture_file(name))
+                        .map(|name| capture_file(&mut reader, name))
                         .collect::<Result<Vec<_>, String>>()
                 })
             })
@@ -690,122 +871,59 @@ pub(super) fn snapshot(cwd: &str, id: &str, namespace: &str) -> Result<Captured,
     store_blobs(&git, &pending)?;
     #[cfg(test)]
     snapshot_timing(deadline, "store-blobs");
-    let names_after = git.output(
-        &[
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ],
-        &[],
-    )?;
-    if names_after != original_names {
-        return Err("文件列表在保存检查点时发生变化".into());
-    }
-    let entries_by_name = entries
-        .iter()
-        .map(|entry| (&*entry.path, entry))
-        .collect::<BTreeMap<_, _>>();
-    let recheck_file = |name: &[u8]| -> Result<(), String> {
-        if Instant::now() >= deadline {
-            return Err("检查点保存超时，工作区未被修改".into());
-        }
-        let name = std::str::from_utf8(name).map_err(failure)?;
-        valid_path(name)?;
-        let Some(entry) = entries_by_name.get(name) else {
-            if fs::symlink_metadata(root.join(name)).is_ok() {
-                return Err("保存检查点时新增了文件，本轮未创建不完整快照".into());
-            }
-            return Ok(());
-        };
-        let metadata = fs::symlink_metadata(root.join(name)).map_err(|_| "文件在保存期间被删除")?;
-        #[cfg(unix)]
-        if entry.mode != "120000" {
-            use std::os::unix::fs::PermissionsExt;
-            if (metadata.permissions().mode() & 0o111 != 0) != (entry.mode == "100755") {
-                return Err("文件权限在保存期间变化".into());
-            }
-        }
-        #[cfg(not(unix))]
-        let _ = metadata;
-        let bytes = if entry.mode == "120000" {
-            let target = fs::read_link(root.join(name)).map_err(|_| "符号链接在保存期间变化")?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::ffi::OsStrExt;
-                target.as_os_str().as_bytes().to_vec()
-            }
-            #[cfg(not(unix))]
-            {
-                str_path(&target)?.into_bytes()
-            }
-        } else {
-            read_worktree(name)?
-        };
-        if oid(&format, &bytes) != entry.oid {
-            return Err("文件在保存检查点时发生变化，本轮检查点未创建".into());
-        }
-        Ok(())
-    };
-    let names = names_after
-        .split(|b| *b == 0)
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>();
-    std::thread::scope(|scope| {
-        let handles = names
-            .chunks(names.len().div_ceil(workers).max(1))
-            .map(|chunk| {
-                let recheck_file = &recheck_file;
-                scope.spawn(move || chunk.iter().try_for_each(|name| recheck_file(name)))
-            })
-            .collect::<Vec<_>>();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().map_err(|_| "检查点文件核验线程退出")?)
-            .collect::<Result<Vec<_>, String>>()
-    })?;
-    #[cfg(test)]
-    snapshot_timing(deadline, "recheck-files");
-    let (head_after, branch_after) = std::thread::scope(|scope| {
-        let head = scope.spawn(|| git.optional_text(&["rev-parse", "--verify", "--quiet", "HEAD"]));
-        let branch = scope.spawn(|| git.optional_text(&["symbolic-ref", "-q", "HEAD"]));
-        Ok::<_, String>((
-            head.join().map_err(|_| "Git 分支核验线程退出")??,
-            branch.join().map_err(|_| "Git 分支核验线程退出")??,
-        ))
-    })?;
-    if index_bytes(&index_file)? != index || head_after != head || branch_after != branch {
-        return Err("Git 索引或分支在保存期间发生变化，本轮检查点未创建".into());
-    }
-    let manifest = Manifest {
-        version: 1,
-        root: str_path(&root)?,
-        git_dir: str_path(&git_dir)?,
-        common_dir: str_path(&common_dir)?,
-        head,
-        branch,
-        format,
-        index_digest: digest_index(&index),
-        index: index.map(|bytes| STANDARD.encode(bytes)),
-        entries,
-    };
     let mut worktree = Tree::default();
-    for entry in &manifest.entries {
+    for entry in &entries {
         worktree.insert(entry)?;
     }
-    let data = serde_json::to_vec(&manifest).map_err(failure)?;
-    // The manifest blob and worktree trees are independent immutable objects.
-    // Git serializes its own object publication; neither touches real refs.
-    let (files, manifest_oid) = std::thread::scope(|scope| {
-        let files = scope.spawn(|| worktree.write(&git));
-        let manifest = scope.spawn(|| git.blob(&data));
-        Ok::<_, String>((
-            files.join().map_err(|_| "Git 文件树写入线程退出")??,
-            manifest
-                .join()
-                .map_err(|_| "Git 检查点清单写入线程退出")??,
-        ))
+    let verify = || -> Result<Manifest, String> {
+        recheck_files(&git, &original_names, &entries, &format, workers, reader)?;
+        let (head_after, branch_after) = std::thread::scope(|scope| {
+            let head =
+                scope.spawn(|| git.optional_text(&["rev-parse", "--verify", "--quiet", "HEAD"]));
+            let branch = scope.spawn(|| git.optional_text(&["symbolic-ref", "-q", "HEAD"]));
+            Ok::<_, String>((
+                head.join().map_err(|_| "Git 分支核验线程退出")??,
+                branch.join().map_err(|_| "Git 分支核验线程退出")??,
+            ))
+        })?;
+        if index_bytes(&index_file)? != index || head_after != head || branch_after != branch {
+            return Err("Git 索引或分支在保存期间发生变化，本轮检查点未创建".into());
+        }
+        Ok(Manifest {
+            version: 1,
+            root: str_path(&root)?,
+            git_dir: str_path(&git_dir)?,
+            common_dir: str_path(&common_dir)?,
+            head,
+            branch,
+            format,
+            index_digest: digest_index(&index),
+            index: index.map(|bytes| STANDARD.encode(bytes)),
+            entries,
+        })
+    };
+
+    let (manifest, files, manifest_oid) = std::thread::scope(|scope| {
+        // A tree depends only on the stored blobs. On larger Windows snapshots,
+        // overlap its construction with the second read, never with publication.
+        let write_tree = || worktree.write(&git);
+        let early = (cfg!(windows) && workers > 1).then(|| scope.spawn(write_tree));
+        let manifest = match verify() {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                if let Some(worker) = early {
+                    let _ = worker.join();
+                }
+                return Err(error);
+            }
+        };
+        // Smaller captures and other platforms retain the original ordering.
+        let files = early.unwrap_or_else(|| scope.spawn(write_tree));
+        let manifest_oid = serde_json::to_vec(&manifest)
+            .map_err(failure)
+            .and_then(|data| git.blob(&data));
+        let files = files.join().map_err(|_| "Git 文件树写入线程退出")??;
+        Ok::<_, String>((manifest, files, manifest_oid?))
     })?;
     #[cfg(test)]
     snapshot_timing(deadline, "write-tree");
@@ -847,4 +965,100 @@ pub(super) fn snapshot(cwd: &str, id: &str, namespace: &str) -> Result<Captured,
         reference,
         total,
     })
+}
+
+fn recheck_files<'a>(
+    git: &Git,
+    original_names: &[u8],
+    entries: &[Entry],
+    format: &str,
+    workers: usize,
+    reader: impl Fn() -> WorktreeReader<'a> + Sync,
+) -> Result<(), String> {
+    let root = &git.cwd;
+    let deadline = git.deadline;
+    let names_after = git.output(
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+        &[],
+    )?;
+    if names_after != original_names {
+        return Err("文件列表在保存检查点时发生变化".into());
+    }
+    let entries_by_name = entries
+        .iter()
+        .map(|entry| (&*entry.path, entry))
+        .collect::<BTreeMap<_, _>>();
+    let recheck_file = |reader: &mut WorktreeReader<'_>, name: &[u8]| -> Result<(), String> {
+        if Instant::now() >= deadline {
+            return Err("检查点保存超时，工作区未被修改".into());
+        }
+        let name = std::str::from_utf8(name).map_err(failure)?;
+        reader.validate_path(name)?;
+        let Some(entry) = entries_by_name.get(name) else {
+            if fs::symlink_metadata(root.join(name)).is_ok() {
+                return Err("保存检查点时新增了文件，本轮未创建不完整快照".into());
+            }
+            return Ok(());
+        };
+        let metadata = fs::symlink_metadata(root.join(name)).map_err(|_| "文件在保存期间被删除")?;
+        #[cfg(unix)]
+        if entry.mode != "120000" {
+            use std::os::unix::fs::PermissionsExt;
+            if (metadata.permissions().mode() & 0o111 != 0) != (entry.mode == "100755") {
+                return Err("文件权限在保存期间变化".into());
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = metadata;
+        let bytes = if entry.mode == "120000" {
+            let target = fs::read_link(root.join(name)).map_err(|_| "符号链接在保存期间变化")?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                target.as_os_str().as_bytes().to_vec()
+            }
+            #[cfg(not(unix))]
+            {
+                str_path(&target)?.into_bytes()
+            }
+        } else {
+            reader.read(name)?
+        };
+        if oid(format, &bytes) != entry.oid {
+            return Err("文件在保存检查点时发生变化，本轮检查点未创建".into());
+        }
+        Ok(())
+    };
+    let names = names_after
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    std::thread::scope(|scope| {
+        let handles = names
+            .chunks(names.len().div_ceil(workers).max(1))
+            .map(|chunk| {
+                let recheck_file = &recheck_file;
+                let reader = &reader;
+                scope.spawn(move || {
+                    let mut reader = reader();
+                    chunk
+                        .iter()
+                        .try_for_each(|name| recheck_file(&mut reader, name))
+                })
+            })
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().map_err(|_| "检查点文件核验线程退出")?)
+            .collect::<Result<Vec<_>, String>>()
+    })?;
+    #[cfg(test)]
+    snapshot_timing(deadline, "recheck-files");
+    Ok(())
 }

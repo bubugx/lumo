@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton } from "@lumo/ui";
 import { useEffect, useRef, useState } from "react";
 import { Terminal as XTerminal } from "@xterm/xterm";
@@ -66,8 +67,8 @@ export function TerminalPane({
         {
           id: uid(),
           sessionId: target,
-          source: `终端 · ${cwd}`,
-          text: `终端输出（${cwd}）\n\n${selection}`,
+          source: translate("终端 · {0}", "Terminal {0}", cwd),
+          text: translate("终端输出（{0}）\n\n{1}", "Terminal output ({0})\n\n{1}", cwd, selection),
         },
       ],
     };
@@ -155,7 +156,12 @@ export function TerminalPane({
     };
     void (async () => {
       if (!desktop) {
-        term.writeln("Lumo · 本机交互式终端\r\n请在桌面应用中连接真实 Shell。");
+        term.writeln(
+          translate(
+            "Lumo · 本机交互式终端\r\n请在桌面应用中连接真实 Shell。",
+            "Lumo · Local Interactive Terminal\r\nConnect to the real Shell in the desktop application.",
+          ),
+        );
         return;
       }
       unlisten = await listen<{ id: string; offset: number; bytes: number[] }>(
@@ -203,7 +209,12 @@ export function TerminalPane({
           setExited(true);
           reportExit(snapshot.exitSuccess);
           if (!sessionId?.startsWith("account:"))
-            term.writeln("\r\n此终端进程已退出，请新建交互终端后输入。");
+            term.writeln(
+              translate(
+                "\r\n此终端进程已退出，请新建交互终端后输入。",
+                "\r\nThe terminal process has exited. Open a new terminal to continue.",
+              ),
+            );
         }
         fit.fit();
         await call("terminal_resize", { id, rows: term.rows, cols: term.cols });
@@ -253,7 +264,12 @@ export function TerminalPane({
           <div ref={ref} className="xterm-host" />
           {exited && !sessionId?.startsWith("account:") && (
             <div className="terminal-exited">
-              <span>进程已退出，执行输出已保留</span>
+              <span>
+                {translate(
+                  "进程已退出，执行输出已保留",
+                  "Process exited. Executing output reserved",
+                )}
+              </span>
               <UiButton
                 className="secondary"
                 onClick={() => {
@@ -262,7 +278,7 @@ export function TerminalPane({
                     .catch((e) => notify(errorText(e)));
                 }}
               >
-                重新打开终端
+                {translate("重新打开终端", "Reopen Terminal")}
               </UiButton>
             </div>
           )}
@@ -280,7 +296,7 @@ export function TerminalPane({
             onSelect={addSelection}
           >
             <Quote size={14} />
-            将所选内容添加到会话
+            {translate("将所选内容添加到会话", "Add selected content to session")}
           </Context.Item>
           <Context.Item
             className="menu-item"
@@ -292,7 +308,7 @@ export function TerminalPane({
             }
           >
             <Copy size={14} />
-            复制所选内容
+            {translate("复制所选内容", "Copy the selected content in File Reference Menu.")}
           </Context.Item>
           <Context.Item
             className="menu-item"
@@ -308,7 +324,7 @@ export function TerminalPane({
             }
           >
             <ClipboardPaste size={14} />
-            粘贴
+            {translate("粘贴", "Paste")}
           </Context.Item>
         </Context.Content>
       </Context.Portal>

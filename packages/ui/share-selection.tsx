@@ -1,3 +1,4 @@
+import { uiText, useUiLocale } from "./locale.ts";
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -170,6 +171,7 @@ export function ShareSelection({
   className?: string;
   style?: CSSProperties;
 }) {
+  useUiLocale();
   const [menu, setMenu] = useState<Menu>();
   const toolbar = useRef<HTMLDivElement>(null);
   const fragments = useRef(new Map<HTMLElement, MaskFragment[]>());
@@ -336,7 +338,11 @@ export function ShareSelection({
       className={className}
       style={{ ...style, position: "fixed", left: menu.left, top: menu.top }}
       role="group"
-      aria-label={masks.length ? "处理遮盖内容" : "处理选中文字"}
+      aria-label={
+        masks.length
+          ? uiText("处理遮盖内容", "Manage redaction")
+          : uiText("处理选中文字", "Manage selected text")
+      }
       onPointerDown={(event) => event.preventDefault()}
     >
       {masks.length ? (
@@ -347,15 +353,15 @@ export function ShareSelection({
             clear();
           }}
         >
-          取消遮盖
+          {uiText("取消遮盖", "Remove redaction")}
         </button>
       ) : (
         <>
           <button type="button" onClick={() => apply("mask")}>
-            遮盖
+            {uiText("遮盖", "Redact")}
           </button>
           <button type="button" onClick={() => apply("keep")}>
-            仅保留选区
+            {uiText("仅保留选区", "Keep selection only")}
           </button>
         </>
       )}

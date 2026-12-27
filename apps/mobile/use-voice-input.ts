@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AppState, Platform } from "react-native";
 import * as Crypto from "expo-crypto";
@@ -12,7 +13,12 @@ function loadSpeech() {
     )
     .catch(() => {
       speechModule = undefined;
-      throw Error("当前客户端尚未包含语音组件，请安装新版 Lumo；也可以使用系统键盘听写。");
+      throw Error(
+        localize(
+          "当前客户端尚未包含语音组件，请安装新版 Lumo；也可以使用系统键盘听写。",
+          "This version does not include dictation. Update Lumo or use the system keyboard's dictation.",
+        ),
+      );
     }));
 }
 export function useVoiceInput(options: {
@@ -33,7 +39,12 @@ export function useVoiceInput(options: {
   if (!controller.current) {
     const check = (owner: string) => {
       if (!current.current.enabled || current.current.owner !== owner)
-        throw Error("当前会话已切换，本次语音已停止。");
+        throw Error(
+          localize(
+            "当前会话已切换，本次语音已停止。",
+            "The conversation changed. Dictation has stopped.",
+          ),
+        );
     };
     const voice = new VoiceController(
       {
@@ -51,7 +62,13 @@ export function useVoiceInput(options: {
         send: async (target, value) => {
           check(target.workspaceId);
           const accepted = await current.current.send(value);
-          if (!accepted) throw Error("电脑尚未接受消息，文字已保留，请检查连接后重试。");
+          if (!accepted)
+            throw Error(
+              localize(
+                "电脑尚未接受消息，文字已保留，请检查连接后重试。",
+                "The computer has yet to accept the message. Your text is saved. Check the connection and retry.",
+              ),
+            );
         },
         changed: (value) => {
           if (mounted.current) setState(value);
@@ -98,7 +115,12 @@ export function useVoiceInput(options: {
   }, [voice]);
   useEffect(() => {
     if (state.phase !== "error") return;
-    warn((state.error || "语音输入中断，文字已保留。").replace(/^Error:\s*/, ""));
+    warn(
+      (
+        state.error ||
+        localize("语音输入中断，文字已保留。", "Dictation was interrupted. Your text is saved.")
+      ).replace(/^Error:\s*/, ""),
+    );
     void voice.cancel();
   }, [state.phase, state.error, voice]);
   const recording = ["starting", "listening"].includes(state.phase);
@@ -110,7 +132,10 @@ export function useVoiceInput(options: {
     toggle: () => {
       if (recording) void voice.stop();
       else if (!pending && current.current.enabled)
-        void voice.start({ workspaceId: current.current.owner, name: "移动会话" });
+        void voice.start({
+          workspaceId: current.current.owner,
+          name: localize("移动会话", "Mobile conversation"),
+        });
     },
     send: () => {
       if (["starting", "listening", "processing"].includes(voice.state.phase))

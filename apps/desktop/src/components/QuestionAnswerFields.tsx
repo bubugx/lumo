@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button, Textarea } from "@lumo/ui";
 import { Check } from "lucide-react";
 import { useId } from "react";
@@ -9,7 +10,9 @@ export type AnswerOption = { label: string; description?: string };
 export function composeQuestionAnswer(choice: string, details: string) {
   const selected = choice.trim(),
     extra = details.trim();
-  return selected && extra ? `${selected}\n\n补充说明：${extra}` : selected || extra;
+  return selected && extra
+    ? translate("{0}\n\n补充说明：{1}", "{0} Supplementary Note: {1}", selected, extra)
+    : selected || extra;
 }
 
 export function QuestionAnswerFields({
@@ -32,7 +35,7 @@ export function QuestionAnswerFields({
     <div className="answer-fields">
       {options.length > 0 && (
         <fieldset className="answer-choices" disabled={disabled}>
-          <legend>选择答案</legend>
+          <legend>{translate("选择答案", "Select Answer")}</legend>
           <div className="answer-choice-list">
             {options.map((option, index) => (
               <Button
@@ -59,7 +62,11 @@ export function QuestionAnswerFields({
         </fieldset>
       )}
       <div className="answer-details">
-        <label htmlFor={id}>{choice ? "补充说明（可选）" : "你的回答"}</label>
+        <label htmlFor={id}>
+          {choice
+            ? translate("补充说明（可选）", "Additional notes (optional)")
+            : translate("你的回答", "Your answer")}
+        </label>
         <Textarea
           id={id}
           aria-describedby={`${id}-hint`}
@@ -67,13 +74,26 @@ export function QuestionAnswerFields({
           onChange={(event) => onDetails(event.target.value)}
           maxLength={12000}
           rows={3}
-          placeholder={choice ? "补充平台、范围或其他要求…" : "写下你的回答…"}
+          placeholder={
+            choice
+              ? translate(
+                  "补充平台、范围或其他要求…",
+                  "Additional platform, scope or other requirements...",
+                )
+              : translate("写下你的回答…", "Write down your answer...")
+          }
           disabled={disabled}
         />
         <span className="answer-input-hint" id={`${id}-hint`}>
           {options.length
-            ? "可选择一个答案，也可以直接填写。"
-            : "填写后提交，Agent 将根据你的回答继续。"}
+            ? translate(
+                "可选择一个答案，也可以直接填写。",
+                "One answer can be selected, or it can be filled out directly.",
+              )
+            : translate(
+                "填写后提交，Agent 将根据你的回答继续。",
+                "Fill and submit to continue, the Agent will continue based on your answers.",
+              )}
         </span>
       </div>
     </div>

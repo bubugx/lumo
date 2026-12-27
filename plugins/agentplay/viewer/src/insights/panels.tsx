@@ -162,7 +162,7 @@ export function KpiTiles({ rows }: { rows: InsightsSession[] }) {
       <Tile
         label="Spend"
         term="spend"
-        value={h.noCost === h.sessions ? "费用未知" : fmtUsd(h.spend)}
+        value={h.noCost === h.sessions ? "Cost unknown" : fmtUsd(h.spend)}
         foot={
           h.noCost
             ? `${h.noCost} ${h.noCost === 1 ? "session" : "sessions"} without cost data left out`

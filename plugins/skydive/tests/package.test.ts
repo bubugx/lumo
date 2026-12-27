@@ -35,7 +35,7 @@ test("Skydive installs as a self-contained verified plugin archive", async () =>
     assert.equal(manifest.panel, undefined);
     assert.equal(manifest.contributes, undefined);
     assert.equal(manifest.entry, "index.js");
-    assert.deepEqual(manifest.permissions, ["computer.control"]);
+    assert.deepEqual(manifest.permissions, ["computer.control", "skydive.voice"]);
     assert.deepEqual(metadata.lumo.manifest, manifest);
     for (const required of ["index.js", "icon.svg", "THIRD_PARTY_NOTICES.md", "README.md"]) {
       assert(

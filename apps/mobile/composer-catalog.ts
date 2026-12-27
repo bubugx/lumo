@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import type { RemoteComposerCatalog } from "@lumo/protocol/remote-types";
 export type ComposerScope = {
   deviceId: string;
@@ -45,7 +46,12 @@ export function createComposerCatalogCache(
               (item) => !item || typeof item.id !== "string" || typeof item.name !== "string",
             )
           )
-            throw Error("电脑返回的引用目录无效，请更新后重试");
+            throw Error(
+              localize(
+                "电脑返回的引用目录无效，请更新后重试",
+                "The computer returned an invalid reference catalog. Update Lumo and try again.",
+              ),
+            );
           if (!cache.has(key) && cache.size >= 16) cache.delete(cache.keys().next().value!);
           cache.set(key, { at: clock(), catalog });
           return catalog;

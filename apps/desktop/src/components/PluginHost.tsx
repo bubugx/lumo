@@ -1,3 +1,5 @@
+import { t as translate, useLocale } from "../lib/i18n";
+import { officialPluginMetadata } from "@lumo/i18n/official-plugins";
 import { diagnostic } from "../lib/diagnostics";
 import { useDesignFocus } from "../lib/design-focus";
 import { usePluginResourceFocus, useSessionDeliveries } from "../lib/session-deliveries";
@@ -21,6 +23,7 @@ import { registerPluginOverlay } from "../lib/plugins/overlay";
 import { recordFeatureUsage, recordPluginUsage } from "../lib/usage";
 import { isPluginSurfaceOverlay, pluginSessionState } from "../lib/plugins/session-scope";
 import { pluginCompatibilityIssue } from "../lib/plugin-permissions";
+import { PluginUpdateButton } from "./PluginUpdateButton";
 const overlaySelector =
   ".modal-shade, [data-editor-suggestions], [data-radix-popper-content-wrapper], [role=menu], [role=dialog], dialog[open], .lumo-message, .toast";
 const layoutSelector = `${overlaySelector}, .resize-shield`;
@@ -41,6 +44,7 @@ export const PluginHost = memo(function PluginHost({
   toolWake?: number;
   sessionId?: string;
 }) {
+  const { name } = officialPluginMetadata(useLocale(), plugin.id, plugin.manifest);
   const ref = useRef<HTMLIFrameElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const backdrop = useRef<HTMLDivElement>(null);
@@ -121,7 +125,10 @@ export const PluginHost = memo(function PluginHost({
           await call("plugin_tool_runtime", {
             pluginId: plugin.id,
             action: "respond",
-            args: { ...job, error: "插件会话授权已撤销" },
+            args: {
+              ...job,
+              error: translate("插件会话授权已撤销", "Session authorization for plugin revoked"),
+            },
           });
           if (!stopped) completeJob.current(job);
           return;
@@ -173,7 +180,7 @@ export const PluginHost = memo(function PluginHost({
           const source = await native.snapshot(true);
           if (!source || disposed) return;
           const image = new Image();
-          image.alt = "工具实时画面";
+          image.alt = translate("工具实时画面", "Tool real-time images");
           image.draggable = false;
           image.src = source;
           await image.decode();
@@ -426,7 +433,9 @@ export const PluginHost = memo(function PluginHost({
           }
           setPhase(data.phase);
           if (data.phase === "error") {
-            setLoadError(String(data.error || "插件执行失败"));
+            setLoadError(
+              String(data.error || translate("插件执行失败", "Plugin execution failed")),
+            );
             setLoaded(false);
             connection.dispose();
             dispatcher.dispose();
@@ -576,6 +585,7 @@ export const PluginHost = memo(function PluginHost({
     const requirementsChanged = () => connection.send({ event: "requirements.changed" });
     window.addEventListener("lumo:requirements-change", requirementsChanged);
     window.addEventListener("lumo:theme-change", syncTheme);
+    window.addEventListener("lumo:language-change", syncTheme);
     return () => {
       disposed = true;
       connection.dispose();
@@ -589,6 +599,7 @@ export const PluginHost = memo(function PluginHost({
       unsubscribeDesignFocus();
       window.removeEventListener("lumo:requirements-change", requirementsChanged);
       window.removeEventListener("lumo:theme-change", syncTheme);
+      window.removeEventListener("lumo:language-change", syncTheme);
     };
   }, [
     plugin.id,
@@ -605,7 +616,7 @@ export const PluginHost = memo(function PluginHost({
   // srcdoc can race with its replacement and leave some engines on a blank page.
   // Forms need local submit events; CSP form-action 'none' blocks navigation.
   const waiting = phase !== "ready";
-  const upgradeRequired = loadError.includes("请升级插件");
+  const upgradeRequired = !!plugin.manifest.contributes?.agentTools;
   return (
     <div
       ref={container}
@@ -617,7 +628,7 @@ export const PluginHost = memo(function PluginHost({
         <div
           className="plugin-runtime-loading"
           role={phase === "error" ? "alert" : "status"}
-          aria-label="正在加载插件"
+          aria-label={failed ? undefined : translate("正在加载插件", "Loading plugin")}
         >
           <div className="plugin-runtime-status">
             {phase !== "error" && (
@@ -625,15 +636,28 @@ export const PluginHost = memo(function PluginHost({
             )}
             <strong>
               {phase === "error"
-                ? `${plugin.manifest.name}未能打开`
+                ? translate("{0}未能打开", "{0} failed to open", name)
                 : phase === "data"
-                  ? "正在读取插件数据…"
-                  : `正在打开${plugin.manifest.name}…`}
+                  ? translate("正在读取插件数据…", "Reading plugin data…")
+                  : translate("正在打开{0}…", "Opening {0}…", name)}
             </strong>
-            {(loadError || slow) && (
-              <p>{loadError || "加载时间较长，你可以继续等待或重新加载。"}</p>
+            {failed && upgradeRequired ? (
+              <div className="plugin-runtime-update">
+                <p>{loadError}</p>
+                <PluginUpdateButton pluginId={plugin.id} />
+              </div>
+            ) : (
+              (loadError || slow) && (
+                <p>
+                  {loadError ||
+                    translate(
+                      "加载时间较长，你可以继续等待或重新加载。",
+                      "Loading time is longer and you can continue to wait or reload.",
+                    )}
+                </p>
+              )
             )}
-            {((phase === "error" && !upgradeRequired) || slow) && (
+            {!upgradeRequired && (failed || slow) && (
               <button
                 type="button"
                 onClick={() => {
@@ -643,7 +667,7 @@ export const PluginHost = memo(function PluginHost({
                   setRuntimeGeneration((g) => g + 1);
                 }}
               >
-                重新加载插件
+                {translate("重新加载插件", "Reload Plugins")}
               </button>
             )}
           </div>
@@ -653,7 +677,7 @@ export const PluginHost = memo(function PluginHost({
         <iframe
           ref={ref}
           className={hidden ? "plugin-hidden" : "plugin-frame"}
-          title={plugin.manifest.name + (runtimeOnly ? " tools runtime" : "")}
+          title={runtimeOnly ? translate("{0} 工具运行时", "{0} tool runtime", name) : name}
           sandbox="allow-scripts allow-forms allow-downloads"
           srcDoc={frameDocument}
           onLoad={() => {

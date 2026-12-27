@@ -9,6 +9,12 @@
   outline: none;
   overflow: auto;
 }
+.modal-shade.setup-modal-shade {
+  z-index: 240;
+}
+.modal.setup-modal {
+  z-index: 250;
+}
 .setup-body {
   width: min(960px, 100%);
   margin: auto;
@@ -25,10 +31,6 @@
     margin: 8px 0 16px;
     font-size: clamp(24px, 3vw, 36px);
     letter-spacing: -1px;
-  }
-  > p:not(.setup-eyebrow) {
-    color: var(--muted);
-    line-height: 1.8;
   }
 }
 .setup-entry-list {
@@ -83,18 +85,18 @@
   color: var(--muted);
 }
 .setup-companion {
-  height: 200px;
+  --setup-companion-size: 200px;
+  /* Crop the transparent top edge so centering follows the visible mascot. */
+  height: calc(var(--setup-companion-size) * 0.927);
   max-width: 280px;
+  overflow: hidden;
   img {
-    height: 100%;
+    display: block;
+    height: var(--setup-companion-size);
     width: auto;
     object-fit: contain;
+    transform: translateY(-7.3%);
   }
-}
-.setup-eyebrow {
-  font-size: 12px;
-  color: var(--lumo-brand);
-  font-weight: 600;
 }
 .setup-panel {
   min-width: 0;
@@ -102,12 +104,22 @@
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--panel, var(--surface));
-  > h2 {
-    margin: 0 0 20px;
+}
+.setup-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 16px;
+
+  h2 {
+    margin: 0;
     font-size: 18px;
   }
 }
-.setup-connection {
+.setup-connection,
+.setup-connection-flow,
+.setup-connection-fields {
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -118,43 +130,41 @@
     font-size: 12px;
     min-width: 0;
   }
-  summary {
-    color: var(--muted);
-    cursor: pointer;
-    font-size: 12px;
-  }
-  details[open] > .model-picker {
-    margin-top: 12px;
-  }
 }
-.setup-agent-heading {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+.setup-connection-panels {
+  display: grid;
   min-width: 0;
-  > div {
-    flex: 1;
+
+  > * {
+    grid-area: 1 / 1;
     min-width: 0;
   }
-  p {
-    margin: 4px 0 0;
-    color: var(--muted);
-    font-size: 12px;
+  > [inert] {
+    visibility: hidden;
   }
 }
-.setup-detected {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+.setup-connection > .lumo-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  padding: 2px;
+
+  > .lumo-button {
+    min-height: 32px;
+    padding: 4px 6px;
+    white-space: normal;
+    height: auto;
+    line-height: 1.3;
+  }
 }
 .setup-detected-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr));
   gap: 8px;
 }
 .setup-guide .setup-detected-agent.secondary {
   min-width: 0;
-  min-height: 64px;
+  min-height: 56px;
   height: auto;
   padding: 10px;
   gap: 8px;
@@ -180,12 +190,28 @@
     white-space: nowrap;
   }
   strong {
+    display: -webkit-box;
     font-size: 12px;
     font-weight: 600;
+    line-height: 1.35;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
   }
   small {
     font-size: 11px;
     color: var(--muted);
+  }
+  .setup-detected-agent-tag {
+    flex-shrink: 0;
+    border-radius: 4px;
+    padding: 2px 4px;
+    background: color-mix(in srgb, var(--muted) 12%, var(--surface));
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.4;
+    white-space: nowrap;
   }
   &[aria-pressed="true"] {
     border-color: var(--lumo-brand);
@@ -199,18 +225,6 @@
     background: color-mix(in srgb, var(--lumo-brand) 12%, var(--surface));
   }
 }
-.setup-connection-modes,
-.setup-secondary-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.setup-connection-modes .active {
-  border-color: var(--lumo-brand);
-}
-.setup-secondary-actions > button {
-  font-size: 12px;
-}
 .setup-hint {
   font-size: 12px;
   color: var(--muted);
@@ -218,8 +232,12 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+.setup-hint-space {
+  min-block-size: 3.4em;
+  font-size: 12px;
+}
 .setup-primary {
-  margin: 20px 0 12px;
+  margin: 20px 0 0;
   width: 100%;
   justify-content: center;
 }
@@ -228,15 +246,6 @@
   font-size: 12px;
   line-height: 1.7;
   overflow-wrap: anywhere;
-}
-.setup-footer {
-  padding: 24px;
-  color: var(--muted);
-  display: flex;
-  justify-content: center;
-  gap: 16px;
-  font-size: 12px;
-  flex-shrink: 0;
 }
 @media (max-width: 767px) {
   .setup-body {
@@ -257,6 +266,6 @@
 }
 @media (max-height: 700px) {
   .setup-companion {
-    height: 120px;
+    --setup-companion-size: 120px;
   }
 }

@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton } from "@lumo/ui";
 import * as RPopover from "@radix-ui/react-popover";
 import type { ReactNode } from "react";
@@ -33,7 +34,7 @@ export function Popover({
   const scope = useScopeDismiss(() => onOpenChange?.(false));
   const button = (
     <RPopover.Trigger asChild>
-      {trigger || <UiButton aria-label={label}>选择</UiButton>}
+      {trigger || <UiButton aria-label={label}>{translate("选择", "Selection")}</UiButton>}
     </RPopover.Trigger>
   );
   return (

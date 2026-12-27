@@ -1,10 +1,9 @@
-import { Button as UiButton } from "@lumo/ui";
+import { Button as UiButton, SearchInput } from "@lumo/ui";
 import "./SessionList.less";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { CaretRight, MagnifyingGlass, WarningCircle } from "@phosphor-icons/react";
+import { CaretRight, WarningCircle } from "@phosphor-icons/react";
 import type { SessionExplorerSession } from "@/core/schema";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { clockAt, dayLabel, fmtDur } from "@/core/sessionMapModel";
 import { groupSessionsByDay } from "@/core/sessionLayout";
@@ -122,24 +121,17 @@ export function SessionList({
       className="agentplay-session-list flex h-full min-h-0 min-w-0 flex-col gap-2 rounded-xl border border-ds-border-subtlest bg-ds-surface-white p-3"
     >
       {header}
-      <div className="relative">
-        <MagnifyingGlass
-          size={14}
-          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ds-text-subtle"
-        />
-        <Input
-          value={search}
-          onChange={(e) => onSearch(e.target.value)}
-          placeholder="Search titles, files, commands, MCP…"
-          aria-label="Search sessions"
-          className="h-8 pl-8"
-        />
-      </div>
+      <SearchInput
+        value={search}
+        onChange={(e) => onSearch(e.target.value)}
+        placeholder="Search titles, files, commands, MCP…"
+        aria-label="Search sessions"
+      />
       {searchNote}
       {toolbar}
       {tools.length > 1 ? <ToolFilter tools={tools} tool={tool} onTool={setTool} /> : null}
       <div className="ds-text-body-xs-medium text-ds-text-subtle">
-        {visible.length} 个会话{hasMore ? "（已加载）" : ""}
+        {`${visible.length} ${visible.length === 1 ? "session" : "sessions"}${hasMore ? " loaded" : ""}`}
       </div>
       <div
         ref={scrollRef}
@@ -247,12 +239,12 @@ function SessionRow({
       <div className="agentplay-session-summary">
         <UiButton
           type="button"
-          aria-label={`选择会话：${title}`}
+          aria-label={`Select session: ${title}`}
           aria-current={selected ? "true" : undefined}
           onClick={onSelect}
           onDoubleClick={onOpen}
           className="agentplay-session-select"
-          title={`${title}\n${s.startedAt} · ${s.calls} 次调用`}
+          title={`${title}\n${s.startedAt} · ${s.calls} calls`}
         >
           <span className="agentplay-session-title">{title}</span>
           <span className="agentplay-session-meta">
@@ -262,14 +254,16 @@ function SessionRow({
             <span aria-hidden="true">·</span>
             <span>{fmtDur(s.durationMs)}</span>
           </span>
-          {unavailable ? <span className="agentplay-session-unavailable">地图暂不可用</span> : null}
+          {unavailable ? (
+            <span className="agentplay-session-unavailable">Map unavailable</span>
+          ) : null}
         </UiButton>
         <div className="agentplay-session-trailing">
           {s.errors > 0 ? (
             <span
               className="agentplay-session-errors"
-              title={`${s.errors} 个执行错误，选择会话后查看详情`}
-              aria-label={`${s.errors} 个执行错误`}
+              title={`${s.errors} execution errors. Select the session for details.`}
+              aria-label={`${s.errors} execution errors`}
             >
               <WarningCircle size={12} aria-hidden="true" />
               {s.errors}
@@ -280,7 +274,7 @@ function SessionRow({
             onClick={onOpen}
             className="agentplay-session-open"
             aria-label={`Open ${title}: its prompts, errors and subagents`}
-            title="查看提示、错误与子智能体"
+            title="See prompts, errors, and subagents"
           >
             <CaretRight size={14} aria-hidden="true" />
           </UiButton>
@@ -291,7 +285,7 @@ function SessionRow({
           <SearchMatches key={s.search.seqs.join(",")} search={s.search} selected onJump={onJump} />
         ) : (
           <UiButton className="agentplay-search-count" onClick={onSelect}>
-            匹配 {s.search.count} 处
+            {`${s.search.count} ${s.search.count === 1 ? "match" : "matches"}`}
           </UiButton>
         )
       ) : null}

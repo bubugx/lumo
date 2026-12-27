@@ -20,6 +20,92 @@ fn pool_test_lock() -> &'static Mutex<()> {
 }
 
 #[tokio::test]
+async fn only_windows_openclaude_startup_promotes_git_bash_diagnostics() {
+    let missing = r"Claude Code on Windows requires git-bash (https://git-scm.com/downloads/win). If installed but not in PATH, set environment variable pointing to your bash.exe, similar to: OPENCLAUDE_GIT_BASH_PATH=C:\Program Files\Git\bin\bash.exe";
+    let invalid = r#"Claude Code was unable to find OPENCLAUDE_GIT_BASH_PATH path "C:\private-fixture\bash.exe""#;
+    let root = std::env::temp_dir().join(format!("lumo-openclaude-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    // A paused stdin pipe can keep Node alive on Windows. Exit after the
+    // diagnostic is flushed, as the real client does on startup failure.
+    let on_request = "process.stdin.once('data',()=>process.stderr.write(process.env.FIXTURE_LINE+'\\n',()=>process.exit(1)))";
+    let early = "console.error(process.env.FIXTURE_LINE);process.exitCode=1";
+    let late = r#"process.stdin.once('data', () => {
+        console.log(JSON.stringify({type:'control_response',response:{request_id:'lumo-init',response:{}}}));
+        process.stdin.once('data', () => {
+            process.stderr.write(process.env.FIXTURE_LINE+'\n',()=>process.exit(1))
+        });
+    })"#;
+    for (id, line, known, script) in [
+        ("openclaude", missing, true, on_request),
+        ("openclaude", invalid, true, on_request),
+        ("openclaude", "project output: requires git-bash", false, on_request),
+        ("claude", invalid, false, on_request),
+        ("custom", missing, false, on_request),
+        ("openclaude", invalid, true, early),
+        ("openclaude", invalid, false, late),
+    ] {
+        if !cfg!(windows) && script != on_request {
+            continue;
+        }
+        let req: RunRequest = serde_json::from_value(json!({
+            "runId":"init", "sessionId":"init", "cwd":root, "prompt":"unused",
+            "agent":{"id":id,"name":id,"protocol":"claude","command":"node",
+                "args":["-e",script,"--"],
+                "env":{"FIXTURE_LINE":line}}
+        })).unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let p = launch_with_sink(req, None, std::env::var("PATH").unwrap_or_default(),
+            Arc::new(move |event| { let _ = tx.send(event); })).await.unwrap();
+        if script == early {
+            p.connection.wait_closed().await.unwrap();
+        }
+        let result = timeout(Duration::from_secs(10), p.initialize_claude()).await
+            .unwrap_or_else(|_| panic!("timed out initializing {id} with {script}"));
+        if script == late {
+            result.unwrap();
+            p.write(json!({"type":"user"})).await.unwrap();
+            p.connection.wait_closed().await.unwrap();
+            timeout(Duration::from_secs(5), async {
+                while let Some(event) = events.recv().await {
+                    assert!(!event.data.to_string().contains("private-fixture"));
+                    if event.kind == "done" {
+                        assert!(!event.data.to_string().contains("OPENCLAUDE_GIT_BASH_PATH"));
+                        return;
+                    }
+                }
+                panic!("expected process exit");
+            }).await.unwrap();
+            continue;
+        }
+        let error = result.unwrap_err();
+        p.connection.wait_closed().await.unwrap();
+        if cfg!(windows) && known {
+            assert!(error.contains("OPENCLAUDE_GIT_BASH_PATH"), "{error}");
+            assert!(!error.contains("private-fixture"));
+            if script == early {
+                timeout(Duration::from_secs(5), async {
+                    while let Some(event) = events.recv().await {
+                        assert!(!event.data.to_string().contains("private-fixture"));
+                        if event.kind == "done" {
+                            assert_eq!(event.data["error"], error);
+                            return;
+                        }
+                    }
+                    panic!("missing startup failure");
+                }).await.unwrap();
+            }
+            while let Ok(event) = events.try_recv() {
+                assert_ne!(event.data["text"].as_str(), Some(line));
+                assert!(!event.data.to_string().contains("private-fixture"));
+            }
+        } else {
+            assert_eq!(error, "Agent 进程已结束");
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn initialization_timeout_explains_host_recovery_without_dispatching_a_task() {
     let root =
         std::env::temp_dir().join(format!("lumo-initialize-timeout-{}", uuid::Uuid::new_v4()));
@@ -185,8 +271,9 @@ async fn persistent_cli_leases_reuse_only_completed_matching_turns_and_keep_run_
         assert!(!second.request.prompt.contains("lumo-title"));
         assert!(second.request.prompt.contains("[Lumo 共享资源安装位置]"));
         assert!(second.request.prompt.contains(&format!("全局安装时使用 {}，", root.display())));
-        assert!(second.request.prompt.contains("artifacts/second"));
-        assert!(!second.request.prompt.contains("artifacts/first"));
+        let separator = std::path::MAIN_SEPARATOR;
+        assert!(second.request.prompt.contains(&format!("artifacts{separator}second")));
+        assert!(!second.request.prompt.contains(&format!("artifacts{separator}first")));
         assert_eq!(first.request.instructions, second.request.instructions);
         assert_eq!(second.reused_thread.as_deref(), Some(thread.as_str()));
         if protocol == "codex" {
@@ -458,6 +545,11 @@ async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
                     &json!({}),
                 )
                 .unwrap();
+            #[cfg(windows)]
+            let lease =
+                crate::checkpoints::activity::native::register_for_protocol_test(&store, &request)
+                    .unwrap();
+            #[cfg(not(windows))]
             let lease = crate::checkpoints::activity::run(
                 &store,
                 &request.cwd,
@@ -488,8 +580,11 @@ async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
                 &request.agent,
             )
             .unwrap();
-            let configuration =
-                crate::agent_storage::connection_stamp(&request.agent, &prepared).unwrap();
+            let configuration = crate::agent_storage::connection_stamp(
+                &request.agent,
+                &prepared,
+                std::path::Path::new(&request.cwd),
+            ).unwrap();
             let changed = round > 0 && configuration != previous_configuration;
             let process = launch_context(
                 request.clone(),
@@ -575,12 +670,27 @@ async fn real_clis_reuse_connections_and_report_cold_warm_timings() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         crate::provider_connections::invalidate_account(&request.agent);
+        // On Windows a retiring CLI may still hold the workspace open.
+        #[cfg(windows)]
+        crate::provider_connections::wait_retired(request.resume_id.as_deref(), &request.session_id)
+            .await
+            .unwrap();
     }
     server.abort();
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    drop(store);
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     crate::checkpoints::activity::cleanup_test_scope(root.join("workspace").to_str().unwrap());
+    #[cfg(windows)]
+    std::fs::remove_dir_all(root).unwrap();
+    #[cfg(not(windows))]
     let _ = std::fs::remove_dir_all(root);
     let report = json!({"passed":true,"timings":timings});
+    #[cfg(windows)]
+    let report = {
+        let mut report = report;
+        report["activityRegistration"] = json!("windows-internal-test");
+        report
+    };
     println!("REAL_CONNECTION_POOL {report}");
     let output = startup_report
         .map(std::path::PathBuf::from)
@@ -1517,7 +1627,9 @@ async fn configured_peer(
         agent: Agent {
             a2a: None,
             instance_id: None,
-            id: if mode.starts_with("antigravity-") {
+            id: if mode.starts_with("deveco-") {
+                "deveco"
+            } else if mode.starts_with("antigravity-") {
                 "antigravity"
             } else {
                 "test"
@@ -1632,6 +1744,24 @@ async fn collect_answers(
     })
     .await
     .expect("fixture lifecycle timed out")
+}
+
+#[tokio::test]
+async fn deveco_acp_explains_agreement_refusals() {
+    for mode in ["deveco-product-agreement", "deveco-service-agreement"] {
+        let (p, rx) = peer("acp", mode, None).await;
+        let events = collect(&p, rx, true).await;
+        assert!(!events.iter().any(|event| event.kind == "text"));
+        assert_eq!(events.last().unwrap().data, json!({
+            "status":"error", "error":crate::deveco_auth::AGREEMENT_REQUIRED
+        }));
+    }
+    let (p, rx) = peer("acp", "deveco-quoted-agreement", None).await;
+    let events = collect(&p, rx, true).await;
+    assert!(events.iter().any(|event| event.kind == "text"
+        && event.data["text"].as_str().unwrap().contains("deveco auth consent")));
+    assert_eq!(events.last().unwrap().data["status"], "completed");
+    p.stop_probe().await;
 }
 
 #[tokio::test]
@@ -2107,7 +2237,7 @@ async fn cursor_discovery_lists_cli_variants_without_probing_reasoning() {
 async fn running_permission_switch_resolves_tools_but_never_answers_questions() {
     for protocol in ["codex", "claude", "acp", "zcode"] {
         let (p, mut rx) =
-            configured_peer(protocol, "permission-ask", None, PermissionMode::Ask, None).await;
+            configured_peer(protocol, "permission-switch", None, PermissionMode::Ask, None).await;
         loop {
             let event = timeout(Duration::from_secs(5), rx.recv())
                 .await
@@ -2118,10 +2248,14 @@ async fn running_permission_switch_resolves_tools_but_never_answers_questions() 
             }
         }
         p.set_permission(PermissionMode::Full).await.unwrap();
+        assert!(p.approvals.lock().await.is_empty(), "{protocol}");
+        // A fast peer can finish while the approval response is still being
+        // flushed. Keep this turn active until set_permission has returned.
+        p.write(json!({"fixture": "permission-switched"})).await.unwrap();
         let events = collect(&p, rx, true).await;
         assert!(
             events.iter().any(|e| e.kind == "approval_resolved"),
-            "{protocol}"
+            "{protocol}: {events:?}"
         );
         assert_eq!(
             events.last().unwrap().data["status"],

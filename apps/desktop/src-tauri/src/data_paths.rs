@@ -255,23 +255,57 @@ pub fn attachment_root(state_file: &Path, session_id: Option<&str>) -> Result<Pa
     Ok(directory)
 }
 
-pub(crate) fn project_home_for_session(state_file: &Path, session_id: &str) -> Result<Option<PathBuf>, String> {
-    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(state_file).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-    let session = state["sessions"].as_array().into_iter().flatten().find(|s| s["id"] == session_id);
-    let project = session.and_then(|s| state["workspaces"].as_array()?.iter().find(|w|w["id"] == s["workspaceId"]));
-    project.filter(|p|p["roots"].is_array()).map(|p|
-        crate::projects::managed_home(state_file.parent().ok_or("应用目录不可用")?, p["id"].as_str().ok_or("项目标识无效")?)
-    ).transpose()
+pub(crate) fn project_home_for_session(
+    state_file: &Path,
+    session_id: &str,
+) -> Result<Option<PathBuf>, String> {
+    let state = crate::plugin_authorization::read(state_file)?;
+    let Some(project) = project_for_session(&state, session_id) else {
+        return Ok(None);
+    };
+    managed_project_home(state_file, project)
 }
 
-pub(crate) fn project_content_roots(state_file: &Path, session_id: &str) -> Result<Vec<PathBuf>, String> {
-    let mut roots: Vec<_> = project_home_for_session(state_file, session_id)?.into_iter().collect();
-    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(state_file).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-    let session = state["sessions"].as_array().into_iter().flatten().find(|session| session["id"] == session_id);
-    if let Some(legacy) = session.and_then(|session| state["workspaces"].as_array()?.iter().find(|project| project["id"] == session["workspaceId"]))
-        .and_then(|project| project["legacyPath"].as_str()).map(PathBuf::from)
-    {
-        if legacy.is_absolute() && !roots.contains(&legacy) { roots.push(legacy); }
+fn project_for_session<'a>(
+    state: &'a serde_json::Value,
+    session_id: &str,
+) -> Option<&'a serde_json::Value> {
+    let session = state["sessions"]
+        .as_array()?
+        .iter()
+        .find(|session| session["id"] == session_id)?;
+    state["workspaces"]
+        .as_array()?
+        .iter()
+        .find(|project| project["id"] == session["workspaceId"])
+}
+
+fn managed_project_home(
+    state_file: &Path,
+    project: &serde_json::Value,
+) -> Result<Option<PathBuf>, String> {
+    if !project["roots"].is_array() {
+        return Ok(None);
+    }
+    let root = state_file.parent().ok_or("应用目录不可用")?;
+    let id = project["id"].as_str().ok_or("项目标识无效")?;
+    crate::projects::managed_home(root, id).map(Some)
+}
+
+pub(crate) fn project_content_roots(
+    state_file: &Path,
+    session_id: &str,
+) -> Result<Vec<PathBuf>, String> {
+    // Artifact lookups only need saved project metadata, even on large histories.
+    let state = crate::plugin_authorization::read(state_file)?;
+    let Some(project) = project_for_session(&state, session_id) else {
+        return Ok(vec![]);
+    };
+    let mut roots: Vec<_> = managed_project_home(state_file, project)?.into_iter().collect();
+    if let Some(legacy) = project["legacyPath"].as_str().map(PathBuf::from) {
+        if legacy.is_absolute() && !roots.contains(&legacy) {
+            roots.push(legacy);
+        }
     }
     Ok(roots)
 }
@@ -293,6 +327,16 @@ mod artifact_tests {
             std::fs::write(output.join("report.md"), "retained").unwrap();
             assert_eq!(super::list_artifacts(base.to_str().unwrap(), "chat", Some("run"), &[]).unwrap().len(), 1);
         }
+        let replacement = root.join("new-legacy");
+        crate::storage::save(&file, &serde_json::json!({
+            "workspaces": [{"id":"project","roots":[],"legacyPath":replacement}],
+            "sessions": [{"id":"chat","workspaceId":"project"}],
+        })).unwrap();
+        assert_eq!(
+            super::project_content_roots(&file, "chat").unwrap(),
+            vec![home, replacement]
+        );
+        assert!(super::project_content_roots(&file, "unknown").unwrap().is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
 

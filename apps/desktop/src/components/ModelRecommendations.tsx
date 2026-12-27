@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { Button, MessageFeedback } from "@lumo/ui";
 import { BookOpenText, ChevronRight, Globe2, Layers3, Plus } from "lucide-react";
@@ -10,7 +11,9 @@ export const modelInterfaces = {
   responses: "OpenAI Responses（Codex）",
   anthropic: "Anthropic Messages（Claude Code）",
   openai: "OpenAI Chat Completions",
-  auto: "自动识别",
+  get auto() {
+    return translate("自动识别", "Automatic recognition");
+  },
 } satisfies Record<Profile["protocol"], string>;
 export const modelProtocols = Object.keys(modelInterfaces) as Profile["protocol"][];
 export type ModelEndpoints = Partial<Record<Profile["protocol"], string>>;
@@ -169,18 +172,18 @@ export function ModelRecommendations({
                 <Button
                   type="button"
                   className="secondary model-offer-setup"
-                  aria-label={`接入模型：${item.title}`}
-                  title="接入模型"
+                  aria-label={translate("接入模型：{0}", "Connect Model: {0}", item.title)}
+                  title={translate("接入模型", "Access model")}
                   onClick={() => setupModel(item, setup)}
                 >
                   <Plus size={15} aria-hidden="true" />
-                  接入
+                  {translate("接入", "Connect")}
                 </Button>
                 <Button
                   type="button"
                   className="text-button model-offer-link"
-                  aria-label={`访问网站：${item.title}`}
-                  title="访问官网"
+                  aria-label={translate("访问网站：{0}", "Visit Website: {0}", item.title)}
+                  title={translate("访问官网", "Visit the network of officials")}
                   onClick={() => void visit(item, "website", item.url)}
                 >
                   <Globe2 size={16} aria-hidden="true" />
@@ -189,8 +192,8 @@ export function ModelRecommendations({
                   <Button
                     type="button"
                     className="text-button model-offer-link"
-                    aria-label={`接入文档：${item.title}`}
-                    title="接入文档"
+                    aria-label={translate("接入文档：{0}", "Connect Document: {0}", item.title)}
+                    title={translate("接入文档", "Access document")}
                     onClick={() => void visit(item, "docs", docsUrl)}
                   >
                     <BookOpenText size={16} aria-hidden="true" />
@@ -206,14 +209,20 @@ export function ModelRecommendations({
 
   return (
     <section className="model-offers" aria-labelledby="model-offers-heading">
-      <h2 id="model-offers-heading">赞助商</h2>
+      <h2 id="model-offers-heading">{translate("赞助商", "Sponsor")}</h2>
       {limit > 0 && cards(data.items.slice(0, limit))}
       {more.length > 0 && (
         <details className="model-offer-more">
           <summary>
             <ChevronRight size={14} aria-hidden="true" />
-            <span className="model-offer-expand">查看另外 {more.length} 家供应商</span>
-            <span className="model-offer-collapse">收起其他供应商</span>
+            <span className="model-offer-expand">
+              {translate("查看另外 ", "See other ")}
+              {more.length}
+              {translate(" 家供应商", " Vendors")}
+            </span>
+            <span className="model-offer-collapse">
+              {translate("收起其他供应商", "Collection of other vendors")}
+            </span>
           </summary>
           {cards(more)}
         </details>

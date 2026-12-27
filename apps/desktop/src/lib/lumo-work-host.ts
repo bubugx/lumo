@@ -22,10 +22,12 @@ export function watchLumoWork(parentId: string) {
     existing.references++;
     return releaseWatcher(parentId, existing);
   }
-  let disposed = false,
-    busy = false;
+  let disposed = false;
+  let busy = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hidden = () => typeof document !== "undefined" && document.hidden;
   const refresh = async () => {
-    if (disposed || busy) return;
+    if (disposed || busy || hidden()) return;
     busy = true;
     try {
       const page = await call<{
@@ -57,15 +59,23 @@ export function watchLumoWork(parentId: string) {
       /* Session events remain available during a reconnect; keep the last receipt. */
     } finally {
       busy = false;
+      if (!disposed && !hidden()) timer = setTimeout(() => void refresh(), 2000);
     }
   };
+  const onVisibilityChange = () => {
+    clearTimeout(timer);
+    void refresh();
+  };
   void refresh();
-  const timer = setInterval(() => void refresh(), 2000);
+  if (typeof document !== "undefined")
+    document.addEventListener("visibilitychange", onVisibilityChange);
   const watcher = {
     references: 1,
     dispose: () => {
       disposed = true;
-      clearInterval(timer);
+      clearTimeout(timer);
+      if (typeof document !== "undefined")
+        document.removeEventListener("visibilitychange", onVisibilityChange);
     },
   };
   watchers.set(parentId, watcher);

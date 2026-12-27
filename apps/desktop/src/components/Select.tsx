@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button as UiButton } from "@lumo/ui";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import { MoreHorizontal } from "lucide-react";
@@ -44,14 +45,14 @@ export function SelectField({
   return (
     <Select
       value={value}
-      label={label || "选择配置"}
+      label={label || translate("选择配置", "Select Configuration")}
       onValueChange={(v) => onChange({ target: { value: v } })}
       options={options}
     />
   );
 }
 export function Menu({
-  label = "更多操作",
+  label = translate("更多操作", "More actions"),
   trigger,
   items,
 }: {

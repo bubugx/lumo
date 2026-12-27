@@ -1,3 +1,4 @@
+import { uiText as t } from "@lumo/ui/locale";
 export const nodeWidth = 184;
 export const nodeHeight = 72;
 export const columnGap = 112;
@@ -65,8 +66,9 @@ export function graphIssues(workflow) {
   }
   return workflow.nodes.flatMap((node) => {
     const ports = nodePorts(node).filter((port) => portTargets(node, port).includes(null));
-    if (!reachable.has(node.id)) return [{ node, reason: "入口无法到达" }];
-    return ports.map((port) => ({ node, port, reason: "输出未连接" }));
+    if (!reachable.has(node.id))
+      return [{ node, reason: t("入口无法到达", "Unreachable from the start node") }];
+    return ports.map((port) => ({ node, port, reason: t("输出未连接", "Output is disconnected") }));
   });
 }
 

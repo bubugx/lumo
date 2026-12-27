@@ -1,4 +1,5 @@
 import { Empty } from "@lumo/ui";
+import { useSyncExternalStore } from "react";
 import { ChartLine as Activity } from "@phosphor-icons/react";
 import { Checkbox } from "@lumo/ui";
 import { Check } from "@phosphor-icons/react";
@@ -7,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAutotune, useWrite } from "@/data/hooks";
 import { useSessionMapSource } from "@/data/SourceContext";
+import { getViewerLocale, subscribeViewerLocale } from "@/locales/presentation";
 import { cn } from "@/lib/utils";
 import type { AppliedEffect, AutotuneStatus } from "@/core/health";
 import { InfoButton } from "./InfoButton";
@@ -21,7 +23,8 @@ export function AutotuneView() {
         role="note"
         className="rounded-xl border border-ds-border-subtlest bg-ds-surface-white p-6 text-center ds-text-body-sm-medium"
       >
-        导入文件和示例会话不提供项目写入。请返回 Lumo 会话后使用自动调优。
+        To use autotune on a project, switch to Lumo sessions. Imported files and samples are
+        read-only.
       </div>
     );
   }
@@ -57,6 +60,7 @@ function WriteError({ write }: { write: ReturnType<typeof useWrite> }) {
 }
 
 function Summary({ s }: { s: AutotuneStatus }) {
+  const locale = useSyncExternalStore(subscribeViewerLocale, getViewerLocale);
   const on = s.repos.filter((r) => r.enabled && r.granted);
   const write = useWrite();
   return (
@@ -67,7 +71,7 @@ function Summary({ s }: { s: AutotuneStatus }) {
         </h2>
         <p className="ds-text-body-xs-medium text-ds-text-subtle">
           {on.length
-            ? `On for ${on.map((r) => r.name).join(", ")}. Last run ${s.lastRun ? new Date(s.lastRun).toLocaleString() : "never"}.`
+            ? `On for ${on.map((r) => r.name).join(", ")}. Last run ${s.lastRun ? new Date(s.lastRun).toLocaleString(locale) : "never"}.`
             : "Off. Allow writes to a repo and turn it on below."}
         </p>
       </div>
@@ -207,9 +211,11 @@ function Repos({ s }: { s: AutotuneStatus }) {
 function Schedule({ s }: { s: AutotuneStatus }) {
   if ("lumo" in window)
     return (
-      <Panel title="运行计划">
+      <Panel title="Run plan">
         <p className="ds-text-body-xs-medium text-ds-text-default">
-          启用项目后，点击“立即运行”检查当前建议。只有已授权的安全约定会应用；授权规则需要审批。关闭插件后不在后台执行。
+          After enabling a project, select “Run now” to check its recommendations. Only authorized
+          safe rules are applied. Permission rules require approval. Autotune stops when you close
+          the plugin.
         </p>
       </Panel>
     );
@@ -250,7 +256,12 @@ function Waiting({ s }: { s: AutotuneStatus }) {
               className="flex flex-col gap-2 rounded-lg border border-ds-border-subtlest p-3"
             >
               <div className="flex flex-wrap items-baseline gap-2">
-                <span className="ds-text-body-sm-semibold text-ds-text-darker">{p.title}</span>
+                <span
+                  className="ds-text-body-sm-semibold text-ds-text-darker"
+                  data-agentplay-engine-copy
+                >
+                  {p.title}
+                </span>
                 {p.points ? (
                   <span className="ds-text-body-xs-semibold text-ds-success-darker">
                     +{p.points.toFixed(1)} pts
@@ -278,7 +289,7 @@ function Waiting({ s }: { s: AutotuneStatus }) {
                     })
                   }
                 >
-                  {p.action.label}
+                  <span data-agentplay-engine-copy>{p.action.label}</span>
                 </Button>
                 <Button
                   variant="outline"
@@ -328,6 +339,7 @@ const fmtMetric = (e: AppliedEffect, v: number | null) => {
 };
 
 function Log({ s }: { s: AutotuneStatus }) {
+  const locale = useSyncExternalStore(subscribeViewerLocale, getViewerLocale);
   const write = useWrite();
   const active = new Map(s.active.map((e) => [e.id, e]));
   return (
@@ -366,15 +378,20 @@ function Log({ s }: { s: AutotuneStatus }) {
                         retire: "Retired",
                         error: "Could not write",
                       }[l.kind] ?? l.kind}
-                      : {l.title}
+                      : <span data-agentplay-engine-copy>{l.title}</span>
                     </span>
                     <span className="ds-text-body-xs-medium text-ds-text-subtle">
-                      {l.at ? new Date(l.at).toLocaleDateString() : ""}
+                      {l.at ? new Date(l.at).toLocaleDateString(locale) : ""}
                     </span>
                   </div>
                   <div className="ds-text-body-xs-medium text-ds-text-subtle">
                     {[l.file, l.repo].filter(Boolean).join(" · ")}
-                    {l.detail ? ` · ${l.detail}` : ""}
+                    {l.detail && (
+                      <>
+                        {" "}
+                        · <span data-agentplay-engine-copy>{l.detail}</span>
+                      </>
+                    )}
                   </div>
                   {e ? (
                     <div className="ds-text-body-xs-medium text-ds-text-default">

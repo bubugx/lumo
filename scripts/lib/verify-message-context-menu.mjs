@@ -38,6 +38,10 @@ export async function verifyMessageContextMenu(page, output) {
             name: "Codex",
             time: 2,
             status: "completed",
+            fileChanges: [
+              { path: "src/main.ts", status: "M", additions: 7, deletions: 1 },
+              { path: "src/removed.ts", status: "D", additions: 0, deletions: 4 },
+            ],
             blocks: [
               {
                 id: "menu-text",
@@ -56,9 +60,14 @@ export async function verifyMessageContextMenu(page, output) {
   });
   const menu = page.getByRole("menu", { name: "消息右键菜单" });
   const item = (name) => menu.getByRole("menuitem", { name, exact: true });
+  const addToConversation = item("将文件添加到会话");
   const web = page.getByRole("link", { name: "验收网页" });
   const file = page.getByRole("link", { name: "项目文档" });
   const reply = page.locator("#message-menu-reply");
+  const draft = page.locator('.conversation[data-session-id="qa"] .composer');
+  const artifact = reply
+    .getByRole("region", { name: "交付产物" })
+    .getByRole("button", { name: /guide\.md/ });
   const excerpt = reply.getByText("可以选中这段文字并添加到聊天。");
   const selectionText = "可以选中这段文字并添加到聊天。";
   const highlight = () =>
@@ -114,6 +123,7 @@ export async function verifyMessageContextMenu(page, output) {
   };
   const expectCopied = (text) =>
     page.waitForFunction((expected) => window.__menuClipboard === expected, text);
+  await artifact.waitFor();
   await verifyColors();
   await openSelection();
   assert.equal(await menu.getByRole("menuitem").count(), 3);
@@ -135,9 +145,45 @@ export async function verifyMessageContextMenu(page, output) {
     window.__qa.dock
       .getState()
       .tabs.some(
-        (tab) => tab.kind === "side-chat" && tab.textReferences?.[0]?.messageId === "menu-reply",
+        (tab) =>
+          tab.kind === "side-chat" &&
+          tab.sideSessionId &&
+          tab.textReferences?.[0]?.messageId === "menu-reply",
       ),
   );
+  await page.evaluate(() => {
+    const dock = window.__qa.dock.getState();
+    const side = dock.tabs.find((tab) => tab.id === dock.activeId).sideSessionId;
+    const hub = window.__qa.hub.getState();
+    hub.update({
+      sessions: hub.sessions.map((session) =>
+        session.id === side
+          ? {
+              ...session,
+              messages: [
+                {
+                  id: "menu-side-reply",
+                  role: "assistant",
+                  name: "Codex",
+                  time: 3,
+                  status: "completed",
+                  blocks: [],
+                  fileChanges: [{ path: "src/side.ts", status: "M" }],
+                },
+              ],
+            }
+          : session,
+      ),
+    });
+  });
+  const sideChat = page.getByRole("region", { name: "侧边聊天" });
+  await openAt(sideChat.getByRole("button", { name: "src/side.ts", exact: true }));
+  await addToConversation.click();
+  await sideChat
+    .locator(".composer .text-reference-chip")
+    .getByText("side.ts", { exact: true })
+    .waitFor();
+  assert.equal(await draft.getByText("side.ts", { exact: true }).count(), 0);
   await page.evaluate(() => {
     const dock = window.__qa.dock.getState();
     for (const tab of dock.tabs) if (tab.kind === "side-chat") dock.close(tab.id);
@@ -195,6 +241,32 @@ export async function verifyMessageContextMenu(page, output) {
         (tab) => tab.kind === "files" && tab.files?.some((entry) => entry.path === "src/guide.md"),
       ),
   );
+  await draft.locator('[contenteditable="true"]').fill("继续核对这几个文件");
+  await openAt(artifact);
+  await addToConversation.click();
+  await draft.locator(".text-reference-chip").getByText("guide.md", { exact: true }).waitFor();
+  const changes = reply.getByRole("region", { name: "本次文件变更" });
+  await openAt(changes.getByRole("button", { name: /src\/main\.ts/ }));
+  await addToConversation.click();
+  await draft.locator(".text-reference-chip").getByText("main.ts", { exact: true }).waitFor();
+  await page.waitForFunction(() =>
+    ["src/guide.md", "src/main.ts"].every((path) =>
+      window.__calls.some(
+        ({ command, args }) =>
+          command === "import_attachment" &&
+          args.sessionId === "qa" &&
+          atob(args.data) === `File content: ${path}`,
+      ),
+    ),
+  );
+  await openAt(changes.getByRole("button", { name: /src\/removed\.ts/ }));
+  assert.equal(await addToConversation.getAttribute("aria-disabled"), "true");
+  await close();
+  assert.equal(await draft.locator('[contenteditable="true"]').innerText(), "继续核对这几个文件");
+  assert.equal(
+    await page.evaluate(() => window.__calls.some(({ command }) => command === "run_agent")),
+    false,
+  );
   await file.click({ button: "right" });
   await item("在终端中打开").click();
   await page.waitForFunction(() =>
@@ -230,6 +302,23 @@ export async function verifyMessageContextMenu(page, output) {
         command === "copy_chat_attachment_to_clipboard" && args.attachmentId === "menu-attachment",
     ),
   );
+  await openAt(attachment);
+  await addToConversation.click();
+  await draft.locator(".text-reference-chip").getByText("验收材料.md", { exact: true }).waitFor();
+  assert.equal(
+    await page.evaluate(() =>
+      window.__calls.some(
+        ({ command, args }) =>
+          command === "read_chat_attachment" &&
+          args.sessionId === "qa" &&
+          args.attachmentId === "menu-attachment",
+      ),
+    ),
+    true,
+  );
+  for (const name of ["guide.md", "main.ts", "验收材料.md"])
+    await draft.getByRole("button", { name: `移除引用 ${name}`, exact: true }).click();
+  await draft.locator('[contenteditable="true"]').fill("");
   await page.getByRole("button", { name: "预览附件 验收截图.png" }).click({ button: "right" });
   await page
     .getByRole("menu", { name: "图片右键菜单" })
@@ -241,6 +330,7 @@ export async function verifyMessageContextMenu(page, output) {
   await openAt(reply.locator("pre"));
   await item("复制代码").click();
   await expectCopied("独立代码片段");
+  await web.scrollIntoViewIfNeeded();
   await web.focus();
   await page.keyboard.press("Shift+F10");
   await menu.waitFor();

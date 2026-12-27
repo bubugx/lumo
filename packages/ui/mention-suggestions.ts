@@ -1,3 +1,5 @@
+import { uiText } from "./locale-source.ts";
+
 export type MentionCandidate = {
   id: string;
   name: string;
@@ -44,6 +46,25 @@ export function mentionGroup(item: MentionCandidate) {
     default:
       return "成员";
   }
+}
+
+const englishGroupLabels: Readonly<Record<string, string>> = {
+  添加: "Add",
+  项目文件与目录: "Project files and folders",
+  "Agent 命令": "Agent commands",
+  "Lumo 统一管家": "Lumo Assistant",
+  工作流: "Workflows",
+  团队协作: "Team collaboration",
+  协作电脑: "Paired computers",
+  需求文档: "Requirements",
+  知识库: "Knowledge",
+  技能: "Skills",
+  规则: "Rules",
+  成员: "Members",
+};
+
+export function mentionGroupLabel(group: string) {
+  return uiText(group, englishGroupLabels[group] ?? group);
 }
 
 export function mentionMatches(item: MentionCandidate, query: string) {

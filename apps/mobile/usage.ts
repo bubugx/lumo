@@ -1,3 +1,4 @@
+import { localize } from "./mobile-copy";
 import { useEffect, useState } from "react";
 import { AppState, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -63,7 +64,14 @@ function init() {
               metrics,
             }),
           });
-          if (!response.ok) throw new Error(`统计同步失败（${response.status}）`);
+          if (!response.ok)
+            throw new Error(
+              localize(
+                "统计同步失败（{1}）",
+                "Usage statistics could not sync ({1})",
+                response.status,
+              ),
+            );
         } finally {
           clearTimeout(timeout);
         }
@@ -96,7 +104,10 @@ function init() {
     publish({
       enabled: false,
       phase: "error",
-      error: "无法读取统计设置，请稍后重试",
+      error: localize(
+        "无法读取统计设置，请稍后重试",
+        "Could not read usage settings. Try again shortly.",
+      ),
     });
   }));
 }

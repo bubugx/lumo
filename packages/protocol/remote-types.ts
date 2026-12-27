@@ -1,4 +1,5 @@
 import type { Pairing } from "./index.ts";
+import { chineseCopy, type Translate } from "./localization.ts";
 export type RemoteAvailability = {
   settings: {
     onPower: boolean;
@@ -211,13 +212,9 @@ export type MobileSession = {
     mentionNames?: string[];
     failed?: boolean;
     executionKind?: "goal" | "loop";
-    fileChanges?: {
-      path: string;
-      status: string;
-      additions?: number;
-      deletions?: number;
-    }[];
+    fileChanges?: import("./message-files").FileChange[];
     fileChangeCount?: number;
+    fileChangeSummary?: import("./message-files").FileChangeSummary;
     artifacts?: { path: string; name: string; extension: string }[];
     attachments?: MobileAttachment[];
     approval?: RemoteApproval;
@@ -291,6 +288,19 @@ export const screenKeys = {
   SelectAll: "全选",
   Undo: "撤销",
 } as const;
+export function screenKeyLabel(key: keyof typeof screenKeys, translate: Translate = chineseCopy) {
+  const english: Partial<Record<keyof typeof screenKeys, string>> = {
+    Enter: "Enter",
+    Backspace: "Backspace",
+    SwitchApp: "Switch app",
+    Space: "Space",
+    Copy: "Copy",
+    Paste: "Paste",
+    SelectAll: "Select all",
+    Undo: "Undo",
+  };
+  return translate(screenKeys[key], english[key] ?? screenKeys[key]);
+}
 export type RemoteScreenInput =
   | { kind: "click" | "double" | "right" | "move"; x: number; y: number }
   | { kind: "drag"; x: number; y: number; toX: number; toY: number }

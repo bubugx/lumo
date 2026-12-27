@@ -9,6 +9,7 @@ export const palette = {
   secondary: "#606060",
   muted: "#747474",
   strong: "#292929",
+  messageLink: "#0064c9",
   brand: "#7769b2",
   brandSoft: "#f1eef8",
   mint: "#527d6d",

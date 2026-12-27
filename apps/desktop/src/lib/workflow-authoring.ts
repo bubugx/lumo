@@ -160,7 +160,9 @@ function serializeCatalog(catalog: Record<string, unknown[]>) {
   }
   const result = { ...kept, omitted };
   let remaining = limit - JSON.stringify(result).length;
-  // Take turns so a long resource list cannot crowd out child workflows.
+  // Give smaller groups a first turn before a large MCP entry can exhaust the budget.
+  const firstSize = (entries: unknown[]) => JSON.stringify(entries[0])?.length ?? 0;
+  groups.sort(([, a], [, b]) => firstSize(a) - firstSize(b));
   const rounds = Math.max(...groups.map(([, entries]) => entries.length));
   for (let i = 0; i < rounds && remaining > 0; i++) {
     for (const [key, entries] of groups) {

@@ -1,5 +1,7 @@
 import type { Role } from "./types";
 import { roleWorkEnvironment } from "./role-workflows";
+import { getLocale } from "./i18n";
+import { roleGroupsEnglish, rolePresetsEnglish } from "./role-catalog.en";
 
 /** Chinese role adaptations, not an installation of upstream binaries/hooks. */
 export const ROLE_CATALOG_VERSION = 2;
@@ -562,6 +564,17 @@ export const ROLE_PRESETS: RolePreset[] = entries.map(
 );
 export function rolePreset(id: string) {
   return ROLE_PRESETS.find((role) => role.id === id);
+}
+export function roleGroupLabel(group: Group) {
+  return getLocale() === "en" ? roleGroupsEnglish[group] : group;
+}
+export function rolePresetSummary(preset: RolePreset) {
+  return (getLocale() === "en" ? rolePresetsEnglish[preset.id]?.[1] : undefined) ?? preset.summary;
+}
+export function roleDisplayName(role: Pick<Role, "id" | "name">, preset = rolePreset(role.id)) {
+  if (getLocale() === "en" && preset?.name === role.name)
+    return rolePresetsEnglish[role.id]?.[0] ?? role.name;
+  return role.name;
 }
 function versionOneIdentity(preset: RolePreset): string {
   return `你是团队中的${preset.name}。\n职责：${preset.responsibilities}\n交付：${preset.deliverables}\n边界：${preset.boundaries}\n协作：先阅读当前任务、项目约定与相关成员的交接，尊重用户最新补充和宿主分配的权限、文件范围、预算与依赖。只调用实际提供的工具；缺失能力须说明。结论区分事实、推断与未验证项，给出可核查证据。只确认自己负责的工作，整体完成由协调者复核。用中文简洁汇报结果、风险和下一步。`;

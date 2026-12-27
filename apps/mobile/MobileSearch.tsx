@@ -1,3 +1,5 @@
+import type { TextInput } from "react-native";
+import { localize } from "./mobile-copy";
 import React, { useEffect, useLayoutEffect, useRef } from "react";
 import {
   Animated,
@@ -6,14 +8,13 @@ import {
   Platform,
   StyleSheet,
   Text,
-  TextInput,
   View,
   ScrollView,
 } from "react-native";
-import { Pressable } from "./MobileControls";
+import { Pressable, ThemedTextInput } from "./MobileControls";
 import Ionicons from "./MobileIcon";
-import { colors, navigationColors as nav } from "./mobile-theme";
-import { styles } from "./mobile-styles";
+import { useMobileTheme } from "./mobile-theme";
+import { useMobileStyles } from "./mobile-styles";
 import { SessionFilters, SessionList, filterSessions, type SessionFilter } from "./SessionList";
 import type { MobileSession } from "./connection";
 import type { TaskIndicators } from "./TaskIndicator";
@@ -70,6 +71,8 @@ export function MobileSearch({
   onBack: () => void;
   onExited: () => void;
 }) {
+  const { colors, nav } = useMobileTheme();
+  const styles = useMobileStyles();
   const progress = useRef(new Animated.Value(0)).current;
   const panel = useRef<View>(null);
   const input = useRef<TextInput>(null);
@@ -126,7 +129,7 @@ export function MobileSearch({
             },
           }
         : {})}
-      accessibilityLabel="会话搜索页面"
+      accessibilityLabel={localize("会话搜索页面", "Conversation search page")}
       aria-hidden={!active || covered}
       importantForAccessibility={!active || covered ? "no-hide-descendants" : "auto"}
       pointerEvents={active && !covered ? "auto" : "none"}
@@ -163,10 +166,10 @@ export function MobileSearch({
         <View style={styles.searchHeader}>
           <View style={styles.searchField}>
             <Ionicons name="search-outline" size={18} color={colors.muted} />
-            <TextInput
+            <ThemedTextInput
               ref={input}
-              accessibilityLabel="搜索会话"
-              placeholder="搜索会话或项目名称"
+              accessibilityLabel={localize("搜索会话", "Search conversations")}
+              placeholder={localize("搜索会话或项目名称", "Search chats or projects")}
               placeholderTextColor={colors.muted}
               value={query}
               onChangeText={onQuery}
@@ -176,7 +179,7 @@ export function MobileSearch({
             {!!query && (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="清空搜索"
+                accessibilityLabel={localize("清空搜索", "Clear search")}
                 style={styles.iconButton}
                 onPress={() => onQuery("")}
               >
@@ -186,11 +189,13 @@ export function MobileSearch({
           </View>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="取消搜索"
+            accessibilityLabel={localize("取消搜索", "Cancel search")}
             style={styles.searchCancel}
             onPress={cancel}
           >
-            <Text style={{ color: nav.accent, fontSize: 16, fontWeight: "500" }}>取消</Text>
+            <Text style={{ color: nav.accent, fontSize: 16, fontWeight: "500" }}>
+              {localize("取消", "Cancel")}
+            </Text>
           </Pressable>
         </View>
         <View style={{ paddingVertical: 6 }}>
@@ -205,7 +210,11 @@ export function MobileSearch({
             connected={connected}
             onOpen={onOpen}
             onManage={onManage}
-            empty={query ? "没有找到匹配的会话" : "暂无符合条件的会话"}
+            empty={
+              query
+                ? localize("没有找到匹配的会话", "No matching conversations")
+                : localize("暂无符合条件的会话", "No matching conversations")
+            }
           />
         </ScrollView>
       </View>

@@ -87,6 +87,7 @@ const server = createServer(async (request, response) => {
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const browser = await chromium.launch({ headless: true, channel: "chrome" });
 const page = await browser.newPage({
+  locale: "zh-CN",
   viewport: { width: 375, height: 812 },
   isMobile: true,
   hasTouch: true,

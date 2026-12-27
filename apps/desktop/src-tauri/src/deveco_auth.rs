@@ -1,7 +1,21 @@
-use crate::{agent_launch_path, cli_install, cli_process, provider_connections, types::Agent, Hub};
+use crate::{
+    agent_entry, cli_install, cli_process,
+    deveco_server::{self, Server},
+    diagnostics::Diagnostics,
+    language::{self, Locale},
+    provider_connections,
+    types::Agent,
+    Hub,
+};
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, process::Output, time::Duration};
-use tauri::{ipc::Channel, State};
+use serde_json::{json, Value};
+use std::{
+    path::PathBuf,
+    process::Output,
+    time::{Duration, Instant},
+};
+use tauri::{ipc::Channel, AppHandle, State};
 use tokio::{
     process::Command,
     sync::{watch, Mutex},
@@ -16,30 +30,104 @@ pub(crate) struct Agreement {
 }
 
 impl Agreement {
-    fn from_cli(output: &str) -> Option<Self> {
-        // DevEco prints the agreement details followed by an instruction to
-        // confirm. The read-only command exits with code 1 on a pipe.
-        let field = |label: &str| {
-            output
-                .lines()
-                .find_map(|line| line.split_once(label).map(|(_, value)| value.trim()))
-        };
-        let url = |label: &str| {
-            let value = field(label)?;
-            let url = reqwest::Url::parse(value).ok()?;
-            (url.scheme() == "https" && url.host_str() == Some("legal.cloud.huawei.com"))
-                .then(|| url.into())
-        };
-        let version = field("Version: ")?;
-        if version.is_empty() || version.len() > 40 || version.chars().any(char::is_control) {
-            return None;
-        }
-        Some(Self {
-            terms_url: url("Terms: ")?,
-            privacy_url: url("Privacy: ")?,
-            version: version.to_owned(),
-        })
+    fn is_valid(&self) -> bool {
+        !self.version.is_empty()
+            && self.version.len() <= 40
+            && !self.version.chars().any(char::is_control)
+            && [&self.terms_url, &self.privacy_url].iter().all(|url| {
+                reqwest::Url::parse(url).is_ok_and(|url| {
+                    url.scheme() == "https" && url.host_str() == Some("legal.cloud.huawei.com")
+                })
+            })
     }
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct AgreementStatus {
+    #[serde(flatten)]
+    agreement: Agreement,
+    accepted: bool,
+}
+
+#[derive(Deserialize)]
+struct AgreementResponse {
+    #[serde(flatten)]
+    status: AgreementStatus,
+    upload: AgreementUpload,
+}
+
+#[derive(Deserialize)]
+struct AgreementUpload {
+    state: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct SetupStatus {
+    agreement: Result<AgreementStatus, String>,
+    login: Option<Result<bool, String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Credential {
+    #[serde(rename = "providerID")]
+    provider_id: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+fn status_error(
+    status: Option<StatusCode>,
+    locale: Locale,
+    zh: &'static str,
+    en: &'static str,
+) -> &'static str {
+    if status == Some(StatusCode::NOT_FOUND) {
+        locale.text(
+            "当前 DevEco Code CLI 版本未提供此状态查询，请更新后重试。",
+            "This DevEco Code CLI version does not report this status. Update the CLI and try again.",
+        )
+    } else {
+        locale.text(zh, en)
+    }
+}
+
+async fn logged_in(server: &Server, locale: Locale) -> Result<bool, String> {
+    let credentials: Vec<Credential> = server.request("/auth", None).await.map_err(|status| {
+        status_error(
+            status,
+            locale,
+            "无法确认 DevEco Code 的华为账号登录状态，请重试。",
+            "Could not verify Huawei sign-in for DevEco Code. Try again.",
+        )
+    })?;
+    Ok(credentials
+        .iter()
+        .any(|credential| credential.provider_id == "deveco" && credential.kind == "oauth"))
+}
+
+const AGREEMENT_PATH: &str = "/global/product-agreement";
+
+async fn agreement(server: &Server, locale: Locale) -> Result<AgreementStatus, String> {
+    let agreement: AgreementStatus =
+        server
+            .request(AGREEMENT_PATH, None)
+            .await
+            .map_err(|status| {
+                status_error(
+                    status,
+                    locale,
+                    "无法读取 DevEco Code 产品协议，请重试。",
+                    "Could not read the DevEco Code product agreements. Try again.",
+                )
+            })?;
+    if !agreement.agreement.is_valid() {
+        return Err(locale.text(
+            "DevEco Code 未返回有效的华为产品协议，请检查或更新 CLI 后重试。",
+            "DevEco Code returned invalid Huawei product agreements. Check or update the CLI and try again.",
+        ).into());
+    }
+    Ok(agreement)
 }
 
 struct Cli {
@@ -58,8 +146,8 @@ impl Cli {
         let usage = state.installations.use_cli(&agent.id)?;
         let root = state.file.parent().ok_or("应用目录不存在")?;
         let managed = cli_install::managed_path(root, &state.path);
-        let (program, path) = agent_launch_path(&agent.command, &managed).await?;
-        let cwd = root.join("agent-auth").join("deveco");
+        let (program, path) = agent_entry(&agent, &managed).await?;
+        let cwd = root.join(AUTH_DIRECTORY);
         tokio::fs::create_dir_all(&cwd)
             .await
             .map_err(|e| e.to_string())?;
@@ -74,70 +162,159 @@ impl Cli {
         ))
     }
 
-    fn auth_command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(&self.program);
-        command
-            .arg("auth")
-            .args(args)
-            .current_dir(&self.cwd)
-            .env("PATH", &self.path)
-            .envs(&self.agent.env)
-            .env("NO_COLOR", "1");
-        command
+    fn command(&self) -> Command {
+        command(&self.program, &self.path, &self.cwd, &self.agent)
     }
 
-    async fn auth(&self, args: &[&str], deadline: Duration) -> Result<Output, String> {
-        cli_process::output(&mut self.auth_command(args), deadline).await
-    }
-
-    async fn agreement(&self) -> Result<Agreement, String> {
-        let output = self.auth(&["consent"], Duration::from_secs(15)).await?;
-        Agreement::from_cli(&String::from_utf8_lossy(&output.stdout))
-            .ok_or_else(|| "无法从已安装的 DevEco Code 读取产品协议。请更新 CLI 后重试。".into())
+    fn login_command(&self) -> Command {
+        let mut command = self.command();
+        command.args([
+            "auth",
+            "login",
+            "--provider",
+            "deveco",
+            "--method",
+            "Sign in with HUAWEI ID",
+        ]);
+        // DevEco 0.3.1 can wait on a second models.dev fetch before showing
+        // the Huawei sign-in page. Login only needs the built-in provider.
+        command.env("DEVECO_DISABLE_MODELS_FETCH", "true");
+        command
     }
 }
 
-fn default_agent(agent: &Agent) -> Result<(), String> {
+pub(crate) const AUTH_DIRECTORY: &str = "agent-auth/deveco";
+
+pub(crate) fn command(program: &str, path: &str, cwd: &std::path::Path, agent: &Agent) -> Command {
+    let mut command = Command::new(program);
+    command
+        .current_dir(cwd)
+        .env("PATH", path)
+        .envs(&agent.env)
+        .env("NO_COLOR", "1");
+    command
+}
+
+pub(crate) const AGREEMENT_REQUIRED: &str = "DevEco Code 需要确认产品协议。请在运行 Agent 的电脑上打开「设置 → Agents → DevEco Code → 使用设置」，阅读并确认产品协议后重试。";
+
+pub(crate) fn is_agreement_rejection(text: &str) -> bool {
+    matches!(text.trim(),
+        "Review the product agreements in DevEco Code or run `deveco auth consent` on the server before continuing."
+        | "The DevEco Code service agreements changed. Review and accept them before retrying your request.")
+}
+
+pub(crate) fn default_agent(agent: &Agent) -> Result<(), String> {
     if agent.id != "deveco" || agent.protocol != "acp" || agent.instance_id.is_some() {
         return Err("请选择 DevEco Code 的默认账号。".into());
     }
     Ok(())
 }
 
+pub(crate) async fn read_quota(
+    command: impl Fn() -> Command,
+    locale: Locale,
+) -> Result<Value, String> {
+    deveco_server::inspect(command, locale, |server| async move {
+        if !logged_in(&server, locale).await? {
+            return Err(crate::deveco_quota::sign_in_required(locale).into());
+        }
+        crate::deveco_quota::read(&server, locale).await
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn deveco_setup_status(
+    app: AppHandle,
+    state: State<'_, Hub>,
+    agent: Agent,
+) -> Result<SetupStatus, String> {
+    let (cli, usage) = Cli::resolve(&state, agent).await?;
+    let pending = state.deveco_login_sessions.pending().await.is_some();
+    let locale = language::current_locale(&app);
+    usage
+        .run(async move {
+            deveco_server::inspect(
+                || cli.command(),
+                locale,
+                |server| async move {
+                    let (agreement, login) = tokio::join!(agreement(&server, locale), async {
+                        if pending {
+                            None
+                        } else {
+                            Some(logged_in(&server, locale).await)
+                        }
+                    });
+                    Ok(SetupStatus { agreement, login })
+                },
+            )
+            .await
+        })
+        .await
+}
+
 #[tauri::command]
 pub(crate) async fn deveco_agreement(
+    app: AppHandle,
     state: State<'_, Hub>,
     agent: Agent,
     reviewed: Option<Agreement>,
-) -> Result<Agreement, String> {
+) -> Result<AgreementStatus, String> {
     let (cli, usage) = Cli::resolve(&state, agent).await?;
-    let lock = reviewed
-        .as_ref()
-        .map(|_| state.deveco_agreement_update.clone());
+    let locale = language::current_locale(&app);
     usage
         .run(async move {
-            let _active = lock
-                .map(|lock| lock.try_lock_owned())
-                .transpose()
-                .map_err(|_| "正在保存 DevEco Code 产品协议，请稍后重试。")?;
-            let agreement = cli.agreement().await?;
-            if let Some(reviewed) = reviewed {
-                if reviewed != agreement {
-                    return Err("产品协议已更新，请重新打开使用设置并阅读最新协议。".into());
-                }
-                let output = cli
-                    .auth(&["consent", "--accept"], Duration::from_secs(30))
-                    .await?;
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                if stdout.contains("Service agreements changed") {
-                    return Err("服务协议已更新，请重新打开使用设置并阅读最新协议。".into());
-                }
-                if !output.status.success() || !stdout.contains("Product agreements accepted") {
-                    return Err("DevEco Code 未确认接受协议，请重试。".into());
-                }
-                provider_connections::invalidate_account(&cli.agent);
-            }
-            Ok(agreement)
+            let agent = &cli.agent;
+            deveco_server::inspect(
+                || cli.command(),
+                locale,
+                |server| async move {
+                    let current = agreement(&server, locale).await?;
+                    let Some(reviewed) = reviewed else {
+                        return Ok(current);
+                    };
+                    let changed = locale.text(
+                "DevEco Code 协议已更新，请重新读取并阅读最新协议。",
+                "The DevEco Code agreements changed. Re-read and review the latest agreements.",
+            );
+                    if reviewed != current.agreement {
+                        return Err(changed.into());
+                    }
+                    let result: AgreementResponse = server
+                        .request(
+                            AGREEMENT_PATH,
+                            Some(json!({
+                                "version": reviewed.version,
+                                "accepted": true,
+                            })),
+                        )
+                        .await
+                        .map_err(|status| {
+                            if status == Some(StatusCode::CONFLICT) {
+                                changed
+                            } else {
+                                locale.text(
+                        "DevEco Code 未确认接受协议，请重试。",
+                        "DevEco Code did not confirm acceptance of the agreements. Try again.",
+                    )
+                            }
+                        })?;
+                    if result.status.agreement != reviewed
+                        || result.upload.state == "review_required"
+                    {
+                        return Err(changed.into());
+                    }
+                    if !result.status.accepted {
+                        return Err(locale.text(
+                    "DevEco Code 未确认接受协议，请重试。",
+                    "DevEco Code did not confirm acceptance of the agreements. Try again.",
+                ).into());
+                    }
+                    provider_connections::invalidate_account(agent);
+                    Ok(result.status)
+                },
+            )
+            .await
         })
         .await
 }
@@ -145,25 +322,21 @@ pub(crate) async fn deveco_agreement(
 #[derive(Clone)]
 enum LoginState {
     Starting,
-    #[cfg(unix)]
-    Browser(reqwest::Url),
-    #[cfg(not(unix))]
-    Delegated,
+    BrowserRequested,
+    BrowserUnconfirmed,
     Finished(Result<(), String>),
 }
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum LoginProgress {
-    #[cfg(unix)]
-    BrowserOpened,
-    #[cfg(not(unix))]
+    Starting,
     BrowserRequested,
+    BrowserUnconfirmed,
 }
 
 struct ActiveLogin {
     updates: watch::Receiver<LoginState>,
-    #[cfg(not(unix))]
     cancel: watch::Sender<bool>,
 }
 
@@ -171,38 +344,47 @@ struct ActiveLogin {
 pub(crate) struct LoginSessions(Mutex<Option<ActiveLogin>>);
 
 impl LoginSessions {
-    async fn start(&self, hub: &Hub, agent: Agent) -> Result<watch::Receiver<LoginState>, String> {
+    async fn pending(&self) -> Option<watch::Receiver<LoginState>> {
+        let active = self.0.lock().await;
+        active
+            .as_ref()
+            .filter(|login| !matches!(*login.updates.borrow(), LoginState::Finished(_)))
+            .map(|login| login.updates.clone())
+    }
+
+    async fn start(
+        &self,
+        hub: &Hub,
+        agent: Agent,
+        restart: bool,
+        diagnostics: Diagnostics,
+    ) -> Result<watch::Receiver<LoginState>, String> {
         default_agent(&agent)?;
         let mut active = self.0.lock().await;
         if let Some(previous) = active.as_mut() {
             if !matches!(*previous.updates.borrow(), LoginState::Finished(_)) {
-                #[cfg(unix)]
-                return Ok(previous.updates.clone());
-                #[cfg(not(unix))]
-                {
-                    // The Windows CLI uses the shell's built-in browser launch.
-                    // Wait for its process to exit before starting another login.
-                    previous.cancel.send_replace(true);
-                    let _ = previous
-                        .updates
-                        .wait_for(|state| matches!(state, LoginState::Finished(_)))
-                        .await;
+                if !restart {
+                    return Ok(previous.updates.clone());
                 }
+                // Release the previous CLI's local callback listener before relaunching.
+                previous.cancel.send_replace(true);
+                let _ = previous
+                    .updates
+                    .wait_for(|state| matches!(state, LoginState::Finished(_)))
+                    .await;
             }
         }
         let (cli, usage) = Cli::resolve(hub, agent).await?;
         let (status, updates) = watch::channel(LoginState::Starting);
         let (cancel, cancelled) = watch::channel(false);
-        #[cfg(not(unix))]
         let cancel_active = cancel.clone();
         tokio::spawn(async move {
             let _usage = usage;
-            let result = cli.login(&status, cancel, cancelled).await;
+            let result = cli.login(&status, cancelled, &diagnostics).await;
             status.send_replace(LoginState::Finished(result));
         });
         *active = Some(ActiveLogin {
             updates: updates.clone(),
-            #[cfg(not(unix))]
             cancel: cancel_active,
         });
         Ok(updates)
@@ -213,182 +395,132 @@ impl Cli {
     async fn login(
         &self,
         status: &watch::Sender<LoginState>,
-        cancel: watch::Sender<bool>,
         cancelled: watch::Receiver<bool>,
+        diagnostics: &Diagnostics,
     ) -> Result<(), String> {
-        let mut command = self.auth_command(&[
-            "login",
-            "--provider",
-            "deveco",
-            "--method",
-            "Sign in with HUAWEI ID",
-        ]);
-        #[cfg(unix)]
-        let browser = BrowserRequest::prepare(&self.cwd, &mut command)?;
-        #[cfg(unix)]
-        let progress = None;
-        #[cfg(not(unix))]
-        let (progress, launch) = {
-            let (send, receive) = tokio::sync::oneshot::channel();
-            (Some((&b"Opening browser for login..."[..], send)), receive)
-        };
-        let output = cli_process::output_until_cancelled(
-            &mut command,
-            Duration::from_secs(300),
+        let output = run_login(
+            &mut self.login_command(),
+            status,
             cancelled,
-            progress,
-        );
-        tokio::pin!(output);
-        #[cfg(unix)]
-        let output = tokio::select! {
-            result = &mut output => result,
-            link = tokio::time::timeout(Duration::from_secs(45), browser.url()) => {
-                match link {
-                    Ok(Ok(url)) => { status.send_replace(LoginState::Browser(url)); }
-                    _ => {
-                        cancel.send_replace(true);
-                        let _ = output.await;
-                        return Err("DevEco Code 未能打开华为授权页面，请重新登录。".into());
-                    }
-                }
-                output.await
-            }
-        };
-        #[cfg(not(unix))]
-        let output = tokio::select! {
-            result = &mut output => result,
-            launched = tokio::time::timeout(Duration::from_secs(45), launch) => {
-                match launched {
-                    Ok(Ok(())) => { status.send_replace(LoginState::Delegated); }
-                    Ok(Err(_)) => {}
-                    Err(_) => {
-                        cancel.send_replace(true);
-                        let _ = output.await;
-                        return Err("DevEco Code 未能打开华为授权页面，请重新登录。".into());
-                    }
-                }
-                output.await
-            }
-        };
-        let output = output.map_err(|error| format!("华为账号登录未完成。{error}，请重试。"))?;
+            Duration::from_secs(15),
+            |requested, started| {
+                diagnostics.outcome("deveco_login_browser_start", started, requested)
+            },
+        )
+        .await?;
         login_result(&output)?;
         provider_connections::invalidate_account(&self.agent);
         Ok(())
     }
 }
 
-#[cfg(unix)]
-struct BrowserRequest(PathBuf);
-
-#[cfg(unix)]
-impl BrowserRequest {
-    fn prepare(cwd: &std::path::Path, command: &mut Command) -> Result<Self, String> {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        const CAPTURE: &str = r#"#!/bin/sh
-umask 077
-[ "$#" -eq 1 ] || exit 1
-printf '%s' "$1" > "$LUMO_DEVECO_BROWSER_REQUEST.tmp" &&
-    /bin/mv -f "$LUMO_DEVECO_BROWSER_REQUEST.tmp" "$LUMO_DEVECO_BROWSER_REQUEST"
-"#;
-        let directory = cwd.join(format!("browser-{}", uuid::Uuid::new_v4()));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&directory)
-            .map_err(|_| "无法准备 DevEco Code 浏览器授权。")?;
-        let request = Self(directory);
-        for launcher in ["open", "xdg-open"] {
-            let file = request.0.join(launcher);
-            std::fs::write(&file, CAPTURE)
-                .and_then(|_| {
-                    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700))
-                })
-                .map_err(|_| "无法准备 DevEco Code 浏览器授权。")?;
-        }
-        let inherited_path = std::env::var_os("PATH").unwrap_or_default();
-        let path = command
-            .as_std()
-            .get_envs()
-            .find_map(|(name, value)| (name == "PATH").then_some(value).flatten())
-            .unwrap_or(&inherited_path);
-        let path = std::env::join_paths(
-            std::iter::once(request.0.clone()).chain(std::env::split_paths(path)),
-        )
-        .map_err(|_| "DevEco Code 的可执行文件搜索路径无效。")?;
-        command
-            .env("PATH", path)
-            .env("LUMO_DEVECO_BROWSER_REQUEST", request.0.join("url"));
-        Ok(request)
-    }
-
-    async fn url(&self) -> Result<reqwest::Url, String> {
-        let file = self.0.join("url");
-        loop {
-            match tokio::fs::read_to_string(&file).await {
-                Ok(value) => {
-                    let _ = tokio::fs::remove_file(&file).await;
-                    return official_login_url(&value)
-                        .ok_or_else(|| "DevEco Code 返回了无效的华为授权地址。".into());
+async fn run_login(
+    command: &mut Command,
+    status: &watch::Sender<LoginState>,
+    cancelled: watch::Receiver<bool>,
+    startup: Duration,
+    on_startup: impl Fn(bool, Instant),
+) -> Result<Output, String> {
+    // The CLI prints the marker before running its Huawei login callback.
+    // Reaching that step does not confirm that the browser has opened.
+    let started = Instant::now();
+    let (send, mut launch) = tokio::sync::oneshot::channel();
+    let output = cli_process::output_until_cancelled(
+        command,
+        Duration::from_secs(300),
+        cancelled,
+        Some((b"Opening browser for login".to_vec(), send)),
+    );
+    tokio::pin!(output);
+    let output = tokio::select! {
+        result = &mut output => result,
+        launched = tokio::time::timeout(startup, &mut launch) => match launched {
+            Ok(Ok(())) => {
+                on_startup(true, started);
+                status.send_replace(LoginState::BrowserRequested);
+                output.await
+            }
+            Ok(Err(_)) => output.await,
+            Err(_) => {
+                on_startup(false, started);
+                status.send_replace(LoginState::BrowserUnconfirmed);
+                tokio::select! {
+                    result = &mut output => result,
+                    launched = &mut launch => {
+                        if launched.is_ok() {
+                            on_startup(true, started);
+                            status.send_replace(LoginState::BrowserRequested);
+                        }
+                        output.await
+                    }
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-                Err(_) => return Err("无法读取 DevEco Code 的华为授权地址。".into()),
             }
         }
-    }
+    };
+    output.map_err(|error| format!("华为账号登录未完成。{error}，请重试。"))
 }
 
-#[cfg(unix)]
-impl Drop for BrowserRequest {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+#[tauri::command]
+pub(crate) async fn deveco_login_status(
+    app: AppHandle,
+    state: State<'_, Hub>,
+    agent: Agent,
+    on_progress: Channel<LoginProgress>,
+) -> Result<bool, String> {
+    default_agent(&agent)?;
+    if let Some(updates) = state.deveco_login_sessions.pending().await {
+        wait_for_login(updates, on_progress).await?;
+        return Ok(true);
     }
-}
-
-#[cfg(unix)]
-fn official_login_url(value: &str) -> Option<reqwest::Url> {
-    let url = reqwest::Url::parse(value).ok()?;
-    (url.scheme() == "https"
-        && url.host_str() == Some("cn.devecostudio.huawei.com")
-        && url.port().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.path() == "/console/DevEcoIDE/apply")
-        .then_some(url)
+    let (cli, usage) = Cli::resolve(&state, agent).await?;
+    let locale = language::current_locale(&app);
+    usage
+        .run(async move {
+            deveco_server::inspect(
+                || cli.command(),
+                locale,
+                |server| async move { logged_in(&server, locale).await },
+            )
+            .await
+        })
+        .await
 }
 
 #[tauri::command]
 pub(crate) async fn deveco_login(
     state: State<'_, Hub>,
+    diagnostics: State<'_, Diagnostics>,
     agent: Agent,
+    restart: Option<bool>,
     on_progress: Channel<LoginProgress>,
 ) -> Result<(), String> {
-    let mut updates = state.deveco_login_sessions.start(&state, agent).await?;
+    let updates = state
+        .deveco_login_sessions
+        .start(
+            &state,
+            agent,
+            restart.unwrap_or(false),
+            diagnostics.inner().clone(),
+        )
+        .await?;
+    wait_for_login(updates, on_progress).await
+}
+
+async fn wait_for_login(
+    mut updates: watch::Receiver<LoginState>,
+    on_progress: Channel<LoginProgress>,
+) -> Result<(), String> {
     loop {
         let status = updates.borrow_and_update().clone();
         match status {
-            LoginState::Starting => {}
-            #[cfg(unix)]
-            LoginState::Browser(url) => {
-                #[cfg(target_os = "macos")]
-                {
-                    let mut command = Command::new("/usr/bin/open");
-                    command.arg(url.as_str());
-                    if !cli_process::output(&mut command, Duration::from_secs(10))
-                        .await
-                        .is_ok_and(|output| output.status.success())
-                    {
-                        return Err("无法打开默认浏览器，请检查系统浏览器设置后重试。".into());
-                    }
-                }
-                #[cfg(not(target_os = "macos"))]
-                tauri_plugin_opener::open_url(url.as_str(), None::<&str>)
-                    .map_err(|_| "无法打开默认浏览器，请检查系统浏览器设置后重试。")?;
-                let _ = on_progress.send(LoginProgress::BrowserOpened);
+            LoginState::Starting => {
+                let _ = on_progress.send(LoginProgress::Starting);
             }
-            #[cfg(not(unix))]
-            LoginState::Delegated => {
+            LoginState::BrowserRequested => {
                 let _ = on_progress.send(LoginProgress::BrowserRequested);
+            }
+            LoginState::BrowserUnconfirmed => {
+                let _ = on_progress.send(LoginProgress::BrowserUnconfirmed);
             }
             LoginState::Finished(result) => return result,
         }
@@ -415,6 +547,14 @@ fn login_result(output: &Output) -> Result<(), String> {
     {
         return Err("DevEco Code 当前仅在中国大陆提供登录服务。".into());
     }
+    for text in [&stdout, &stderr] {
+        if text.contains("Failed to open login page") || text.contains("Failed to open browser") {
+            return Err("DevEco Code 无法打开系统浏览器，请检查默认浏览器设置后重试。".into());
+        }
+        if text.contains("All ports are in use") {
+            return Err("DevEco Code 的本机授权回调端口已被占用，请结束其他登录后重试。".into());
+        }
+    }
     Err("DevEco Code 未确认华为账号登录成功，请重试。".into())
 }
 
@@ -423,19 +563,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn deveco_auth_reads_only_official_agreement_links() {
-        let output = "┌  DevEco Code product agreements\n│\n●  Terms: https://legal.cloud.huawei.com/terms?code=CN\n│  Privacy: https://legal.cloud.huawei.com/privacy\n│  Version: 1\n";
-        let agreement = Agreement::from_cli(output).unwrap();
-        assert_eq!(agreement.version, "1");
-        assert_eq!(
-            agreement.terms_url,
-            "https://legal.cloud.huawei.com/terms?code=CN"
-        );
-        assert!(Agreement::from_cli(
-            &output.replace("legal.cloud.huawei.com/terms", "example.test/terms")
-        )
-        .is_none());
-        assert!(Agreement::from_cli(&output.replace("Version: 1", "")).is_none());
+    fn deveco_auth_only_reports_agreements_with_official_links_and_valid_versions() {
+        let mut status: AgreementStatus = serde_json::from_value(json!({
+            "version": "2",
+            "termsUrl": "https://legal.cloud.huawei.com/terms",
+            "privacyUrl": "https://legal.cloud.huawei.com/privacy",
+            "accepted": true
+        }))
+        .unwrap();
+        assert!(status.agreement.is_valid());
+        assert!(status.accepted);
+        status.agreement.version.clear();
+        assert!(!status.agreement.is_valid());
+        status.agreement.version = "1".into();
+        status.agreement.terms_url = "https://legal.cloud.huawei.com.example.test/terms".into();
+        assert!(!status.agreement.is_valid());
     }
 
     #[cfg(unix)]
@@ -454,43 +596,56 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn deveco_auth_captures_the_browser_request_while_the_cli_waits() {
-        let url = "https://cn.devecostudio.huawei.com/console/DevEcoIDE/apply?port=10101&appid=1008&code=test";
+    async fn deveco_auth_reports_browser_request_while_the_cli_waits() {
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", "open \"$1\" && exec /bin/sleep 30", "fixture", url]);
-        let request = BrowserRequest::prepare(&std::env::temp_dir(), &mut command).unwrap();
+        command.args([
+            "-c",
+            "printf 'Opening browser for login...\\n'; exec /bin/sleep 30",
+        ]);
+        let (status, mut updates) = watch::channel(LoginState::Starting);
         let (cancel, cancelled) = watch::channel(false);
-        let output = cli_process::output_until_cancelled(
+        let output = run_login(
             &mut command,
-            Duration::from_secs(10),
+            &status,
             cancelled,
-            None,
+            Duration::from_secs(5),
+            |_, _| {},
         );
         tokio::pin!(output);
         tokio::select! {
             result = &mut output => panic!("CLI stopped before authorization: {result:?}"),
-            captured = tokio::time::timeout(Duration::from_secs(5), request.url()) => {
-                assert_eq!(captured.unwrap().unwrap().as_str(), url);
+            changed = updates.changed() => {
+                changed.unwrap();
+                assert!(matches!(*updates.borrow(), LoginState::BrowserRequested));
             }
         }
         cancel.send_replace(true);
-        assert_eq!(output.await.unwrap_err(), "CLI 操作已取消");
-        assert!(!request.0.join("url").exists());
-        let path = request.0.clone();
-        drop(request);
-        assert!(!path.exists());
+        assert!(output.await.unwrap_err().contains("CLI 操作已取消"));
     }
 
     #[cfg(unix)]
-    #[test]
-    fn deveco_auth_accepts_only_the_vendor_authorization_endpoint() {
-        for url in [
-            "http://cn.devecostudio.huawei.com/console/DevEcoIDE/apply",
-            "https://cn.devecostudio.huawei.com:999/console/DevEcoIDE/apply",
-            "https://cn.devecostudio.huawei.com@elsewhere.test/console/DevEcoIDE/apply",
-            "https://cn.devecostudio.huawei.com/elsewhere",
-        ] {
-            assert!(official_login_url(url).is_none(), "accepted {url}");
+    #[tokio::test]
+    async fn deveco_auth_offers_retry_without_stopping_a_slow_launch() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("30");
+        let (status, mut updates) = watch::channel(LoginState::Starting);
+        let (cancel, cancelled) = watch::channel(false);
+        let output = run_login(
+            &mut command,
+            &status,
+            cancelled,
+            Duration::from_millis(40),
+            |_, _| {},
+        );
+        tokio::pin!(output);
+        tokio::select! {
+            result = &mut output => panic!("Stopped a pending CLI: {result:?}"),
+            changed = updates.changed() => {
+                changed.unwrap();
+                assert!(matches!(*updates.borrow(), LoginState::BrowserUnconfirmed));
+            }
         }
+        cancel.send_replace(true);
+        assert!(output.await.unwrap_err().contains("CLI 操作已取消"));
     }
 }

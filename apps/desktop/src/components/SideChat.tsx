@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { useCallback, useEffect, useRef } from "react";
 import { patchSession, useHub } from "../lib/store";
 import { useToolDock, type ToolTab } from "../lib/tool-dock";
@@ -22,7 +23,11 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
     if (!target) return;
     patchSession(target.id, (session) => ({
       ...session,
-      name: `侧边聊天 · ${source?.name || "对话引用"}`.slice(0, 120),
+      name: translate(
+        "侧边聊天 · {0}",
+        "{0}",
+        source?.name || translate("对话引用", "Dialogue quotes"),
+      ).slice(0, 120),
       renamed: true,
       titleStatus: undefined,
       ...(source && {
@@ -62,7 +67,7 @@ export function SideChat({ tab, visible }: { tab: ToolTab; visible: boolean }) {
   );
 
   return (
-    <section className="side-chat" aria-label="侧边聊天" ref={host}>
+    <section className="side-chat" aria-label={translate("侧边聊天", "Side chat")} ref={host}>
       {remote && visible ? (
         <ComputerConversation
           key={tab.sideSessionId}

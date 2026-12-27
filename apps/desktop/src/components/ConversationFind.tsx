@@ -1,3 +1,4 @@
+import { t as translate } from "../lib/i18n";
 import { Button, Input } from "@lumo/ui";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import {
@@ -244,12 +245,12 @@ export function useConversationFind(
 
   const status = query
     ? failed
-      ? "查找失败"
+      ? translate("查找失败", "Search failed")
       : !current
-        ? "查找中…"
+        ? translate("查找中…", "Searching…")
         : current.total
           ? `${index + 1} / ${current.total}`
-          : "无匹配"
+          : translate("无匹配", "No matches")
     : "";
   const toolbar =
     open &&
@@ -258,7 +259,7 @@ export function useConversationFind(
       <div
         className="conversation-find"
         role="search"
-        aria-label="在当前会话查找消息"
+        aria-label={translate("在当前会话查找消息", "Find messages in this session")}
         onKeyDown={(event) => {
           if (composing.current || event.nativeEvent.isComposing) return;
           if (event.key === "Escape") {
@@ -281,8 +282,8 @@ export function useConversationFind(
             ref={input}
             className="lumo-composite-input"
             type="search"
-            aria-label="查找会话消息"
-            placeholder="查找会话消息"
+            aria-label={translate("查找会话消息", "Find messages")}
+            placeholder={translate("查找会话消息", "Find messages")}
             maxLength={500}
             value={value}
             onCompositionStart={() => (composing.current = true)}
@@ -299,13 +300,15 @@ export function useConversationFind(
         </div>
         <span className="conversation-find-count" role="status">
           {status}
-          {current?.incomplete && <small>部分记录不可用</small>}
+          {current?.incomplete && (
+            <small>{translate("部分记录不可用", "Some records are unavailable")}</small>
+          )}
         </span>
         <Button
           className="icon-button"
           type="button"
-          aria-label="上一个匹配"
-          title="上一个匹配（Shift+Enter）"
+          aria-label={translate("上一个匹配", "Previous match")}
+          title={translate("上一个匹配（Shift+Enter）", "Previous match (Shift+Enter)")}
           disabled={!current?.total}
           onClick={() => move(-1)}
         >
@@ -314,8 +317,8 @@ export function useConversationFind(
         <Button
           className="icon-button"
           type="button"
-          aria-label="下一个匹配"
-          title="下一个匹配（Enter）"
+          aria-label={translate("下一个匹配", "Next match")}
+          title={translate("下一个匹配（Enter）", "Next match (Enter)")}
           disabled={!current?.total}
           onClick={() => move(1)}
         >
@@ -324,8 +327,8 @@ export function useConversationFind(
         <Button
           className="icon-button"
           type="button"
-          aria-label="关闭会话查找"
-          title="关闭查找（Esc）"
+          aria-label={translate("关闭会话查找", "Close session search")}
+          title={translate("关闭查找（Esc）", "Close search (Esc)")}
           onClick={close}
         >
           <X size={15} />

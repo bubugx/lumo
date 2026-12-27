@@ -230,6 +230,7 @@ export async function call(command,args={}){
  if(command==='open_chat_image_preview'&&args.attachmentId==='menu-image')
    return {id:'menu-image-preview',url:'data:image/png;base64,'+${JSON.stringify(previewPng)}};
  if(command==='read_chat_attachment'){const text=window.__qaSourceTexts?.[args.attachmentId] || '# 上传资料\\n\\n用户上传的文件。';return {data:btoa(Array.from(new TextEncoder().encode(text),b=>String.fromCharCode(b)).join(''))};}
+ if(command==='read_preview_asset'){const text=window.__qaArtifactTexts?.[args.path] || 'File content: '+args.path;return {data:btoa(Array.from(new TextEncoder().encode(text),b=>String.fromCharCode(b)).join(''))};}
  if(command==='read_tool_image')return {data:${JSON.stringify(previewPng)},mime:'image/png'};
  if(command==='git_changes'||command==='git_change_baseline')return {repository:true,branch:'main',files:window.__changed?[{path:'src/main.ts',status:'M',additions:7,deletions:1,fingerprint:'after'}]:[]};
  if(command==='list_workspace_files')return args.path==='src'?[{name:'main.ts',path:'src/main.ts',directory:false}]:[{name:'src',path:'src',directory:true}];
@@ -247,7 +248,9 @@ export async function call(command,args={}){
   return;
  }
  return null;
-}`;
+}
+export const callWithProgress=async(command,args,onProgress)=>call(command,args);
+`;
       },
       transform(code, id) {
         if (
@@ -811,7 +814,40 @@ try {
     await inject("goal", { status: "complete" });
     await finish();
     pass(14, "普通消息排队自动接续、可立即发送；目标补充直接引导");
-    // 15: preserve IME composition DOM instead of serializing on each letter.
+    // A blocked goal clarification resumes the same execution identity instead
+    // of falling through to a new ordinary conversation run.
+    await reset();
+    await page.evaluate(() => {
+      const h = window.__qa.hub;
+      h.getState().update({
+        sessions: h.getState().sessions.map((t) => ({
+          ...t,
+          execution: {
+            id: "blocked-goal",
+            kind: "goal",
+            objective: "继续完成并验证目标",
+            status: "blocked",
+            detail: "需要补充信息或外部条件，处理后继续。",
+            createdAt: Date.now(),
+            elapsedMs: 100,
+            iterations: 1,
+            native: true,
+          },
+        })),
+      });
+      void h.getState().send("澄清：可以使用现有 Docker 环境继续验证");
+    });
+    await page.waitForFunction(
+      () =>
+        !!window.__request &&
+        window.__request.prompt.includes("可以使用现有 Docker 环境继续验证") &&
+        window.__qa.hub.getState().sessions[0].execution?.status === "active",
+    );
+    assert.equal(await page.evaluate(() => window.__qa.hub.getState().sessions.length), 1);
+    await inject("goal", { status: "complete" });
+    await finish();
+    pass(15, "等待澄清的目标收到补充后沿用原目标和执行会话继续运行");
+    // 16: preserve IME composition DOM instead of serializing on each letter.
     await reset();
     await editor().fill("");
     await editor().click();
@@ -822,7 +858,7 @@ try {
     await compose("compositionend", "mpc");
     await page.keyboard.insertText(" next");
     assert.equal(await editor().textContent(), "mpc next");
-    pass(15, "输入法组合输入转英文后字母保持连续");
+    pass(16, "输入法组合输入转英文后字母保持连续");
     // Regressions reported on Nov 4. Exercise the production UI, including the
     // DOM composition shape that was absent from the earlier input test.
     await reset();
@@ -1093,12 +1129,13 @@ try {
         ],
       });
     });
-    assert.equal(await page.locator(".message-changes button[title]").count(), 10);
-    await page.getByRole("button", { name: "展开其余 4 个文件", exact: true }).click();
-    assert.equal(await page.locator(".message-changes button[title]").count(), 14);
-    await page.getByRole("button", { name: "收起变更", exact: true }).click();
-    assert.equal(await page.locator(".message-changes button[title]").count(), 10);
-    pass("N11", "文件变更默认10项，可展开全部并收起");
+    const changedFiles = page.locator(".message-changes .message-change-row");
+    assert.equal(await changedFiles.count(), 3);
+    await page.getByRole("button", { name: "再显示 11 个文件", exact: true }).click();
+    assert.equal(await changedFiles.count(), 14);
+    await page.getByRole("button", { name: "收起文件", exact: true }).click();
+    assert.equal(await changedFiles.count(), 3);
+    pass("N11", "文件变更默认3项，可展开全部并收起");
     await page.getByRole("button", { name: "查看变更", exact: true }).click();
     await page.locator(".monaco-diff-editor .line-delete").waitFor();
     const layout = await page.evaluate(() => ({
