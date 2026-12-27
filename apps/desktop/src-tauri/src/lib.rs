@@ -128,6 +128,88 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, io::Write, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
+/// Tao initializes GTK even when headless mode has no windows. Keep the Host
+/// usable on servers without a desktop session by giving GTK a private Xvfb
+/// display. The parent-death signal prevents the helper from outliving Lumo.
+#[cfg(target_os = "linux")]
+struct HeadlessDisplay(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for HeadlessDisplay {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_headless_display(headless: bool) -> Result<Option<HeadlessDisplay>, String> {
+    if !headless {
+        return Ok(None);
+    }
+    if let Some(display) = std::env::var_os("DISPLAY").filter(|value| !value.is_empty()) {
+        let available = std::process::Command::new("xdpyinfo")
+            .env("DISPLAY", &display)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if available {
+            return Ok(None);
+        }
+    }
+    use std::io::BufRead;
+    use std::os::unix::process::CommandExt;
+    let parent = std::process::id() as libc::pid_t;
+    let mut command = std::process::Command::new("Xvfb");
+    command
+        .args(["-displayfd", "1", "-screen", "0", "1x1x24", "-nolisten", "tcp"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Lumo 已退出"));
+            }
+            Ok(())
+        });
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("无图形环境时启动 Headless Host 需要 Xvfb：{error}"))?;
+    let mut display = String::new();
+    let result = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Xvfb 没有返回显示编号".to_owned())
+        .and_then(|stdout| {
+            std::io::BufReader::new(stdout)
+                .read_line(&mut display)
+                .map_err(|error| format!("无法读取 Xvfb 显示编号：{error}"))
+        });
+    if let Err(error) = result {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    let display = display.trim();
+    if display.is_empty() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Xvfb 返回了空显示编号".into());
+    }
+    std::env::set_var("DISPLAY", format!(":{display}"));
+    Ok(Some(HeadlessDisplay(child)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn ensure_headless_display(_headless: bool) -> Result<Option<()>, String> {
+    Ok(None)
+}
+
 // WebView2 requires a consistent style for views sharing a data directory.
 fn webview_scroll_bar_style() -> tauri::webview::ScrollBarStyle {
     #[cfg(windows)]
@@ -2988,6 +3070,8 @@ fn open_browser(app: AppHandle, url: String) -> Result<(), String> {
 pub fn run() {
     let launch_started = std::time::Instant::now();
     let headless = std::env::args().any(|arg| arg == "--headless-host");
+    let _headless_display =
+        ensure_headless_display(headless).expect("Lumo 无法为 Headless Host 准备图形后端");
     let mut context = tauri::generate_context!();
     if headless {
         context.config_mut().app.windows.clear();
@@ -3233,6 +3317,8 @@ pub fn run() {
             }
             host_queue_runtime::start_all(app.handle().clone());
             if headless {
+                let owner = app.handle().clone();
+                tauri::async_runtime::spawn(async move { remote::resume_host_pairing(owner).await });
                 headless_host::start(app.handle().clone(), destination.clone());
             }
             task_inbox::automation::start(app.handle().clone());
@@ -3956,6 +4042,16 @@ mod git_tests {
             .unwrap()
             .contains("+++ b/new.txt"));
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod headless_display_tests {
+    use super::ensure_headless_display;
+
+    #[test]
+    fn non_headless_launch_does_not_start_a_display_helper() {
+        assert!(ensure_headless_display(false).unwrap().is_none());
     }
 }
 

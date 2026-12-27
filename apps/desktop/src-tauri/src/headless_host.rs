@@ -194,6 +194,11 @@ async fn handle_connection(mut socket: TcpStream, app: AppHandle, token: Arc<Str
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let result = if request["token"].as_str() != Some(token.as_str()) {
         Err("Host 身份验证失败".into())
+    } else if !request
+        .get("params")
+        .is_none_or(serde_json::Value::is_object)
+    {
+        Err("Host 请求参数必须为对象".into())
     } else {
         dispatch(
             &app,

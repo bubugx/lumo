@@ -68,6 +68,13 @@ assert(description.capabilities.includes("project_create_v1"));
 checks.push("host.describe advertises versioned headless capabilities");
 
 assert.deepEqual(await call("project.list"), { projects: [] });
+await assert.rejects(call("project.create", []), /请求参数必须为对象/);
+checks.push("non-object RPC parameters are rejected before dispatch");
+await assert.rejects(
+  call("project.create", { requestId: "contract-project-missing-path", name: "Missing path" }),
+  /缺少 path/,
+);
+checks.push("project.create validates required fields");
 const first = await call("project.create", {
   requestId: "contract-project-1",
   name: "Contract project",

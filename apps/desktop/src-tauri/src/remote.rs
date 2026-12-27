@@ -5,7 +5,7 @@ pub mod screen;
 mod transport;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, State, Webview};
+use tauri::{AppHandle, Emitter, Manager, State, Webview};
 use tokio::{
     sync::{mpsc, Mutex},
     task::JoinHandle,
@@ -36,6 +36,52 @@ fn remote_channel(channel: Option<String>) -> Result<String, String> {
     }
     Ok(channel)
 }
+
+/// A headless Host has no renderer to reconnect a trusted desktop pairing.
+/// Restore that one long-lived relay session after native state is ready.
+pub(crate) async fn resume_host_pairing(app: AppHandle) {
+    if app
+        .state::<Relay>()
+        .0
+        .lock()
+        .await
+        .collaboration_access()
+        .is_none()
+    {
+        return;
+    }
+    let pairing = match transport::saved(&app, "desktop") {
+        Ok(value) if value["trusted"] == true && value["revokePending"] != true => value,
+        _ => return,
+    };
+    let required = |key: &str| {
+        pairing[key]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("配对记录缺少 {key}"))
+    };
+    let config = match (
+        required("server"),
+        required("room"),
+        required("desktopToken"),
+        required("key"),
+    ) {
+        (Ok(server), Ok(room), Ok(token), Ok(key)) => transport::Config {
+            server,
+            room,
+            token,
+            key: Some(key),
+            connection_id: format!("headless-{}", uuid::Uuid::new_v4()),
+            channel: "desktop".into(),
+        },
+        _ => return,
+    };
+    if let Err(error) = transport::connect(app, None, config).await {
+        eprintln!("无法恢复 Headless Host 远程配对：{error}");
+    }
+}
+
 fn credential_key(channel: &str) -> String {
     match channel { "mobile" => "remote:pairing:mobile".into(), "desktop" => "remote:pairing".into(), _ => format!("remote:pairing:{channel}") }
 }

@@ -29,6 +29,7 @@ docker run --rm \
       libgtk-3-dev \
       libayatana-appindicator3-dev \
       librsvg2-dev \
+      xvfb \
       patchelf
 
     node_version=22.13.0
