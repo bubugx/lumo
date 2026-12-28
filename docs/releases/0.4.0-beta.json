@@ -1,0 +1,4 @@
+{
+  "version": "0.4.0-beta",
+  "notes": "- 新增 Linux x86-64 和 ARM64 桌面 AppImage，以及可在无图形环境独立运行的 Lumo Server（DEB 和 tar.gz）。\n- macOS、Windows 和 Linux 提供 Lumo CLI，可启动后台 Host、连接、查看状态和停止。Linux Server 支持在终端前台运行，也可使用 systemd 用户服务。\n- 桌面和移动端可连接持续运行的 Host，继续会话并执行任务与工作流。完善项目工作台、文件与 Git 变更查看，以及模型高级设置中的自定义请求头。\n- 同批提供采用独立版本号的 Android 伴侣应用预览包。\n\n[官网下载 Beta 预览版](https://lumo.org.cn/download?channel=beta) · [安装与 CLI 使用指南](https://lumo.org.cn/docs/guide/headless)"
+}
