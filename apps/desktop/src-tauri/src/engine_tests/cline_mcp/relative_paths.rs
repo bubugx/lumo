@@ -105,7 +105,6 @@ async fn relative_native_mcp_is_merged_per_task_and_temporary_files_follow_the_p
             Arc::new(move |event| {
                 let _ = tx.send(event);
             }),
-            None,
             true,
             None,
         )

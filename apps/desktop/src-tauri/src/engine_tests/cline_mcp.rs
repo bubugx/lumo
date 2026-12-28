@@ -38,7 +38,6 @@ async fn cline_launch_and_restart_read_native_mcp_settings_and_cleanup() {
             Arc::new(move |e| {
                 let _ = tx.send(e);
             }),
-            None,
             true,
             None,
         )
@@ -153,7 +152,6 @@ async fn installed_cline_mcp_works_on_desktop_reuse_and_cli_restart() {
             Arc::new(move |event| {
                 let _ = tx.send(event);
             }),
-            None,
             true,
             None,
         )

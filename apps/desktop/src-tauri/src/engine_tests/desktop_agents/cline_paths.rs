@@ -129,7 +129,6 @@ async fn relative_data_dir_keeps_catalog_credentials_and_connections_in_the_task
             Arc::new(move |event| {
                 let _ = tx.send(event);
             }),
-            None,
             true,
             None,
         )

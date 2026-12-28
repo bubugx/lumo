@@ -121,7 +121,6 @@ async fn installed_kimi_code_mcp_works_on_reuse_and_restart() {
             Arc::new(move |event| {
                 let _ = tx.send(event);
             }),
-            None,
             true,
             None,
         )

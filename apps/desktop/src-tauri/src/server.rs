@@ -81,8 +81,7 @@ impl Server {
             std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))
                 .map_err(|error| error.to_string())?;
         }
-        let base = std::env::var("PATH").unwrap_or_default();
-        let path = crate::agent_launch_path::local_search_path(&base);
+        let path = crate::shell_path();
         let file = crate::data_home::initialize(root, root)?;
         if !file.is_file() {
             let search = cli_install::managed_path(root, &path);

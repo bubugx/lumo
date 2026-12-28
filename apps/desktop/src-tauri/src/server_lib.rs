@@ -34,6 +34,10 @@ mod workspace_history;
 
 mod server;
 pub use server::run;
+
+fn shell_path() -> String {
+    agent_launch_path::local_search_path(&std::env::var("PATH").unwrap_or_default())
+}
 mod a2a;
 mod agent_launch_path;
 mod desktop_agents;
