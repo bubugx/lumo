@@ -6,7 +6,8 @@ import { parseEnv } from "node:util";
 import { resolve, delimiter } from "node:path";
 import { serviceOrigin } from "./deployment-environment.mjs";
 import { buildDevPlugins } from "./desktop-dev-plugins.mjs";
-import { macosBuildConfig, verifyMacosApp } from "./macos-signing.mjs";
+import { betaBundleInfo, macosBuildConfig, verifyMacosApp } from "./macos-signing.mjs";
+import { isBetaRelease } from "./lib/release-version.mjs";
 const root = resolve(import.meta.dirname, "..");
 const desktop = resolve(root, "apps/desktop");
 const env = { ...process.env };
@@ -120,6 +121,16 @@ if (macos && ["build", "bundle"].includes(args[0]) && !args.includes("--no-bundl
 const overrideDirectory = mkdtempSync(resolve(tmpdir(), "lumo-tauri-"));
 process.on("exit", () => rmSync(overrideDirectory, { recursive: true, force: true }));
 const overridePath = resolve(overrideDirectory, "tauri.override.json");
+if (macos && production) {
+  const version = readFileSync(resolve(desktop, "version.txt"), "utf8").trim();
+  if (isBetaRelease(version)) {
+    const infoPlist = resolve(overrideDirectory, "Info.plist");
+    betaBundleInfo(resolve(desktop, "src-tauri/Info.plist"), infoPlist, version);
+    macosConfig.bundle ??= {};
+    macosConfig.bundle.macOS ??= {};
+    macosConfig.bundle.macOS.infoPlist = infoPlist;
+  }
+}
 writeFileSync(
   overridePath,
   JSON.stringify({

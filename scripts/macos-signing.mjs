@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { copyFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isBetaRelease } from "./lib/release-version.mjs";
 export const { certificateSha1, developerIdTeam } = JSON.parse(
   readFileSync(new URL("../apps/desktop/src-tauri/macos-signing.json", import.meta.url), "utf8"),
 );
@@ -39,6 +40,18 @@ function run(command, args) {
   return result.stdout + result.stderr;
 }
 
+export function betaBundleInfo(source, destination, version) {
+  copyFileSync(source, destination);
+  // Apple bundle version fields are numeric. Tauri and its signed updates retain SemVer.
+  const core = version.replace(/-beta$/, "");
+  for (const [key, value] of Object.entries({
+    CFBundleShortVersionString: core,
+    CFBundleVersion: core,
+    LumoReleaseVersion: version,
+  }))
+    run("/usr/bin/plutil", ["-insert", key, "-string", value, destination]);
+}
+
 export function verifyMacosApp(app, environment, { version, development = false } = {}) {
   const config = macosBuildConfig(environment, { development });
   const identifier = config.identifier || "studio.lumo.desktop";
@@ -62,18 +75,22 @@ export function verifyMacosApp(app, environment, { version, development = false 
     plist,
   ]).trim();
   if (bundleId !== identifier) throw Error(`macOS bundle identifier must be ${identifier}`);
-  if (
-    version &&
-    run("/usr/bin/plutil", [
-      "-extract",
-      "CFBundleShortVersionString",
-      "raw",
-      "-o",
-      "-",
-      plist,
-    ]).trim() !== version
-  )
-    throw Error("macOS application version does not match the release");
+  if (version) {
+    const readVersion = (key) =>
+      run("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", plist]).trim();
+    const beta = isBetaRelease(version);
+    const core = version.replace(/-beta$/, "");
+    if (
+      readVersion("CFBundleShortVersionString") !== core ||
+      (beta &&
+        (readVersion("CFBundleVersion") !== core ||
+          readVersion("LumoReleaseVersion") !== version)) ||
+      (!beta &&
+        spawnSync("/usr/bin/plutil", ["-extract", "LumoReleaseVersion", "raw", "-o", "-", plist])
+          .status === 0)
+    )
+      throw Error("macOS application version does not match the release");
+  }
   if (development || environment.LUMO_MACOS_CHECK_BUILD === "1") return;
   if (environment.LUMO_MACOS_PREPARE === "1") return;
   if (environment.LUMO_MACOS_DEVELOPER_ID === "1") {

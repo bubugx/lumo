@@ -65,6 +65,7 @@ test("publication preparation runs in an isolated checkout without installing wo
     "scripts/deployment-environment.mjs",
     "scripts/lib/release-github.mjs",
     "scripts/lib/release-location.mjs",
+    "scripts/lib/release-version.mjs",
     "scripts/lib/release-publication.mjs",
     "scripts/lib/release-platforms.mjs",
   ])
