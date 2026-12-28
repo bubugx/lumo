@@ -183,7 +183,7 @@ pub(super) fn dispatch(
     }
 }
 
-pub(super) fn import(
+pub(crate) fn import(
     file: &Path,
     room: &str,
     args: &Value,

@@ -195,14 +195,6 @@ pub(crate) fn command(program: &str, path: &str, cwd: &std::path::Path, agent: &
     command
 }
 
-pub(crate) const AGREEMENT_REQUIRED: &str = "DevEco Code 需要确认产品协议。请在运行 Agent 的电脑上打开「设置 → Agents → DevEco Code → 使用设置」，阅读并确认产品协议后重试。";
-
-pub(crate) fn is_agreement_rejection(text: &str) -> bool {
-    matches!(text.trim(),
-        "Review the product agreements in DevEco Code or run `deveco auth consent` on the server before continuing."
-        | "The DevEco Code service agreements changed. Review and accept them before retrying your request.")
-}
-
 pub(crate) fn default_agent(agent: &Agent) -> Result<(), String> {
     if agent.id != "deveco" || agent.protocol != "acp" || agent.instance_id.is_some() {
         return Err("请选择 DevEco Code 的默认账号。".into());

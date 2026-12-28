@@ -37,6 +37,7 @@ import {
 import { ApprovalCard } from "./ApprovalCard";
 import { ShieldCheck, Loader2, Check, Copy, FileText } from "lucide-react";
 import { MessageMarkdown } from "./MessageMarkdown";
+import { messageMentionNames } from "../lib/message-mentions";
 import {
   messageFailureText,
   stoppedPendingRecord,
@@ -355,28 +356,26 @@ export const MessageView = memo(function MessageView({
   );
   const s = useHub.getState();
   const send = source?.send || s.send;
+  const mentionCatalog = useHub(
+    useShallow(({ resources, roles, plugins, agents }) =>
+      !source && m.role === "user" && !m.mentionNames?.length
+        ? { resources, roles, plugins, agents }
+        : undefined,
+    ),
+  );
   const mentionNames = useMemo(
     () =>
-      source
-        ? m.mentionNames
+      mentionCatalog
+        ? [
+            ...messageMentionNames(m, mentionCatalog),
+            ...mentionCatalog.resources.map((resource) => resource.name),
+            ...mentionCatalog.roles.map((role) => role.name),
+            ...mentionCatalog.plugins.map((plugin) => plugin.manifest.name),
+          ]
         : m.role === "user"
-          ? [
-              ...s.resources.map((resource) => resource.name),
-              ...s.roles.map((role) => role.name),
-              ...s.plugins.map((plugin) => plugin.manifest.name),
-              ...(m.mentionIds || []).flatMap((id) => {
-                const path = /^(file|directory):(.+)$/.exec(id);
-                if (!path) return [];
-                const name =
-                  path[2]
-                    .replace(/[\\/]+$/, "")
-                    .split(/[\\/]/)
-                    .pop() || "";
-                return path[1] === "directory" ? [name + "/", name] : [name];
-              }),
-            ]
+          ? (m.mentionNames ?? [])
           : undefined,
-    [source, m.role, m.mentionNames, m.mentionIds, s.resources, s.roles, s.plugins],
+    [mentionCatalog, m],
   );
   const trackedTask = useTaskInbox((state) =>
     state.page.items.find(

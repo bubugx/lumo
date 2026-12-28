@@ -271,6 +271,32 @@ export function activate(context: vscode.ExtensionContext) {
           await vscode.commands.executeCommand("workbench.extensions.search", args.query);
         else await vscode.commands.executeCommand("workbench.view.extensions");
         return { opened: true };
+      case "gitlens": {
+        const id = "eamodio.gitlens";
+        const git = vscode.workspace.getConfiguration("git");
+        // GitLens obtains the Git binary from VS Code's Git extension. Enable it in
+        // Lumo's isolated editor profile before GitLens activates or is installed.
+        if (git.inspect<boolean>("enabled")?.globalValue === false) {
+          await git.update("enabled", true, vscode.ConfigurationTarget.Global);
+        }
+        const extension = vscode.extensions.getExtension(id);
+        if (!extension) {
+          return executeAction({ action: "extensions", args: { query: `@id:${id}` } });
+        }
+        managerOpen = true;
+        searchOpen = false;
+        if (!managementTabs) managementTabs = new Set(tabs());
+        const containers = extension.packageJSON.contributes?.viewsContainers?.activitybar;
+        const container = Array.isArray(containers)
+          ? (containers.find((item) => item.id === "gitlens") ?? containers[0])
+          : undefined;
+        if (container?.id) {
+          await vscode.commands.executeCommand(`workbench.view.extension.${container.id}`);
+        } else {
+          await vscode.commands.executeCommand("gitlens.showGraph");
+        }
+        return { opened: true };
+      }
       case "install":
         await vscode.commands.executeCommand(
           "workbench.extensions.installExtension",

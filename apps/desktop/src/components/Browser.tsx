@@ -16,6 +16,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { call, desktop, errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import { normalizeBrowserUrl } from "../lib/browser";
+import { pollBrowser } from "../lib/browser-poll";
 import { restoreToolTab } from "../lib/tool-resources";
 import { useToolDock, type ToolTab } from "../lib/tool-dock";
 export type BrowserReference = {
@@ -31,6 +32,53 @@ export type BrowserReference = {
 const hiddenBounds = { x: 0, y: 0, width: 0, height: 0 };
 const browserLoadTimeout = 15_000;
 const nativeOperations = new Map<string, Promise<unknown>>();
+const backgroundSnapshots = new Map<string, { url: string; capture: Promise<string | null> }>();
+
+function backgroundSnapshot(tabId: string, url: string) {
+  const pending = backgroundSnapshots.get(tabId);
+  if (pending) {
+    if (pending.url === url) return pending.capture;
+    // A previous document can still have a capture in WebKit. Keep only one
+    // in flight for this tab and never display its result for the new URL.
+    return pending.capture.then(
+      () => null,
+      () => null,
+    );
+  }
+  const capture = call<string | null>("browser_snapshot", { tabId }).finally(() =>
+    backgroundSnapshots.delete(tabId),
+  );
+  backgroundSnapshots.set(tabId, { url, capture });
+  return capture;
+}
+
+async function overlaySnapshot(tabId: string, url: string) {
+  let timer: number | undefined;
+  let expired = false;
+  try {
+    return await Promise.race([
+      backgroundSnapshot(tabId, url)
+        .then(async (source) => {
+          if (!source || expired) return;
+          const image = new Image();
+          image.src = source;
+          await image.decode();
+          return source;
+        })
+        .catch(() => undefined),
+      // The native surface must yield to input menus and dialogs even when
+      // WebKit is too busy to supply a still frame.
+      new Promise<undefined>((resolve) => {
+        timer = window.setTimeout(() => {
+          expired = true;
+          resolve(undefined);
+        }, 80);
+      }),
+    ]);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
 function pickerTheme() {
   const root = document.documentElement;
@@ -87,6 +135,7 @@ export function Browser({
   const tabId = tab.browserId || tab.id;
   const [url, setUrl] = useState("");
   const [current, setCurrent] = useState("");
+  const hasPage = Boolean(current);
   const [localFile, setLocalFile] = useState<{
     path: string;
     content: string;
@@ -138,27 +187,26 @@ export function Browser({
   }, [current, visible, activeSession, tabId]);
   useEffect(() => {
     if (!pixelMirror || !visible || !current || localFile || annotation) return;
-    let disposed = false,
-      timer: ReturnType<typeof setTimeout>;
-    const capture = async () => {
-      try {
-        if (document.hidden) return;
-        const source = await call<string | null>("browser_snapshot", { tabId });
-        if (disposed || !source) return;
+    let disposed = false;
+    const polling = pollBrowser(
+      async () => {
+        const source = await backgroundSnapshot(tabId, current);
+        if (disposed || document.hidden) return;
+        if (!source) throw Error("Browser frame unavailable");
+        if (mirrorImage.current?.getAttribute("src") === source) return;
         const image = new Image();
         image.src = source;
         await image.decode();
-        if (!disposed && mirrorImage.current) mirrorImage.current.src = source;
-      } catch {
-        /* Retain the previous frame while navigation finishes. */
-      } finally {
-        if (!disposed) timer = setTimeout(capture, 1000);
-      }
-    };
-    void capture();
+        if (!disposed && !document.hidden && mirrorImage.current) mirrorImage.current.src = source;
+      },
+      1000,
+      () => !document.hidden,
+    );
+    document.addEventListener("visibilitychange", polling.wake);
     return () => {
       disposed = true;
-      clearTimeout(timer);
+      polling.stop();
+      document.removeEventListener("visibilitychange", polling.wake);
     };
   }, [pixelMirror, visible, current, tabId, localFile, annotation]);
   useEffect(() => {
@@ -244,20 +292,20 @@ export function Browser({
     };
   }, [tabId]);
   useEffect(() => {
-    if (!desktop || !visible || !current || localFile) return;
-    const sync = () => {
-      if (!document.hidden) void call("browser_action", { action: "sync", tabId }).catch(() => {});
-    };
-    const timer = setInterval(sync, 500);
-    window.addEventListener("focus", sync);
-    document.addEventListener("visibilitychange", sync);
-    sync();
+    if (!desktop || !visible || !hasPage || localFile) return;
+    const polling = pollBrowser(
+      () => call<void>("browser_action", { action: "sync", tabId }),
+      500,
+      () => !document.hidden,
+    );
+    window.addEventListener("focus", polling.wake);
+    document.addEventListener("visibilitychange", polling.wake);
     return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", sync);
-      document.removeEventListener("visibilitychange", sync);
+      polling.stop();
+      window.removeEventListener("focus", polling.wake);
+      document.removeEventListener("visibilitychange", polling.wake);
     };
-  }, [tabId, visible, current, localFile]);
+  }, [tabId, visible, hasPage, localFile]);
   useEffect(() => {
     if (!desktop || !picking) return;
     const syncTheme = () =>
@@ -314,7 +362,7 @@ export function Browser({
     let lastLayout = "";
     let revision = 0,
       disposed = false;
-    let preparing: Promise<void> | undefined;
+    let preparing: Promise<string | undefined> | undefined;
     const painted = () =>
       new Promise<void>((resolve) =>
         requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
@@ -338,19 +386,14 @@ export function Browser({
         lastLayout = signature;
         const version = ++revision;
         void (async () => {
-          if (blocked || (dragging && !passthrough))
-            await (preparing ??= (async () => {
-              const source = await call<string | null>("browser_snapshot", { tabId }).catch(
-                () => null,
-              );
-              if (!source || disposed) return;
-              const image = new Image();
-              image.src = source;
-              await image.decode();
-              if (disposed) return;
+          if (blocked) {
+            const source = await (preparing ??= overlaySnapshot(tabId, current));
+            if (disposed || revision !== version) return;
+            if (source) {
               setResizeSnapshot(source);
               await painted();
-            })());
+            }
+          }
           if (disposed || revision !== version) return;
           await setNativeLayout(show ? bounds : hiddenBounds, show, mirror, passthrough);
           if (!dragging && !blocked) {

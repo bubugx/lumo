@@ -1,6 +1,6 @@
 # 客户端验证、版本、发布与官网同步
 
-本流程管理桌面客户端版本、四个平台的构建产物、GitHub Release、官网下载清单与桌面签名更新。服务端部署、移动端版本号和 npm 插件发布继续使用各自的版本与入口。
+本流程管理桌面客户端版本、macOS、Windows、Android、Linux 桌面版和 Linux Server 构建产物、GitHub Release、官网下载清单与桌面签名更新。服务端部署、移动端版本号和 npm 插件发布继续使用各自的版本与入口。
 
 ## 分支与发布
 
@@ -20,7 +20,7 @@ flowchart TD
   B --> C[版本元数据同步，分支 Verify 通过]
   C --> T[推送指向该提交的 vX.Y.Z tag]
   T --> D[固定源码、写入预检和签名预检]
-  D --> E[四平台构建、校验附件、公开 GitHub Release]
+  D --> E[构建各架构、校验附件、公开 GitHub Release]
   E --> F[官网同步和公网验收]
   F --> G[CI 通过 PR 把发布提交合入 main]
 ```
@@ -51,12 +51,16 @@ flowchart TD
    git push origin refs/tags/v0.2.16
    ```
 
-4. `Client release` 检查 tag、远端发布分支、桌面版本和成功的 Verify 是否指向同一提交，并固定通过 Verify 的工具版本。它复用签名预检及四平台构建（macOS ARM64、macOS Intel、Windows x64、Android），生成 `release-provenance.json`，核对源码、版本、服务地址、SHA-256 和更新签名后公开 GitHub Release。
+4. `Client release` 检查 tag、远端发布分支、桌面版本和成功的 Verify 是否指向同一提交，并固定通过 Verify 的工具版本。它构建 macOS ARM64、macOS Intel、Windows x64、Android、Linux x86-64 和 Linux ARM64，生成 `release-provenance.json`，核对源码、版本、服务地址、SHA-256 和适用的更新签名后公开 GitHub Release。
 5. 官网重新下载并核对公开附件，登记下载清单和更新信息，实际验签并检查更新接口。通过后 CI 创建发布 PR，使用 GitHub 的合并接口和必需检查把原始 tag 提交合入 `main`，再启动一次主分支 Verify。发布分支可在回合后清理。官网验收失败时，已公开的 Release 保留，自动回合等待官网重试成功。
 
 发布分支的单提交版本更新可以复用其父提交在 `main` 上通过的原生检查。Verify 会核对桌面 package、Tauri 配置和 Cargo 文件仅更新版本字段，并继续跑工作区检查与版本校验。无法确认父提交、文件内容或验证结果时，执行完整原生检查。
 
 桌面 macOS ARM64、macOS Intel、Windows x64 的签名更新与 Android APK 同批分发。Android 保持现有独立移动版本和开发预览签名，不将其声明为正式应用商店签名包；Apple 持久应用身份签名与 Tauri 更新签名也继续分别校验。
+
+Linux x86-64 和 ARM64 各发布一个桌面版 AppImage，以及 Server 的 `.deb` 和 `.tar.gz`。两个架构都在 Ubuntu 24.04 原生 runner 上构建。上传前从 DEB 和 tar.gz 分别提取并比对 CLI 与 systemd 单元，检查动态库依赖，再在没有图形显示的条件下运行 Server 验收。AppImage 在虚拟显示中验证命令行的后台启动、连接和停止，同时验证无参数启动时窗口可见、工作台初始化完成。官网按架构和用途登记下载项，公网验收逐个下载核对字节数和 SHA-256。[Linux Server 指南](headless-host-linux.md)
+
+首次正式发布前，可在已通过 Verify 的 `main` 上手动运行 `Client release`，选择 `mode=check`。检查构建上传两种架构的 Linux 包，正式发布使用相同的构建和验收步骤。Windows 构建会运行安装器，通过注册后的 `lumo.exe` 验证 CLI。macOS 构建在 runner 与包架构相同时运行包内的 CLI。
 
 ## 一次性仓库配置
 
@@ -104,20 +108,20 @@ flowchart TD
 
 轮换 Apple 凭据或切换 runner 后，可以从 `main` 手动运行 **Test macOS release signing**。它用当前已公开版本的 ARM64 和 Intel 安装 ZIP 检验真实 Developer ID 签名、公证凭据、贴票据和 Gatekeeper，验证结果显示在 Actions 任务状态中，公证提交记录保存在 Apple 服务端。
 
-在 Actions → Client release → Run workflow，工作流分支选择 `main`，正式发布恢复时在 `ref` 填原 tag。四平台检查构建可使用通过 Verify 的 `main` 提交，留空使用当前工作流提交。
+在 Actions → Client release → Run workflow，工作流分支选择 `main`，正式发布恢复时在 `ref` 填原 tag。检查构建可使用通过 Verify 的 `main` 提交，留空使用当前工作流提交。
 
 | mode | 行为 |
 | --- | --- |
-| `check` | 四平台检查构建，桌面使用临时更新密钥，macOS 使用独立检查身份；不创建 tag 或 Release |
+| `check` | 检查各平台的构建，桌面使用临时更新密钥，macOS 使用独立检查身份；不创建 tag 或 Release |
 | `draft` | 构建并完整校验，上传为草稿 Release，不同步官网 |
 | `publish` | 构建、校验、公开 Release 并同步官网；已有公开 Release 时直接进入同步，不重建附件 |
 | `sync` | 从已公开的 Release 重试官网同步与公网验证。有对应发布分支时，成功后继续处理合入 main 的 PR |
 
 构建失败时可重跑失败 job；同一 workflow run 已成功的平台产物保留 14 天。版号 tag 和预检创建的私有草稿固定到原始已验证提交。修复构建环境或发布工具时可以继续重试同一版本；若必须改变产品源码，需要递增版本，不能移动既有 tag。上传失败时，已创建的同源 tag 与草稿继续使用；草稿中的不完整或不匹配附件可以替换。正式公开后，附件不允许删除、替换或改变源提交。
 
-例如，只有 macOS Intel 构建失败时，在该运行选择 **Re-run failed jobs**。不要选择 Re-run all jobs，否则会主动重编译另外三个已经成功的平台。
+例如，只有 macOS Intel 构建失败时，在该运行选择 **Re-run failed jobs**，复用其他已经成功的平台产物。
 
-四个平台已构建成功、发布步骤失败时，可以在新的手动运行中选择 `source=build`，`ref` 填原版本标签 `vX.Y.Z`，`artifact_run_id` 填原 `Client release` 运行 ID，并使用 `mode=draft` 或 `publish`。工作流验证原运行来自本仓库，且对应来源通过 Verify、四个平台 build 均成功后，直接下载同一批产物，再完整核对来源、版本、哈希与签名。产物过期或任一平台未成功时，需要重新构建。
+各平台均已构建成功、发布步骤失败时，可以在新的手动运行中选择 `source=build`，`ref` 填原版本标签 `vX.Y.Z`，`artifact_run_id` 填原 `Client release` 运行 ID，并使用 `mode=draft` 或 `publish`。工作流验证原运行来自本仓库，且对应来源通过 Verify、所需 build 均成功后，直接下载同一批产物，再完整核对来源、版本、哈希与签名。产物过期或任一平台未成功时，需要重新构建。
 
 这一恢复入口使用当前已通过主分支 Verify 的工作流提交中的发布工具，客户端版本配置和产物仍固定在原标签指向的提交。发布分支尚未合入 `main` 时，直接填写提交 SHA 会导致版本计划失败。已公开版本的分发可以用 `mode=sync` 和原版本标签恢复，无需填写原运行 ID。GitHub 的按标签查询不返回草稿；发布器会另外分页查找草稿，同标签有多个草稿时稳定恢复最早的一个。
 
@@ -138,7 +142,7 @@ flowchart TD
 
 当 macOS 签名或公证失败时，在原运行选择 **Re-run failed jobs**，可使用已有的 `prepared-mac-*` 归档。旧版工作流需要恢复时，可从 `main` 运行 **Client release macOS recovery**，填写原构建运行 ID、原标签及其提交，然后将恢复运行 ID 填到 **Client release** 的 `artifact_run_id`。
 
-复用归档时，计划阶段要求旧运行为本仓库已经完成的 Client release，并且 tag 或主分支来源通过 Verify，四个平台均有成功构建记录，并且四份 `client-<platform>` 归档未过期。支持直接构建 job、历史可复用工作流 job 和独立 macOS 恢复工作流。下载后仍重新核对产品来源、版本、哈希和签名。同步一个已经公开的版本时，不要求保留这些构建归档。
+复用归档时，计划阶段要求旧运行为本仓库已经完成的 Client release，并且 tag 或主分支来源通过 Verify，所需平台均有成功构建记录，对应的 `client-<platform>` 归档未过期。支持直接构建 job、历史可复用工作流 job 和独立 macOS 恢复工作流。下载后仍重新核对产品来源、版本、哈希和签名。同步一个已经公开的版本时，不要求保留这些构建归档。
 
 GitHub 读取请求遇到网络错误、429、部分 5xx 或明确限流的 403 时，最多尝试三次，单次重试等待不超过 5 秒。普通权限 403、404、较长限流直接失败，错误保留 HTTP 状态、GitHub request ID、结构化错误消息和要求的权限；凭据与控制字符会被过滤。POST、PATCH 和上传不做盲目重试；重跑发布步骤时先读取既有草稿和附件，再补齐缺失内容。
 
@@ -156,10 +160,12 @@ Intel macOS runner 可通过仓库变量 `LUMO_MACOS_INTEL_RUNNER` 统一选择�
 | macOS Intel | `macos-26-intel` | 原生 `x86_64-apple-darwin`，沿用已有 Rust 缓存 key |
 | Windows x64 | `windows-2025` | 原生 MSVC，沿用已有 Rust 缓存 key |
 | Android ARM64 | `ubuntu-24.04` | JDK 17、固定 SDK / NDK / CMake 版本；缓存项目 `.tools/gradle`，启用 Gradle build cache |
+| Linux x86-64 | `ubuntu-24.04` | 原生 GNU 目标 `x86_64-unknown-linux-gnu`，构建桌面版 AppImage 和独立 Server |
+| Linux ARM64 | `ubuntu-24.04-arm` | 原生 GNU 目标 `aarch64-unknown-linux-gnu`，构建桌面版 AppImage 和独立 Server |
 
 Node 堆上限继续为 8 GiB，避免已经发生过的 Vite 默认堆内存溢出。pnpm 使用冻结 lockfile 和 store 缓存。Rust 禁用 release 增量编译；缓存按系统、架构、目标和依赖区分，不合并 Verify 的测试 profile 与 release profile。正式安装包、更新归档和 APK 已经压缩，Actions 上传使用 `compression-level: 0`，避免再次压缩消耗 CPU。
 
-`Client release` 每周在通过 Verify 的 `main` 上，以 `check` 模式补齐桌面 Rust release 缓存。精确命中的目标跳过编译。手动在 `main` 运行 `mode=check` 也会补齐缓存，并执行完整四平台检查构建。正式 tag 仍从固定源码构建和签名，读取默认分支 `main` 的缓存。release 缓存只在 `main` 保存，以便后续标签使用同一份缓存。每个桌面任务记录精确命中状态，并提供独立的 `build-timings-<platform>` Cargo 报告，便于对照冷、热构建。
+`Client release` 每周在通过 Verify 的 `main` 上，以 `check` 模式补齐 Rust release 缓存。精确命中的目标跳过编译。手动在 `main` 运行 `mode=check` 也会补齐缓存，并执行完整检查构建。正式 tag 仍从固定源码构建和签名，读取默认分支 `main` 的缓存。release 缓存只在 `main` 保存，以便后续标签使用同一份缓存。各 Rust 构建任务记录精确命中状态，并提供独立的 `build-timings-<platform>` Cargo 报告，便于对照冷、热构建。
 
 版本计划和 tag / 私有草稿预检仅使用 Node 内置模块，不安装工作区依赖。汇总与官网同步使用隔离 linker，只安装 `@lumo/server...` 的生产依赖；实际的客户端与签名预检继续使用完整冻结依赖。这样避免在每个元数据 job 恢复约 263 MB 的完整 pnpm store、安装 Expo、编辑器和插件构建工具。最小安装回归已在不含其他 app、插件和根开发依赖的临时目录中通过：78 项依赖条目，离线 store 安装及模块加载共 1.07 秒；这不是 GitHub 冷网络耗时的承诺。
 
@@ -167,7 +173,7 @@ Node 堆上限继续为 8 GiB，避免已经发生过的 Vite 默认堆内存溢
 
 签名预检固定使用已验证可用的 Intel runner，不依赖可选的 ARM 构建容量。2026-12-17 的真实运行发现 `macos-26` 预检持续排队、未分配 runner；仓库历史 `3134cc3` 也记录过 ARM hosted 容量不可用。仅凭镜像目录存在该标签不能证明本仓库当前能获得容量，因此默认恢复 Intel，原生 ARM 作为显式配置入口。
 
-缓存可被淘汰，依赖、Rust 版本和 runner 镜像变化也可能使其失效。冷构建仍需完整编译。Gradle 缓存以及可选原生 ARM 构建的实际提速，要以成功分配 runner 后的冷运行和热运行测量；不能把排队、历史汇总或同步耗时当作四平台构建耗时。
+缓存可被淘汰，依赖、Rust 版本和 runner 镜像变化也可能使其失效。冷构建仍需完整编译。Gradle 缓存以及可选原生 ARM 构建的实际提速，要以成功分配 runner 后的冷运行和热运行测量，并将排队、历史汇总和同步单独计时。
 
 暂不改变现有 Rust 的 `opt-level=s`、thin LTO、`codegen-units=1`，也不删除模型、渲染和其他运行功能来缩短编译。构建速度优化集中在 runner、缓存、排队和失败恢复。
 
@@ -216,7 +222,7 @@ Node 堆上限继续为 8 GiB，避免已经发生过的 Vite 默认堆内存溢
 
 ## 本地归档与既有手动入口
 
-保留 `source=archive` 应急路径。每个平台使用新版 `pnpm run client:build <platform>` 从同一干净提交构建，将输出分别放在归档分支的 `mac-arm64/`、`mac-x64/`、`windows-x64/`、`android/` 下。每个目录都必须包含构建器生成的 `release-source.json`。填写 `artifact_ref` 后，归档仍经过同样的汇总、签名、来源与版本校验，不执行归档中的脚本。检查构建不能导入为正式发布。
+保留 `source=archive` 应急路径。每个平台使用新版 `pnpm run client:build <platform>` 从同一干净提交构建，将输出分别放在归档分支的 `mac-arm64/`、`mac-x64/`、`windows-x64/`、`android/`、`linux-x64/`、`linux-arm64/` 下。每个目录都必须包含构建器生成的 `release-source.json`。填写 `artifact_ref` 后，归档仍经过同样的汇总、签名、来源与版本校验，不执行归档中的脚本。检查构建不能导入为正式发布。
 
 `check` 仅支持 `source=build`；验证已签名归档时使用 `draft`，可以在公开前完成完整校验。
 

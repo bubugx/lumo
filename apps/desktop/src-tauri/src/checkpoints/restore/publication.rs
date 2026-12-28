@@ -22,7 +22,17 @@ pub(super) fn commit(
     store: &HostStore,
     id: &str,
     snapshot: &Value,
+    invalidated: Vec<String>,
+) -> Result<Committed, String> {
+    commit_observed(store, id, snapshot, invalidated, None)
+}
+
+pub(super) fn commit_observed(
+    store: &HostStore,
+    id: &str,
+    snapshot: &Value,
     mut invalidated: Vec<String>,
+    observed: Option<(&Value, u64)>,
 ) -> Result<Committed, String> {
     let initial = read(&store.connection()?, id)?.ok_or("恢复日志不存在")?;
     // A lost response can be acknowledged after files or conversations have
@@ -67,14 +77,28 @@ pub(super) fn commit(
         return Err("恢复阶段或保留会话已改变，未发布新会话。".into());
     }
     let change = mutation(&current, invalidated.clone())?;
-    let committed = host_sessions::commit(
-        &tx,
-        id,
-        &current.session_id,
-        "checkpoint.restore",
-        snapshot,
-        &change,
-    )?;
+    let committed = match observed {
+        #[cfg(not(feature = "desktop"))]
+        Some((saved, head)) => host_sessions::commit_server_checkpoint(
+            &tx,
+            id,
+            &current.session_id,
+            "checkpoint.restore",
+            saved,
+            &change,
+            head,
+        )?,
+        #[cfg(feature = "desktop")]
+        Some(_) => return Err("桌面端需要已同步的会话投影".into()),
+        None => host_sessions::commit(
+            &tx,
+            id,
+            &current.session_id,
+            "checkpoint.restore",
+            snapshot,
+            &change,
+        )?,
+    };
     let branch = current.branch.as_ref().ok_or("恢复会话尚未保留")?;
     let fork = current.fork.as_ref().ok_or("恢复分支尚未准备")?;
     // The global activity DB and host DB are separate durability domains. The

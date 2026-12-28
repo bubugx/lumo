@@ -26,7 +26,9 @@ export default function DownloadPage({ mobileOnly = false }) {
     return platforms.some((p) => p.variants.some((v) => v.id === selected)) ? selected : null;
   });
   const [qr, setQr] = useState<{ url: string; image: string } | null>(null);
-  const [linuxFormat, setLinuxFormat] = useState("deb");
+  const [linuxFormat, setLinuxFormat] = useState(
+    () => new URLSearchParams(window.location.search).get("package") ?? "appimage",
+  );
   const [release, setRelease] = useState(null);
   const [loadError, setLoadError] = useState(false);
   useEffect(() => {
@@ -78,13 +80,16 @@ export default function DownloadPage({ mobileOnly = false }) {
   const variant = platform.variants.find((item) => item.id === selected);
   const variantLabel = t(variant.label[0], variant.label[1]);
   const linux = platform.id === "linux";
+  const legacyLinuxPackages = linux && release?.some((item) => item.platform === `${selected}-rpm`);
   const linuxFormats = linux
     ? Object.entries(linuxDownloadFormats).flatMap(([id, label]) => {
         const artifact = release?.find((item) => item.platform === `${selected}-${id}`);
-        return artifact ? [{ id, label, artifact }] : [];
+        const desktop = id === "appimage" || id === "rpm" || (id === "deb" && legacyLinuxPackages);
+        return artifact ? [{ id, label, artifact, desktop }] : [];
       })
     : [];
   const linuxPackage = linuxFormats.find(({ id }) => id === linuxFormat) ?? linuxFormats[0];
+  const linuxServer = linux && !linuxPackage?.desktop;
   const artifact = linux
     ? linuxPackage?.artifact
     : release?.find((item) => item.platform === selected);
@@ -152,10 +157,10 @@ export default function DownloadPage({ mobileOnly = false }) {
                     "在手机上继续对话、查看任务进度、确认授权。执行任务时，保持电脑端在线。",
                     "Continue conversations, check tasks and approve requests on your phone. Keep your computer online while it works.",
                   )
-                : linux
+                : linuxServer
                   ? t(
-                      "在 Linux 桌面使用 Lumo，或在服务器上启动 Headless Host，从终端和已配对的设备运行任务。",
-                      "Use Lumo on a Linux desktop or start a Headless Host on a server and run tasks from the terminal or a paired device.",
+                      "在 Linux 上运行 Lumo Server，通过终端或已配对的设备管理项目和执行任务。",
+                      "Run Lumo Server on Linux and manage projects and tasks from a terminal or a paired device.",
                     )
                   : t(
                       "安装桌面客户端，连接你已有的 Agent 和本地项目。无需注册 Lumo 账户。",
@@ -226,13 +231,13 @@ export default function DownloadPage({ mobileOnly = false }) {
                 role="group"
                 aria-label={t("安装包格式", "Package format")}
               >
-                {linuxFormats.map(({ id, label }) => (
+                {linuxFormats.map(({ id, label, desktop }) => (
                   <UiButton
                     key={id}
                     aria-pressed={linuxPackage.id === id}
                     onClick={() => setLinuxFormat(id)}
                   >
-                    {label}
+                    {label} · {desktop ? t("桌面版", "Desktop") : "Server"}
                   </UiButton>
                 ))}
               </div>
@@ -248,7 +253,11 @@ export default function DownloadPage({ mobileOnly = false }) {
                 <UiButton asChild variant="default" size="lg" className="download-action">
                   <a href={artifact.url} download>
                     <Download size={17} />
-                    {t(`下载 ${platform.name} 版`, `Download for ${platform.name}`)}
+                    {linuxPackage
+                      ? linuxServer
+                        ? t("下载 Linux Server", "Download Linux Server")
+                        : t("下载 Linux 桌面版", "Download for Linux Desktop")
+                      : t(`下载 ${platform.name} 版`, `Download for ${platform.name}`)}
                     {variantLabel !== platform.name && ` · ${variantLabel}`}
                     {linuxPackage && ` · ${linuxPackage.label}`}
                   </a>
@@ -332,7 +341,7 @@ export default function DownloadPage({ mobileOnly = false }) {
                   "Project conversation and agent reply on a paired phone",
                 )}
               />
-            ) : linux ? (
+            ) : linuxServer ? (
               <img
                 className="download-terminal"
                 src={headlessCLI}
@@ -398,24 +407,74 @@ export default function DownloadPage({ mobileOnly = false }) {
             <code>{artifact.sha256}</code>
           </details>
         )}
-        {linux ? (
+        {linux && !linuxServer ? (
+          <div className="download-installation">
+            <h2>{t("安装与启动", "Install and start")}</h2>
+            <p>
+              {linuxPackage.id === "appimage"
+                ? t(
+                    "在 Ubuntu 24.04 或兼容的 Linux 图形桌面上，为下载的 AppImage 添加执行权限后打开。直接运行需要 FUSE。",
+                    "On Ubuntu 24.04 or a compatible Linux desktop, make the downloaded AppImage executable and open it. Running it directly requires FUSE.",
+                  )
+                : linuxPackage.id === "rpm"
+                  ? t("在 Fedora 上使用 dnf 安装 RPM。", "Install the RPM with dnf on Fedora.")
+                  : t(
+                      "在 Debian 或 Ubuntu 上使用 apt 安装 DEB。",
+                      "Install the DEB with apt on Debian or Ubuntu.",
+                    )}
+            </p>
+            {linuxPackage.id === "appimage" && (
+              <>
+                <p>
+                  {t("在终端用实际文件名替换 ", "In a terminal, replace ")}
+                  <code>FILE.AppImage</code>
+                  {t(
+                    "。查看 CLI 命令可运行 ",
+                    " with the downloaded filename. To see the CLI commands, run ",
+                  )}
+                  <code>./FILE.AppImage --help</code>
+                  {t("。", ".")}
+                </p>
+                <Link to="/docs/guide/headless">
+                  {t("查看 AppImage 安装与命令行指南", "AppImage installation and CLI guide")}
+                </Link>
+              </>
+            )}
+          </div>
+        ) : linuxServer ? (
           <div className="download-installation">
             <h2>{t("安装与启动", "Install and start")}</h2>
             {linuxPackage && (
               <p>
                 {linuxPackage.id === "deb"
                   ? t(
-                      "Ubuntu 24.04 或兼容的 Debian 系统可用 apt 安装 DEB。",
-                      "Install the DEB with apt on Ubuntu 24.04 or a compatible Debian system.",
+                      "Ubuntu 24.04 或兼容的 Debian 系统可用 apt 安装 DEB。包内含 systemd 用户服务。",
+                      "Install the DEB with apt on Ubuntu 24.04 or a compatible Debian system. It includes a systemd user service.",
                     )
-                  : linuxPackage.id === "rpm"
-                    ? t("Fedora 使用 dnf 安装下载的 RPM。", "On Fedora, install the RPM with dnf.")
-                    : t(
-                        "为 AppImage 添加执行权限后，可用文件路径直接启动。",
-                        "Make the AppImage executable and launch it by its file path.",
-                      )}
+                  : t(
+                      "解压 tar.gz 后，可在终端运行 ./lumo serve，无需管理员权限。",
+                      "Extract the tar.gz and run ./lumo serve in a terminal without administrator access.",
+                    )}
               </p>
             )}
+            <p>
+              {t(
+                "在 Linux 执行机器上运行 uname -m。x86_64 选择 x86-64，aarch64 选择 ARM64。独立 Server 需要 glibc 2.39 或更新版本。",
+                "Run uname -m on the Linux host. Choose x86-64 for x86_64 or ARM64 for aarch64. Lumo Server requires glibc 2.39 or later.",
+              )}
+            </p>
+            <p>
+              {t("独立 Server 安装后，可用 ", "After installing Lumo Server, use ")}
+              <code>lumo serve</code>
+              {t(" 在当前终端运行，或用 ", " to run it in the current terminal, or ")}
+              <code>lumo host start</code>
+              {t(" 后台常驻。用 ", " to start it in the background. Use ")}
+              <code>lumo connect</code>
+              {t(
+                " 连接本机实例，桌面和手机经由原有配对入口连接。",
+                " to reach the local instance. Desktop and mobile connect through their usual pairing flow.",
+              )}
+            </p>
             <Link to="/docs/guide/headless">
               {t(
                 "查看 Linux 安装与 Headless CLI 指南",

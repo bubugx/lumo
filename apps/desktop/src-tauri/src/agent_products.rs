@@ -1,8 +1,12 @@
 //! CLI product capabilities and compatibility, alongside protocol adapters.
-use crate::{agent_entry, cli_install, deveco_auth, language::Locale, types::Agent, Hub};
+use crate::types::Agent;
+#[cfg(feature = "desktop")]
+use crate::{agent_entry, cli_install, deveco_auth, language::Locale, Hub};
 use serde_json::Value;
+#[cfg(feature = "desktop")]
 use std::{future::Future, path::PathBuf, pin::Pin};
 
+#[cfg(feature = "desktop")]
 pub(crate) struct QuotaRequest {
     pub agent: Agent,
     pub cwd: PathBuf,
@@ -11,13 +15,16 @@ pub(crate) struct QuotaRequest {
     pub locale: Locale,
 }
 
+#[cfg(feature = "desktop")]
 type QuotaFuture = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
 
 pub(crate) trait AgentProduct: Send + Sync {
+    #[cfg(feature = "desktop")]
     fn quota_directory(&self) -> &'static str {
         "usage-discovery"
     }
 
+    #[cfg(feature = "desktop")]
     fn read_quota(&self, request: QuotaRequest) -> QuotaFuture {
         Box::pin(crate::engine::read_quota(
             request.agent,
@@ -54,10 +61,12 @@ impl AgentProduct for ProtocolProduct {}
 
 struct Deveco;
 impl AgentProduct for Deveco {
+    #[cfg(feature = "desktop")]
     fn quota_directory(&self) -> &'static str {
         deveco_auth::AUTH_DIRECTORY
     }
 
+    #[cfg(feature = "desktop")]
     fn read_quota(&self, request: QuotaRequest) -> QuotaFuture {
         Box::pin(async move {
             deveco_auth::default_agent(&request.agent)?;
@@ -95,7 +104,7 @@ impl AgentProduct for Deveco {
         text: &'a str,
         pending: &mut Option<String>,
     ) -> (Option<String>, Option<&'a str>) {
-        if update["_meta"]["error"].is_object() && deveco_auth::is_agreement_rejection(text) {
+        if update["_meta"]["error"].is_object() && crate::deveco_agreement::is_agreement_rejection(text) {
             // DevEco sends the agreement refusal as a chunk before the terminal reply.
             *pending = Some(text.to_owned());
             (None, None)
@@ -110,12 +119,13 @@ impl AgentProduct for Deveco {
         warning: Option<&'a str>,
     ) -> Option<&'a str> {
         (stop_reason == Some("refusal") && warning.is_some())
-            .then_some(deveco_auth::AGREEMENT_REQUIRED)
+            .then_some(crate::deveco_agreement::AGREEMENT_REQUIRED)
     }
 }
 
 struct Antigravity;
 impl AgentProduct for Antigravity {
+    #[cfg(feature = "desktop")]
     fn read_quota(&self, request: QuotaRequest) -> QuotaFuture {
         Box::pin(async move {
             crate::antigravity_quota::read(
@@ -170,6 +180,7 @@ pub(crate) fn adapter(agent: &Agent) -> &'static dyn AgentProduct {
     }
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) async fn read_quota(
     hub: &Hub,
     mut agent: Agent,

@@ -71,7 +71,9 @@ import {
 } from "../src/lib/computer-conversation";
 import {
   clearComputerScheduledRuns,
+  isComputerScheduledTaskBusy,
   readComputerSchedule,
+  refreshComputerSchedules,
   runComputerScheduledTask,
   setComputerScheduledTaskEnabled,
   useComputerSchedules,
@@ -469,6 +471,46 @@ test("scheduled action uses displayed source revision and explicit desired enabl
   );
 });
 
+test("schedule refresh updates the completed run without discarding loaded history", async () => {
+  const run = { id: "latest", sessionId: "chat", started: 100, resultAvailable: false };
+  const older = { ...run, id: "older", started: 50, status: "cancelled" };
+  const plan = {
+    id: "latest-run",
+    prompt: "full instructions",
+    revision: "stored",
+    viewRevision: "history",
+  };
+  let busy = true;
+  mock.request.mockImplementation(async (_device, method) => {
+    if (method === "schedule_get")
+      return { ...plan, busy: true, runs: [{ ...run, status: "thinking" }, older] };
+    if (method === "schedule_list")
+      return {
+        total: 1,
+        items: [
+          {
+            ...plan,
+            prompt: "preview",
+            busy,
+            runs: [{ ...run, status: busy ? "thinking" : "completed", resultAvailable: !busy }],
+          },
+        ],
+      };
+    throw Error(`unexpected request: ${method}`);
+  });
+  const id = computerObjectId("B", plan.id);
+  await readComputerSchedule(id);
+  expect(isComputerScheduledTaskBusy(id)).toBe(true);
+  const pending = refreshComputerSchedules("B");
+  busy = false;
+  await refreshComputerSchedules("B");
+  await pending;
+  const [next] = useComputerSchedules.getState().pages.B.items;
+  expect(isComputerScheduledTaskBusy(id)).toBe(false);
+  expect(next.prompt).toBe(plan.prompt);
+  expect(next.runs.map((run) => run.status)).toEqual(["completed", "cancelled"]);
+});
+
 test("starting a remote plan needs its revision without paging through its execution history", async () => {
   const plan = {
     id: "plan",
@@ -488,7 +530,10 @@ test("starting a remote plan needs its revision without paging through its execu
   ]);
 });
 
-test("schedule cleanup sends scoped source IDs and reloads remaining history beyond the first page", async () => {
+test.each([
+  { host: "current host", legacy: false },
+  { host: "older host", legacy: true },
+])("$host clears reviewed run IDs and reloads history", async ({ legacy }) => {
   const runs = Array.from({ length: 55 }, (_, i) => ({
     id: `record-${i}`,
     sessionId: `chat-${i}`,
@@ -506,10 +551,12 @@ test("schedule cleanup sends scoped source IDs and reloads remaining history bey
     runs: runs.slice(0, 50),
   };
   let remaining = runs;
-  let revision = base.viewRevision;
+  let revision = base.revision;
+  let viewRevision = base.viewRevision;
   const detail = () => ({
     ...base,
-    viewRevision: revision,
+    revision,
+    viewRevision,
     runsTotal: remaining.length,
     runs: remaining.slice(0, 50),
   });
@@ -519,11 +566,12 @@ test("schedule cleanup sends scoped source IDs and reloads remaining history bey
       return {
         items: remaining.slice(args.offset),
         total: remaining.length,
-        viewRevision: revision,
+        viewRevision,
       };
     if (method === "schedule_action") {
+      if (legacy && args.revision !== revision) throw Error("计划已更新，请重新打开后操作");
       remaining = remaining.filter((run) => !args.runIds.includes(run.id));
-      revision = "updated-history";
+      viewRevision = "updated-history";
       return { ...detail(), clearedRuns: 2 };
     }
     throw Error(method);
@@ -533,6 +581,9 @@ test("schedule cleanup sends scoped source IDs and reloads remaining history bey
     clearComputerScheduledRuns(task, { runIds: [computerObjectId("C", "record-53")] }),
   ).rejects.toThrow("另一台电脑");
   expect(mock.request.mock.calls.filter(([, method]) => method === "schedule_action")).toEqual([]);
+  remaining = [{ ...runs[0], id: "new-record", sessionId: "new-chat" }, ...remaining];
+  revision = "revision-after-new-run";
+  viewRevision = "history-after-new-run";
   await expect(
     clearComputerScheduledRuns(task, { runIds: [task.runs[2].id, task.runs[53].id] }),
   ).resolves.toEqual({ removed: 2, historyComplete: true });
@@ -542,12 +593,17 @@ test("schedule cleanup sends scoped source IDs and reloads remaining history bey
     action: "clear-selected",
     runIds: ["record-2", "record-53"],
   });
+  const sentRevisions = mock.request.mock.calls
+    .filter(([, method]) => method === "schedule_action")
+    .map(([, , args]) => args.revision);
+  expect(sentRevisions).toEqual(legacy ? ["plan-revision", revision] : ["plan-revision"]);
   const refreshed = useComputerSchedules.getState().pages.B.items[0];
-  expect(refreshed.runs).toHaveLength(53);
+  expect(refreshed.runs).toHaveLength(54);
+  expect(refreshed.runs[0].id).toBe(computerObjectId("B", "new-record"));
   expect(refreshed.runs.at(-1)?.id).toBe(computerObjectId("B", "record-54"));
 });
 
-test("local range cleanup rejects a stale history even when the number of eligible records is unchanged", async () => {
+test("local cleanup preserves new and replacement records after the reviewed history changes", async () => {
   const record = (id: string) => ({
     id,
     sessionId: id,
@@ -556,16 +612,33 @@ test("local range cleanup rejects a stale history even when the number of eligib
   });
   const reviewed = {
     id: "plan",
-    runs: [record("boundary"), record("reviewed")],
+    runs: [record("boundary"), record("reviewed"), record("gone"), record("busy")],
   } as ScheduledTask;
-  const current = { ...reviewed, runs: [record("boundary"), record("replacement")] };
-  useHub.setState({ schedules: [current] });
+  const current = {
+    ...reviewed,
+    runs: [
+      record("new"),
+      record("boundary"),
+      record("reviewed"),
+      record("replacement"),
+      record("busy"),
+    ],
+  };
+  useHub.setState({
+    schedules: [current],
+    sessions: [{ id: "busy", status: "thinking", messages: [] } as Session],
+  });
 
   await expect(
-    clearComputerScheduledRuns(reviewed, { beforeRunId: "boundary", expectedCount: 1 }),
-  ).rejects.toThrow("执行记录已变化");
-  expect(useHub.getState().schedules).toEqual([current]);
-  expect(useHub.getState().save).not.toHaveBeenCalled();
+    clearComputerScheduledRuns(reviewed, { runIds: reviewed.runs.slice(1).map((run) => run.id) }),
+  ).resolves.toEqual({ removed: 1, historyComplete: true });
+  expect(useHub.getState().schedules?.[0].runs.map((run) => run.id)).toEqual([
+    "new",
+    "boundary",
+    "replacement",
+    "busy",
+  ]);
+  expect(useHub.getState().save).toHaveBeenCalledOnce();
 });
 
 test("aggregate board movement never sends another host's reorder ID, and removal erases source caches", async () => {

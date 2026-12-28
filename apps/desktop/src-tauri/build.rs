@@ -1,4 +1,12 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=VITE_LUMO_API");
+    println!("cargo:rerun-if-env-changed=LUMO_UPDATE_SERVICE");
+    #[cfg(feature = "desktop")]
+    build_desktop();
+}
+
+#[cfg(feature = "desktop")]
+fn build_desktop() {
     for source in [
         "browser-events",
         "browser-navigation",
@@ -29,8 +37,6 @@ fn main() {
         scripts_status.success(),
         "native TypeScript compilation failed"
     );
-    println!("cargo:rerun-if-env-changed=VITE_LUMO_API");
-    println!("cargo:rerun-if-env-changed=LUMO_UPDATE_SERVICE");
     use std::io::Write;
     // Keep one losslessly compressed native copy. No external compressor is required on Windows.
     let source = "../public/mascot/lumo.glb";

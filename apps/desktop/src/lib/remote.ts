@@ -6,6 +6,7 @@ import { isLumoReceiptMessage } from "@lumo/protocol/message-text";
 import { summarizeFileChanges } from "@lumo/protocol/message-files";
 import { taskInboxStage } from "@lumo/protocol/task-inbox";
 import { messageTextRevision } from "./message-text";
+import { messageMentionNames } from "./message-mentions";
 import { createShareUpload, shareUploadCapability } from "@lumo/protocol/conversation-share";
 import {
   agentReasoningEfforts,
@@ -816,25 +817,7 @@ export function createRemote(
             time: m.time,
             status: m.status,
             sendError: m.sendError?.slice(0, 16000),
-            mentionNames:
-              m.role === "user"
-                ? (m.mentionIds || []).flatMap((id) => {
-                    const name =
-                      hub.resources.find((resource) => id === `resource:${resource.id}`)?.name ||
-                      hub.roles.find((role) => id === role.id)?.name ||
-                      hub.plugins.find((plugin) => id === `plugin:${plugin.manifest.id}`)?.manifest
-                        .name;
-                    if (name) return [name];
-                    const path = /^(file|directory):(.+)$/.exec(id);
-                    if (!path) return [];
-                    const basename =
-                      path[2]
-                        .replace(/[\\/]+$/, "")
-                        .split(/[\\/]/)
-                        .pop() || "";
-                    return path[1] === "directory" ? [basename + "/", basename] : [basename];
-                  })
-                : undefined,
+            mentionNames: m.role === "user" ? messageMentionNames(m, hub) : undefined,
             failed: m.role === "user" && failedUserMessage(session, m.id),
             fileChanges: (messageChangesReady(m, session) ? m.fileChanges : undefined)
               ?.slice(0, 10)

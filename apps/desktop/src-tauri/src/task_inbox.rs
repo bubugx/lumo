@@ -2,7 +2,7 @@
 //! conversation and native queue job in the same transaction.
 pub(crate) mod automation;
 pub(crate) mod defaults;
-mod board;
+pub(crate) mod board;
 mod cleanup;
 pub(crate) mod connections;
 mod dispatch;
@@ -10,6 +10,7 @@ pub(crate) mod concierge;
 mod projects;
 pub(crate) mod relocation;
 mod roles;
+#[cfg(feature = "desktop")]
 pub(crate) mod summary;
 #[cfg(test)]
 mod tests;
@@ -22,6 +23,8 @@ use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use crate::worker_host::{Host, Services};
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -281,7 +284,7 @@ fn stored_on(db: &rusqlite::Connection, id: &str) -> Result<Item, String> {
         .ok_or("任务不存在，请刷新收件箱")?;
     serde_json::from_str(&raw).map_err(error)
 }
-fn get_on(db: &rusqlite::Connection, id: &str) -> Result<Item, String> {
+pub(crate) fn get_on(db: &rusqlite::Connection, id: &str) -> Result<Item, String> {
     let mut item = stored_on(db, id)?;
     board::project_on(db, &mut item)?;
     automation::project_on(db, &mut item)?;
@@ -631,16 +634,20 @@ pub(crate) fn update_on(
     write_on(tx, &item)?;
     get_on(tx, id)
 }
-pub(crate) fn scheduling_changed(app: &AppHandle) {
+pub(crate) fn scheduling_changed(app: &Host) {
     automation::wake(app);
     concierge::runtime::wake(app);
+    #[cfg(feature = "desktop")]
     if let Some(runtime) = app.try_state::<std::sync::Arc<crate::host_queue_runtime::Runtime>>() {
         runtime.changed.notify_waiters();
     }
 }
-pub(crate) fn changed(app: &AppHandle) {
+pub(crate) fn changed(app: &Host) {
     scheduling_changed(app);
+    #[cfg(feature = "desktop")]
     let _ = app.emit("task-inbox-changed", ());
+    #[cfg(not(feature = "desktop"))]
+    app.queue().changed.notify_waiters();
 }
 pub(crate) fn tools() -> Vec<Value> {
     vec![json!({
@@ -665,14 +672,24 @@ pub(crate) fn tools() -> Vec<Value> {
         "annotations": {"readOnlyHint": false, "destructiveHint": false}
     })]
 }
+#[cfg(feature = "desktop")]
 pub(crate) async fn propose_from_context(
     context: &crate::tool_gateway::Context,
     args: &Value,
 ) -> Result<Value, String> {
-    let app = &context.app;
-    let source_session = context.lineage.session_id.clone();
-    let caller = context.caller.clone();
-    let active_run_id = context.lineage.run_id.clone();
+    propose_from_session(
+        &context.app, context.lineage.session_id.clone(), context.caller.clone(),
+        context.lineage.run_id.clone(), args,
+    ).await
+}
+
+pub(crate) async fn propose_from_session(
+    app: &Host,
+    source_session: String,
+    caller: String,
+    active_run_id: Option<String>,
+    args: &Value,
+) -> Result<Value, String> {
     let stage: Option<InitialStage> = args
         .get("stage")
         .map(|value| serde_json::from_value(value.clone()))
@@ -680,10 +697,11 @@ pub(crate) async fn propose_from_context(
         .map_err(error)?;
     let args = args.clone();
     let next = app.clone();
-    let item = tauri::async_runtime::spawn_blocking(move || {
-        let hub = next.state::<crate::Hub>();
-        let _lock = hub.save_lock.blocking_lock();
-        let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
+    let item = tokio::task::spawn_blocking(move || {
+        let save = next.save_mutex();
+        let _lock = save.blocking_lock();
+        let store = next.store();
+        let snapshot = crate::host_snapshot::load_compact(&next.workspace_file(), &store)?;
         let session = snapshot["sessions"]
             .as_array()
             .into_iter()
@@ -761,7 +779,7 @@ pub(crate) async fn propose_from_context(
             session_id: Some(source_session),
             evidence: args["evidence"].as_str().map(String::from),
         };
-        submit_with_stage(&hub.host, proposal, source, stage, Some("ask"))
+        submit_with_stage(&store, proposal, source, stage, Some("ask"))
     })
     .await
     .map_err(error)??;
@@ -772,15 +790,15 @@ pub(crate) async fn propose_from_context(
     };
     Ok(json!({"id": item.id, "state": item.state, "stage": item.stage, "message": message}))
 }
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn task_inbox_list(
-    app: AppHandle,
+    app: Host,
     state: Option<String>,
     offset: Option<u64>,
     limit: Option<u64>,
 ) -> Result<Page, String> {
-    let store = app.state::<crate::Hub>().host.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let store = app.store();
+    tokio::task::spawn_blocking(move || {
         list(
             &store,
             state.as_deref(),
@@ -791,10 +809,10 @@ pub async fn task_inbox_list(
     .await
     .map_err(error)?
 }
-#[tauri::command]
-pub async fn task_inbox_get(app: AppHandle, id: String, compact: Option<bool>) -> Result<Item, String> {
-    let store = app.state::<crate::Hub>().host.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn task_inbox_get(app: Host, id: String, compact: Option<bool>) -> Result<Item, String> {
+    let store = app.store();
+    tokio::task::spawn_blocking(move || {
         let mut connection = store.connection()?;
         let db = connection.transaction().map_err(error)?;
         let item = get_on(&db, &id)?;
@@ -803,9 +821,9 @@ pub async fn task_inbox_get(app: AppHandle, id: String, compact: Option<bool>) -
         .await
         .map_err(error)?
 }
-#[tauri::command]
-pub async fn task_inbox_submit(app: AppHandle, proposal: Proposal) -> Result<Item, String> {
-    let store = app.state::<crate::Hub>().host.clone();
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn task_inbox_submit(app: Host, proposal: Proposal) -> Result<Item, String> {
+    let store = app.store();
     let source = Source {
         kind: "manual".into(),
         id: "manual".into(),
@@ -814,12 +832,13 @@ pub async fn task_inbox_submit(app: AppHandle, proposal: Proposal) -> Result<Ite
         session_id: None,
         evidence: None,
     };
-    let item = tauri::async_runtime::spawn_blocking(move || submit(&store, proposal, source))
+    let item = tokio::task::spawn_blocking(move || submit(&store, proposal, source))
         .await
         .map_err(error)??;
     changed(&app);
     Ok(item)
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn task_inbox_plugin_propose(
     app: AppHandle,
@@ -829,7 +848,7 @@ pub(crate) async fn task_inbox_plugin_propose(
     evidence: Option<String>,
 ) -> Result<Item, String> {
     let next = app.clone();
-    let item = tauri::async_runtime::spawn_blocking(move || {
+    let item = tokio::task::spawn_blocking(move || {
         let hub = next.state::<crate::Hub>();
         let _lock = hub.save_lock.blocking_lock();
         let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
@@ -865,25 +884,25 @@ pub(crate) async fn task_inbox_plugin_propose(
     changed(&app);
     Ok(item)
 }
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn task_inbox_update(
-    app: AppHandle,
+    app: Host,
     id: String,
     revision: u64,
     action: String,
     draft: Option<Draft>,
 ) -> Result<Item, String> {
-    let store = app.state::<crate::Hub>().host.clone();
+    let store = app.store();
     let item =
-        tauri::async_runtime::spawn_blocking(move || update(&store, &id, revision, &action, draft))
+        tokio::task::spawn_blocking(move || update(&store, &id, revision, &action, draft))
             .await
             .map_err(error)??;
     changed(&app);
     Ok(item)
 }
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn task_inbox_start(
-    app: AppHandle,
+    app: Host,
     id: String,
     revision: u64,
     draft: Draft,
@@ -891,21 +910,21 @@ pub async fn task_inbox_start(
     automation::start_item(&app, id, revision, draft, dispatch::StartMode::Manual).await
 }
 
-#[tauri::command]
-pub async fn task_inbox_action(app: AppHandle, request: board::Action) -> Result<Item, String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn task_inbox_action(app: Host, request: board::Action) -> Result<Item, String> {
     if ["archive", "unarchive", "release", "restore-workspace", "enable-auto", "pause-auto", "queue", "request-cleanup", "cancel-cleanup"].contains(&request.action.as_str()) {
         return automation::manage(&app, request).await;
     }
     if request.action == "rework" {
         return automation::rework(&app, request).await;
     }
-    let runtime = app.state::<std::sync::Arc<automation::Runtime>>();
+    let runtime = app.task_automation();
     let _gate = runtime.gate.lock().await;
     board::task_inbox_action(app.clone(), request).await
 }
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn task_inbox_record(
-    app: AppHandle,
+    app: Host,
     proposal: Proposal,
     stage: String,
     evidence: String,

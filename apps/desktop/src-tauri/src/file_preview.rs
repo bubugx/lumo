@@ -675,13 +675,25 @@ pub fn chat_attachment_path(
         .flat_map(|message| message["attachments"].as_array().into_iter().flatten())
         .find(|item| item["id"] == attachment_id)
         .ok_or("此来源不属于当前会话")?;
+    scoped_attachment_path(state_file, &snapshot, session_id, attachment_id, attachment)
+}
+
+pub(crate) fn scoped_attachment_path(
+    state_file: &std::path::Path,
+    snapshot: &Value,
+    session_id: &str,
+    attachment_id: &str,
+    attachment: &Value,
+) -> Result<std::path::PathBuf, String> {
+    crate::data_paths::valid_id(session_id)?;
     if attachment_id.is_empty()
-        || !attachment_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        || !attachment_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     {
         return Err("来源标识无效".into());
     }
+    let session = snapshot["sessions"].as_array().into_iter().flatten()
+        .find(|session| session["id"] == session_id)
+        .ok_or("会话不存在")?;
     let root = state_file
         .parent()
         .ok_or("附件目录不存在")?

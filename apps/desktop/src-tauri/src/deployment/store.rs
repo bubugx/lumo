@@ -207,7 +207,7 @@ pub fn context(db: &Connection, p: &str, session: &str) -> Result<Value, String>
     Ok(json!({"sessionId":session,"environment":env,"servers":servers}))
 }
 pub fn valid_session(root: &Path, session: &str) -> Result<Value, String> {
-    let data = crate::plugin_tools::snapshot(root)?;
+    let data = super::authorization_snapshot(root)?;
     data["sessions"]
         .as_array()
         .and_then(|ss| {

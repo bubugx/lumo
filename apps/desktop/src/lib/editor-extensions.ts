@@ -10,6 +10,7 @@ export interface CodeEditorLocation {
 }
 
 export type CodeLocationReader = () => CodeEditorLocation | undefined;
+export type ExtensionPanel = "extensions" | "search" | "gitlens";
 
 export interface ExtensionEditorState {
   id: string;

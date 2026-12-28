@@ -12,6 +12,7 @@ use std::sync::{
     Arc, Condvar, Mutex,
 };
 use std::time::Duration;
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
 
@@ -198,7 +199,7 @@ pub(crate) fn start(store: HostStore, publish: Publish) -> (Publisher, watch::Re
     let (finished, drained) = watch::channel(false);
     // Tauri's blocking pool is independent of the WebView lifecycle. The
     // receiver drains after sender drop, including a CLI's final done event.
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let _finished = Finished(finished);
         loop {
             let (lock, ready) = &*receive;
@@ -340,7 +341,8 @@ pub(crate) fn workspace_publication(
     })
 }
 
-fn app_publication(app: AppHandle, store: HostStore) -> Publish {
+#[cfg(feature = "desktop")]
+pub(crate) fn app_publication(app: AppHandle, store: HostStore) -> Publish {
     let hub = app.state::<crate::Hub>();
     let file = hub.file.clone();
     let save_lock = hub.save_lock.clone();
@@ -372,22 +374,6 @@ fn app_publication(app: AppHandle, store: HostStore) -> Publish {
                 .notify_waiters();
         }),
     )
-}
-
-pub fn for_app(app: AppHandle, store: HostStore) -> (Publisher, watch::Receiver<u8>) {
-    let publish = app_publication(app, store.clone());
-    start(store, publish)
-}
-
-pub(crate) async fn persist_terminal_for_app(app: AppHandle, store: HostStore, event: AgentEvent) {
-    let publish = app_publication(app, store.clone());
-    let records = persist_terminal(store, event.clone()).await;
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        for record in records {
-            publish(&event, record.sequence);
-        }
-    })
-    .await;
 }
 
 #[cfg(test)]

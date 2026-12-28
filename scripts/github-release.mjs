@@ -8,6 +8,8 @@ import { validateClientRelease } from "../apps/server/src/client-updates.ts";
 import { validateReleaseSource } from "./release-source.mjs";
 import {
   installerExtensions,
+  legacyLinuxInstallerExtensions,
+  previousLinuxInstallerExtensions,
   platforms,
   validReleasePlatformSet,
 } from "./lib/release-platforms.mjs";
@@ -45,13 +47,17 @@ export async function verifyBytes(item, stream) {
 export function validateManifests(latest, updates, base, tag, { allowLegacy = false } = {}) {
   const artifacts = latest.artifacts;
   if (!Array.isArray(artifacts)) throw Error("Missing release installers");
-  const buildPlatforms = Object.keys(installerExtensions).filter((platform) =>
-    artifacts.some((item) => Object.hasOwn(installerExtensions[platform], item.platform)),
+  let formats = installerExtensions;
+  if (allowLegacy) {
+    if (artifacts.some((item) => /^linux-.+-rpm$/.test(item.platform)))
+      formats = legacyLinuxInstallerExtensions;
+    else if (!artifacts.some((item) => /^linux-.+-appimage$/.test(item.platform)))
+      formats = previousLinuxInstallerExtensions;
+  }
+  const buildPlatforms = Object.keys(formats).filter((platform) =>
+    artifacts.some((item) => Object.hasOwn(formats[platform], item.platform)),
   );
-  const expected = Object.assign(
-    {},
-    ...buildPlatforms.map((platform) => installerExtensions[platform]),
-  );
+  const expected = Object.assign({}, ...buildPlatforms.map((platform) => formats[platform]));
   if (
     !validReleasePlatformSet(buildPlatforms, { allowLegacy }) ||
     artifacts.length !== Object.keys(expected).length ||
@@ -84,6 +90,7 @@ export function validateManifests(latest, updates, base, tag, { allowLegacy = fa
     notes: updates.notes,
     artifacts: updates.artifacts.map(({ target, url, signature }) => ({ target, url, signature })),
   });
+  return buildPlatforms;
 }
 
 export async function assembleRelease(

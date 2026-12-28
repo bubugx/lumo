@@ -1,5 +1,7 @@
-use super::{composer, host_store, optional_id, project_data, str_arg, wire_text, HostStore};
-use rusqlite::{params, Connection};
+use super::{
+    composer, host_store, optional_id, project_data, str_arg, wire_text, Caller, HostStore,
+};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -17,7 +19,10 @@ pub(super) struct Selection {
     pub existing: bool,
 }
 
-pub(super) fn owned(db: &Connection, room: &str, session: &str) -> Result<(), String> {
+pub(super) fn authorize(db: &Connection, caller: &Caller, session: &str) -> Result<(), String> {
+    let Caller::Paired(room) = caller else {
+        return Ok(());
+    };
     let exists: bool = db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM remote_tasks WHERE room=?1 AND session_id=?2)",
@@ -32,10 +37,84 @@ pub(super) fn owned(db: &Connection, room: &str, session: &str) -> Result<(), St
     }
 }
 
+fn metadata(db: &Connection, caller: &Caller, session: &Value) -> Result<Value, String> {
+    let previous: Option<String> = db.query_row(
+        "SELECT conversation FROM remote_tasks WHERE session_id=?1 AND room=?2 ORDER BY created DESC,rowid DESC LIMIT 1",
+        params![session["id"].as_str(), caller.room()],
+        |row| row.get(0),
+    ).optional().map_err(|error| error.to_string())?;
+    let previous = project_data(previous);
+    #[cfg(not(feature = "desktop"))]
+    if matches!(caller, Caller::Workbench(_) | Caller::Local) && session["kind"] == "lumo" {
+        return Ok(json!({"mode":"assistant","previous":previous}));
+    }
+    if matches!(caller, Caller::Paired(_)) || (cfg!(feature = "desktop") && previous.is_object()) {
+        return Ok(previous);
+    }
+    let mode = if session["kind"] == "lumo" {
+        "assistant"
+    } else {
+        session["mode"].as_str().unwrap_or("single")
+    };
+    Ok(json!({
+        "mode": mode,
+        "agentId": session["agentId"],
+        "profileId": session["profileId"],
+        "nativeModel": session["nativeModel"],
+        "providerInstanceId": session["providerInstanceId"],
+        "reasoningEffort": session["reasoningEffort"],
+    }))
+}
+
+pub(crate) fn is_workbench_session(session: &Value) -> bool {
+    !session["archivedAt"].is_number() && session["skydive"] != true
+}
+
+pub(super) fn index(snapshot: &Value, offset: usize) -> Value {
+    const PAGE_SIZE: usize = 100;
+    let mut sessions: Vec<_> = snapshot["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|session| is_workbench_session(session))
+        .collect();
+    sessions.sort_by_key(|session| std::cmp::Reverse(session["created"].as_u64()));
+    let page: Vec<_> = sessions
+        .iter()
+        .skip(offset)
+        .take(PAGE_SIZE)
+        .map(|session| {
+            json!({
+                "id":session["id"], "name":session["name"], "workspaceId":session["workspaceId"],
+                "agentId":session["agentId"], "mode":session["mode"], "kind":session["kind"],
+                "created":session["created"],
+            })
+        })
+        .collect();
+    let next = offset.saturating_add(page.len());
+    json!({"sessions":page,"nextOffset":(next < sessions.len()).then_some(next)})
+}
+
+pub(crate) fn active(db: &Connection, session: &str) -> Result<bool, String> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM host_queue q
+            LEFT JOIN host_queue_jobs j ON j.message_id=q.message_id
+            LEFT JOIN host_commands c ON c.command_id=j.run_id
+            WHERE q.session_id=?1 AND (q.status='queued'
+              OR (q.status='running' AND (c.status IS NULL OR c.status IN ('accepted','running')))))
+          OR EXISTS(SELECT 1 FROM host_teams WHERE session_id=?1 AND json_extract(document,'$.cleared')=0
+           AND json_extract(document,'$.spec.team.status') IN ('active','waiting','paused','error'))
+          OR EXISTS(SELECT 1 FROM host_executions WHERE session_id=?1 AND json_extract(document,'$.cleared')=0
+           AND json_extract(document,'$.spec.execution.status')!='complete')",
+        [session], |r|r.get(0),
+    ).map_err(|e|e.to_string())
+}
+
 pub(super) fn select(
     db: &Connection,
+    file: &Path,
     snapshot: &Value,
-    room: &str,
+    caller: &Caller,
     key: &str,
     args: &Value,
     text: &str,
@@ -47,31 +126,35 @@ pub(super) fn select(
     let mut base;
     let mode;
     if existing_id.is_some() {
-        owned(db, room, &session)?;
+        authorize(db, caller, &session)?;
         base = snapshot["sessions"]
             .as_array()
             .into_iter()
             .flatten()
-            .find(|item| item["id"] == session && !item["archivedAt"].is_number())
+            .find(|item| item["id"] == session && is_workbench_session(item))
             .ok_or("会话已移除或归档")?
             .clone();
-        let active: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM host_queue WHERE session_id=?1 AND status IN ('queued','running'))
-              OR EXISTS(SELECT 1 FROM host_teams WHERE session_id=?1 AND json_extract(document,'$.cleared')=0
-               AND json_extract(document,'$.spec.team.status') IN ('active','waiting','paused','error'))
-              OR EXISTS(SELECT 1 FROM host_executions WHERE session_id=?1 AND json_extract(document,'$.cleared')=0
-               AND json_extract(document,'$.spec.execution.status')!='complete')",
-            [&session], |r|r.get(0),
-        ).map_err(|e|e.to_string())?;
-        if active {
+        if active(db, &session)? {
             return Err("请先处理当前任务；活动或暂停的团队可以通过团队控制入口继续".into());
         }
-        let previous: Option<String> = db.query_row(
-            "SELECT conversation FROM remote_tasks WHERE session_id=?1 AND room=?2 ORDER BY created DESC,rowid DESC LIMIT 1",
-            params![session,room],|r|r.get(0),
-        ).map_err(|e|e.to_string())?;
-        let previous = project_data(previous);
+        let previous = metadata(db, caller, &base)?;
         mode = previous["mode"].as_str().unwrap_or("single").to_owned();
+        #[cfg(not(feature = "desktop"))]
+        if mode == "assistant" && previous.get("previous").is_some() {
+            let saved = &snapshot["lumoSettings"];
+            if saved["agentId"].is_string() {
+                let mut changed = false;
+                for field in ["agentId", "profileId", "nativeModel", "providerInstanceId", "reasoningEffort"] {
+                    let prior = previous["previous"].get(field).unwrap_or(&base[field]);
+                    let value = &saved[field];
+                    changed |= prior.as_str().unwrap_or("") != value.as_str().unwrap_or("");
+                    base[field] = value.clone();
+                }
+                if changed {
+                    base["nativeIds"] = json!({});
+                }
+            }
+        }
         for field in [
             "agentId",
             "profileId",
@@ -102,7 +185,10 @@ pub(super) fn select(
         if !matches!(mode.as_str(), "single" | "assistant" | "team") {
             return Err("执行模式无效".into());
         }
-        let project = str_arg(args, "workspaceId")?;
+        let project = match caller {
+            Caller::Local => args["workspaceId"].as_str().ok_or("缺少 workspaceId")?,
+            _ => str_arg(args, "workspaceId")?,
+        };
         let agent = if mode == "assistant" {
             snapshot["lumoSettings"]["agentId"]
                 .as_str()
@@ -129,8 +215,10 @@ pub(super) fn select(
             }
         }
     }
-    // The paired task entry never raises the user's approval policy.
-    base["permissionMode"] = json!("ask");
+    // Legacy paired tasks cannot raise the workbench approval policy.
+    if cfg!(feature = "desktop") || matches!(caller, Caller::Paired(_)) || base["permissionMode"].is_null() {
+        base["permissionMode"] = json!("ask");
+    }
     if let Some(agent) = optional_id(args, "agentId")? {
         if mode == "single" && base["agentId"] != agent {
             base["agentId"] = json!(agent);
@@ -186,11 +274,23 @@ pub(super) fn select(
         }
     }
     let project = base["workspaceId"].as_str().ok_or("项目不可用")?;
-    let workspace = composer::workspace(snapshot, project)?;
-    let cwd = composer::workspace_directory(workspace)?;
-    let project_info = json!({"id":project,"name":workspace["name"].as_str().unwrap_or_default().chars().take(120).collect::<String>()});
+    let (cwd, project_info) = if project.is_empty() && matches!(&mode[..], "assistant" | "single") {
+        let cwd = crate::data_paths::managed_directory(file, "chats", &session)?;
+        base["directory"] = json!(cwd);
+        (PathBuf::from(cwd), Value::Null)
+    } else {
+        let workspace = composer::workspace(snapshot, project)?;
+        let cwd = composer::workspace_directory(workspace)?;
+        let info = json!({"id":project,"name":workspace["name"].as_str().unwrap_or_default().chars().take(120).collect::<String>()});
+        (cwd, info)
+    };
     let run = format!("remote-run-{key}");
     let message = format!("remote.message.{key}");
+    #[cfg(not(feature = "desktop"))]
+    let message = if matches!(caller, Caller::Workbench(_)) {
+        args["requestId"].as_str().and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .map(|id| id.to_string()).unwrap_or(message)
+    } else { message };
     let time = host_store::now();
     let user = json!({"id":message,"role":"user","name":"你","time":time,"blocks":[{"id":format!("remote.body.{key}"),"type":"text","text":text}],"contextIds":[],"mentionIds":[]});
     let mut logical = base.clone();
@@ -213,24 +313,21 @@ pub(super) fn select(
 pub(super) fn read(
     store: &HostStore,
     file: &Path,
-    room: &str,
+    caller: &Caller,
     args: &Value,
 ) -> Result<Value, String> {
     let session_id = str_arg(args, "sessionId")?;
     let db = store.connection()?;
-    owned(&db, room, session_id)?;
-    let metadata: Option<String> = db.query_row(
-        "SELECT conversation FROM remote_tasks WHERE room=?1 AND session_id=?2 ORDER BY created DESC,rowid DESC LIMIT 1",
-        params![room, session_id], |row| row.get(0),
-    ).map_err(|e| e.to_string())?;
+    authorize(&db, caller, session_id)?;
     let snapshot = crate::host_snapshot::load(file, store)?;
     let mut session = snapshot["sessions"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|s| s["id"] == session_id && !s["archivedAt"].is_number())
+        .find(|s| s["id"] == session_id && is_workbench_session(s))
         .ok_or("会话已移除或归档")?
         .clone();
+    let metadata = metadata(&db, caller, &session)?;
     hydrate(&db, &mut session)?;
     let mut remaining = 300_000;
     let messages = session["messages"].as_array().ok_or("会话历史不可用")?;
@@ -263,13 +360,13 @@ pub(super) fn read(
     }
     result.reverse();
     Ok(
-        json!({"id":session_id,"name":session["name"],"workspaceId":session["workspaceId"],"agentId":session["agentId"],"messages":result,"conversation":project_data(metadata),"before":if start>0 {Some(start)}else{None}}),
+        json!({"id":session_id,"name":session["name"],"workspaceId":session["workspaceId"],"agentId":session["agentId"],"messages":result,"conversation":metadata,"before":if start>0 {Some(start)}else{None}}),
     )
 }
 
 // Headless can read completed queue turns before a desktop renderer has saved
 // their event projection. Keep original IDs, and prefer real projected messages.
-fn hydrate(db: &Connection, session: &mut Value) -> Result<(), String> {
+pub(crate) fn hydrate(db: &Connection, session: &mut Value) -> Result<(), String> {
     let id = session["id"].as_str().ok_or("缺少会话标识")?.to_owned();
     let messages = session["messages"]
         .as_array_mut()

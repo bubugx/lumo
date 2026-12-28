@@ -182,6 +182,32 @@ pub fn write_path(
     })
 }
 
+pub(crate) fn workspace_files(cwd: &str, path: &str) -> Result<Vec<Value>, String> {
+    let path = crate::storage::within(cwd, path)?;
+    let mut list = vec![];
+    for e in std::fs::read_dir(path)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .take(1000)
+    {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if [".git", "target", ".DS_Store"].contains(&name.as_str()) {
+            continue;
+        }
+        if crate::storage::within(cwd, &p.to_string_lossy()).is_err() {
+            continue;
+        }
+        list.push(json!({"name":name,"path":p.strip_prefix(cwd).unwrap_or(&p).to_string_lossy(),"directory":p.is_dir()}));
+    }
+    list.sort_by_key(|v| {
+        (
+            !v["directory"].as_bool().unwrap_or(false),
+            v["name"].as_str().unwrap_or("").to_lowercase(),
+        )
+    });
+    Ok(list)
+}
 #[cfg(test)]
 mod tests {
     #[test]

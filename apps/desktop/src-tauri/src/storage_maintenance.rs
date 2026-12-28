@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-pub const LOG_DAYS: u64 = 7;
+use crate::storage_files::LOG_DAYS;
 pub const LOG_BYTES: u64 = 500 * 1024 * 1024;
 const DAY: u64 = 86400;
 const WAL_TARGET_BYTES: u64 = 32 * 1024 * 1024;
@@ -49,19 +49,7 @@ fn reclaim_host_wal(path: &Path, threshold: u64) -> rusqlite::Result<u64> {
     let busy: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
     Ok(if busy == 0 { bytes } else { 0 })
 }
-pub(crate) fn is_workspace_temp(name: &str) -> bool {
-    name.strip_prefix("workspace.")
-        .and_then(|name| name.strip_suffix(".tmp"))
-        .is_some_and(is_writer_id)
-}
-
-pub(crate) fn is_writer_id(id: &str) -> bool {
-    uuid::Uuid::parse_str(id).is_ok_and(|uuid| {
-        uuid.get_version_num() == 4
-            && uuid.get_variant() == uuid::Variant::RFC4122
-            && uuid.to_string() == id
-    })
-}
+pub(crate) use crate::storage_files::{is_workspace_temp, is_writer_id};
 
 fn stale_workspace_files(root: &Path, published: SystemTime, now: SystemTime, report: &mut Report) {
     let Ok(entries) = fs::read_dir(root) else {
@@ -276,50 +264,6 @@ pub(crate) fn clear_expired_agent_cache(root: &Path, report: &mut Report) -> Res
     }
     prune(snapshots, SystemTime::now(), LOG_DAYS, 64 * 1024 * 1024, report);
     Ok(())
-}
-/// Single daily diagnostics segment rolls instead of silently dropping events.
-pub fn diagnostic_segment(dir: &Path, day: u64, limit: u64) -> PathBuf {
-    let original = dir.join(format!("{day}.jsonl"));
-    if !fs::metadata(&original).is_ok_and(|m| m.len() >= limit) {
-        return original;
-    }
-    let mut segment = 1;
-    loop {
-        let p = dir.join(format!("{day}-{segment}.jsonl"));
-        if !fs::metadata(&p).is_ok_and(|m| m.len() >= limit) {
-            return p;
-        }
-        segment += 1;
-    }
-}
-pub fn diagnostic_files(dir: &Path, day: u64) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return vec![];
-    };
-    let mut out: Vec<_> = entries
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name();
-            let name = name.to_str()?;
-            let stem = name.strip_suffix(".jsonl")?;
-            let mut parts = stem.split('-');
-            if parts.next()?.parse::<u64>().ok()? != day {
-                return None;
-            }
-            let part = parts
-                .next()
-                .map(str::parse::<u64>)
-                .transpose()
-                .ok()?
-                .unwrap_or(0);
-            if parts.next().is_some() {
-                return None;
-            }
-            Some((part, e.path()))
-        })
-        .collect();
-    out.sort_by_key(|e| e.0);
-    out.into_iter().map(|e| e.1).collect()
 }
 fn provider_logs(path: &Path, cutoff: u64, budget: u64) -> Result<u64, String> {
     if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink()) {
@@ -630,6 +574,7 @@ fn prune_workspace_files(root: &Path, now: SystemTime, report: &mut Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostics::{diagnostic_files, diagnostic_segment};
     fn root() -> PathBuf {
         let p =
             std::env::temp_dir().join(format!("lumo-storage-retention-{}", uuid::Uuid::new_v4()));

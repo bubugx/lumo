@@ -6,37 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const MARKER: &str = ".lumo-resource-root";
-pub fn root(home: &Path, identifier: &str) -> PathBuf {
-    if identifier == "studio.lumo.desktop" {
-        home.join(".lumo")
-    } else {
-        home.join(".lumo/instances").join(identifier)
-    }
-}
-pub fn try_lease(root: &Path) -> std::io::Result<Option<fs::File>> {
-    fs::create_dir_all(root)?;
-    let mut options = fs::OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = options.open(root.join("desktop.lock"))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(error)) => Err(error),
-    }
-}
-pub fn resource_path(root: &Path, relative: impl AsRef<Path>) -> PathBuf {
-    if root.join(MARKER).is_file() {
-        root.join(relative)
-    } else {
-        root.join(".lumo").join(relative)
-    }
-}
+pub use crate::host_profile::{resource_path, root, try_lease, MARKER};
+
 fn copy_missing(from: &Path, to: &Path) -> Result<(), String> {
     if !from.exists() {
         return Ok(());
@@ -162,7 +133,8 @@ pub fn initialize(destination: &Path, previous: &Path) -> Result<PathBuf, String
     let stage = destination.join(format!(".migration-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
     let result = (|| {
-        if let Some(plugins) = snapshot["plugins"].as_array_mut() {
+        #[cfg(feature = "desktop")]
+    if let Some(plugins) = snapshot["plugins"].as_array_mut() {
             for plugin in plugins {
                 storage::persist_plugin(&stage, plugin)?;
                 plugin["path"] = json!(destination

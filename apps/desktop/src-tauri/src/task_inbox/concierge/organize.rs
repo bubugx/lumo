@@ -380,12 +380,11 @@ pub(super) fn confirmation(
 }
 
 pub(super) async fn apply(
-    app: &AppHandle,
+    app: &Host,
     run: &crate::engine::Process,
     args: &Value,
     confirmed: bool,
 ) -> Result<Value, String> {
-    let hub = app.state::<crate::Hub>();
     let parent = run.request.session_id.clone();
     let command = args["requestId"]
         .as_str()
@@ -395,12 +394,13 @@ pub(super) async fn apply(
     if input_items.is_empty() || input_items.len() > MAX_ITEMS {
         return Err("整理项目数量需为 1–40 项".into());
     }
-    let file = hub.file.clone();
-    let store = hub.host.clone();
+    let file = app.workspace_file();
+    let store = app.store();
     let app = app.clone();
     let args = args.clone();
-    let _lock = hub.save_lock.lock().await;
-    tauri::async_runtime::spawn_blocking(move || {
+    let lock = app.save_mutex().lock_owned().await;
+    tokio::task::spawn_blocking(move || {
+        let _lock = lock;
         let snapshot = crate::host_snapshot::load_compact(&file, &store)?;
         host_store::valid_id(&command)?;
         let (since_days, limit, query) = options(&args);

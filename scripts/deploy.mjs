@@ -146,7 +146,6 @@ if (report.validation.mode === "full") {
 }
 const browserEnv = {
   ...env,
-  VITE_LUMO_FILING_MODE: operator.VITE_LUMO_FILING_MODE ?? "true",
   VITE_LUMO_API: "same-origin",
   VITE_LUMO_ADMIN_URL: "/admin/",
   EXPO_PUBLIC_LUMO_API: "same-origin",

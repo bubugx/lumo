@@ -220,10 +220,10 @@ test("assembles and verifies all platforms, signatures, source commits and an as
       .map((item) => item.platform),
     [
       "linux-x64-deb",
-      "linux-x64-rpm",
+      "linux-x64-tar-gz",
       "linux-x64-appimage",
       "linux-arm64-deb",
-      "linux-arm64-rpm",
+      "linux-arm64-tar-gz",
       "linux-arm64-appimage",
     ],
   );
@@ -236,12 +236,92 @@ test("assembles and verifies all platforms, signatures, source commits and an as
   };
   assert.doesNotThrow(() => validateManifests(legacy, updates, base, tag, { allowLegacy: true }));
   assert.throws(() => validateManifests(legacy, updates, base, tag), /required installer/);
+  const beforeAppImage = {
+    artifacts: latest.artifacts.filter((item) => !item.platform.endsWith("-appimage")),
+  };
+  assert.doesNotThrow(() =>
+    validateManifests(beforeAppImage, updates, base, tag, { allowLegacy: true }),
+  );
+  assert.throws(() => validateManifests(beforeAppImage, updates, base, tag), /required installer/);
+  const beforeStandalone = {
+    artifacts: latest.artifacts.map((item) =>
+      item.platform.endsWith("-tar-gz")
+        ? {
+            ...item,
+            platform: item.platform.replace(/-tar-gz$/, "-rpm"),
+            url: item.url.replace(/\.tar\.gz$/, ".rpm"),
+            downloadUrl: item.downloadUrl.replace(/\.tar\.gz$/, ".rpm"),
+          }
+        : item,
+    ),
+  };
+  assert.doesNotThrow(() =>
+    validateManifests(beforeStandalone, updates, base, tag, { allowLegacy: true }),
+  );
+  assert.throws(
+    () => validateManifests(beforeStandalone, updates, base, tag),
+    /Invalid installer platform/,
+  );
   const partial = {
-    artifacts: latest.artifacts.filter((item) => item.platform !== "linux-arm64-rpm"),
+    artifacts: latest.artifacts.filter((item) => item.platform !== "linux-arm64-appimage"),
   };
   assert.throws(
     () => validateManifests(partial, updates, base, tag, { allowLegacy: true }),
     /required installer/,
+  );
+});
+
+test("stages the Linux Server archive with the compound extension and verifies its bytes", async (t) => {
+  const work = await directory(t);
+  const bytes = Buffer.from("server archive fixture");
+  for (const [platform, filename] of [
+    ["linux-x64-tar-gz", "lumo-server.tar.gz"],
+    ["linux-arm64-appimage", "Lumo.AppImage"],
+  ]) {
+    await put(work, filename, bytes);
+    execFileSync(
+      process.execPath,
+      [
+        "--experimental-strip-types",
+        "scripts/stage-web-release.mjs",
+        "--file",
+        join(work, filename),
+        "--platform",
+        platform,
+        "--version",
+        version,
+      ],
+      { env: { ...process.env, LUMO_CLIENT_OUTPUT: work } },
+    );
+  }
+  const { artifacts } = JSON.parse(await readFile(join(work, "latest.json"), "utf8"));
+  assert.equal(artifacts.length, 2);
+  assert.ok(artifacts[0].url.endsWith(".tar.gz"));
+  assert.ok(artifacts[1].url.endsWith(".appimage"));
+  for (const item of artifacts) {
+    assert.equal(item.bytes, bytes.length);
+    assert.equal(item.sha256, hash(bytes));
+    assert.deepEqual(await readFile(join(work, item.url.split("/").at(-1))), bytes);
+  }
+  const mismatch = spawnSync(
+    process.execPath,
+    [
+      "--experimental-strip-types",
+      "scripts/stage-web-release.mjs",
+      "--file",
+      join(work, "Lumo.AppImage"),
+      "--platform",
+      "linux-x64-tar-gz",
+      "--version",
+      version,
+    ],
+    { env: { ...process.env, LUMO_CLIENT_OUTPUT: work }, encoding: "utf8" },
+  );
+  assert.equal(mismatch.status, 1);
+  assert.match(mismatch.stderr, /请提供客户端安装包/);
+  assert.deepEqual(
+    JSON.parse(await readFile(join(work, "latest.json"), "utf8")).artifacts,
+    artifacts,
   );
 });
 

@@ -149,7 +149,14 @@ pub(crate) fn tool_result(tool: &str, mut value: Value) -> Value {
         }
         _ => {}
     }
-    crate::browser_tools::tool_result(value)
+    format_result(value)
+}
+
+pub(super) fn format_result(value: Value) -> Value {
+    #[cfg(feature = "desktop")]
+    return crate::browser_tools::tool_result(value);
+    #[cfg(not(feature = "desktop"))]
+    return json!({"content":[{"type":"text","text":value.to_string()}]});
 }
 
 #[cfg(test)]

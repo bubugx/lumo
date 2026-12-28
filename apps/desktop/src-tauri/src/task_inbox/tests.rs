@@ -53,6 +53,7 @@ fn conversation_followup_reuses_original_and_tracks_real_runs_without_dispatch()
     assert!(connections::from_session(&store, &snapshot, "original-chat", Some("missing"), false, ready_proposal("missing-message")).is_err());
 }
 
+#[cfg(feature = "desktop")]
 #[test]
 fn attached_resources_are_authoritative_current_deduplicated_and_revision_guarded() {
     let (dir, store) = store();
@@ -1932,7 +1933,7 @@ fn desktop_only_zcode_is_an_automatic_role_candidate() {
     assert!(roles::automatic_candidates(&snapshot, path).is_empty());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "desktop", target_os = "macos"))]
 #[test]
 fn macos_desktop_zcode_can_be_selected_without_a_cli() {
     use std::{os::unix::fs::PermissionsExt, path::PathBuf};

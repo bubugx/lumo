@@ -4,9 +4,12 @@ use crate::{host_store::HostStore, types::RunRequest};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Manager};
 
+#[cfg(feature = "desktop")]
 pub(crate) struct Gate(pub AppHandle);
+#[cfg(feature = "desktop")]
 impl crate::engine::context::DispatchGuard for Gate {
     fn authorize(
         &self,
@@ -93,7 +96,7 @@ pub(crate) fn bind(
     .map_err(|_| "无法保存任务授权记录".to_string())?;
     Ok(())
 }
-fn owner(db: &Connection, run: &str) -> Result<Option<(String, Value, bool)>, String> {
+pub(crate) fn owner(db: &Connection, run: &str) -> Result<Option<(String, Value, bool)>, String> {
     let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='host_task_authorities')",[],|r|r.get(0)).map_err(|_|"无法读取任务授权记录")?;
     if !exists {
         return Ok(None);
@@ -119,6 +122,7 @@ pub(crate) fn cancelled_runs(db: &Connection, session: &str) -> Result<Vec<Strin
 }
 /// Dispatch linearizes at the final committed permit, after expensive launch
 /// preparation. Earlier revocation denies it; once permitted, stop is explicit.
+#[cfg(feature = "desktop")]
 pub(crate) async fn check_app(
     app: AppHandle,
     request: RunRequest,

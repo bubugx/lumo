@@ -66,40 +66,52 @@ Check the content and where the file was saved. Ask for changes in the same chat
 ## Headless Host and CLI
 <!-- keywords: Linux install Headless Host CLI terminal systemd Ubuntu Debian Fedora AppImage model remote pairing -->
 
-Headless Host runs Lumo projects and its task queue in the background. Submit tasks from a terminal or a paired phone. The executing Host holds the agents, model credentials, and project directories.
+Lumo runs one instance for each data directory. Open its desktop window or keep it running in the background on a server. The same instance owns projects, conversations, queues, agents, and model settings. Paired phones and computers use their usual controls.
 
 ### Install the CLI <!-- install-cli -->
 
 - **macOS** Install Lumo in Applications and open it once to register `~/.local/bin/lumo`. Reopen your terminal, or run `/Applications/Lumo.app/Contents/MacOS/lumo` directly.
-- **Windows** The installer registers `lumo` for your Windows user account. After installing, close any open terminals, open PowerShell or Command Prompt from the Start menu, and run `lumo --help` or `lumo host start`.
-- **Linux** Check `uname -m` and select x86-64 or ARM64 on the [download page](https://lumo.org.cn/download?platform=linux-x64). The DEB and RPM installers put the command at `/usr/bin/lumo`.
+- **Windows** The installer registers `lumo` for your Windows user account. Open a new PowerShell or Command Prompt from the Start menu and run `lumo --help`. You can also run `cli\lumo.exe` from the Lumo installation directory.
+- **Linux** Run `uname -m` to identify the architecture. Select x86-64 for `x86_64` or ARM64 for `aarch64`. Use the AppImage in a graphical desktop session or install Lumo Server on a machine without a desktop. Both use Ubuntu 24.04 as the compatibility baseline. The Server requires glibc 2.39 or later. [Download Lumo for Linux](https://lumo.org.cn/download?platform=linux-x64)
 
-The Linux installers are built on Ubuntu 24.04 and require WebKitGTK 4.1. Use the DEB on Ubuntu or a compatible Debian system, or the RPM on Fedora. Replace the example filenames with the ones you downloaded.
-
-```sh
-sudo apt install ./Lumo.deb   # Ubuntu / Debian
-sudo dnf install ./Lumo.rpm   # Fedora
-```
-
-Make the AppImage executable and use its file path. A server without a graphical session needs Xvfb and xdpyinfo. The DEB and RPM packages declare these dependencies, while AppImage relies on the host system.
+In a Linux desktop session, replace `FILE.AppImage` with the downloaded filename. Running it without arguments opens the desktop window. Use the AppImage path in place of `lumo` in the terminal examples in this chapter.
 
 ```sh
-chmod +x ./Lumo.AppImage
-./Lumo.AppImage --headless-host
-# Check status from another terminal
-./Lumo.AppImage host status --json
+chmod +x ./FILE.AppImage
+./FILE.AppImage
+# Connect to the desktop instance from a second terminal
+./FILE.AppImage --help
+./FILE.AppImage connect --json
+./FILE.AppImage host status --json
 ```
 
-If the system has no FUSE, start the Host with `APPIMAGE_EXTRACT_AND_RUN=1 ./Lumo.AppImage --headless-host`.
+If FUSE is unavailable, run `APPIMAGE_EXTRACT_AND_RUN=1 ./FILE.AppImage`. The same prefix works for CLI subcommands.
+
+On Ubuntu 24.04 or a compatible system, install the standalone Server DEB with `apt`. It includes a systemd user service. Use the actual downloaded filename in these examples.
+
+```sh
+sudo apt install ./lumo-server_VERSION_ARCH.deb
+lumo host start
+lumo host status --json
+```
+
+If you downloaded the `tar.gz` archive, replace the example filename with the one you downloaded.
+
+```sh
+tar -xzf lumo-server_VERSION_ARCH.tar.gz
+install -D -m 755 lumo ~/.local/bin/lumo
+export PATH="$HOME/.local/bin:$PATH"
+lumo --version
+```
 
 ### Start the Host and run a task <!-- commands -->
 
-Quit the Lumo desktop app before starting a background Host under the same account. Both modes use `~/.lumo`, with one writer at a time.
+`lumo host start` starts Lumo in the background and returns control to your terminal. If Lumo is running, `lumo`, `lumo host start`, and other local commands connect to the existing instance. Reopening the desktop edition reveals its window. Connect to the Linux standalone Server from the terminal or a paired device.
 
 ```sh
-lumo --help
 lumo host start
-lumo host status --json
+lumo connect --json          # Connect to the running local instance
+lumo host status --json       # Read the PID and window state
 lumo run --help
 lumo run --project /srv/repos/app --agent codex --json "Summarize the project README"
 lumo host stop
@@ -107,18 +119,19 @@ lumo host stop
 
 ![Recorded terminal output for starting, checking, and stopping Headless Host](../../../../docs/assets/user-guide/headless-cli.png)
 
-`host status --json` reports the Host version, process ID, and protocol capabilities. `run` registers the local project directory if necessary. It normally waits until the task reaches an outcome such as completed, failed, or awaiting approval, then returns the task record. Read `status` and `result` to determine the outcome. With `--follow false --json`, the submission immediately returns a receipt with `sessionId` and `runId`.
+`host status --json` reports the version, process ID, workbench readiness, and window visibility. Use `lumo serve` to keep the process in the current terminal. If an instance is running, the command connects to it. `run` registers the local project directory if necessary. It normally waits until the task reaches an outcome such as completed, failed, or awaiting approval, then returns the task record. Read `status` and `result` to determine the outcome. With `--follow false --json`, the submission immediately returns a receipt with `sessionId` and `runId`.
 
-Use the desktop app to set up an agent first. The CLI's `--agent` selects the executor. If omitted, the CLI uses the first agent returned by the Host. It uses the executor's configured model by default. Pass `--model` to select a native model by ID or `--profile` to select a saved custom model. Run `lumo host catalog` to list project, agent, and profile IDs.
+Install or configure an Agent on the execution machine. On a standalone Server, run `lumo host agent discover` to find Codex and Claude Code on the execution user's PATH. The CLI's `--agent` selects the executor. If omitted, the CLI uses the first Agent returned by the Host. It uses the executor's configured model by default. Pass `--model` to select a native model by ID or `--profile` to select a saved custom model. Run `lumo host catalog` to list project, Agent, and profile IDs.
 
 Run `lumo host composer --workspace PROJECT_ID --agent AGENT_ID` to list project commands and references. Submit `/command arguments` to run a project command, repeat `--resource` to reference saved rules, skills, knowledge, or MCP configurations, or pass `--role` to use a saved role with its own executor and model.
 
-The Host rescans project and shared resources, retaining saved enablement settings. Use `--resource file:README.md` to reference a project file or `--resource directory:docs` to reference a directory. On a phone, type `@` to select references. Files are copied into conversation storage using the desktop attachment preparation process. In an existing background conversation, use `@` to reference earlier messages. The phone attachment button supports local files and images with retryable chunk uploads.
+The Host rescans project and shared resources, retaining saved enablement settings. Use `--resource file:README.md` to reference a project file or `--resource directory:docs` to reference a directory. On a phone, type `@` to select references. Files are copied into conversation storage using the desktop attachment preparation process. Use the existing reference and attachment buttons on the phone.
 
 ### Multi-turn terminal conversations and recurring tasks <!-- conversations -->
 
 ```sh
 lumo chat --project /srv/repos/app --agent codex
+lumo host sessions --json
 lumo host tasks --json
 lumo chat --session SESSION_ID
 lumo run --session SESSION_ID --model MODEL_ID "Continue verification"
@@ -138,11 +151,13 @@ lumo host work SESSION_ID
 lumo host guide TASK_ID "Add acceptance requirements"
 ```
 
-Assistant and team execution use saved agents, models, and roles on the executing Host. On a phone, choose **Background Assistant** or **Background team** in the mode menu. Return to the same conversation to view delegated work, team stages, and pending approvals. Ordinary background conversations support agent, model, and account selection. A paired phone can respond to approvals for tasks submitted from that pairing. Local CLI tasks use local CLI approval commands.
+Assistant delegation and team execution use the saved agents, models, and roles on the desktop Host or the standalone Server. On a phone, use the **Assistant** tab or choose **Single Agent** or **Team** from the conversation mode menu. Use the same conversation to change models, review delegated work and team stages, or respond to approvals. Local CLI tasks also support approval from the terminal.
+
+After pairing, select the Server in **Schedules** on desktop or open **Tasks → Schedules** on your phone. Plans use the Server's local time zone and continue to run after the clients close. Open the plan to see its results, or send follow-up proposals to the Task Inbox.
 
 ### Keep the Host running on Linux <!-- systemd -->
 
-After installing the DEB or RPM, run the commands as the user who owns the projects and agent settings. Use `systemctl --user stop lumo-headless-host.service` to stop the service.
+After installing the Lumo Server DEB, run the commands as the user who owns the projects and agent settings. Use `systemctl --user stop lumo-headless-host.service` to stop the service.
 
 ```sh
 systemctl --user daemon-reload
@@ -155,11 +170,11 @@ To start at boot and continue running after SSH logout, have an administrator ru
 
 ### Connect a client to the background Host <!-- remote -->
 
-Before the first connection, open **Settings → Devices & collaboration** on the executing computer and enable **Allow remote collaboration**. On a phone, scan the QR code under **Mobile connection**. On another computer, use **Computer pairing** on the target to copy the pairing string, then **Add Computer** on the controlling computer to paste it. Confirm the initial pairing on the executing computer.
+On a standalone Server, run `lumo host pair create --kind desktop --server https://your-lumo-service.example` and paste the code into **Add Computer**. For a phone, create the invitation with `--kind mobile --json` and open the returned `link` or scan a QR code containing that link. After the client opens the invitation, run `lumo host pair approve INVITATION_ID` on the Server.
 
-After pairing, quit the desktop app on the executing computer and start the Host. It restores authorized connections from the same configuration, and clients connect through the configured Lumo relay. On a phone, choose **Run in background** in a new conversation, select a project and agent from the executing computer, and check the result or respond to approvals. A desktop controller can see saved devices and their connection status. The full remote workbench and desktop collaboration views require the desktop app on the executing computer, and remote screen control requires a graphical session.
+For the desktop edition, open **Settings → Devices & collaboration** on the executing computer and enable **Allow remote collaboration**. On a phone, scan the QR code under **Mobile connection**. On another computer, use **Computer pairing** on the target to copy the pairing string, then **Add Computer** on the controlling computer to paste it. Confirm the initial pairing on the executing computer.
 
-Use the desktop app for initial pairing. Interactive CLI uses a line-oriented terminal interface. Cross-conversation and arbitrary text-selection references, initial MCP installation and OAuth, the full desktop workbench, and cross-device delegation still require their corresponding client entry points.
+After pairing, keep Lumo running on the executing computer. Clients connect through the configured relay and use the usual project picker, conversation, approvals, and results. Hiding the window keeps remote conversations available. Physical desktop control depends on the computer's graphical session and its screen-control authorization.
 
 - [Pair a phone with a computer](https://lumo.org.cn/docs/guide/mobile)
 - [Work across computers](https://lumo.org.cn/docs/guide/multi-computer)

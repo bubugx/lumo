@@ -45,7 +45,9 @@ export async function call<T>(command: string, args?: Record<string, unknown>): 
       const elapsed = performance.now() - started;
       if (
         !quietCommands.has(command) &&
-        (!frequentCommands.has(command) || elapsed >= 250) &&
+        (elapsed >= 250 ||
+          (!frequentCommands.has(command) &&
+            !(command === "browser_action" && args?.action === "sync"))) &&
         !(command === "plugin_tool_runtime" && args?.action === "claim")
       )
         diagnostic("native_ok", command, elapsed);

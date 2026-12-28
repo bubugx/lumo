@@ -77,7 +77,7 @@ fn client(url: &Url) -> Result<Client, String> {
         .map_err(|_| "无法建立 A2A HTTP 客户端".into())
 }
 
-fn key_id(agent: &Agent) -> Result<String, String> {
+pub(crate) fn key_id(agent: &Agent) -> Result<String, String> {
     let endpoint = url(&config(agent)?.url)?;
     Ok(format!(
         "a2a:{}:{}",
@@ -183,6 +183,7 @@ impl Credentials {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) fn a2a_load_auth(
     view: tauri::Webview,
@@ -197,6 +198,7 @@ pub(crate) fn a2a_load_auth(
     Ok(json!({"hasToken": credentials.token.is_some(), "headers": credentials.headers}))
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) fn a2a_save_auth(
     view: tauri::Webview,
@@ -209,9 +211,19 @@ pub(crate) fn a2a_save_auth(
     if view.label() != "main" {
         return Err("只有客户端可以保存 A2A 凭证".into());
     }
-    let (endpoint, _) = validate(config(&agent)?)?;
     let root = state.file.parent().ok_or("应用目录不存在")?;
-    let key = key_id(&agent)?;
+    save_auth(root, &agent, token, headers, validate_only == Some(true))
+}
+
+pub(crate) fn save_auth(
+    root: &Path,
+    agent: &Agent,
+    token: Option<String>,
+    headers: Option<HeaderPairs>,
+    validate_only: bool,
+) -> Result<(), String> {
+    let (endpoint, _) = validate(config(agent)?)?;
+    let key = key_id(agent)?;
     let current = if token.is_some() && headers.is_some() {
         Credentials::default()
     } else {
@@ -226,13 +238,13 @@ pub(crate) fn a2a_save_auth(
     };
     credentials.request_headers(&endpoint)?;
     let encoded = credentials.encode()?;
-    if validate_only == Some(true) {
+    if validate_only {
         return Ok(());
     }
     crate::credentials::write(root, &key, encoded.as_deref())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub(crate) async fn a2a_discover(address: String) -> Result<Value, String> {
     let mut card_url = url(&address)?;
     if matches!(card_url.path(), "" | "/") {
@@ -472,6 +484,7 @@ impl Endpoint {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn a2a_test(
     state: tauri::State<'_, crate::Hub>,

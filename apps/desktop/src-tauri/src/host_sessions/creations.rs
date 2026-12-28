@@ -47,10 +47,18 @@ pub(crate) fn rebase_owned_on(tx: &Transaction<'_>, snapshot: Value) -> Result<(
                 return Err("会话结构增量不连续，需要从完整宿主快照恢复".into());
             }
             let mutation: Mutation = serde_json::from_str(&raw).map_err(failure)?;
+            let settings_reset = mutation.create.is_empty() && mutation.archive.is_empty()
+                && mutation.relocate.is_empty()
+                && matches!((&mutation.changes[..], &mutation.invalidate_native[..]),
+                    ([change], [id]) if matches!(change.collection, Collection::Sessions)
+                        && change.id == *id && change.value.as_object().is_some_and(|values|
+                            values.keys().any(|key| matches!(key.as_str(),
+                                "agentId" | "profileId" | "nativeModel" |
+                                "providerInstanceId" | "permissionMode" | "mode"))));
             if (mutation.changes.is_empty() && mutation.create.is_empty()
                 && mutation.archive.is_empty()
                 && mutation.relocate.is_empty())
-                || !mutation.invalidate_native.is_empty()
+                || (!mutation.invalidate_native.is_empty() && !settings_reset)
             {
                 return Err("会话结构增量无效，原数据未被覆盖".into());
             }

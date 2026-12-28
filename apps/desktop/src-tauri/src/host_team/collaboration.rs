@@ -1305,7 +1305,7 @@ pub fn finalize(
         source,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
-    let _writer = crate::plugin_git::collaboration_writer(&common);
+    let _writer = crate::git_writer::writer(&common).blocking_lock();
     workcopy::clean(source)?;
     if workcopy::head(source)? != integration.base_commit {
         return Err("目标分支基线已变化，旧验收不能直接合入".into());
@@ -1944,6 +1944,7 @@ pub fn execution_state(store: &HostStore, id: &str, session: &str) -> Result<Val
     )
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_collaboration_read(
     view: tauri::Webview,
@@ -1966,6 +1967,7 @@ pub async fn host_collaboration_read(
     .map_err(database)?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_collaboration_supplement(
     view: tauri::Webview,
@@ -2003,6 +2005,7 @@ pub async fn host_collaboration_supplement(
     Ok(result)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_collaboration_execution_state(
     view: tauri::Webview,
@@ -2019,6 +2022,7 @@ pub async fn host_collaboration_execution_state(
         .map_err(database)?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_collaboration_track_remote(
     view: tauri::Webview,
@@ -2061,6 +2065,7 @@ pub async fn host_collaboration_track_remote(
     Ok(value.view())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_collaboration_resolve_remote(
     view: tauri::Webview,
@@ -2102,6 +2107,7 @@ pub async fn host_collaboration_resolve_remote(
     Ok(value.view())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_collaboration_prepare_integration(
     view: tauri::Webview,
@@ -2122,6 +2128,7 @@ pub async fn host_collaboration_prepare_integration(
     Ok(value.view())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_collaboration_finalize(
     view: tauri::Webview,
@@ -2145,6 +2152,7 @@ pub async fn host_collaboration_finalize(
     Ok(value.view())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_collaboration_export(
     view: tauri::Webview,
@@ -2162,6 +2170,7 @@ pub async fn host_collaboration_export(
         .map_err(database)?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_collaboration_import(
     view: tauri::Webview,
@@ -2198,6 +2207,7 @@ pub async fn host_collaboration_import(
     Ok(value.view())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_collaboration_reconcile(
     view: tauri::Webview,
@@ -2223,6 +2233,7 @@ pub async fn host_collaboration_reconcile(
     Ok(result)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_collaboration_diff(
     view: tauri::Webview,

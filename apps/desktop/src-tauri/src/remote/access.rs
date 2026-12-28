@@ -4,10 +4,7 @@ use tauri::Manager;
 use tokio::sync::{watch, Mutex};
 
 const CLOSED: &str = "Lumo 远程连接未开启或已关闭";
-const PREFERENCE: &str = "remote:collaboration-enabled";
-const LEGACY_PREFERENCE: &str = "remote:access-enabled";
-const ENABLED: &str = "enabled-v1";
-const DISABLED: &str = "disabled-v1";
+use crate::remote_pairing::{restore_collaboration, PREFERENCE, LEGACY_PREFERENCE, ENABLED, DISABLED};
 
 #[derive(Clone, serde::Serialize)]
 pub struct AccessInfo {
@@ -66,34 +63,6 @@ pub(crate) fn restore(root: &Path) -> Relay {
         access: restore_collaboration(root).then(Access::new),
         ..Default::default()
     }))
-}
-
-fn restore_collaboration(root: &Path) -> bool {
-    use crate::credentials::{read, write};
-    match read(root, PREFERENCE) {
-        Ok(Some(value)) => return value == ENABLED,
-        Err(_) => return false,
-        Ok(None) => {}
-    }
-
-    let previously_enabled = match read(root, LEGACY_PREFERENCE) {
-        Ok(Some(value)) => value == ENABLED,
-        Ok(None) => ["mobile", "desktop"].into_iter().any(|channel| {
-            // Before the access switch existed, a trusted pairing with no
-            // scope already had conversation access.
-            read(root, &super::credential_key(channel))
-                .ok()
-                .flatten()
-                .and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
-                .is_some_and(|value| {
-                    value["trusted"] == true
-                        && value["revokePending"] != true
-                        && value.get("scope").is_none()
-                })
-        }),
-        Err(_) => false,
-    };
-    previously_enabled && write(root, PREFERENCE, Some(ENABLED)).is_ok()
 }
 
 pub(crate) fn has_connections(app: &AppHandle) -> bool {

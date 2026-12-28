@@ -16,7 +16,9 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter, Manager, State};
+use crate::worker_host::{Host, Services};
 use tokio::sync::{Mutex, Notify};
 
 /// Explicit immediate sends supplement the current task, including on resume.
@@ -229,9 +231,10 @@ fn claim_next_for_workspace(
     let revoked = push["mode"] == "wake"
         && match push["pluginId"].as_str() {
             Some(plugin) => !crate::task_inbox::concierge::plugin_push::wake_allowed(workspace_file, plugin)?,
-            None => true,
+            _ => true,
         };
-    if revoked || crate::task_inbox::concierge::runtime::closed_run(&tx, &next.spec.request.run_id)?.is_some() {
+    let revoked = revoked || crate::task_inbox::concierge::runtime::closed_run(&tx, &next.spec.request.run_id)?.is_some();
+    if revoked {
         let (_, records) = crate::host_queue::mutate_on(
             &tx,
             &format!("queue:discard:{}", fingerprint(&json!([session, id]))),
@@ -726,9 +729,9 @@ fn fail_worker(store: &HostStore, session: &str, error: &str) -> Result<Vec<Stor
     tx.commit().map_err(database)?;
     Ok(records)
 }
-pub fn start(app: AppHandle, session: String) {
-    let runtime = app.state::<Arc<Runtime>>().inner().clone();
-    tauri::async_runtime::spawn(async move {
+pub fn start(app: Host, session: String) {
+    let runtime = app.queue();
+    crate::worker_host::spawn(async move {
         if !runtime.workers.lock().await.insert(session.clone()) {
             runtime.changed.notify_waiters();
             return;
@@ -737,15 +740,15 @@ pub fn start(app: AppHandle, session: String) {
         let ended = drive(&app, &session).await;
         if let Err(error) = &ended {
             let diagnosis = worker_failure(error);
-            app.state::<crate::diagnostics::Diagnostics>().outcome(
+            app.diagnostics().outcome(
                 &format!("queue_{}_{}", diagnosis["stage"].as_str().unwrap(), diagnosis["code"].as_str().unwrap()),
                 started,
                 false,
             );
             let failure = error.clone();
-            let db = app.state::<crate::Hub>().host.clone();
+            let db = app.store();
             let key = session.clone();
-            let runs = tauri::async_runtime::spawn_blocking(move || {
+            let runs = tokio::task::spawn_blocking(move || {
                 retry_storage(|| running(&db, Some(&key)))
             }).await;
             let runs = match runs {
@@ -753,11 +756,11 @@ pub fn start(app: AppHandle, session: String) {
                 _ => vec![],
             };
             for run in runs {
-                let _ = crate::stop_agent(app.clone(), run).await;
+                let _ = app.stop(run).await;
             }
-            let db = app.state::<crate::Hub>().host.clone();
+            let db = app.store();
             let key = session.clone();
-            match tauri::async_runtime::spawn_blocking(move || retry_storage(|| fail_worker(&db, &key, &failure))).await {
+            match tokio::task::spawn_blocking(move || retry_storage(|| fail_worker(&db, &key, &failure))).await {
                 Ok(Ok(records)) => host_execution::publish(&app, records),
                 _ => eprintln!("队列持久化失败，已停止当前会话执行；重启后将按中断任务恢复"),
             }
@@ -765,20 +768,20 @@ pub fn start(app: AppHandle, session: String) {
         runtime.workers.lock().await.remove(&session);
         if ended.is_ok() {
             // Close the registration/worker-exit race without polling idle chats.
-            let store = app.state::<crate::Hub>().host.clone();
+            let store = app.store();
             let key = session.clone();
             let pending =
-                tauri::async_runtime::spawn_blocking(move || needs_worker(&store, &key)).await;
+                tokio::task::spawn_blocking(move || needs_worker(&store, &key)).await;
             if matches!(pending, Ok(Ok(true))) {
                 start(app, session);
             }
         }
     });
 }
-pub fn start_all(app: AppHandle) {
-    let store = app.state::<crate::Hub>().host.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Ok(Ok(values)) = tauri::async_runtime::spawn_blocking(move || sessions(&store)).await
+pub fn start_all(app: Host) {
+    let store = app.store();
+    crate::worker_host::spawn(async move {
+        if let Ok(Ok(values)) = tokio::task::spawn_blocking(move || sessions(&store)).await
         {
             for id in values {
                 start(app.clone(), id);
@@ -786,9 +789,9 @@ pub fn start_all(app: AppHandle) {
         }
     });
 }
-async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
-    let store = app.state::<crate::Hub>().host.clone();
-    let runtime = app.state::<Arc<Runtime>>().inner().clone();
+async fn drive(app: &Host, session: &str) -> Result<bool, String> {
+    let store = app.store();
+    let runtime = app.queue();
     let mut file_samples: HashMap<String, (Option<Watch>, Option<String>)> = HashMap::new();
     let mut claim_busy = false;
     loop {
@@ -797,28 +800,28 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         changed.as_mut().enable();
         let db = store.clone();
         let key = session.to_owned();
-        let interrupts = tauri::async_runtime::spawn_blocking(move || {
+        let interrupts = tokio::task::spawn_blocking(move || {
             retry_storage(|| interruption_runs(&db, &key)).map_err(|e| format!("interrupt|{e}"))
         }).await.map_err(database)??;
         // Repeat targeted stops while a claimed run is still registering its child.
         for run in interrupts {
-            let _ = crate::stop_agent(app.clone(), run).await;
+            let _ = app.stop(run).await;
         }
         {
             let db = store.clone();
             let key = session.to_owned();
-            let cancelled = tauri::async_runtime::spawn_blocking(move || retry_storage(|| {
+            let cancelled = tokio::task::spawn_blocking(move || retry_storage(|| {
                 crate::host_authority::cancelled_runs(&db.connection()?, &key)
             }).map_err(|e| format!("cancelled|{e}")))
             .await
             .map_err(database)??;
             for run in cancelled {
-                let _ = crate::stop_agent(app.clone(), run).await;
+                let _ = app.stop(run).await;
             }
         }
         let db = store.clone();
         let key = session.to_owned();
-        let active = tauri::async_runtime::spawn_blocking(move || retry_storage(|| running(&db, Some(&key))).map_err(|e| format!("running|{e}")))
+        let active = tokio::task::spawn_blocking(move || retry_storage(|| running(&db, Some(&key))).map_err(|e| format!("running|{e}")))
             .await
             .map_err(database)??;
         file_samples.retain(|id, _| active.iter().any(|value| value.entry.message_id == *id));
@@ -826,7 +829,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         for value in active {
             let db = store.clone();
             let run = value.run.clone().ok_or("队列运行意图缺少标识")?;
-            let outcome = tauri::async_runtime::spawn_blocking(move || retry_storage(|| result(&db, &run)).map_err(|e| format!("result|{e}")))
+            let outcome = tokio::task::spawn_blocking(move || retry_storage(|| result(&db, &run)).map_err(|e| format!("result|{e}")))
                 .await
                 .map_err(database)??;
             if let Some(outcome) = outcome {
@@ -844,7 +847,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                 let db = store.clone();
                 let id = value.entry.message_id;
                 let records =
-                    tauri::async_runtime::spawn_blocking(move || retry_storage(|| finish(&db, &id, outcome.clone())).map_err(|e| format!("finish|{e}")))
+                    tokio::task::spawn_blocking(move || retry_storage(|| finish(&db, &id, outcome.clone())).map_err(|e| format!("finish|{e}")))
                         .await
                         .map_err(database)??;
                 host_execution::publish(app, records);
@@ -862,13 +865,13 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
         let db = store.clone();
         let key = session.to_owned();
         // Share task capacity checks with launches that bypass the queue.
-        let automation = app.state::<Arc<crate::task_inbox::automation::Runtime>>();
+        let automation = app.task_automation();
         let admission = automation.gate.lock().await;
-        let claim_app = app.clone();
-        let next = tauri::async_runtime::spawn_blocking(move || {
-            let hub = claim_app.state::<crate::Hub>();
-            let _save = hub.save_lock.blocking_lock();
-            retry_storage(|| claim_next_for_workspace(&db, &key, &hub.file))
+        let save = app.save_mutex();
+        let file = app.workspace_file();
+        let next = tokio::task::spawn_blocking(move || {
+            let _save = save.blocking_lock();
+            retry_storage(|| claim_next_for_workspace(&db, &key, &file))
         })
             .await
             .map_err(database)?;
@@ -882,7 +885,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                 // No intent was committed. Leave the queue pending and try
                 // again after the competing writer has had time to finish.
                 if !claim_busy {
-                    app.state::<crate::diagnostics::Diagnostics>()
+                    app.diagnostics()
                         .outcome("queue_claim_storage_busy_retry", Instant::now(), false);
                     claim_busy = true;
                 }
@@ -915,7 +918,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                 let db = store.clone();
                 let id = value.entry.message_id.clone();
                 let baseline = value.baseline.clone();
-                tauri::async_runtime::spawn_blocking(move || retry_storage(|| {
+                tokio::task::spawn_blocking(move || retry_storage(|| {
                     db.connection()?
                         .execute(
                             "UPDATE host_queue_jobs SET baseline=?2 WHERE message_id=?1",
@@ -926,7 +929,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                 .await
                 .map_err(database)??;
                 let run = value.spec.request.run_id.clone();
-                crate::run_agent(app.clone(), app.state::<crate::Hub>(), value.spec.request, None)
+                app.run(value.spec.request)
                     .await
                     // Admission can fail before run_agent creates a receipt.
                     // Release the queue intent and pause via fail_worker;
@@ -934,7 +937,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                     .map_err(|error| format!("launch|{error}"))?;
                 let db = store.clone();
                 let key = session.to_owned();
-                let stopped = tauri::async_runtime::spawn_blocking(move || retry_storage(|| {
+                let stopped = tokio::task::spawn_blocking(move || retry_storage(|| {
                     let mut db = db.connection()?;
                     let tx = db.transaction().map_err(database)?;
                     paused(&tx, &key)
@@ -942,7 +945,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
                 .await
                 .map_err(database)??;
                 if stopped {
-                    let _ = crate::stop_agent(app.clone(), run).await;
+                    let _ = app.stop(run).await;
                 }
                 continue;
             }
@@ -982,7 +985,7 @@ async fn drive(app: &AppHandle, session: &str) -> Result<bool, String> {
 }
 
 async fn capture_files(
-    app: &AppHandle,
+    app: &Host,
     store: &HostStore,
     value: &Job,
     previous: Option<&str>,
@@ -991,7 +994,7 @@ async fn capture_files(
     let before = value.baseline.as_ref()?;
     let cwd = &value.spec.request.cwd;
     let after = crate::git_changes_since(cwd.clone(), since).await.ok()?;
-    let _ = app.emit_to("main", "git-changes-observed", json!({"cwd":cwd}));
+    app.observed_git(cwd);
     let files = host_execution::file_delta(before, &after);
     let db = store.clone();
     let session = value.entry.session_id.clone();
@@ -1000,7 +1003,7 @@ async fn capture_files(
     if previous == Some(digest.as_str()) {
         return Some(digest);
     }
-    if let Ok(Ok(records)) = tauri::async_runtime::spawn_blocking(move || {
+    if let Ok(Ok(records)) = tokio::task::spawn_blocking(move || {
         let mut db = db.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database)?;
         let records = receipt(&tx, &session, "queue.files", data)?;
@@ -1182,6 +1185,7 @@ fn control_prepared(
     tx.commit().map_err(database)?;
     Ok((data, records))
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_queue_control(
     app: AppHandle,
@@ -1192,11 +1196,23 @@ pub async fn host_queue_control(
     message_id: Option<String>,
     revision: Option<u64>,
 ) -> Result<Value, String> {
-    let store = state.host.clone();
+    let _ = state;
+    queue_control(app, command_id, session_id, action, message_id, revision).await
+}
+
+pub async fn queue_control(
+    app: Host,
+    command_id: String,
+    session_id: String,
+    action: String,
+    message_id: Option<String>,
+    revision: Option<u64>,
+) -> Result<Value, String> {
+    let store = app.store();
     let key = session_id.clone();
     let operation = action.clone();
     let target = message_id.clone();
-    let (value, events) = tauri::async_runtime::spawn_blocking(move || {
+    let (value, events) = tokio::task::spawn_blocking(move || {
         control(
             &store,
             &command_id,
@@ -1211,8 +1227,8 @@ pub async fn host_queue_control(
     let fresh = !events.is_empty();
     host_execution::publish(&app, events);
     if fresh && action == "pause" {
-        let runs = state
-            .runs
+        let runs = app
+            .runs()
             .lock()
             .await
             .values()
@@ -1221,12 +1237,13 @@ pub async fn host_queue_control(
             .map(|p| p.request.run_id.clone())
             .collect::<Vec<_>>();
         for run in runs {
-            let _ = crate::stop_agent(app.clone(), run).await;
+            let _ = app.stop(run).await;
         }
     }
     start(app, session_id);
     Ok(value)
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_queue_retry(
     app: AppHandle,
@@ -1239,7 +1256,7 @@ pub async fn host_queue_retry(
 ) -> Result<Value, String> {
     let store = state.host.clone();
     let key = session_id.clone();
-    let (value, records) = tauri::async_runtime::spawn_blocking(move || {
+    let (value, records) = tokio::task::spawn_blocking(move || {
         control_prepared(
             &store,
             &command_id,
@@ -1293,6 +1310,7 @@ fn lease(
     .map_err(database)?;
     tx.commit().map_err(database)
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_queue_lease(
     app: AppHandle,
@@ -1304,16 +1322,17 @@ pub async fn host_queue_lease(
 ) -> Result<(), String> {
     let store = state.host.clone();
     let key = session_id.clone();
-    tauri::async_runtime::spawn_blocking(move || lease(&store, &key, &message_id, &owner, editing))
+    tokio::task::spawn_blocking(move || lease(&store, &key, &message_id, &owner, editing))
         .await
         .map_err(database)??;
     start(app, session_id);
     Ok(())
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_queue_snapshot(state: State<'_, crate::Hub>) -> Result<Value, String> {
     let store = state.host.clone();
-    tauri::async_runtime::spawn_blocking(move||{
+    tokio::task::spawn_blocking(move||{
         let mut db=store.connection()?;let tx=db.transaction().map_err(database)?;
         let mut q=tx.prepare("SELECT message_id FROM host_queue ORDER BY position").map_err(database)?;
         let ids=q.query_map([],|r|r.get::<_,String>(0)).map_err(database)?.collect::<Result<Vec<_>,_>>().map_err(database)?;
@@ -1325,7 +1344,7 @@ pub async fn host_queue_snapshot(state: State<'_, crate::Hub>) -> Result<Value, 
     }).await.map_err(database)?
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
     #[path = "task_admission_tests.rs"]

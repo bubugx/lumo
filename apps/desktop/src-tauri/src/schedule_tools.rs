@@ -1,13 +1,18 @@
 //! Live-run schedule tools reuse the desktop's validated scheduler and durable
 //! save path. Stable request IDs make an uncertain response safe to reconcile.
 use serde_json::{json, Value};
+#[cfg(feature = "desktop")]
 use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock},
 };
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter};
+#[cfg(feature = "desktop")]
 use tokio::sync::oneshot;
+#[cfg(feature = "desktop")]
 type Reply = oneshot::Sender<Result<Value, String>>;
+#[cfg(feature = "desktop")]
 fn pending() -> &'static Mutex<HashMap<String, Reply>> {
     static PENDING: OnceLock<Mutex<HashMap<String, Reply>>> = OnceLock::new();
     PENDING.get_or_init(Default::default)
@@ -19,6 +24,28 @@ pub fn tools() -> Vec<Value> {
         json!({"name":"schedule_create","description":"按用户目标创建持久化定时任务。继承当前会话的 Agent、模型和项目，默认请求批准；不会立刻运行。requestId 对同一计划保持稳定，重试不能改变内容。time 使用本机时间：once 为 YYYY-MM-DDTHH:mm，其他日历计划为 HH:mm；interval 使用 intervalMinutes。","inputSchema":{"type":"object","properties":{"requestId":{"type":"string","minLength":1,"maxLength":160},"name":{"type":"string","minLength":1,"maxLength":160},"prompt":{"type":"string","minLength":1,"maxLength":64000},"frequency":{"type":"string","enum":["once","daily","weekdays","weekly","monthly","interval"]},"time":{"type":"string","maxLength":40},"intervalMinutes":{"type":"integer","minimum":1,"maximum":525600},"weekdays":{"type":"array","minItems":1,"maxItems":7,"items":{"type":"integer","minimum":0,"maximum":6}},"monthDay":{"type":"integer","minimum":1,"maximum":31},"outputTarget":{"type":"string","enum":["result","task-inbox"]},"exclusions":exclusions},"required":["requestId","name","prompt","frequency"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}}),
     ]
 }
+pub(crate) fn management_tools() -> Vec<Value> {
+    let mut tools = tools();
+    let id = json!({"type":"string","minLength":1,"maxLength":160});
+    let revision = json!({"type":"string","minLength":1,"maxLength":100});
+    let patch = Value::Object(tools[1]["inputSchema"]["properties"].as_object().unwrap()
+        .iter().filter(|(key, _)| key.as_str() != "requestId")
+        .map(|(key, schema)| (key.clone(), schema.clone())).collect());
+    for (name, description, properties, required, read) in [
+        ("schedule_get", "读取计划详情及最新 revision。", json!({"id":id}), vec!["id"], true),
+        ("schedule_update", "用最新 revision 修改计划。patch 和 enabled 分开使用；启停不立即执行。",
+          json!({"id":id,"revision":revision,"enabled":{"type":"boolean"},"patch":{"type":"object","properties":patch,"additionalProperties":false}}),
+          vec!["id","revision"], false),
+        ("schedule_delete", "用最新 revision 删除已结束执行的计划。",
+          json!({"id":id,"revision":revision}), vec!["id","revision"], false),
+    ] {
+        tools.push(json!({"name":name,"description":description,
+            "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
+            "annotations":{"readOnlyHint":read,"destructiveHint":!read}}));
+    }
+    tools
+}
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn schedule_tool_reply(
     view: tauri::Webview,
@@ -40,6 +67,7 @@ pub fn schedule_tool_reply(
     });
     Ok(())
 }
+#[cfg(feature = "desktop")]
 pub(crate) async fn request(
     app: &AppHandle,
     run: &std::sync::Arc<crate::engine::Process>,
@@ -57,6 +85,7 @@ pub(crate) async fn request(
         _=done.wait_for(|v|*v)=>Err("任务已结束，请查询资源核对操作结果".into()),
     }
 }
+#[cfg(feature = "desktop")]
 pub(crate) async fn request_session(
     app: &AppHandle,
     session_id: &str,
@@ -85,6 +114,7 @@ pub(crate) async fn request_session(
         .map_err(|_| "管理连接中断")?
 }
 
+#[cfg(feature = "desktop")]
 #[cfg(test)]
 mod exclusion_schema_tests {
     use super::*;

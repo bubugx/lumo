@@ -4,7 +4,12 @@ export interface PlatformHints {
   bitness?: string;
   platformVersion?: string;
 }
-export const linuxDownloadFormats = { deb: "DEB", rpm: "RPM", appimage: "AppImage" } as const;
+export const linuxDownloadFormats = {
+  appimage: "AppImage",
+  deb: "DEB",
+  "tar-gz": "tar.gz",
+  rpm: "RPM",
+} as const;
 export interface PlatformNavigator {
   userAgent?: string;
   platform?: string;

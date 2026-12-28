@@ -7,23 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) fn worktree_git_directory(directory: &Path) -> Option<PathBuf> {
-    if !directory.is_dir() { return None; }
-    for root in directory.ancestors() {
-        let dot_git = root.join(".git");
-        if dot_git.is_dir() {
-            return Some(dot_git);
-        }
-        if dot_git.is_file() {
-            let pointer = std::fs::read_to_string(&dot_git).ok()?;
-            return Some(root.join(pointer.trim().strip_prefix("gitdir: ")?));
-        }
-    }
-    None
-}
+use crate::git_worktree::worktree_git_directory;
 
-/// HEAD already contains the branch label. Reading it avoids launching two
-/// Git processes just to paint the conversation header, including linked worktrees.
 pub(super) fn branch_label(directory: &Path) -> Option<Option<String>> {
     let git_dir = worktree_git_directory(directory)?;
     let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;

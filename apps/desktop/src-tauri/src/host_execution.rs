@@ -13,7 +13,9 @@ use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter, Manager};
+use crate::worker_host::{Host, Services};
 use tokio::sync::{Mutex, Notify};
 
 fn now() -> u64 {
@@ -145,7 +147,7 @@ impl Workflow {
             if crate::resource_policy::installation_guidance(latest) {
                 request.resource_installation = Some(true);
             }
-            if let Some(guide) = crate::tool_catalog::lumo::message_instructions(latest) {
+            if let Some(guide) = crate::lumo_guide::message_instructions(latest) {
                 if !request.instructions.contains(&guide) {
                     request.instructions.push_str(&format!("\n\n{guide}"));
                 }
@@ -797,7 +799,12 @@ pub struct Runtime {
     workers: Mutex<HashSet<String>>,
     pub changed: Notify,
 }
-pub fn publish(app: &AppHandle, events: Vec<StoredEvent>) {
+pub fn publish(app: &Host, events: Vec<StoredEvent>) {
+    app.publish(events);
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn publish_desktop(app: &AppHandle, events: Vec<StoredEvent>) {
     let scheduling_changed = events.iter().any(|record| {
         matches!(
             record.kind.as_str(),
@@ -814,9 +821,9 @@ pub fn publish(app: &AppHandle, events: Vec<StoredEvent>) {
     }
     app.state::<Arc<Runtime>>().changed.notify_waiters();
 }
-pub fn start(app: AppHandle, id: String) {
-    let runtime = app.state::<Arc<Runtime>>().inner().clone();
-    tauri::async_runtime::spawn(async move {
+pub fn start(app: Host, id: String) {
+    let runtime = app.execution();
+    crate::worker_host::spawn(async move {
         if !runtime.workers.lock().await.insert(id.clone()) {
             runtime.changed.notify_waiters();
             return;
@@ -824,9 +831,9 @@ pub fn start(app: AppHandle, id: String) {
         if drive(&app, &id).await.is_err() {
             // Do not put raw provider startup errors or MCP environment values
             // in the outbox. The detailed process error remains on its run.
-            let store = app.state::<crate::Hub>().host.clone();
+            let store = app.store();
             let key = id.clone();
-            let events = tauri::async_runtime::spawn_blocking(move || {
+            let events = tokio::task::spawn_blocking(move || {
                 let Some(mut value) = store.execution_get(&key)? else {
                     return Ok(vec![]);
                 };
@@ -845,9 +852,9 @@ pub fn start(app: AppHandle, id: String) {
         runtime.workers.lock().await.remove(&id);
         // Resume can race with an exiting paused actor. Recheck after removal;
         // start() still admits exactly one owner for each workflow.
-        let store = app.state::<crate::Hub>().host.clone();
+        let store = app.store();
         let key = id.clone();
-        let active = tauri::async_runtime::spawn_blocking(move || store.execution_get(&key))
+        let active = tokio::task::spawn_blocking(move || store.execution_get(&key))
             .await
             .ok()
             .and_then(Result::ok)
@@ -858,16 +865,16 @@ pub fn start(app: AppHandle, id: String) {
         }
     });
 }
-async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
-    let runtime = app.state::<Arc<Runtime>>().inner().clone();
-    let store = app.state::<crate::Hub>().host.clone();
+async fn drive(app: &Host, id: &str) -> Result<(), String> {
+    let runtime = app.execution();
+    let store = app.store();
     let mut files: Option<(String, Option<Watch>)> = None;
     let mut published_files = None;
     loop {
         let wake = runtime.changed.notified();
         let db = store.clone();
         let key = id.to_owned();
-        let Some(mut value) = tauri::async_runtime::spawn_blocking(move || db.execution_get(&key))
+        let Some(mut value) = tokio::task::spawn_blocking(move || db.execution_get(&key))
             .await
             .map_err(database)??
         else {
@@ -879,7 +886,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
         if let Some(run) = value.run_id.clone() {
             let db = store.clone();
             let result_run = run.clone();
-            let next = tauri::async_runtime::spawn_blocking(move || db.execution_result(&result_run))
+            let next = tokio::task::spawn_blocking(move || db.execution_result(&result_run))
                 .await
                 .map_err(database)??;
             if next.is_none()
@@ -902,7 +909,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
                 let revision = value.revision;
                 let next = advance(value, result);
                 let db = store.clone();
-                let records = tauri::async_runtime::spawn_blocking(move || {
+                let records = tokio::task::spawn_blocking(move || {
                     db.execution_update(revision, next, None)
                 })
                 .await
@@ -937,7 +944,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
         value.started += 1;
         let revision = value.revision;
         let db = store.clone();
-        let events = tauri::async_runtime::spawn_blocking(move || {
+        let events = tokio::task::spawn_blocking(move || {
             db.execution_update(revision, value, Some(json!({"message":message})))
         })
         .await
@@ -947,19 +954,19 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
         }
         publish(app, events);
         let run = request.run_id.clone();
-        let result = crate::run_agent(app.clone(), app.state::<crate::Hub>(), request, None).await;
+        let result = app.run(request).await;
         // A pause can arrive during launch registration. Recheck the durable
         // authority after registration so cancellation cannot be lost.
         let db = store.clone();
         let key = id.to_owned();
-        let current = tauri::async_runtime::spawn_blocking(move || db.execution_get(&key))
+        let current = tokio::task::spawn_blocking(move || db.execution_get(&key))
             .await
             .map_err(database)??;
         if current
             .as_ref()
             .is_none_or(|v| v.cleared || v.spec.execution.status != "active" || v.restart_requested)
         {
-            let _ = crate::stop_agent(app.clone(), run).await;
+            let _ = app.stop(run).await;
         }
         result?;
     }
@@ -996,7 +1003,7 @@ pub(crate) fn file_delta(before: &Value, after: &Value) -> Vec<Value> {
 }
 
 async fn capture_files(
-    app: &AppHandle,
+    app: &Host,
     store: &HostStore,
     value: &Workflow,
     published: &mut Option<Value>,
@@ -1009,7 +1016,7 @@ async fn capture_files(
     let Ok(after) = crate::git_changes_since(cwd.clone(), since).await else {
         return;
     };
-    let _ = app.emit_to("main", "git-changes-observed", json!({"cwd":cwd}));
+    app.observed_git(cwd);
     let files = file_delta(before, &after);
     let data = json!({"runId":value.run_id,"files":files});
     if published.as_ref() == Some(&data) {
@@ -1018,7 +1025,7 @@ async fn capture_files(
     let db = store.clone();
     let id = value.spec.execution.id.clone();
     let session = value.spec.request.session_id.clone();
-    if let Ok(Ok(record)) = tauri::async_runtime::spawn_blocking(move || {
+    if let Ok(Ok(record)) = tokio::task::spawn_blocking(move || {
         let sequence = db.append(&id, "execution.files", &data)?;
         Ok::<_, String>(StoredEvent {
             sequence,
@@ -1036,6 +1043,7 @@ async fn capture_files(
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_execution_start(
     app: AppHandle,
@@ -1044,7 +1052,7 @@ pub async fn host_execution_start(
 ) -> Result<Value, String> {
     let store = state.host.clone();
     let (value, events) =
-        tauri::async_runtime::spawn_blocking(move || store.execution_submit(spec))
+        tokio::task::spawn_blocking(move || store.execution_submit(spec))
             .await
             .map_err(database)??;
     let id = value.spec.execution.id.clone();
@@ -1052,6 +1060,7 @@ pub async fn host_execution_start(
     start(app, id);
     Ok(value.view())
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_execution_list(
     app: AppHandle,
@@ -1059,7 +1068,7 @@ pub async fn host_execution_list(
 ) -> Result<Vec<Value>, String> {
     let store = state.host.clone();
     let file = state.file.clone();
-    let (views, events) = tauri::async_runtime::spawn_blocking(move || {
+    let (views, events) = tokio::task::spawn_blocking(move || {
         let snapshot = crate::host_snapshot::load_compact(&file, &store)?;
         let events = store.execution_reconcile_completed(&snapshot)?;
         Ok::<_, String>((store.execution_list()?.iter().map(Workflow::view).collect(), events))
@@ -1069,6 +1078,7 @@ pub async fn host_execution_list(
     if !events.is_empty() { publish(&app, events); }
     Ok(views)
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_execution_control(
     app: AppHandle,
@@ -1078,9 +1088,20 @@ pub async fn host_execution_control(
     session_id: String,
     action: String,
 ) -> Result<Value, String> {
-    let store = state.host.clone();
+    let _ = state;
+    execution_control(app, command_id, id, session_id, action).await
+}
+
+pub async fn execution_control(
+    app: Host,
+    command_id: String,
+    id: String,
+    session_id: String,
+    action: String,
+) -> Result<Value, String> {
+    let store = app.store();
     let resume = action == "resume";
-    let (value, events) = tauri::async_runtime::spawn_blocking(move || {
+    let (value, events) = tokio::task::spawn_blocking(move || {
         store.execution_control(&command_id, &id, &session_id, &action)
     })
     .await
@@ -1088,12 +1109,13 @@ pub async fn host_execution_control(
     publish(&app, events);
     if !resume {
         if let Some(run) = value.run_id.clone() {
-            crate::stop_agent(app.clone(), run).await?;
+            app.stop(run).await?;
         }
     }
     start(app, value.spec.execution.id.clone());
     Ok(value.view())
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_execution_guide(
     app: AppHandle,
@@ -1102,13 +1124,23 @@ pub async fn host_execution_guide(
     session_id: String,
     user: Value,
 ) -> Result<Option<Value>, String> {
-    let store = state.host.clone();
+    let _ = state;
+    execution_guide(app, id, session_id, user).await
+}
+
+pub async fn execution_guide(
+    app: Host,
+    id: String,
+    session_id: String,
+    user: Value,
+) -> Result<Option<Value>, String> {
+    let store = app.store();
     let key = id.clone();
     let session = session_id.clone();
     let message = user.clone();
     // Persist before steering. A lost IPC response can safely retry the same
     // message ID without delivering it to the CLI twice.
-    let (value, events, accepted) = tauri::async_runtime::spawn_blocking(move || {
+    let (value, events, accepted) = tokio::task::spawn_blocking(move || {
         store.execution_guide(&key, &session, message, true)
     })
     .await
@@ -1121,7 +1153,7 @@ pub async fn host_execution_guide(
     }
     publish(&app, events);
     if let Some(run) = value.run_id {
-        crate::stop_agent(app.clone(), run).await?;
+        app.stop(run).await?;
     }
     start(app, id);
     Ok(None)

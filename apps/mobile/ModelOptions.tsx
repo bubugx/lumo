@@ -22,24 +22,13 @@ const catalogs = createModelCatalogCache(
   AsyncStorage,
 );
 
-const nativeCatalogs = createModelCatalogCache(({ deviceId, ...args }, refresh) =>
-  connection.requestToDevice<RemoteModelOptions>(deviceId, "native_models", {
-    ...args,
-    ...(!args.providerInstanceId ? { providerInstanceId: undefined } : {}),
-    ...(!args.workspaceId ? { workspaceId: undefined } : {}),
-    refresh,
-  }),
-);
-
 export function useModelCatalog(
   scope: ModelScope | undefined,
   connected: boolean,
   authorized: boolean,
   deviceId?: string,
-  background = false,
 ) {
-  const cache = background ? nativeCatalogs : catalogs;
-  const key = scope ? modelScopeKey(scope) + (background ? ":background" : "") : "";
+  const key = scope ? modelScopeKey(scope) : "";
   const [state, setState] = useState<{
     key: string;
     catalog?: RemoteModelOptions;
@@ -51,34 +40,34 @@ export function useModelCatalog(
   useEffect(() => {
     let active = true;
     if (!scope || !authorized) {
-      if (deviceId && !authorized) cache.invalidateDevice(deviceId);
+      if (deviceId && !authorized) catalogs.invalidateDevice(deviceId);
       setState({ key });
       return;
     }
     const force = retry !== consumed.current;
     consumed.current = retry;
-    void cache
+    void catalogs
       .restore()
       .then(async () => {
         if (!active) return;
-        const cached = cache.peek(scope);
+        const cached = catalogs.peek(scope);
         setState({ key, catalog: cached, loading: connected && (force || !cached) });
         if (!connected) return;
-        const catalog = await cache.load(scope, force);
+        const catalog = await catalogs.load(scope, force);
         if (active) setState({ key, catalog, error: force || !cached ? catalog.error : undefined });
       })
       .catch((error: Error) => {
         if (!active) return;
-        const cached = cache.peek(scope);
+        const cached = catalogs.peek(scope);
         setState({ key, catalog: cached, error: force || !cached ? error.message : undefined });
       });
     return () => {
       active = false;
     };
-  }, [key, connected, authorized, retry, deviceId, cache]);
+  }, [key, connected, authorized, retry, deviceId]);
   return {
     catalog:
-      authorized && scope ? (state.key === key ? state.catalog : cache.peek(scope)) : undefined,
+      authorized && scope ? (state.key === key ? state.catalog : catalogs.peek(scope)) : undefined,
     loading: authorized && state.key === key && !!state.loading,
     error: authorized && state.key === key ? state.error || "" : "",
     refresh: () => setRetry((value) => value + 1),

@@ -16,6 +16,19 @@ pub(crate) fn valid_id(id: &str) -> Result<(), String> {
     }
     Ok(())
 }
+pub(crate) fn managed_directory(file: &Path, group: &str, id: &str) -> Result<String, String> {
+    if id.is_empty() || id.len() > 128 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err("目录标识无效".into());
+    }
+    let root = file
+        .parent()
+        .ok_or("应用目录不可用")?
+        .join(group)
+        .join(id);
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    Ok(root.to_string_lossy().into())
+}
 pub fn session_content(cwd: &Path, session_id: &str) -> Result<PathBuf, String> {
     valid_id(session_id)?;
     // Resolve every intermediate directory to reject symlinks escaping the project.

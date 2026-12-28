@@ -215,20 +215,19 @@ fn save_settings(store: &HostStore, settings: Settings) -> Result<Settings, Stri
     Ok(settings)
 }
 
-#[tauri::command]
-pub async fn task_defaults_settings(app: AppHandle) -> Result<Settings, String> {
-    let store = app.state::<crate::Hub>().host.clone();
-    tauri::async_runtime::spawn_blocking(move || settings(&store))
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn task_defaults_settings(app: Host) -> Result<Settings, String> {
+    let store = app.store();
+    tokio::task::spawn_blocking(move || settings(&store))
         .await
         .map_err(error)?
 }
 
-#[tauri::command]
-pub async fn task_defaults_save(app: AppHandle, settings: Settings) -> Result<Settings, String> {
-    let hub = app.state::<crate::Hub>();
-    let store = hub.host.clone();
-    let file = hub.file.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn task_defaults_save(app: Host, settings: Settings) -> Result<Settings, String> {
+    let (store, file, save) = (app.store(), app.workspace_file(), app.save_mutex());
+    let result = tokio::task::spawn_blocking(move || {
+        let _save = save.blocking_lock();
         if let Some(role_id) = settings.role_id.as_deref() {
             validate_role(&crate::host_snapshot::load_compact(&file, &store)?, role_id)?;
         }
@@ -236,11 +235,13 @@ pub async fn task_defaults_save(app: AppHandle, settings: Settings) -> Result<Se
     })
         .await
         .map_err(error)??;
+    #[cfg(feature = "desktop")]
     let _ = app.emit("task-defaults-settings-changed", ());
     super::scheduling_changed(&app);
     Ok(result)
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) fn tools() -> Vec<Value> {
     use crate::personal_tools::spec;
     let optional =
@@ -256,6 +257,7 @@ pub(crate) fn tools() -> Vec<Value> {
     ]
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) async fn dispatch(
     context: &crate::tool_gateway::Context,
     tool: &str,
@@ -310,7 +312,7 @@ pub(crate) async fn dispatch(
             .await?;
         context.run().await?;
     }
-    let store = context.app.state::<crate::Hub>().host.clone();
+    let store = context.app.store();
     let source = context.lineage.session_id.clone();
     let command = context
         .lineage
@@ -318,7 +320,7 @@ pub(crate) async fn dispatch(
         .clone()
         .ok_or("缺少工具请求标识")?;
     let request = json!({"module":"task_inbox","tool":tool,"arguments":args});
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         let db = store.connection()?;
         let tx = write_transaction(&db)?;
         let result = serde_json::to_value(save_on(&tx, settings)?).map_err(error)?;

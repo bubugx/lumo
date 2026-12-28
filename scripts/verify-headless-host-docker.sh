@@ -25,14 +25,8 @@ docker run --rm \
       xz-utils \
       build-essential \
       git \
-      pkg-config \
-      libwebkit2gtk-4.1-dev \
-      libgtk-3-dev \
-      libayatana-appindicator3-dev \
-      librsvg2-dev \
-      xvfb \
-      x11-utils \
-      patchelf
+      pkg-config
+
 
     case "$(uname -m)" in
       x86_64) node_arch=x64 ;;
@@ -54,8 +48,12 @@ docker run --rm \
 
     pnpm install --frozen-lockfile
     export CARGO_TARGET_DIR=/tmp/lumo-headless-target
-    cargo build --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --bin lumo
+    export VITE_LUMO_API=http://127.0.0.1:4545
+    cargo build --locked --no-default-features --manifest-path apps/desktop/src-tauri/Cargo.toml --bin lumo
     LUMO_HEADLESS_BINARY="$CARGO_TARGET_DIR/debug/lumo" \
       node scripts/verify-headless-host.mjs \
       --output work/headless-host-linux-docker.json
+    LUMO_HEADLESS_BINARY="$CARGO_TARGET_DIR/debug/lumo" \
+      node --experimental-strip-types scripts/verify-headless-host-relay.mjs \
+      --output work/headless-host-linux-relay-docker.json
   '

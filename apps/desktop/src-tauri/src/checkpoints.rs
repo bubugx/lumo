@@ -21,6 +21,21 @@ pub(crate) mod turns;
 mod windows;
 use git::snapshot;
 
+pub(crate) const REFRESH_FILES: &str = "\n当前工作区曾经过检查点恢复，本次使用新的原生上下文。历史对话中关于文件内容、执行结果及变更的假设可能已失效；请先检查当前实际文件与 Git 状态，再继续任务，不要将历史描述当作当前文件事实。\n";
+
+pub(crate) async fn admit(
+    store: HostStore,
+    request: crate::types::RunRequest,
+) -> Result<(Option<activity::Lease>, Option<std::sync::Arc<dyn crate::engine::context::NativeContext>>), String> {
+    tokio::task::spawn_blocking(move || {
+        let activity = activity::run(&store, &request.cwd, &request.run_id, &request.session_id)?;
+        let native = activity::native::admit(activity.as_ref(), &store, &request)?;
+        Ok((activity, native))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 const MAX_FILES: usize = 20_000;
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL: u64 = 128 * 1024 * 1024;
@@ -107,6 +122,7 @@ fn valid_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 pub fn schema(store: &HostStore) -> Result<(), String> {
+    context::schema(store)?;
     store
         .connection()?
         .execute_batch(
@@ -115,10 +131,6 @@ pub fn schema(store: &HostStore) -> Result<(), String> {
         phase TEXT NOT NULL, document TEXT NOT NULL, manifest TEXT,
         UNIQUE(run_id,phase));
         CREATE INDEX IF NOT EXISTS task_checkpoints_session ON task_checkpoints(session_id);
-        CREATE TABLE IF NOT EXISTS task_checkpoint_context (
-          run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
-          fingerprint TEXT NOT NULL, document TEXT NOT NULL
-        );
         CREATE TABLE IF NOT EXISTS task_checkpoint_activities (
           run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, root TEXT NOT NULL,
           git_dir TEXT NOT NULL, activity_id TEXT NOT NULL, owner TEXT NOT NULL

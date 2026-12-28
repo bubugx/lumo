@@ -113,6 +113,27 @@ async fn credentials_are_redacted_preserved_replaced_and_cleared() {
     std::fs::remove_dir_all(service.root).unwrap();
 }
 #[tokio::test]
+async fn outbound_channel_keeps_qq_sandbox_and_rejects_inbound_controls() {
+    let service = fixture();
+    let mut qq = channel();
+    qq.kind = "qq".into();
+    qq.config = BTreeMap::from([
+        ("appId".into(), "123".into()),
+        ("appSecret".into(), "fixture-secret".into()),
+        ("targetType".into(), "group".into()),
+        ("targetId".into(), "fixture-group".into()),
+        ("sandbox".into(), "true".into()),
+    ]);
+    let saved = service.save_outbound(qq.clone()).await.unwrap();
+    assert_eq!(providers::qq_base(&saved), "https://sandbox.api.sgroup.qq.com");
+    assert!(!saved.config.contains_key("appSecret"));
+    qq.config.insert("controlEnabled".into(), "true".into());
+    assert!(service.save_outbound(qq).await.is_err());
+    assert_eq!(service.read().unwrap()[0].get("controlEnabled"), "");
+    std::fs::remove_dir_all(service.root).unwrap();
+}
+
+#[tokio::test]
 async fn duplicate_and_restarted_deliveries_do_not_repeat_side_effects() {
     let service = fixture();
     let count = AtomicUsize::new(0);

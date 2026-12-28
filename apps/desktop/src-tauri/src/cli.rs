@@ -8,7 +8,7 @@ use std::{
     process::ExitCode,
 };
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "desktop", target_os = "macos"))]
 pub(crate) mod macos_command;
 
 struct CommandGroup {
@@ -18,6 +18,16 @@ struct CommandGroup {
 }
 
 const COMMAND_GROUPS: &[CommandGroup] = &[
+    CommandGroup {
+        name: "serve",
+        configure: crate::headless_cli::serve_command,
+        run: crate::headless_cli::serve,
+    },
+    CommandGroup {
+        name: "connect",
+        configure: crate::headless_cli::connect_command,
+        run: crate::headless_cli::connect,
+    },
     CommandGroup {
         name: "host",
         configure: crate::headless_cli::command,
@@ -33,11 +43,13 @@ const COMMAND_GROUPS: &[CommandGroup] = &[
         configure: crate::headless_cli::chat_command,
         run: crate::headless_cli::chat,
     },
+    #[cfg(feature = "desktop")]
     CommandGroup {
         name: "skill",
         configure: crate::skills::cli::command,
         run: crate::skills::cli::run,
     },
+    #[cfg(feature = "desktop")]
     CommandGroup {
         name: "plugin",
         configure: crate::skills::marketplace_cli::command,
@@ -50,9 +62,13 @@ type StdioHandler = fn(&[String]);
 // These arguments are also used by already configured MCP clients.
 const STDIO_COMMANDS: &[(&str, StdioHandler)] = &[
     ("--tools-mcp", |_| crate::tool_catalog::serve_stdio()),
+    #[cfg(feature = "desktop")]
     ("--knowledge-mcp", crate::knowledge::serve_stdio),
+    #[cfg(feature = "desktop")]
     ("--memory-mcp", crate::memory::serve_stdio),
+    #[cfg(feature = "desktop")]
     ("--plugin-mcp", crate::plugin_tools::serve_stdio),
+    #[cfg(feature = "desktop")]
     ("--browser-mcp", crate::browser_tools::serve_stdio),
 ];
 
@@ -104,13 +120,14 @@ pub(crate) fn block_on<T>(future: impl Future<Output = Result<T, String>>) -> Re
 enum Launch {
     Desktop,
     Command,
+    Attach,
     Stdio(StdioHandler),
 }
 
 fn launch(args: &[OsString], from_terminal: impl FnOnce() -> bool) -> Launch {
     let Some(first) = args.first() else {
         return if from_terminal() {
-            Launch::Command
+            Launch::Attach
         } else {
             Launch::Desktop
         };
@@ -127,6 +144,13 @@ fn launch(args: &[OsString], from_terminal: impl FnOnce() -> bool) -> Launch {
 }
 
 fn invoked_from_terminal(program: Option<&OsStr>) -> bool {
+    // A Linux AppImage opens the desktop when launched without a command,
+    // including when it is started from a terminal.
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    if std::env::var_os("APPIMAGE").is_some() && std::env::var_os("APPDIR").is_some() {
+        return false;
+    }
+
     // A shell invocation through PATH or the installed symlink can have
     // redirected streams. Finder and desktop shortcuts use the executable.
     if program.map(Path::new).is_some_and(|path| {
@@ -139,6 +163,7 @@ fn invoked_from_terminal(program: Option<&OsStr>) -> bool {
     }
 
     // The development runner opens the desktop from a terminal.
+    #[cfg(feature = "desktop")]
     if tauri::is_dev() && std::env::var_os("LUMO_DESKTOP_DEV_PLUGINS").is_some() {
         return false;
     }
@@ -154,7 +179,22 @@ pub fn run() -> Option<ExitCode> {
     let program = process_args.next();
     let mut args: Vec<_> = process_args.collect();
     match launch(&args, || invoked_from_terminal(program.as_deref())) {
+        #[cfg(feature = "desktop")]
         Launch::Desktop => None,
+        #[cfg(not(feature = "desktop"))]
+        Launch::Desktop => Some(match crate::headless_cli::attach().and_then(|output| output.write(false)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure(&error),
+        }),
+        Launch::Attach => {
+            attach_console();
+            Some(
+                match crate::headless_cli::attach().and_then(|output| output.write(false)) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => failure(&error),
+                },
+            )
+        }
         Launch::Stdio(handler) => {
             let parsed = args
                 .into_iter()
@@ -234,7 +274,7 @@ pub(crate) fn terminal_path(path: String) -> String {
         .unwrap_or(path)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
     use clap::error::ErrorKind;
@@ -279,7 +319,7 @@ mod tests {
     #[test]
     fn desktop_and_stdio_keep_their_existing_launch_paths() {
         assert!(matches!(launch(&[], || false), Launch::Desktop));
-        assert!(matches!(launch(&[], || true), Launch::Command));
+        assert!(matches!(launch(&[], || true), Launch::Attach));
         let terminal = || panic!("explicit arguments select the launch mode");
         assert!(matches!(
             launch(&["--background".into()], terminal),

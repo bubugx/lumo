@@ -43,7 +43,7 @@ fn launchable_agent(agent: &Value, path: &str) -> bool {
     if agent["protocol"] == "a2a" {
         return true;
     }
-    #[cfg(windows)]
+    #[cfg(all(feature = "desktop", windows))]
     if agent["id"] == "opencode" || agent["id"] == "qwen" {
         if let Ok(a) = serde_json::from_value::<crate::types::Agent>(agent.clone()) {
             if crate::opencode_desktop::default_agent(&a) {
@@ -60,7 +60,7 @@ fn launchable_agent(agent: &Value, path: &str) -> bool {
     {
         return true;
     }
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(all(feature = "desktop", any(windows, target_os = "macos")))]
     if agent["id"] == "zcode" {
         return serde_json::from_value::<crate::types::Agent>(agent.clone())
             .ok()
@@ -121,12 +121,12 @@ fn selected(snapshot: &Value, id: &str, reason: &str, automatic: bool) -> Result
     })
 }
 
-pub(super) async fn choose(app: &AppHandle, draft: &Draft, automatic: bool) -> Result<Choice, String> {
-    let hub = app.state::<crate::Hub>();
-    let file = hub.file.clone();
-    let store = hub.host.clone();
-    let snapshot = tauri::async_runtime::spawn_blocking(move || {
-        crate::host_snapshot::load_compact(&file, &store)
+pub(super) async fn choose(app: &Host, draft: &Draft, automatic: bool) -> Result<Choice, String> {
+    let file = app.workspace_file();
+    let store = app.store();
+    let snapshot_file = file.clone();
+    let snapshot = tokio::task::spawn_blocking(move || {
+        crate::host_snapshot::load_compact(&snapshot_file, &store)
     })
     .await
     .map_err(error)??;
@@ -143,9 +143,9 @@ pub(super) async fn choose(app: &AppHandle, draft: &Draft, automatic: bool) -> R
             automatic,
         );
     }
-    let managed_path =
-        crate::cli_install::managed_path(hub.file.parent().ok_or("应用目录不可用")?, &hub.path);
-    let role_path = std::env::join_paths(crate::local_agent_path(&managed_path))
+    let root = file.parent().ok_or("应用目录不可用")?;
+    let managed_path = crate::cli_install::managed_path(root, app.agent_path());
+    let role_path = std::env::join_paths(crate::agent_launch_path::local_agent_path(&managed_path))
         .map_err(error)?
         .to_string_lossy()
         .into_owned();
@@ -153,7 +153,6 @@ pub(super) async fn choose(app: &AppHandle, draft: &Draft, automatic: bool) -> R
     if candidates.is_empty() {
         return Ok(direct("没有可自动调用的角色"));
     }
-    let root = hub.file.parent().ok_or("应用目录不可用")?;
     let agent = snapshot["agents"]
         .as_array()
         .into_iter()
@@ -177,8 +176,7 @@ pub(super) async fn choose(app: &AppHandle, draft: &Draft, automatic: bool) -> R
             .map_err(error)?,
         )
     };
-    let path = crate::cli_install::managed_path(root, &hub.path);
-    let path = crate::prepare_agent_launch(&mut agent, &path).await?;
+    let path = crate::prepare_agent_launch(&mut agent, &managed_path).await?;
     let scratch = crate::data_paths::scratch(&format!("role-selection-{}", uuid::Uuid::new_v4()))?;
     let mut request: crate::types::RunRequest = serde_json::from_value(json!({
         "runId":uuid::Uuid::new_v4().to_string(),"sessionId":"","agent":agent,"cwd":scratch.path(),

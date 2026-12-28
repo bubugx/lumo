@@ -1,6 +1,5 @@
 use super::*;
 use crate::host_store::fingerprint;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify};
 
@@ -249,20 +248,21 @@ fn validate_settings(value: &Settings) -> Result<(), String> {
     }
     Ok(())
 }
-#[tauri::command]
-pub async fn task_automation_settings(app: AppHandle) -> Result<Settings, String> {
-    let store = app.state::<crate::Hub>().host.clone();
-    tauri::async_runtime::spawn_blocking(move || settings(&store))
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn task_automation_settings(app: Host) -> Result<Settings, String> {
+    let store = app.store();
+    tokio::task::spawn_blocking(move || settings(&store))
         .await
         .map_err(error)?
 }
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn task_automation_save(
-    app: AppHandle,
+    app: Host,
     settings: Settings,
 ) -> Result<Settings, String> {
-    let store = app.state::<crate::Hub>().host.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || save_settings(&store, settings)).await.map_err(error)??;
+    let store = app.store();
+    let result = tokio::task::spawn_blocking(move || save_settings(&store, settings)).await.map_err(error)??;
+    #[cfg(feature = "desktop")]
     let _ = app.emit("task-automation-settings-changed", ());
     changed(&app);
     Ok(result)
@@ -550,21 +550,20 @@ pub(super) fn start_preflight_on(
 }
 
 pub(super) async fn start_item(
-    app: &AppHandle,
+    app: &Host,
     id: String,
     revision: u64,
     draft: Draft,
     mode: dispatch::StartMode,
 ) -> Result<Item, String> {
     let automatic = mode == dispatch::StartMode::Automatic;
-    let runtime = app.state::<Arc<Runtime>>();
-    let hub = app.state::<crate::Hub>();
-    let store = hub.host.clone();
-    let file = hub.file.clone();
+    let runtime = app.task_automation();
+    let store = app.store();
+    let file = app.workspace_file();
     let checking_store = store.clone();
     let checking_id = id.clone();
     let mut effective = draft.clone();
-    let (defaults, effective_draft, unchanged) = tauri::async_runtime::spawn_blocking(move || {
+    let (defaults, effective_draft, unchanged) = tokio::task::spawn_blocking(move || {
         let defaults = super::defaults::settings(&checking_store)?;
         super::defaults::apply(&defaults, &mut effective);
         let db = checking_store.connection()?;
@@ -579,11 +578,10 @@ pub(super) async fn start_item(
     let choice = super::roles::choose(app, &effective_draft, automatic).await?;
     // Role selection may call a model. Reserve admission only when ready to commit.
     let _gate = runtime.gate.lock().await;
-    let next = app.clone();
+    let save = app.save_mutex();
     let task_id = id.clone();
-    let (item, events) = tauri::async_runtime::spawn_blocking(move || {
-        let hub = next.state::<crate::Hub>();
-        let _lock = hub.save_lock.blocking_lock();
+    let (item, events) = tokio::task::spawn_blocking(move || {
+        let _lock = save.blocking_lock();
         let db = store.connection()?;
         let tx = write_transaction(&db)?;
         if let Some(item) = start_preflight_on(&tx, &task_id, revision, &effective_draft, automatic)? {
@@ -602,7 +600,7 @@ pub(super) async fn start_item(
             revision,
             draft,
             &defaults,
-            |session| crate::managed_directory(&hub, "chats", session),
+            |session| crate::data_paths::managed_directory(&file, "chats", session),
             mode,
         )
     })
@@ -620,15 +618,15 @@ pub(super) async fn start_item(
 }
 
 pub(super) async fn cleanup_before_delete(
-    app: &AppHandle,
+    app: &Host,
     request: &board::Action,
 ) -> Result<(), String> {
     let next = app.clone();
     let request = request.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let hub = next.state::<crate::Hub>();
-        let _lock = hub.save_lock.blocking_lock();
-        let db = hub.host.connection()?;
+    tokio::task::spawn_blocking(move || {
+        let save = next.save_mutex();
+        let _lock = save.blocking_lock();
+        let db = next.store().connection()?;
         let tx = write_transaction(&db)?;
         let mut item = board::command_current(&tx, &request)?;
         if board::is_active_on(&tx, &item)? {
@@ -641,23 +639,31 @@ pub(super) async fn cleanup_before_delete(
             .as_ref()
             .filter(|w| w.status != "released")
         {
-            let owned = !workspace.custom && workspace.kind != "project";
+            #[cfg(feature = "desktop")]
+            let hub = next.state::<crate::Hub>();
+            #[cfg(feature = "desktop")]
             let terminals = hub.terminals.lock().map_err(error)?;
-            let mut active_paths: Vec<_> = terminals.values()
-                .filter(|terminal| terminal.output.lock().is_ok_and(|output| output.running()))
-                .map(|terminal| std::path::PathBuf::from(&terminal.cwd))
-                .collect();
-            if owned && active_paths.iter().any(|path| path.starts_with(&workspace.path)) {
-                return Err("任务仍有运行终端，请先停止后删除".into());
-            }
-            let _terminal_guard = owned.then_some(terminals);
-            for process in hub.runs.blocking_lock().values().filter(|process| !*process.done.borrow()) {
+            let mut active_paths = Vec::new();
+            #[cfg(feature = "desktop")]
+            let _terminal_guard = {
+                active_paths.extend(terminals.values()
+                    .filter(|terminal| terminal.output.lock().is_ok_and(|output| output.running()))
+                    .map(|terminal| std::path::PathBuf::from(&terminal.cwd)));
+                let owned = !workspace.custom && workspace.kind != "project";
+                if owned && active_paths.iter().any(|path| path.starts_with(&workspace.path)) {
+                    return Err("任务仍有运行终端，请先停止后删除".into());
+                }
+                owned.then_some(terminals)
+            };
+            #[cfg(not(feature = "desktop"))]
+            let _ = workspace;
+            for process in next.runs().blocking_lock().values().filter(|process| !*process.done.borrow()) {
                 active_paths.extend(std::iter::once(&process.request.cwd)
                     .chain(&process.request.additional_directories).map(std::path::PathBuf::from));
             }
             let archived = item.management.archived_at;
             item.management.archived_at = Some(host_store::now());
-            workspace::before_delete(&hub.file, &mut item, &active_paths)?;
+            workspace::before_delete(&next.workspace_file(), &mut item, &active_paths)?;
             item.management.archived_at = archived;
             let tx = write_transaction(&db)?;
             board::command_current(&tx, &request)?;
@@ -872,12 +878,11 @@ pub(crate) fn guard_request(
     Ok(())
 }
 
-pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, String> {
-    let runtime = app.state::<Arc<Runtime>>();
-    let hub = app.state::<crate::Hub>();
-    let store = hub.host.clone();
+pub async fn rework(app: &Host, request: board::Action) -> Result<Item, String> {
+    let runtime = app.task_automation();
+    let store = app.store();
     let checking_request = request.clone();
-    let (prior, items, occupants, config, paused) = tauri::async_runtime::spawn_blocking(move || {
+    let (prior, items, occupants, config, paused) = tokio::task::spawn_blocking(move || {
         let db = store.connection()?;
         if let Some(prior) = board::command_replay(&db, &checking_request)? {
             return Ok((Some(prior), vec![], vec![], Settings::default(), false));
@@ -920,9 +925,9 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
         None
     };
     let _gate = runtime.gate.lock().await;
-    let store = hub.host.clone();
+    let store = app.store();
     let saving_request = request.clone();
-    let unchanged = tauri::async_runtime::spawn_blocking(move || {
+    let unchanged = tokio::task::spawn_blocking(move || {
         let db = store.connection()?;
         let tx = write_transaction(&db)?;
         if let Some(prior) = board::command_replay(&tx, &saving_request)? {
@@ -955,15 +960,19 @@ pub async fn rework(app: &AppHandle, request: board::Action) -> Result<Item, Str
     super::board::task_inbox_action(app.clone(), request).await
 }
 
-pub(super) async fn manage(app: &AppHandle, request: board::Action) -> Result<Item, String> {
-    let runtime = app.state::<Arc<Runtime>>();
+pub(super) async fn manage(app: &Host, request: board::Action) -> Result<Item, String> {
+    let runtime = app.task_automation();
     let _gate = runtime.gate.lock().await;
-    let store = app.state::<crate::Hub>().host.clone();
-    let file = app.state::<crate::Hub>().file.clone();
+    let store = app.store();
+    let file = app.workspace_file();
+    #[cfg(feature = "desktop")]
     let next = app.clone();
-    let item = tauri::async_runtime::spawn_blocking(move || -> Result<Item, String> {
+    let item = tokio::task::spawn_blocking(move || -> Result<Item, String> {
+        #[cfg(feature = "desktop")]
         let hub = next.state::<crate::Hub>();
+        #[cfg(feature = "desktop")]
         let terminals = hub.terminals.lock().map_err(error)?;
+        #[cfg(feature = "desktop")]
         if request.action == "release" {
             let item = get_on(&store.connection()?, &request.id)?;
             if let Some(workspace) = &item.management.workspace {
@@ -1042,8 +1051,8 @@ pub(super) fn manage_on(
     Ok(item)
 }
 
-pub fn wake(app: &AppHandle) {
-    if let Some(runtime) = app.try_state::<Arc<Runtime>>() {
+pub fn wake(app: &Host) {
+    if let Some(runtime) = app.task_automation_if_ready() {
         runtime.wake.notify_one();
         runtime.retention_wake.notify_one();
     }
@@ -1059,15 +1068,14 @@ pub(super) fn instructions(item: &Item, request: &mut crate::types::RunRequest) 
         request.instructions.push_str("\n\n## 自动任务执行\n按目标和验收推进，保留实际产出并验证；已有工作不要重复执行。还有可自行完成的工作时，在回复最后输出 <lumo-task>continue</lumo-task>，需要用户信息时输出 <lumo-task>blocked</lumo-task>，本轮已交付并附验证时输出 <lumo-task>review</lumo-task>。这些标记不代表通过用户验收。需要权限时使用正常授权请求，不能用标记代替授权。");
     }
 }
-pub fn start(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let hub = app.state::<crate::Hub>();
-        let store = hub.host.clone();
+pub fn start(app: Host) {
+    crate::worker_host::spawn(async move {
+        let store = app.store();
         let next = app.clone();
-        let recovered = tauri::async_runtime::spawn_blocking(move || {
-            let hub = next.state::<crate::Hub>();
-            let _lock = hub.save_lock.blocking_lock();
-            super::cleanup::recover(&hub.host, &hub.file)
+        let recovered = tokio::task::spawn_blocking(move || {
+            let save = next.save_mutex();
+            let _lock = save.blocking_lock();
+            super::cleanup::recover(&next.store(), &next.workspace_file())
         })
         .await
         .map_err(error)
@@ -1076,7 +1084,7 @@ pub fn start(app: AppHandle) {
             eprintln!("工作区恢复核对失败：{reason}");
             return;
         }
-        if let Err(reason) = tauri::async_runtime::spawn_blocking(move || recover_answers(&store))
+        if let Err(reason) = tokio::task::spawn_blocking(move || recover_answers(&store))
             .await
             .map_err(error)
             .and_then(|result| result)
@@ -1084,8 +1092,8 @@ pub fn start(app: AppHandle) {
             eprintln!("授权恢复核对失败：{reason}");
             return;
         }
-        tauri::async_runtime::spawn(retain_workspaces(app.clone()));
-        let runtime = app.state::<Arc<Runtime>>();
+        crate::worker_host::spawn(retain_workspaces(app.clone()));
+        let runtime = app.task_automation();
         loop {
             if let Err(reason) = reconcile(&app).await {
                 eprintln!("任务调度检查失败：{reason}");
@@ -1110,8 +1118,8 @@ pub(super) fn recover_answers(store: &HostStore) -> Result<(), String> {
     tx.commit().map_err(error)
 }
 
-async fn retain_workspaces(app: AppHandle) {
-    let runtime = app.state::<Arc<Runtime>>();
+async fn retain_workspaces(app: Host) {
+    let runtime = app.task_automation();
     loop {
         match release_expired_workspaces(&app).await {
             Ok(Some(due)) => {
@@ -1130,10 +1138,10 @@ async fn retain_workspaces(app: AppHandle) {
     }
 }
 
-async fn release_expired_workspaces(app: &AppHandle) -> Result<Option<u64>, String> {
-    let store = app.state::<crate::Hub>().host.clone();
+async fn release_expired_workspaces(app: &Host) -> Result<Option<u64>, String> {
+    let store = app.store();
     let reading = store.clone();
-    let candidates = tauri::async_runtime::spawn_blocking(move || {
+    let candidates = tokio::task::spawn_blocking(move || {
         let db = reading.connection()?;
         let snapshot = db.unchecked_transaction().map_err(error)?;
         let Some(days) = settings_on(&snapshot)?.retention_days else {
@@ -1192,7 +1200,7 @@ async fn release_expired_workspaces(app: &AppHandle) -> Result<Option<u64>, Stri
         }
         if let Err(reason) = manage(app, request.clone()).await {
             let store = store.clone();
-            let recorded = tauri::async_runtime::spawn_blocking(move || {
+            let recorded = tokio::task::spawn_blocking(move || {
                 let db = store.connection()?;
                 let tx = write_transaction(&db)?;
                 let mut current = get_on(&tx, &request.id)?;
@@ -1217,14 +1225,13 @@ async fn release_expired_workspaces(app: &AppHandle) -> Result<Option<u64>, Stri
     Ok(next_due)
 }
 
-async fn reconcile(app: &AppHandle) -> Result<(), String> {
+async fn reconcile(app: &Host) -> Result<(), String> {
     if let Err(reason) = super::workspace_tools::drain(app).await {
         eprintln!("任务工作区清理检查失败：{reason}");
     }
-    let hub = app.state::<crate::Hub>();
-    let store = hub.host.clone();
+    let store = app.store();
     let db_store = store.clone();
-    let (items, config, occupants, paused_sessions) = tauri::async_runtime::spawn_blocking(move || {
+    let (items, config, occupants, paused_sessions) = tokio::task::spawn_blocking(move || {
         let db = db_store.connection()?;
         let snapshot = db.unchecked_transaction().map_err(error)?;
         let mut statement = snapshot.prepare("SELECT session_id FROM host_queue_sessions WHERE paused=1").map_err(error)?;
@@ -1246,13 +1253,13 @@ async fn reconcile(app: &AppHandle) -> Result<(), String> {
             && i.run_id != i.management.checkpoint_run
             && [Some("review"), Some("done")].contains(&i.stage.as_deref())
     }) {
-        let file = hub.file.clone();
+        let file = app.workspace_file();
         let store = store.clone();
         let id = item.id.clone();
         let revision = item.revision;
-        let runtime = app.state::<Arc<Runtime>>();
+        let runtime = app.task_automation();
         let _gate = runtime.gate.lock().await;
-        let result = tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        let result = tokio::task::spawn_blocking(move || -> Result<bool, String> {
             let db = store.connection()?;
             if !db
                 .query_row(
@@ -1314,7 +1321,7 @@ async fn reconcile(app: &AppHandle) -> Result<(), String> {
         if item.stage.as_deref() == Some("review") {
             let reading_store = store.clone();
             let run = item.run_id.clone();
-            let text = tauri::async_runtime::spawn_blocking(move || {
+            let text = tokio::task::spawn_blocking(move || {
                 Ok::<_, String>(
                     run.as_deref()
                         .map(|run| reading_store.execution_result(run))
@@ -1394,7 +1401,7 @@ pub(super) async fn save_error(
     reason: &str,
 ) -> Result<(), String> {
     let (store, id, reason) = (store.clone(), id.to_string(), reason.to_string());
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let db = store.connection()?;
         let tx = write_transaction(&db)?;
         let mut item = get_on(&tx, &id)?;
@@ -1423,9 +1430,19 @@ pub(super) fn reserve_notice(store: &HostStore, key: &str, task: &str) -> Result
     tx.commit().map_err(error)?;
     Ok(inserted == 1)
 }
-async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<(), String> {
-    let hub = app.state::<crate::Hub>();
+async fn notify(app: &Host, items: &[Item], config: &Settings) -> Result<(), String> {
+    let mut channels = config.notification_channel_ids.clone();
+    #[cfg(feature = "desktop")]
+    channels.push("system".into());
+    #[cfg(not(feature = "desktop"))]
+    channels.retain(|id| id != "system");
+    if channels.is_empty() {
+        return Ok(());
+    }
+    #[cfg(feature = "desktop")]
     let locale = crate::language::current_locale(app);
+    #[cfg(not(feature = "desktop"))]
+    let locale = crate::language::host_locale();
     for item in items.iter().filter(|i| i.management.archived_at.is_none()) {
         let kind = if item.execution_waiting.is_some() {
             ("需要处理执行请求", "Approval requested")
@@ -1446,9 +1463,9 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
         } else {
             continue;
         };
-        let store = hub.host.clone();
+        let store = app.store();
         let candidate = item.clone();
-        let key = tauri::async_runtime::spawn_blocking(move || {
+        let key = tokio::task::spawn_blocking(move || {
             let item = candidate;
             let request: Option<String> = if item.execution_waiting.is_some() {
                 store.connection()?.query_row("SELECT json_extract(data,'$.id') FROM host_events WHERE command_id=?1 AND kind='agent.approval' ORDER BY sequence DESC LIMIT 1", [item.run_id.as_deref()], |r| r.get(0)).optional().map_err(error)?
@@ -1468,9 +1485,8 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
             continue;
         };
         let next = app.clone();
-        let store = hub.host.clone();
-        let mut channels = config.notification_channel_ids.clone();
-        channels.push("system".into());
+        let store = app.store();
+        let channels = channels.clone();
         let notice = crate::notifications::Notice {
             title: format!("Lumo · {} · {}", item.draft.title, locale.text(kind.0, kind.1)),
             text: format!(
@@ -1492,7 +1508,8 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
             locale,
         };
         // Delivery latency must not delay task scheduling. The durable reservation prevents replay.
-        tauri::async_runtime::spawn(async move {
+        crate::worker_host::spawn(async move {
+            #[cfg(feature = "desktop")]
             let result = crate::notifications::notification_deliver(
                 next.clone(),
                 next.state::<crate::notifications::Notifications>(),
@@ -1501,9 +1518,16 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
                 notice,
             )
             .await;
+            #[cfg(not(feature = "desktop"))]
+            let result = next
+                .notifications
+                .deliver_external(&format!("task-{key}"), &channels, notice.title, notice.text)
+                .await;
             let (status, doc) = match result {
                 Ok(receipts) => {
-                    let state = if receipts.iter().any(|r| r.status != "sent") {
+                    let state = if receipts.iter().any(|r| r.status == "unknown") {
+                        "unknown"
+                    } else if receipts.iter().any(|r| r.status != "sent") {
                         "error"
                     } else {
                         "recorded"
@@ -1512,7 +1536,7 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
                 }
                 Err(reason) => ("unknown", reason),
             };
-            let saved = tauri::async_runtime::spawn_blocking(move || {
+            let saved = tokio::task::spawn_blocking(move || {
                 store
                     .connection()?
                     .execute(
@@ -1525,7 +1549,7 @@ async fn notify(app: &AppHandle, items: &[Item], config: &Settings) -> Result<()
             if let Err(reason) = saved.map_err(error).and_then(|result| result) {
                 eprintln!("任务通知回执保存失败：{reason}");
             }
-            let _ = next.emit("task-inbox-changed", ());
+            changed(&next);
         });
     }
     Ok(())
@@ -1539,17 +1563,17 @@ pub(super) struct Answer {
     screen_capture: bool,
 }
 pub async fn defer_answer(
-    app: &AppHandle,
+    app: &Host,
     run: &str,
     request: &str,
     allow: bool,
     answer: Option<String>,
     screen_capture: bool,
 ) -> Result<bool, String> {
-    let store = app.state::<crate::Hub>().host.clone();
+    let store = app.store();
     let looking_store = store.clone();
     let looking_run = run.to_string();
-    let id = tauri::async_runtime::spawn_blocking(move || {
+    let id = tokio::task::spawn_blocking(move || {
         Ok::<_, String>(
             all(&looking_store)?
                 .into_iter()
@@ -1566,10 +1590,10 @@ pub async fn defer_answer(
     let Some(id) = id else {
         return Ok(false);
     };
-    let runtime = app.state::<Arc<Runtime>>();
+    let runtime = app.task_automation();
     let _gate = runtime.gate.lock().await;
     let (run, request) = (run.to_string(), request.to_string());
-    let saved = tauri::async_runtime::spawn_blocking(move || {
+    let saved = tokio::task::spawn_blocking(move || {
         save_answer(
             &store,
             &id,
@@ -1632,12 +1656,11 @@ pub(super) fn save_answer(
     tx.commit().map_err(error)?;
     Ok(true)
 }
-async fn resume_answers(app: &AppHandle) -> Result<(), String> {
-    let runtime = app.state::<Arc<Runtime>>();
+async fn resume_answers(app: &Host) -> Result<(), String> {
+    let runtime = app.task_automation();
     let _gate = runtime.gate.lock().await;
-    let hub = app.state::<crate::Hub>();
-    let store = hub.host.clone();
-    let items = tauri::async_runtime::spawn_blocking(move || all(&store))
+    let store = app.store();
+    let items = tokio::task::spawn_blocking(move || all(&store))
         .await
         .map_err(error)??;
     for item in items
@@ -1647,10 +1670,10 @@ async fn resume_answers(app: &AppHandle) -> Result<(), String> {
         let Some(run) = item.run_id.as_deref() else {
             continue;
         };
-        let store = hub.host.clone();
+        let store = app.store();
         let id = item.id.clone();
         let reading_run = run.to_string();
-        let pending = tauri::async_runtime::spawn_blocking(move || {
+        let pending = tokio::task::spawn_blocking(move || {
             let run = reading_run;
             let db = store.connection()?;
             let tx = write_transaction(&db)?;
@@ -1670,7 +1693,7 @@ async fn resume_answers(app: &AppHandle) -> Result<(), String> {
         let Some((request, answer)) = pending else {
             continue;
         };
-        let process = hub.runs.lock().await.get(run).cloned();
+        let process = app.runs().lock().await.get(run).cloned();
         let result = if let Some(process) = process {
             process
                 .approve_with_screen_capture_scope(
@@ -1683,9 +1706,9 @@ async fn resume_answers(app: &AppHandle) -> Result<(), String> {
         } else {
             Err("执行进程已结束，请核对后重新开始；旧授权不会重放".into())
         };
-        let store = hub.host.clone();
+        let store = app.store();
         let (id, run) = (item.id.clone(), run.to_string());
-        tauri::async_runtime::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let db = store.connection()?;
             let tx = write_transaction(&db)?;
             let mut latest = get_on(&tx, &id)?;

@@ -1,7 +1,10 @@
 //! Restricted local execution identity, never returned to the WebView. Native
 //! boundaries live in the atomic done receipt; configurations are captured
 //! before ephemeral MCP/browser injection, not reconstructed from UI settings.
-use super::*;
+use super::failure;
+use crate::host_store::HostStore;
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use crate::{engine::context::NativeBoundary, types::RunRequest};
 use serde_json::Value;
 mod identity;
@@ -280,7 +283,7 @@ pub(super) fn fixture_identity(request: &mut RunRequest) {
     std::fs::write(directory.join("auth.json"), br#"{"auth_mode":"chatgpt","tokens":{"account_id":"isolated-qa-account","access_token":"synthetic-token"}}"#).unwrap();
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -460,4 +463,13 @@ mod tests {
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
+    store.connection()?.execute_batch(
+        "CREATE TABLE IF NOT EXISTS task_checkpoint_context (
+          run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+          fingerprint TEXT NOT NULL, document TEXT NOT NULL
+        );"
+    ).map_err(failure)
 }

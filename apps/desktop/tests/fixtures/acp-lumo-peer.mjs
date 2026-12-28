@@ -5,6 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { verifyPersonalTools } from "./personal-tools-peer.mjs";
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const sessions = new Map();
@@ -100,6 +101,7 @@ async function run(params) {
     const tool = async (name, args) => {
       const result = await raw(name, args);
       assert.ok(!result.isError, result.content?.[0]?.text);
+      assert.ok(result.content?.[0]?.text, `Missing MCP result for ${args.tool || name}`);
       return JSON.parse(result.content[0].text);
     };
     await tool("tools_load", {
@@ -124,9 +126,328 @@ async function run(params) {
         .split("\n\n[Lumo 当前工作检查点")[0]
         .split(/(?:^|\n)(?:你|Lumo): /)
         .at(-1) || prompt;
+    // Recalled turns can contain earlier fixture commands. The current command comes last.
+    const memoryCommand = [...prompt.matchAll(/SERVER_MEMORY_(SAVE|RECALL)_QA/g)].at(-1)?.[1];
     let output;
     assert.doesNotMatch(prompt, /PLUGIN_PUSH_MUST_NOT_RUN/);
-    if (prompt.includes("PLUGIN_PUSH_NATIVE_QA")) {
+    if (prompt.includes("SERVER_SCHEDULE_INBOX_QA")) {
+      assert.match(prompt, /本计划的输出目标是任务收件箱/);
+      await tool("tools_load", { module: "task_inbox", tools: ["task_inbox_propose"] });
+      const proposal = {
+        requestId: "server-scheduled-proposal",
+        title: "Scheduled verification follow-up",
+        instruction: "Inspect the example project",
+        evidence: "The scheduled fixture found work.",
+      };
+      const denied = await raw("tools_call", {
+        module: "task_inbox",
+        tool: "task_inbox_propose",
+        arguments: { ...proposal, stage: "done" },
+      });
+      assert.equal(denied.isError, true);
+      const send = () =>
+        tool("tools_call", {
+          module: "task_inbox",
+          tool: "task_inbox_propose",
+          arguments: proposal,
+        });
+      assert.equal((await send()).id, (await send()).id);
+      output = "SERVER_SCHEDULE_INBOX_OK";
+    } else if (prompt.includes("SERVER_MANAGEMENT_QA")) {
+      const use = (module, name, args = {}, write = false) =>
+        tool(write ? "tools_call" : "tools_read", { module, tool: name, arguments: args });
+      const expectDenied = async (module, name, args, write = false) => {
+        const denied = await raw(write ? "tools_call" : "tools_read", {
+          module,
+          tool: name,
+          arguments: args,
+        });
+        assert.equal(denied.isError, true);
+      };
+      await tool("tools_load", { module: "schedules" });
+      const draft = {
+        requestId: "server-tool-plan",
+        name: "Managed on Server",
+        prompt: "Check status",
+        frequency: "interval",
+        intervalMinutes: 300,
+      };
+      const plan = await use("schedules", "schedule_create", draft, true);
+      assert.equal(plan.permissionMode, "ask");
+      assert.equal((await use("schedules", "schedule_create", draft, true)).id, plan.id);
+      await expectDenied("schedules", "schedule_create", { ...draft, prompt: "Changed" }, true);
+      assert.ok((await use("schedules", "schedule_list")).items.some(({ id }) => id === plan.id));
+      const change = { id: plan.id, revision: plan.revision, patch: { name: "Edited on Server" } };
+      const changed = await use("schedules", "schedule_update", change, true);
+      await expectDenied("schedules", "schedule_update", change, true);
+      const paused = await use(
+        "schedules",
+        "schedule_update",
+        { id: changed.id, revision: changed.revision, enabled: false },
+        true,
+      );
+      assert.equal((await use("schedules", "schedule_get", { id: paused.id })).enabled, false);
+
+      await tool("tools_load", { module: "resources" });
+      const resource = await use(
+        "resources",
+        "resource_create",
+        {
+          scope: "project",
+          kind: "rule",
+          name: "Server management QA",
+          content: "scenario initial",
+        },
+        true,
+      );
+      const readRule = () =>
+        use("resources", "resource_get", { scope: "project", path: resource.path });
+      assert.equal((await readRule()).content, "scenario initial");
+      await expectDenied("resources", "resource_get", {
+        scope: "project",
+        path: "../../workspace.json",
+      });
+      const edit = {
+        scope: "project",
+        path: resource.path,
+        revision: resource.revision,
+        content: "scenario updated",
+      };
+      const revised = await use("resources", "resource_update", edit, true);
+      await expectDenied("resources", "resource_update", edit, true);
+      assert.equal((await readRule()).content, "scenario updated");
+      assert.equal(
+        (
+          await use(
+            "resources",
+            "resource_delete",
+            {
+              scope: "project",
+              path: resource.path,
+              revision: revised.revision,
+            },
+            true,
+          )
+        ).deleted,
+        true,
+      );
+      await expectDenied("resources", "resource_get", { scope: "project", path: resource.path });
+
+      const module = "plugin:lumo.requirements";
+      await tool("tools_load", { module });
+      const requirement = await use(
+        module,
+        "lumo_requirements_requirements_create",
+        { title: "Native Server requirements QA", commandId: "server-requirement-create" },
+        true,
+      );
+      const details = await use(module, "lumo_requirements_requirements_get", {
+        id: requirement.id,
+      });
+      assert.equal(details.title, "Native Server requirements QA");
+      await tool("tools_load", { module: "plugin:lumo.git-workspace" });
+      const git = await use("plugin:lumo.git-workspace", "lumo_git_workspace_context", {
+        refresh: true,
+      });
+      assert.ok(git.sessionId);
+      assert.ok(git.repository?.root, JSON.stringify(git));
+      assert.equal(git.canWrite, false);
+      await tool("tools_load", { module: "plugin:lumo.deploy" });
+      const deployment = await use("plugin:lumo.deploy", "lumo_deploy_context");
+      assert.deepEqual(deployment.servers, []);
+      output = `SERVER_MANAGEMENT_OK ${paused.id}`;
+    } else if (current.includes("SERVER_ASSIGNMENT_QA")) {
+      const id = current.match(/SERVER_ASSIGNMENT_QA ([\w.-]+)/)?.[1];
+      assert.ok(id);
+      await tool("tools_load", {
+        module: "sessions",
+        tools: ["session_send", "session_assignment_get"],
+      });
+      const assignment = {
+        module: "sessions",
+        tool: "session_send",
+        arguments: {
+          id,
+          commandId: "server-assignment-qa",
+          instruction: "Complete the assigned fixture turn",
+        },
+      };
+      const receipt = await tool("tools_call", assignment);
+      assert.equal(receipt.sessionId, id);
+      assert.equal((await tool("tools_call", assignment)).queuedRunId, receipt.queuedRunId);
+      const lookup = await tool("tools_read", {
+        module: "sessions",
+        tool: "session_assignment_get",
+        arguments: { queuedRunId: receipt.queuedRunId },
+      });
+      assert.equal(lookup.queuedRunId, receipt.queuedRunId);
+      output = "SERVER_ASSIGNMENT_OK";
+    } else if (current.includes("SERVER_ORGANIZE_QA")) {
+      const id = current.match(/SERVER_ORGANIZE_QA ([\w.-]+)/)?.[1];
+      assert.ok(id);
+      await tool("tools_load", {
+        module: "concierge",
+        tools: ["lumo_organize_work", "lumo_organize_apply"],
+      });
+      const options = { query: "Server organization fixture" };
+      let preview = await read("lumo_organize_work", options);
+      let candidate = preview.items.find(({ sessionId }) => sessionId === id);
+      // Receiving the final message can precede the queue recording completion.
+      for (let attempt = 0; candidate?.busy && attempt < 50; attempt++) {
+        await delay(100);
+        preview = await read("lumo_organize_work", options);
+        candidate = preview.items.find(({ sessionId }) => sessionId === id);
+      }
+      assert.ok(candidate?.assignable, JSON.stringify(candidate));
+      const args = {
+        ...options,
+        requestId: "server-organize-qa",
+        fingerprint: preview.fingerprint,
+        items: [{ sessionId: id, name: "Organized on Server" }],
+      };
+      assert.equal((await call("lumo_organize_apply", args)).applied, true);
+      assert.equal((await call("lumo_organize_apply", args)).replayed, true);
+      output = "SERVER_ORGANIZE_OK";
+    } else if (prompt.includes("SERVER_LIBRARY_QA")) {
+      const use = (module, name, args = {}, write = false) =>
+        tool(write ? "tools_call" : "tools_read", { module, tool: name, arguments: args });
+      const load = (module, tools) => tool("tools_load", { module, tools });
+      await load("roles", ["role_create", "role_get", "role_update", "role_delete"]);
+      const role = {
+        id: "server-library-role",
+        role: { name: "Server role QA", identity: "Verify role management" },
+      };
+      const created = await use("roles", "role_create", role, true);
+      const updated = await use(
+        "roles",
+        "role_update",
+        { id: role.id, revision: created.revision, archived: true },
+        true,
+      );
+      assert.ok(updated.role.archivedAt);
+      const stale = await raw("tools_call", {
+        module: "roles",
+        tool: "role_delete",
+        arguments: { id: role.id, revision: created.revision },
+      });
+      assert.equal(stale.isError, true);
+      assert.equal((await use("roles", "role_get", { id: role.id })).revision, updated.revision);
+      assert.equal(
+        (await use("roles", "role_delete", { id: role.id, revision: updated.revision }, true))
+          .deleted,
+        true,
+      );
+
+      await load("sessions", [
+        "session_create",
+        "session_update",
+        "session_search",
+        "session_delete",
+      ]);
+      const conversation = { id: "server-library-session", name: "MCP session QA" };
+      const opened = await use("sessions", "session_create", conversation, true);
+      assert.equal(opened.session.name, conversation.name);
+      const renamed = await use(
+        "sessions",
+        "session_update",
+        { id: conversation.id, revision: opened.revision, name: "Renamed on Server" },
+        true,
+      );
+      assert.equal(renamed.session.name, "Renamed on Server");
+      const history = await use("sessions", "session_search", {
+        query: "Ordinary conversation in the background",
+        semantic: false,
+      });
+      assert.ok(
+        history.items.some(({ excerpt }) =>
+          excerpt.includes("Ordinary conversation in the background"),
+        ),
+        JSON.stringify(history),
+      );
+      assert.equal(
+        (
+          await use(
+            "sessions",
+            "session_delete",
+            { id: conversation.id, revision: renamed.revision },
+            true,
+          )
+        ).deleted,
+        true,
+      );
+
+      await load("task_inbox", ["task_inbox_list", "task_inbox_get"]);
+      const tasks = await use("task_inbox", "task_inbox_list");
+      const proposal = tasks.items.find(
+        ({ title }) => title === "Scheduled verification follow-up",
+      );
+      assert.ok(proposal);
+      assert.equal(
+        (await use("task_inbox", "task_inbox_get", { id: proposal.id })).id,
+        proposal.id,
+      );
+
+      await load("workflows", ["workflow_list", "workflow_get"]);
+      assert.ok(
+        (await use("workflows", "workflow_list")).items.some(({ id }) => id === "qa-workflow"),
+      );
+      assert.equal(
+        (await use("workflows", "workflow_get", { id: "qa-workflow" })).definition.start,
+        "ask",
+      );
+      output = "SERVER_LIBRARY_OK";
+    } else if (/SERVER_KNOWLEDGE_QA (PRIMARY|ALTERNATE)/.test(prompt)) {
+      const [, collection, foreignChunk] = prompt.match(
+        /SERVER_KNOWLEDGE_QA (PRIMARY|ALTERNATE)(?: ([a-zA-Z0-9:_-]+))?/,
+      );
+      await tool("tools_load", {
+        module: "knowledge",
+        tools: ["knowledge_search", "knowledge_read"],
+      });
+      const knowledge = (name, args) => ({ module: "knowledge", tool: name, arguments: args });
+      const found = await tool(
+        "tools_read",
+        knowledge("knowledge_search", { query: "lighthouse protocol" }),
+      );
+      assert.equal(found.results.length, 1);
+      const chunkId = found.results[0].id;
+      const excerpt = await tool("tools_read", knowledge("knowledge_read", { chunkId }));
+      assert.match(excerpt.results[0].text, new RegExp(`${collection} lighthouse protocol`));
+      if (foreignChunk) {
+        const denied = await raw(
+          "tools_read",
+          knowledge("knowledge_read", { chunkId: foreignChunk }),
+        );
+        assert.equal(denied.isError, true);
+      }
+      output = `SERVER_KNOWLEDGE_OK ${chunkId}`;
+    } else if (memoryCommand === "SAVE") {
+      await tool("tools_load", { module: "memory", tools: ["memory_remember"] });
+      const id = prompt.match(/sourceRunId=([a-zA-Z0-9_.-]+)/)?.[1];
+      assert.ok(id, "the admitted turn has no memory source");
+      const quote = "以后在这个项目默认用星图校验作为验收步骤";
+      const remember = (sourceRunId) =>
+        raw("tools_call", {
+          module: "memory",
+          tool: "memory_remember",
+          arguments: { sourceRunId, content: quote, type: "instruction", quote },
+        });
+      const denied = await remember("unknown-run");
+      assert.equal(denied.isError, true);
+      const receipt = await remember(id);
+      assert.ok(!receipt.isError, receipt.content?.[0]?.text);
+      assert.equal(JSON.parse(receipt.content[0].text).state, "active");
+      output = "SERVER_MEMORY_SAVED";
+    } else if (memoryCommand === "RECALL") {
+      await tool("tools_load", { module: "concierge", tools: ["lumo_projects", "lumo_recall"] });
+      const project = (await read("lumo_projects")).items.find(
+        (item) => item.name === "Relay test project",
+      );
+      assert.ok(project);
+      const recalled = await read("lumo_recall", { workspaceId: project.id, query: "星图校验" });
+      assert.match(JSON.stringify(recalled), /星图校验/);
+      output = "SERVER_MEMORY_RECALLED";
+    } else if (prompt.includes("PLUGIN_PUSH_NATIVE_QA")) {
       const event = prompt
         .split("\n")
         .filter((line) => line.startsWith("{"))
@@ -143,8 +464,52 @@ async function run(params) {
       assert.doesNotMatch(prompt, /最后一条用户请求/);
       const state = await read("lumo_state");
       assert.match(state.objective, /外部插件事件/);
-      await call("lumo_goal", { action: "complete", revision: state.revision });
-      output = "PLUGIN_PUSH_NATIVE_OK";
+      await tool("tools_load", { module: "schedules" });
+      const create = {
+        module: "schedules",
+        tool: "schedule_create",
+        arguments: {
+          requestId: "server-concierge-plan",
+          name: "Plan from Server concierge",
+          prompt: "Review the incoming event",
+          frequency: "interval",
+          intervalMinutes: 300,
+        },
+      };
+      assert.equal((await raw("tools_call", create)).isError, true);
+      const plan = await tool("tools_call", create);
+      const paused = await tool("tools_call", {
+        module: "schedules",
+        tool: "schedule_update",
+        arguments: { id: plan.id, revision: plan.revision, enabled: false },
+      });
+      assert.equal(paused.enabled, false);
+      await tool("tools_load", { module: "resources" });
+      const rule = await tool("tools_call", {
+        module: "resources",
+        tool: "resource_create",
+        arguments: {
+          scope: "global",
+          kind: "rule",
+          name: "Server concierge QA",
+          content: "Review this event",
+        },
+      });
+      const readRule = await tool("tools_read", {
+        module: "resources",
+        tool: "resource_get",
+        arguments: { scope: "global", path: rule.path },
+      });
+      assert.equal(readRule.content, "Review this event");
+      await call("lumo_goal", {
+        action: "complete",
+        revision: (await read("lumo_state")).revision,
+      });
+      output = `PLUGIN_PUSH_NATIVE_OK ${paused.id}`;
+    } else if (prompt.includes("HEADLESS_ASSISTANT_ORDINARY_QA")) {
+      const state = await read("lumo_state");
+      assert.match(state.objective, /HEADLESS_ASSISTANT_ORDINARY_QA/);
+      output = "HEADLESS_ORDINARY_ASSISTANT_READY";
     } else if (prompt.includes("HEADLESS_ASSISTANT_QA")) {
       const state = await read("lumo_state");
       const projects = await read("lumo_projects");

@@ -979,7 +979,7 @@ fn dispatch_with_pressure(store: &HostStore, id: &str, memory_pressure: bool) ->
     if value.guidance.last().is_some_and(crate::resource_policy::installation_guidance) {
         request.resource_installation = Some(true);
     }
-    if let Some(guide) = value.guidance.last().and_then(crate::tool_catalog::lumo::message_instructions) {
+    if let Some(guide) = value.guidance.last().and_then(crate::lumo_guide::message_instructions) {
         if !request.instructions.contains(&guide) {
             request.instructions.push_str(&format!("\n\n{guide}"));
         }

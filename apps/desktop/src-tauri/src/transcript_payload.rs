@@ -182,9 +182,10 @@ fn prune_duplicate(file: &Path, hash: &str, now: std::time::SystemTime) -> std::
 
 fn temporary_key(name: &str) -> Option<&str> {
     let (hash, id) = name.strip_suffix(".tmp")?.split_once('.')?;
-    (valid_key(hash) && crate::storage_maintenance::is_writer_id(id)).then_some(hash)
+    (valid_key(hash) && crate::storage_files::is_writer_id(id)).then_some(hash)
 }
 
+#[cfg(feature = "desktop")]
 pub fn start_maintenance(root: PathBuf) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(60)).await;
@@ -370,6 +371,7 @@ pub fn expand(root: &Path, snapshot: &mut Value) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn read_transcript_text(
     state: tauri::State<'_, crate::Hub>,
@@ -384,6 +386,7 @@ pub async fn read_transcript_text(
         .await
         .map_err(|e| e.to_string())?
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn archive_transcript_message(
     state: tauri::State<'_, crate::Hub>,
@@ -409,6 +412,7 @@ pub async fn archive_transcript_message(
     .await
     .map_err(|e| e.to_string())?
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn transcript_digests(
     state: tauri::State<'_, crate::Hub>,

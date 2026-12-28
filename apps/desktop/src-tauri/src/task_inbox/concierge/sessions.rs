@@ -251,7 +251,7 @@ pub(super) fn create(
     Ok((result, events))
 }
 pub(super) async fn dispatch(
-    app: &AppHandle,
+    app: &Host,
     run: &str,
     args: &Value,
     prepared: &Value,
@@ -260,10 +260,10 @@ pub(super) async fn dispatch(
     let run = run.to_owned();
     let args = args.clone();
     let prepared = prepared.clone();
-    let (result, events) = tauri::async_runtime::spawn_blocking(move || {
-        let hub = app2.state::<crate::Hub>();
-        let _save = hub.save_lock.blocking_lock();
-        let snapshot = crate::task_inbox::dispatch::load_snapshot(&hub.file, &hub.host)?;
+    let (result, events) = tokio::task::spawn_blocking(move || {
+        let (file, store, save) = (app2.workspace_file(), app2.store(), app2.save_mutex());
+        let _save = save.blocking_lock();
+        let snapshot = crate::task_inbox::dispatch::load_snapshot(&file, &store)?;
         let source: Source = serde_json::from_value(prepared["source"].clone()).map_err(error)?;
         let (proposal, _) = super::proposal(
             &snapshot,
@@ -271,13 +271,13 @@ pub(super) async fn dispatch(
             &args,
         )?;
         create(
-            &hub.host,
+            &store,
             &snapshot,
             source.session_id.as_deref().ok_or("缺少来源会话")?,
             &run,
             &args,
             &proposal.draft,
-            |id| crate::managed_directory(&hub, "chats", id),
+            |id| crate::data_paths::managed_directory(&file, "chats", id),
         )
     })
     .await
@@ -331,16 +331,15 @@ pub(super) fn cancel_queued(
     tx.commit().map_err(error)?;
     Ok(events)
 }
-pub(super) async fn stop(app: &AppHandle, run: &str, args: &Value) -> Result<Value, String> {
+pub(super) async fn stop(app: &Host, run: &str, args: &Value) -> Result<Value, String> {
     let process = app
-        .state::<crate::Hub>()
-        .runs
+        .runs()
         .lock()
         .await
         .get(run)
         .cloned()
         .ok_or("执行已结束")?;
-    let store = app.state::<crate::Hub>().host.clone();
+    let store = app.store();
     let parent = process.request.session_id.clone();
     let id = args["id"].as_str().unwrap();
     let current = result(&store, &parent, id, true)?;
@@ -363,13 +362,13 @@ pub(super) async fn stop(app: &AppHandle, run: &str, args: &Value) -> Result<Val
     let stop_run = current["runId"].as_str().ok_or("子会话缺少执行标识")?.to_owned();
     let queued_run = stop_run.clone();
     let command = args["commandId"].as_str().unwrap().to_owned();
-    let events = tauri::async_runtime::spawn_blocking(move || {
+    let events = tokio::task::spawn_blocking(move || {
         cancel_queued(&stop_store, &stop_id, &queued_run, &command)
     })
     .await
     .map_err(error)??;
     crate::host_execution::publish(app, events);
     // Stop only the delegated run. A later user turn in this conversation is independent.
-    let _ = crate::stop_agent(app.clone(), stop_run).await;
+    let _ = app.stop(stop_run).await;
     result(&store, &parent, id, true)
 }

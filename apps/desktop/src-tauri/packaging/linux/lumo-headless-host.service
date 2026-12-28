@@ -4,7 +4,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/lumo --headless-host
+ExecStart=/usr/bin/lumo serve
 Restart=on-failure
 RestartSec=3
 KillMode=mixed

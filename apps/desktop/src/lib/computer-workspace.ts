@@ -282,6 +282,13 @@ async function restoreIndex(deviceId: string) {
   }
 }
 
+function supportsComputerIndex(snapshot: Snapshot) {
+  return snapshot.capabilities?.some(
+    (capability) =>
+      capability === "desktop_workspace_v1" || capability === "workbench_conversations_v1",
+  );
+}
+
 export function refreshComputerIndex(deviceId: string, force = false): Promise<void> {
   const pending = indexRequests.get(deviceId);
   if (pending) return pending;
@@ -298,7 +305,7 @@ export function refreshComputerIndex(deviceId: string, force = false): Promise<v
   const request = (async () => {
     updateIndex(deviceId, { loading: true, error: "" });
     try {
-      if (!connection.snapshot.capabilities?.includes("desktop_workspace_v1")) {
+      if (!supportsComputerIndex(connection.snapshot)) {
         const items = connection.snapshot.sessions.map(({ messages, ...session }) => ({
           ...session,
           ...sessionActivity(session, messages, !!session.busy),
@@ -434,7 +441,7 @@ export async function initComputerWorkspace() {
         connection?.status === "connected" &&
         !refreshTimers.has(computer.id) &&
         (!index?.updated ||
-          (connection.snapshot.capabilities?.includes("desktop_workspace_v1") &&
+          (supportsComputerIndex(connection.snapshot) &&
             (!index.complete || index.version !== connection.snapshot.sessionIndexVersion)))
       ) {
         refreshTimers.set(

@@ -1,6 +1,7 @@
 use crate::{
     cli::{self, Output},
-    headless_host,
+    host_profile::configured_root,
+    host_transport::{call as rpc, Endpoint},
 };
 use clap::{value_parser, Arg, ArgAction, ArgMatches, Command};
 use serde_json::{json, Value};
@@ -9,20 +10,13 @@ use std::{
     process::{Command as ProcessCommand, ExitStatus, Stdio},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-};
-
-const MAX_FRAME: usize = 4 * 1024 * 1024;
-
 pub(crate) fn command(group: Command) -> Command {
     group
-        .about("Start and inspect the background Lumo Host")
+        .about("Start and inspect the local Lumo instance")
         .subcommand_required(true)
         .subcommand(
             Command::new("start")
-                .about("Start a user Host without opening a client window")
+                .about("Start Lumo in the background or connect to the running instance")
                 .arg(
                     Arg::new("foreground")
                         .long("foreground")
@@ -32,7 +26,43 @@ pub(crate) fn command(group: Command) -> Command {
         .subcommand(Command::new("status").about("Read the local Host health"))
         .subcommand(Command::new("stop").about("Stop the local Host"))
         .subcommand(Command::new("catalog").about("List projects, agents and saved model profiles"))
+        .subcommand(
+            Command::new("agent").about("Discover or register an execution agent")
+                .subcommand_required(true)
+                .subcommand(Command::new("discover"))
+                .subcommand(Command::new("save").arg(Arg::new("file").long("file").required(true))),
+        )
+        .subcommand(
+            Command::new("profile").about("Configure a saved model connection")
+                .subcommand_required(true)
+                .subcommand(Command::new("save").arg(Arg::new("file").long("file").required(true))),
+        )
+        .subcommand(
+            Command::new("workflow").about("Manage and run workflows on the Server")
+                .subcommand_required(true)
+                .subcommand(Command::new("list"))
+                .subcommand(Command::new("runs"))
+                .subcommand(Command::new("get").arg(Arg::new("id").required(true)))
+                .subcommand(Command::new("status").arg(Arg::new("id").required(true)))
+                .subcommand(Command::new("pause").arg(Arg::new("id").required(true)))
+                .subcommand(Command::new("resume").arg(Arg::new("id").required(true)))
+                .subcommand(Command::new("cancel").arg(Arg::new("id").required(true)))
+                .subcommand(Command::new("start").arg(Arg::new("file").long("file").required(true)))
+                .subcommand(Command::new("answer").arg(Arg::new("file").long("file").required(true)))
+                .subcommand(Command::new("create").arg(Arg::new("file").long("file").required(true)))
+                .subcommand(Command::new("update").arg(Arg::new("file").long("file").required(true)))
+                .subcommand(Command::new("delete").arg(Arg::new("file").long("file").required(true))),
+        )
         .subcommand(Command::new("tasks").about("List submitted tasks and conversation IDs"))
+        .subcommand(
+            Command::new("sessions")
+                .about("List conversations in the local workbench")
+                .arg(
+                    Arg::new("offset")
+                        .long("offset")
+                        .value_parser(value_parser!(u64)),
+                ),
+        )
         .subcommand(
             Command::new("history")
                 .about("Read a conversation")
@@ -47,6 +77,36 @@ pub(crate) fn command(group: Command) -> Command {
                         .long("limit")
                         .value_parser(value_parser!(u64)),
                 ),
+        )
+        .subcommand(
+            Command::new("pair")
+                .about("Manage devices paired with a standalone Server")
+                .subcommand_required(true)
+                .subcommand(Command::new("create")
+                    .arg(Arg::new("kind").long("kind").value_parser(["desktop", "mobile"]).default_value("mobile"))
+                    .arg(Arg::new("server").long("server").value_name("URL")))
+                .subcommand(Command::new("list"))
+                .subcommand(Command::new("approve").arg(Arg::new("id").required(true)))
+                .subcommand(Command::new("revoke").arg(Arg::new("id").required(true))),
+        )
+        .subcommand(
+            Command::new("notifications").about("Configure outbound notification channels on the Server")
+                .subcommand_required(true)
+                .subcommand(Command::new("list"))
+                .subcommand(Command::new("save").arg(Arg::new("file").long("file").required(true)))
+                .subcommand(Command::new("remove").arg(Arg::new("id").required(true)))
+                .subcommand(Command::new("test").arg(Arg::new("id").required(true))),
+        )
+        .subcommand(
+            Command::new("plugin").about("Manage native Server plugins and deliver plugin events")
+                .subcommand_required(true)
+                .subcommand(Command::new("list"))
+                .subcommand(Command::new("import").arg(Arg::new("file").long("file").required(true)))
+                .subcommand(Command::new("enable").arg(Arg::new("id").required(true)))
+                .subcommand(Command::new("disable").arg(Arg::new("id").required(true)))
+                .subcommand(Command::new("wake").arg(Arg::new("allowed").required(true).value_parser(["on", "off"])))
+                .subcommand(Command::new("push").arg(Arg::new("id").required(true)).arg(Arg::new("file").long("file").required(true)))
+                .subcommand(Command::new("deploy").arg(Arg::new("id").required(true)).arg(Arg::new("file").long("file").required(true))),
         )
         .subcommand(
             Command::new("work")
@@ -133,33 +193,58 @@ pub(crate) fn command(group: Command) -> Command {
 
 pub(crate) fn run(args: &ArgMatches) -> Result<Output, String> {
     let home = crate::user_home::directory()?;
-    let root = headless_host::data_root(&home, "studio.lumo.desktop");
+    let root = configured_root(&home, "studio.lumo.desktop");
     match args.subcommand() {
         Some(("start", args)) => {
-            let mut status = ensure_host(&root, args.get_flag("foreground"))?;
-            if let Some(fields) = status.as_object_mut() {
-                fields.remove("token");
+            if args.get_flag("foreground") {
+                return foreground_status(&root);
             }
-            Ok(output(
-                status,
-                if args.get_flag("foreground") {
-                    "Lumo Host 已停止"
-                } else {
-                    "Lumo Host 已启动"
-                },
-            ))
+            let endpoint = ensure_host(&root)?;
+            Ok(output(endpoint.public_info(), "已连接本机 Lumo 实例"))
         }
         Some(("status", _)) => {
-            let endpoint = endpoint(&root)?;
+            let endpoint = Endpoint::read(&root)?;
             let status = cli::block_on(rpc(&endpoint, "host.describe", json!({})))?;
             Ok(output(status, "Lumo Host 正常运行"))
         }
         Some(("stop", _)) => {
-            let result = cli::block_on(rpc(&endpoint(&root)?, "host.shutdown", json!({})))?;
+            let result = cli::block_on(rpc(&Endpoint::read(&root)?, "host.shutdown", json!({})))?;
             Ok(output(result, "Lumo Host 已请求停止"))
         }
         Some(("catalog", _)) => {
-            let result = cli::block_on(rpc(&endpoint(&root)?, "host.catalog", json!({})))?;
+            let result = cli::block_on(rpc(&Endpoint::read(&root)?, "host.catalog", json!({})))?;
+            let text = serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?;
+            Ok(output(result, &text))
+        }
+        Some(("pair", args)) => {
+            let (action, args) = args.subcommand().ok_or("缺少配对操作")?;
+            let params = match action {
+                "create" => json!({"kind":args.get_one::<String>("kind"),"server":args.get_one::<String>("server")}),
+                "approve" | "revoke" => json!({"id":args.get_one::<String>("id")}),
+                _ => json!({}),
+            };
+            let result = cli::block_on(rpc(&Endpoint::read(&root)?, &format!("pair.{action}"), params))?;
+            let text = if action == "create" {
+                format!("{}\n{}\n打开链接后运行 lumo host pair approve {}", result["code"].as_str().unwrap_or(""), result["id"].as_str().unwrap_or(""), result["id"].as_str().unwrap_or(""))
+            } else {
+                serde_json::to_string_pretty(&result).map_err(|error|error.to_string())?
+            };
+            Ok(output(result,&text))
+        }
+        Some((group @ ("notifications" | "plugin" | "agent" | "profile" | "workflow"), args)) => {
+            let (action, args) = args.subcommand().ok_or("缺少操作")?;
+            let file = args.try_get_one::<String>("file").ok().flatten();
+            let id = args.try_get_one::<String>("id").ok().flatten();
+            let data = file.map(|file| read_json_input(file)).transpose()?;
+            let params = match (group, action) {
+                ("notifications" | "agent" | "profile", "save") | ("plugin", "import") => data.unwrap_or_default(),
+                ("workflow", _) if data.is_some() => data.unwrap_or_default(),
+                ("agent", "discover") => json!({"path":std::env::var_os("PATH").unwrap_or_default().to_string_lossy()}),
+                ("plugin", "push" | "deploy") => json!({"id":id,"request":data}),
+                ("plugin", "wake") => json!({"enabled":args.get_one::<String>("allowed").is_some_and(|value| value == "on")}),
+                _ => json!({"id":id}),
+            };
+            let result = cli::block_on(rpc(&Endpoint::read(&root)?, &format!("{group}.{action}"), params))?;
             let text = serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?;
             Ok(output(result, &text))
         }
@@ -171,7 +256,7 @@ pub(crate) fn run(args: &ArgMatches) -> Result<Output, String> {
             if let Some(account) = args.get_one::<String>("account") {
                 payload["providerInstanceId"] = json!(account);
             }
-            let result = cli::block_on(rpc(&endpoint(&root)?, "host.models", payload))?;
+            let result = cli::block_on(rpc(&Endpoint::read(&root)?, "host.models", payload))?;
             Ok(output(
                 result.clone(),
                 &serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?,
@@ -179,7 +264,7 @@ pub(crate) fn run(args: &ArgMatches) -> Result<Output, String> {
         }
         Some(("composer", args)) => {
             let result = cli::block_on(rpc(
-                &endpoint(&root)?,
+                &Endpoint::read(&root)?,
                 "host.composer",
                 json!({"workspaceId":args.get_one::<String>("workspace"),"agentId":args.get_one::<String>("agent")}),
             ))?;
@@ -189,6 +274,10 @@ pub(crate) fn run(args: &ArgMatches) -> Result<Output, String> {
         Some((action, args)) => {
             let (method, payload) = match action {
                 "tasks" => ("task.list", json!({})),
+                "sessions" => (
+                    "session.list",
+                    json!({"offset":args.get_one::<u64>("offset")}),
+                ),
                 "history" => (
                     "session.read",
                     json!({"sessionId":args.get_one::<String>("session"),"before":args.get_one::<u64>("before"),"limit":args.get_one::<u64>("limit")}),
@@ -221,7 +310,7 @@ pub(crate) fn run(args: &ArgMatches) -> Result<Output, String> {
                 }
                 _ => unreachable!("clap requires a registered host command"),
             };
-            let result = cli::block_on(rpc(&endpoint(&root)?, method, payload))?;
+            let result = cli::block_on(rpc(&Endpoint::read(&root)?, method, payload))?;
             let text = serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?;
             Ok(output(result, &text))
         }
@@ -243,7 +332,7 @@ pub(crate) fn run_command(group: Command) -> Command {
             Arg::new("session")
                 .long("session")
                 .value_name("SESSION_ID")
-                .help("Continue an existing CLI conversation"),
+                .help("Continue an existing Lumo conversation"),
         )
         .arg(
             Arg::new("mode")
@@ -300,8 +389,8 @@ pub(crate) fn run_command(group: Command) -> Command {
 
 pub(crate) fn run_task(args: &ArgMatches) -> Result<Output, String> {
     let home = crate::user_home::directory()?;
-    let root = headless_host::data_root(&home, "studio.lumo.desktop");
-    let endpoint = ensure_host(&root, false)?;
+    let root = configured_root(&home, "studio.lumo.desktop");
+    let endpoint = ensure_host(&root)?;
     let project = args
         .get_one::<PathBuf>("project")
         .map(|path| resolve_project(&endpoint, path))
@@ -419,7 +508,7 @@ const CHAT_HELP: &str = "/help  /new  /open SESSION_ID  /history  /tasks  /statu
 Other input is sent as a message, including project /commands.";
 
 struct Chat {
-    endpoint: Value,
+    endpoint: Endpoint,
     config: Value,
     session: Option<String>,
     task: Value,
@@ -648,8 +737,8 @@ pub(crate) fn chat(args: &ArgMatches) -> Result<Output, String> {
     if args.get_flag("json") {
         return Err("Use lumo run --json for machine-readable output".into());
     }
-    let root = headless_host::data_root(&crate::user_home::directory()?, "studio.lumo.desktop");
-    let endpoint = ensure_host(&root, false)?;
+    let root = configured_root(&crate::user_home::directory()?, "studio.lumo.desktop");
+    let endpoint = ensure_host(&root)?;
     let catalog = cli::block_on(rpc(&endpoint, "host.catalog", json!({})))?;
     if catalog["conversations"] != true {
         return Err("Update and restart Lumo Host to use chat".into());
@@ -694,7 +783,7 @@ pub(crate) fn chat(args: &ArgMatches) -> Result<Output, String> {
     ))
 }
 
-fn resolve_project(endpoint: &Value, path: &Path) -> Result<Value, String> {
+fn resolve_project(endpoint: &Endpoint, path: &Path) -> Result<Value, String> {
     let project =
         dunce::canonicalize(path).map_err(|error| format!("无法打开项目目录：{error}"))?;
     if !project.is_dir() {
@@ -705,7 +794,13 @@ fn resolve_project(endpoint: &Value, path: &Path) -> Result<Value, String> {
         .as_array()
         .into_iter()
         .flatten()
-        .find(|value| value["path"] == project.to_string_lossy().as_ref())
+        .find(|value| {
+            value["path"].as_str().is_some_and(|saved| {
+                // Host records can contain the Windows verbatim prefix even when
+                // the same path from the CLI has already been simplified.
+                dunce::simplified(Path::new(saved)).as_os_str() == project.as_os_str()
+            })
+        })
         .cloned()
     {
         project
@@ -727,6 +822,22 @@ fn resolve_project(endpoint: &Value, path: &Path) -> Result<Value, String> {
     Ok(project)
 }
 
+fn read_json_input(path: &str) -> Result<Value, String> {
+    use std::io::Read;
+    const LIMIT: u64 = 128 * 1024;
+    let reader: Box<dyn Read> = if path == "-" {
+        Box::new(std::io::stdin().lock())
+    } else {
+        Box::new(std::fs::File::open(path).map_err(|error| error.to_string())?)
+    };
+    let mut bytes = Vec::new();
+    reader.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("配置或事件超过 128 KiB".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|error| format!("JSON 格式无效：{error}"))
+}
+
 fn output(data: Value, text: &str) -> Output {
     Output {
         data,
@@ -734,64 +845,161 @@ fn output(data: Value, text: &str) -> Output {
     }
 }
 
-fn endpoint(root: &Path) -> Result<Value, String> {
-    let endpoint = headless_host::endpoint(root)?;
-    if endpoint["transport"] != "tcp-loopback" || endpoint["protocol"] != 1 {
-        return Err("Host 端点协议不受支持".into());
-    }
-    Ok(endpoint)
+fn live_endpoint(root: &Path) -> Option<Endpoint> {
+    let endpoint = Endpoint::read(root).ok()?;
+    cli::block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            rpc(&endpoint, "host.ping", json!({})),
+        )
+        .await
+        .map_err(|_| "连接本机 Lumo 超时".to_owned())?
+    })
+    .ok()?;
+    Some(endpoint)
 }
 
-fn ensure_host(root: &Path, foreground: bool) -> Result<Value, String> {
-    if let Ok(endpoint) = endpoint(root) {
-        if cli::block_on(rpc(&endpoint, "host.ping", json!({}))).is_ok() {
-            if foreground {
-                return Err("本机 Host 已经在运行".into());
-            }
-            return Ok(endpoint);
-        }
-    }
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    if foreground {
-        let status = ProcessCommand::new(&executable)
-            .arg("--headless-host")
-            .stdin(Stdio::null())
-            .status()
-            .map_err(|error| format!("无法运行 Lumo Host：{error}"))?;
-        if !status.success() {
-            return Err(format!("Lumo Host 启动失败：{status}"));
-        }
-        return Ok(json!({
-            "stopped": true,
-            "exitCode": status.code(),
-        }));
-    }
-    let mut try_wait = start_background_host(&executable)
-        .map_err(|error| format!("无法启动 Lumo Host：{error}"))?;
-    for _ in 0..50 {
-        if let Ok(endpoint) = endpoint(root) {
-            if cli::block_on(rpc(&endpoint, "host.ping", json!({}))).is_ok() {
-                return Ok(endpoint);
-            }
-        }
-        if let Some(status) = try_wait().map_err(|error| error.to_string())? {
-            return Err(format!("Lumo Host 启动失败：{status}"));
+#[cfg(feature = "desktop")]
+pub(crate) fn activate_existing(root: &Path) -> Result<Value, String> {
+    for _ in 0..100 {
+        if let Some(endpoint) = live_endpoint(root) {
+            return cli::block_on(rpc(&endpoint, "host.activate", json!({})));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err("等待 Lumo Host 启动超时".into())
+    Err("等待本机实例连接超时".into())
 }
 
-#[cfg(not(windows))]
+pub(crate) fn attach() -> Result<Output, String> {
+    let root = configured_root(&crate::user_home::directory()?, "studio.lumo.desktop");
+    describe_connection(ensure_host(&root)?)
+}
+
+pub(crate) fn connect_command(group: Command) -> Command {
+    group.about("Connect to the running Lumo Host")
+}
+
+pub(crate) fn connect(_: &ArgMatches) -> Result<Output, String> {
+    let root = configured_root(&crate::user_home::directory()?, "studio.lumo.desktop");
+    describe_connection(Endpoint::read(&root)?)
+}
+
+fn describe_connection(endpoint: Endpoint) -> Result<Output, String> {
+    let result = cli::block_on(rpc(&endpoint, "host.describe", json!({})))?;
+    let message = format!(
+        "已连接本机 Lumo（PID {}）。使用 lumo chat --help 查看会话命令。",
+        result["pid"]
+    );
+    Ok(output(result, &message))
+}
+
+pub(crate) fn serve_command(group: Command) -> Command {
+    group.about("Run the local Lumo Host in the foreground")
+}
+
+pub(crate) fn serve(_: &ArgMatches) -> Result<Output, String> {
+    let root = configured_root(&crate::user_home::directory()?, "studio.lumo.desktop");
+    if let Some(endpoint) = live_endpoint(&root) {
+        return Ok(output(endpoint.public_info(), "已连接本机 Lumo 实例"));
+    }
+    let mut command = ProcessCommand::new(host_executable()?);
+    command.arg("--headless-host").stdin(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Keep the foreground service PID so systemd and terminal signals reach it.
+        Err(format!("无法运行 Lumo：{}", command.exec()))
+    }
+    #[cfg(not(unix))]
+    wait_for_foreground(&root, command)
+}
+
+fn foreground_status(root: &Path) -> Result<Output, String> {
+    if let Some(endpoint) = live_endpoint(root) {
+        return Ok(output(endpoint.public_info(), "已连接本机 Lumo 实例"));
+    }
+    let mut command = ProcessCommand::new(host_executable()?);
+    command.arg("--headless-host").stdin(Stdio::null());
+    wait_for_foreground(root, command)
+}
+
+fn wait_for_foreground(root: &Path, mut command: ProcessCommand) -> Result<Output, String> {
+    let status = command
+        .status()
+        .map_err(|error| format!("无法运行 Lumo：{error}"))?;
+    if !status.success() {
+        return Err(format!("Lumo 启动失败：{status}"));
+    }
+    Ok(live_endpoint(root).map_or_else(
+        || {
+            output(
+                json!({"stopped":true,"exitCode":status.code()}),
+                "Lumo 已停止",
+            )
+        },
+        |endpoint| output(endpoint.public_info(), "已连接本机 Lumo 实例"),
+    ))
+}
+
+fn host_executable() -> Result<PathBuf, String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    #[cfg(target_os = "linux")]
+    let executable = match (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR")) {
+        (Some(image), Some(directory))
+            if executable.starts_with(&directory) && Path::new(&image).is_file() =>
+        {
+            PathBuf::from(image)
+        }
+        _ => executable,
+    };
+    Ok(executable)
+}
+
+fn ensure_host(root: &Path) -> Result<Endpoint, String> {
+    if let Some(endpoint) = live_endpoint(root) {
+        return Ok(endpoint);
+    }
+    let executable = host_executable()?;
+    let mut try_wait =
+        start_background_host(&executable).map_err(|error| format!("无法启动 Lumo：{error}"))?;
+    for _ in 0..150 {
+        if let Some(endpoint) = live_endpoint(root) {
+            return Ok(endpoint);
+        }
+        if let Some(status) = try_wait().map_err(|error| error.to_string())? {
+            if !status.success() {
+                return Err(format!("Lumo 启动失败：{status}"));
+            }
+            // A concurrent launch can win the data lease before publishing
+            // its endpoint. Keep waiting for that owner.
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err("等待本机 Lumo 启动超时".into())
+}
+
+#[cfg(unix)]
 fn start_background_host(
     executable: &Path,
 ) -> std::io::Result<impl FnMut() -> std::io::Result<Option<ExitStatus>>> {
-    let mut child = ProcessCommand::new(executable)
+    use std::os::unix::process::CommandExt;
+    let mut command = ProcessCommand::new(executable);
+    command
         .arg("--headless-host")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    // Detach from the launching terminal's session so SSH logout and terminal
+    // foreground signals do not terminate the application.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn()?;
     Ok(move || child.try_wait())
 }
 
@@ -859,48 +1067,7 @@ fn start_background_host(
     )
 }
 
-async fn rpc(endpoint: &Value, method: &str, params: Value) -> Result<Value, String> {
-    let host = endpoint["host"].as_str().ok_or("Host 地址无效")?;
-    let port = endpoint["port"].as_u64().ok_or("Host 端口无效")? as u16;
-    let token = endpoint["token"].as_str().ok_or("Host 令牌无效")?;
-    let mut socket = TcpStream::connect((host, port))
-        .await
-        .map_err(|error| format!("无法连接 Lumo Host：{error}"))?;
-    let request = json!({
-        "id": uuid::Uuid::new_v4().to_string(),
-        "token": token,
-        "method": method,
-        "params": params,
-    });
-    let payload = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
-    if payload.len() > MAX_FRAME {
-        return Err("Host 请求过大".into());
-    }
-    socket
-        .write_u32(payload.len() as u32)
-        .await
-        .map_err(|error| error.to_string())?;
-    socket
-        .write_all(&payload)
-        .await
-        .map_err(|error| error.to_string())?;
-    let length = socket.read_u32().await.map_err(|error| error.to_string())? as usize;
-    if length == 0 || length > MAX_FRAME {
-        return Err("Host 响应帧无效".into());
-    }
-    let mut bytes = vec![0; length];
-    socket
-        .read_exact(&mut bytes)
-        .await
-        .map_err(|error| error.to_string())?;
-    let response: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    if let Some(error) = response["error"].as_str() {
-        return Err(error.into());
-    }
-    Ok(response["result"].clone())
-}
-
-async fn wait_for_task(endpoint: &Value, run_id: &Value) -> Result<Value, String> {
+async fn wait_for_task(endpoint: &Endpoint, run_id: &Value) -> Result<Value, String> {
     for _ in 0..7200 {
         let task = rpc(endpoint, "run.status", json!({"runId":run_id})).await?;
         if task.is_null() {

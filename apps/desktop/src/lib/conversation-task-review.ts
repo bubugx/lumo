@@ -47,7 +47,9 @@ export function useConversationTaskReview(
   const connection = useComputerConnection(authorized ? remoteDevice : "");
   const available =
     connection?.authorization !== "revoked" &&
-    connection?.snapshot.capabilities?.includes("desktop_workspace_v1");
+    connection?.snapshot.capabilities?.some(
+      (capability) => capability === "desktop_workspace_v1" || capability === "task_inbox_v1",
+    );
   const online = available && connection?.status === "connected";
   const version = connection?.snapshot.taskCenterVersion;
   const remoteSession =

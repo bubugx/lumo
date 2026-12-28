@@ -5,6 +5,7 @@ use base64::Engine;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Manager, State};
 
 const BASE: &str = "https://ilinkai.weixin.qq.com";
@@ -193,6 +194,7 @@ fn confirmed(c: &mut Channel, v: &Value) -> Result<(), String> {
     c.config.append(&mut cfg);
     validate(c, false)
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn notification_wechat_login_start(
     state: State<'_, Notifications>,
@@ -219,6 +221,7 @@ pub async fn notification_wechat_login_start(
         qr_content: content,
     })
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn notification_wechat_login_poll(
     state: State<'_, Notifications>,
@@ -319,10 +322,12 @@ async fn refresh_data(
     .await?;
     Ok((updates(c, &v)?, v))
 }
+#[cfg(feature = "desktop")]
 #[cfg(test)]
 async fn refresh(c: &Channel, fixture: Option<&str>) -> Result<BTreeMap<String, String>, String> {
     refresh_data(c, fixture).await.map(|(config, _)| config)
 }
+#[cfg(feature = "desktop")]
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let state = app.state::<Notifications>();
@@ -424,6 +429,7 @@ pub fn start(app: AppHandle) {
     });
 }
 
+#[cfg(feature = "desktop")]
 #[cfg(test)]
 mod tests {
     use super::*;

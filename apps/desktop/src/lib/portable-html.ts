@@ -32,7 +32,13 @@ function base64(text: string) {
 }
 /** Build a read-only portable page for an encrypted mobile transfer. Native
  * reads still enforce the workspace boundary. Never publish a local server URL. */
-export async function portableHTML(cwd: string, path: string, content: string) {
+export async function portableHTML(
+  cwd: string,
+  path: string,
+  content: string,
+  readAsset = (path: string) =>
+    call<{ data: string; bytes: number }>("read_workspace_asset", { cwd, path }),
+) {
   if (
     !/<(?:link|script|img|video|audio|source|style)\b[^>]*(?:src|href)|url\s*\(|fetch\s*\(|import\s*[(']/i.test(
       content,
@@ -68,10 +74,7 @@ export async function portableHTML(cwd: string, path: string, content: string) {
     if (cache.has(name)) return bounded(await cache.get(name)!);
     if (++count > 150) throw Error("网页引用的本地资源过多，请下载查看");
     const promise = (async () => {
-      const file = await call<{ data: string; bytes: number }>("read_workspace_asset", {
-        cwd,
-        path: name,
-      });
+      const file = await readAsset(name);
       total += file.bytes;
       if (total > 12 * 1024 * 1024) throw Error("网页资源超过 12 MB，请在电脑端查看");
       let data = file.data;

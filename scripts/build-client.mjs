@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { readFile, mkdir, access, readdir, mkdtemp, rm } from "node:fs/promises";
+import { readFile, mkdir, access, mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { resolve, delimiter } from "node:path";
 import { tmpdir } from "node:os";
@@ -157,15 +157,33 @@ if (platform in targets) {
     throw Error(`${platform} packages require a matching Linux builder`);
   const output = await mkdtemp(resolve(tmpdir(), "lumo-linux-packages-"));
   try {
+    const desktopTarget = resolve(root, env.CARGO_TARGET_DIR || "apps/desktop/src-tauri/target");
+    env.CARGO_TARGET_DIR = desktopTarget;
+    env.NODE_OPTIONS ??= "--max-old-space-size=8192";
     env.LUMO_HEADLESS_PACKAGE_OUTPUT = output;
+    // This release entry point builds both native artifacts for the runner's architecture.
+    delete env.LUMO_SERVER_TARGET;
     delete env.TAURI_SIGNING_PRIVATE_KEY;
     delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
     await run("pnpm", ["run", "package:headless-host:linux"]);
-    const files = await readdir(output);
+    const architecture = process.arch === "arm64" ? "aarch64" : "amd64";
+    const serverArchitecture = process.arch === "arm64" ? "arm64" : "amd64";
+    const appImage = resolve(
+      desktopTarget,
+      "release/bundle/appimage",
+      `Lumo_${version}_${architecture}.AppImage`,
+    );
+    env.APPIMAGE_EXTRACT_AND_RUN ??= "1";
+    const desktopArgs = ["run", "desktop:build", "--bundles", "appimage", "--", "--locked"];
+    if (env.LUMO_CARGO_TIMINGS === "1") desktopArgs.push("--timings");
+    await run("pnpm", desktopArgs);
+
     for (const [id, extension] of Object.entries(installerExtensions[platform])) {
-      const file = files.find((name) => name.toLowerCase().endsWith(extension));
-      if (!file) throw Error(`Missing ${id} package`);
-      await stageInstaller(resolve(output, file), id, env.LUMO_RELEASE_CHECK === "1");
+      const file =
+        extension === ".appimage"
+          ? appImage
+          : resolve(output, `lumo-server_${version}_${serverArchitecture}${extension}`);
+      await stageInstaller(file, id, env.LUMO_RELEASE_CHECK === "1");
     }
   } finally {
     await rm(output, { recursive: true, force: true });

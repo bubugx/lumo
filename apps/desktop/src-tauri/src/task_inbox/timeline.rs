@@ -629,46 +629,45 @@ fn attachment_page(
     Ok(json!({"data":STANDARD.encode(bytes),"nextOffset":(next < attachment.size).then_some(next)}))
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub(crate) async fn task_inbox_timeline(
-    app: AppHandle,
+    app: Host,
     id: String,
     before: Option<Cursor>,
 ) -> Result<Page, String> {
-    let store = app.state::<crate::Hub>().host.clone();
-    tauri::async_runtime::spawn_blocking(move || read(&store, &id, before))
+    let store = app.store();
+    tokio::task::spawn_blocking(move || read(&store, &id, before))
         .await
         .map_err(error)?
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub(crate) async fn task_inbox_note_save(
-    app: AppHandle,
+    app: Host,
     id: String,
     note: NoteInput,
 ) -> Result<Entry, String> {
-    let hub = app.state::<crate::Hub>();
-    let store = hub.host.clone();
-    let root = crate::data_paths::attachment_root(&hub.file, None)?;
-    let entry = tauri::async_runtime::spawn_blocking(move || save_note(&store, &root, &id, note))
+    let store = app.store();
+    let root = crate::data_paths::attachment_root(&app.workspace_file(), None)?;
+    let entry = tokio::task::spawn_blocking(move || save_note(&store, &root, &id, note))
         .await
         .map_err(error)??;
+    #[cfg(feature = "desktop")]
     let _ = app.emit("task-inbox-changed", ());
     Ok(entry)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub(crate) async fn task_inbox_note_attachment(
-    app: AppHandle,
+    app: Host,
     id: String,
     note_id: String,
     attachment_id: String,
     offset: Option<u64>,
 ) -> Result<Value, String> {
-    let hub = app.state::<crate::Hub>();
-    let store = hub.host.clone();
-    let root = crate::data_paths::attachment_root(&hub.file, None)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let store = app.store();
+    let root = crate::data_paths::attachment_root(&app.workspace_file(), None)?;
+    tokio::task::spawn_blocking(move || {
         attachment_page(
             &store,
             &root,

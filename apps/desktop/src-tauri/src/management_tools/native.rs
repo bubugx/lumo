@@ -1,29 +1,48 @@
 use crate::{
     host_sessions::{Change, Collection},
     host_store,
-    personal_tools::{check_revision, edit, entries, name, page_of, record, required, Edit},
-    tool_gateway::Context,
-    Hub,
+    personal_tools::{check_revision, entries, name, page_of, record, required, Edit},
+    worker_host::{Host, Services},
 };
+#[cfg(feature = "desktop")]
+use crate::{personal_tools::edit, tool_gateway::Context};
 use serde_json::{json, Value};
-use tauri::Manager;
 
+#[cfg(feature = "desktop")]
 pub(super) mod schedules;
 pub(crate) mod workflows;
 
+#[cfg(feature = "desktop")]
 pub(super) fn handles(method: &str) -> bool {
     ["role_", "session_", "workflow_", "schedule_", "task_inbox_"]
         .iter()
         .any(|prefix| method.starts_with(prefix))
 }
 
-async fn task(context: &Context, method: &str, args: &Value) -> Result<Value, String> {
+async fn task(
+    app: &Host,
+    command: Option<&str>,
+    method: &str,
+    args: &Value,
+) -> Result<Value, String> {
     use crate::task_inbox;
-    let app = context.app.clone();
+    if let Some(command) = command.filter(|_| method == "task_inbox_update") {
+        let store = app.store();
+        let command = command.to_owned();
+        let request = json!({"module":"task_inbox","tool":method,"arguments":args});
+        if let Some(receipt) = tokio::task::spawn_blocking(move || {
+            crate::personal_tools::receipt(&store, &command, &request)
+        })
+        .await
+        .map_err(|error| error.to_string())??
+        {
+            return Ok(receipt);
+        }
+    }
     match method {
         "task_inbox_list" => {
             let list = task_inbox::task_inbox_list(
-                app,
+                app.clone(),
                 None,
                 args["offset"].as_u64(),
                 Some(args["limit"].as_u64().unwrap_or(20)),
@@ -35,9 +54,9 @@ async fn task(context: &Context, method: &str, args: &Value) -> Result<Value, St
             Ok(json!({"items":items,"total":list.total,"counts":list.counts}))
         }
         "task_inbox_get" => Ok(json!(
-            task_inbox::task_inbox_get(app, required(args, "id")?.into(), None).await?
+            task_inbox::task_inbox_get(app.clone(), required(args, "id")?.into(), None).await?
         )),
-        "task_inbox_workspace" => task_inbox::workspace_tools::dispatch(&app, args).await,
+        "task_inbox_workspace" => task_inbox::workspace_tools::dispatch(app, args).await,
         "task_inbox_update" => {
             let id = required(args, "id")?;
             let revision = args["revision"].as_u64().ok_or("缺少任务 revision")?;
@@ -47,11 +66,11 @@ async fn task(context: &Context, method: &str, args: &Value) -> Result<Value, St
                 return Err("任务已更新，请重新读取".into());
             }
             if action == "delete" {
-                let command = context.lineage.parent_id.as_deref().ok_or("缺少请求标识")?;
+                let command = command.ok_or("缺少请求标识")?;
                 let request = serde_json::from_value(json!({
                     "id":id,"revision":revision,"commandId":command,"action":"delete","runId":item.run_id
                 })).map_err(|e| e.to_string())?;
-                let deleted = task_inbox::task_inbox_action(app, request).await?;
+                let deleted = task_inbox::task_inbox_action(app.clone(), request).await?;
                 return Ok(json!(task_inbox::deleted_receipt(&deleted)));
             }
             let draft = if action == "edit" {
@@ -67,10 +86,10 @@ async fn task(context: &Context, method: &str, args: &Value) -> Result<Value, St
             };
             let id = id.to_owned();
             let action = action.to_owned();
-            let store = app.state::<Hub>().host.clone();
-            let command = context.lineage.parent_id.clone().ok_or("缺少请求标识")?;
+            let store = app.store();
+            let command = command.ok_or("缺少请求标识")?.to_owned();
             let request = json!({"module":"task_inbox","tool":method,"arguments":args});
-            let result = tauri::async_runtime::spawn_blocking(move || {
+            let result = tokio::task::spawn_blocking(move || {
                 let db = store.connection()?;
                 let tx = task_inbox::write_transaction(&db)?;
                 let result = json!(task_inbox::update_on(&tx, &id, revision, &action, draft)?);
@@ -379,13 +398,20 @@ fn role_edit(
     ))
 }
 
+#[cfg(feature = "desktop")]
 pub(super) async fn dispatch(
     context: &Context,
     method: &str,
     args: &Value,
 ) -> Result<Value, String> {
     if method.starts_with("task_inbox_") {
-        return task(context, method, args).await;
+        return task(
+            &context.app,
+            context.lineage.parent_id.as_deref(),
+            method,
+            args,
+        )
+        .await;
     }
     if method.starts_with("schedule_") {
         return schedules::dispatch(context, method, args).await;
@@ -397,54 +423,7 @@ pub(super) async fn dispatch(
     match method {
         "role_list" | "role_get" | "session_list" | "session_get" => {
             let snapshot = context.snapshot().await?;
-            match method {
-                "role_list" => {
-                    let mut result = page_of(
-                        entries(&snapshot, "roles").map(|role| {
-                            json!({
-                                "id":role["id"],"name":role["name"],"agentId":role["agentId"],
-                                "profileId":role["profileId"],"archivedAt":role["archivedAt"]
-                            })
-                        }),
-                        args,
-                    );
-                    for key in ["agents", "profiles"] {
-                        result[key] = json!(entries(&snapshot, key)
-                            .map(|value| json!({"id":value["id"],"name":value["name"]}))
-                            .collect::<Vec<_>>());
-                    }
-                    Ok(result)
-                }
-                "role_get" => record(&snapshot, "roles", &args["id"])
-                    .map(role_view)
-                    .ok_or("角色不存在".into()),
-                "session_get" => record(&snapshot, "sessions", &args["id"])
-                    .filter(|session| session["skydive"] != true || session["id"] == source)
-                    .map(session_view)
-                    .ok_or("会话不存在".into()),
-                _ => {
-                    let query = args["query"].as_str().unwrap_or("").to_lowercase();
-                    Ok(page_of(
-                        entries(&snapshot, "sessions")
-                            .filter(|s| {
-                                s["skydive"] != true && args["workspaceId"]
-                                    .as_str()
-                                    .is_none_or(|id| id.is_empty() || s["workspaceId"] == id)
-                                    && args["archived"].as_bool().is_none_or(|archived| {
-                                        s["archivedAt"].is_number() == archived
-                                    })
-                                    && (args["assignable"] != true || assignable(s, &source))
-                                    && s["name"]
-                                        .as_str()
-                                        .unwrap_or("")
-                                        .to_lowercase()
-                                        .contains(&query)
-                            })
-                            .map(session_metadata),
-                        args,
-                    ))
-                }
-            }
+            read_catalog(&snapshot, &source, method, args)
         }
         "role_create" | "role_update" | "role_delete" => {
             let root = context.root()?;
@@ -465,4 +444,146 @@ pub(super) async fn dispatch(
         }
         _ => Err("未知管理操作".into()),
     }
+}
+
+fn read_catalog(
+    snapshot: &Value,
+    source: &str,
+    method: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    match method {
+        "role_list" => {
+            let mut result = page_of(
+                entries(snapshot, "roles").map(|role| {
+                    json!({
+                        "id":role["id"],"name":role["name"],"agentId":role["agentId"],
+                        "profileId":role["profileId"],"archivedAt":role["archivedAt"]
+                    })
+                }),
+                args,
+            );
+            for key in ["agents", "profiles"] {
+                result[key] = json!(entries(snapshot, key)
+                    .map(|value| json!({"id":value["id"],"name":value["name"]}))
+                    .collect::<Vec<_>>());
+            }
+            Ok(result)
+        }
+        "role_get" => record(snapshot, "roles", &args["id"])
+            .map(role_view)
+            .ok_or("角色不存在".into()),
+        "session_get" => record(snapshot, "sessions", &args["id"])
+            .filter(|session| session["skydive"] != true || session["id"] == source)
+            .map(session_view)
+            .ok_or("会话不存在".into()),
+        _ => {
+            let query = args["query"].as_str().unwrap_or("").to_lowercase();
+            Ok(page_of(
+                entries(snapshot, "sessions")
+                    .filter(|s| {
+                        s["skydive"] != true
+                            && args["workspaceId"]
+                                .as_str()
+                                .is_none_or(|id| id.is_empty() || s["workspaceId"] == id)
+                            && args["archived"]
+                                .as_bool()
+                                .is_none_or(|archived| s["archivedAt"].is_number() == archived)
+                            && (args["assignable"] != true || assignable(s, source))
+                            && s["name"]
+                                .as_str()
+                                .unwrap_or("")
+                                .to_lowercase()
+                                .contains(&query)
+                    })
+                    .map(session_metadata),
+                args,
+            ))
+        }
+    }
+}
+
+#[cfg(not(feature = "desktop"))]
+pub(crate) async fn server(
+    app: &Host,
+    run: &std::sync::Arc<crate::engine::Process>,
+    module: &str,
+    method: &str,
+    args: &Value,
+    command: &str,
+) -> Result<Value, String> {
+    use crate::server_remote::workbench::read;
+    if method.starts_with("task_inbox_") {
+        return task(app, Some(command), method, args).await;
+    }
+    if matches!(method, "session_send" | "session_assignment_get") {
+        return crate::session_tools::assignment::dispatch(app, run, method, args).await;
+    }
+    let source = run.request.session_id.clone();
+    let run = run.clone();
+    let (module, method, args, command) = (
+        module.to_owned(),
+        method.to_owned(),
+        args.clone(),
+        command.to_owned(),
+    );
+    let (result, events) = read(app, move |file, store| {
+        if *run.done.borrow() || *run.cancel.borrow() {
+            return Err("任务已结束".into());
+        }
+        let root = file.parent().ok_or("应用目录不可用")?;
+        let snapshot = if matches!(
+            method.as_str(),
+            "session_search" | "session_get" | "session_update" | "session_delete"
+        ) {
+            crate::host_snapshot::load(file, store)?
+        } else {
+            crate::host_snapshot::load_compact(file, store)?
+        };
+        let session = crate::server_remote::workbench::lookup(&snapshot, &source)?;
+        if session["archivedAt"].is_number() {
+            return Err("来源会话已归档".into());
+        }
+        if method.starts_with("workflow_") {
+            return workflows::execute(
+                root,
+                store,
+                &snapshot,
+                &source,
+                Some(&command),
+                &method,
+                &args,
+            )
+            .map(|value| (value, vec![]));
+        }
+        if method == "session_search" {
+            let mut args = args;
+            if args["sessionId"] == "current" {
+                args["sessionId"] = json!(source);
+            }
+            let db = store.connection()?;
+            return crate::session_tools::search::search_with_queue(root, &snapshot, &args, Some(&db))
+                .map(|value| (value, vec![]));
+        }
+        if matches!(
+            method.as_str(),
+            "role_list" | "role_get" | "session_list" | "session_get"
+        ) {
+            return read_catalog(&snapshot, &source, &method, &args).map(|value| (value, vec![]));
+        }
+        let fingerprint =
+            host_store::fingerprint(&json!({"module":module,"tool":method,"arguments":args}));
+        crate::personal_tools::edit_on(store, file, &source, &command, &fingerprint, |db, _| {
+            match module.as_str() {
+                "roles" => role_edit(db, &snapshot, root, &source, &method, &args),
+                "sessions" => session_edit(db, &snapshot, &source, &method, &args),
+                _ => Err("未知管理操作".into()),
+            }
+        })
+    })
+    .await?;
+    if !events.is_empty() {
+        app.publish(events);
+    }
+    Ok(result)
 }

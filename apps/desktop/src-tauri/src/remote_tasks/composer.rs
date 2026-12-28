@@ -9,13 +9,13 @@ fn items<'a>(snapshot: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> 
     snapshot[key].as_array().into_iter().flatten()
 }
 
-pub(super) fn workspace<'a>(snapshot: &'a Value, project: &str) -> Result<&'a Value, String> {
+pub(crate) fn workspace<'a>(snapshot: &'a Value, project: &str) -> Result<&'a Value, String> {
     items(snapshot, "workspaces")
         .find(|workspace| workspace["id"] == project && workspace["hidden"] != true)
         .ok_or_else(|| "项目已移除，请重新选择".into())
 }
 
-pub(super) fn workspace_directory(workspace: &Value) -> Result<std::path::PathBuf, String> {
+pub(crate) fn workspace_directory(workspace: &Value) -> Result<std::path::PathBuf, String> {
     let path = workspace["path"].as_str().ok_or("项目目录不可用")?;
     let cwd = dunce::canonicalize(path).map_err(|_| "项目目录不存在")?;
     if !cwd.is_dir() {
@@ -24,13 +24,13 @@ pub(super) fn workspace_directory(workspace: &Value) -> Result<std::path::PathBu
     Ok(cwd)
 }
 
-pub(super) fn agent<'a>(snapshot: &'a Value, id: &str) -> Result<&'a Value, String> {
+pub(crate) fn agent<'a>(snapshot: &'a Value, id: &str) -> Result<&'a Value, String> {
     items(snapshot, "agents")
         .find(|agent| agent["id"] == id && agent["hidden"] != true)
         .ok_or_else(|| "Agent 已移除，请重新选择".into())
 }
 
-pub(super) fn roles(snapshot: &Value) -> impl Iterator<Item = &Value> {
+pub(crate) fn roles(snapshot: &Value) -> impl Iterator<Item = &Value> {
     items(snapshot, "roles").filter(|role| {
         role["archivedAt"].is_null()
             && role["agentId"]
@@ -39,7 +39,7 @@ pub(super) fn roles(snapshot: &Value) -> impl Iterator<Item = &Value> {
     })
 }
 
-fn resource_items<'a>(snapshot: &'a Value, workspace: &Value) -> impl Iterator<Item = &'a Value> {
+pub(crate) fn resource_items<'a>(snapshot: &'a Value, workspace: &Value) -> impl Iterator<Item = &'a Value> {
     let roots = project_resource_roots(workspace);
     let project_roots: Vec<_> = roots.iter().collect();
     resources::in_scope(snapshot, &project_roots, &[workspace], |resource| {
@@ -54,7 +54,7 @@ fn resource_items<'a>(snapshot: &'a Value, workspace: &Value) -> impl Iterator<I
 
 // Refresh the execution view from the same filesystem scanner as the desktop.
 // Retain saved IDs and enablement, including disabled resources explicitly referenced.
-pub(super) fn refresh_resources(snapshot: &mut Value, project: &str) -> Result<(), String> {
+pub(crate) fn refresh_resources(snapshot: &mut Value, project: &str) -> Result<(), String> {
     let workspace = workspace(snapshot, project)?;
     let roots: HashSet<PathBuf> = project_resource_roots(workspace)
         .iter()
@@ -189,7 +189,7 @@ pub(super) fn catalog(snapshot: &Value, args: &Value) -> Result<Value, String> {
     Ok(json!({"mentions":mentions,"commands":commands}))
 }
 
-pub(super) fn prepare_message(
+pub(crate) fn prepare_message(
     snapshot: &Value,
     workspace: &Value,
     cwd: &Path,

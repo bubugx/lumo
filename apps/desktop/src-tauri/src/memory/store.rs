@@ -143,7 +143,7 @@ impl MemoryStore {
             )
             .optional()
             .map_err(err)?;
-        let search_terms = crate::knowledge::terms(&content).join(" ");
+        let search_terms = crate::search_terms::terms(&content).join(" ");
         let id = existing.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         // Inferred facts require review. Only directly quoted, persistent user preferences auto-activate.
         let trusted = automatic && explicit_preference(&quote) && content == quote;

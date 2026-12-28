@@ -5,7 +5,7 @@ use quick_xml::{events::Event, Reader};
 use reqwest::Url;
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use scraper::{Html, Selector};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,38 +18,8 @@ use std::{
 const FILE_LIMIT: u64 = 20 * 1024 * 1024;
 const TEXT_LIMIT: usize = 50 * 1024 * 1024;
 const DOC_LIMIT: usize = 500;
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Source {
-    pub kind: String,
-    #[serde(default)]
-    pub paths: Vec<String>,
-    #[serde(default)]
-    pub url: String,
-    #[serde(default)]
-    pub text: String,
-    #[serde(default = "default_pages")]
-    pub max_pages: usize,
-}
-fn default_pages() -> usize {
-    20
-}
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Manifest {
-    pub lumo_knowledge: u8,
-    pub id: String,
-    pub name: String,
-    pub sources: Vec<Source>,
-    #[serde(default)]
-    pub documents: usize,
-    #[serde(default)]
-    pub chunks: usize,
-    #[serde(default)]
-    pub indexed_at: u64,
-    #[serde(default)]
-    pub warnings: Vec<String>,
-}
+pub use crate::knowledge_manifest::{Manifest, Source};
+
 struct Document {
     title: String,
     source: String,
@@ -518,34 +488,7 @@ fn chunks(text: &str) -> Vec<String> {
     }
     result
 }
-fn cjk(c: char) -> bool {
-    matches!(c as u32,0x3400..=0x9fff|0x3040..=0x30ff|0xac00..=0xd7af)
-}
-pub(crate) fn terms(text: &str) -> Vec<String> {
-    let mut result = vec![];
-    let mut word = String::new();
-    let mut previous = None;
-    for c in text.to_lowercase().chars().chain(std::iter::once(' ')) {
-        if cjk(c) {
-            if !word.is_empty() {
-                result.push(std::mem::take(&mut word));
-            }
-            result.push(format!("z{:x}", c as u32));
-            if let Some(p) = previous {
-                result.push(format!("z{:x}z{:x}", p as u32, c as u32));
-            }
-            previous = Some(c);
-        } else {
-            previous = None;
-            if c.is_alphanumeric() || c == '_' {
-                word.push(c);
-            } else if !word.is_empty() {
-                result.push(std::mem::take(&mut word));
-            }
-        }
-    }
-    result
-}
+pub(crate) use crate::search_terms::terms;
 fn index(
     db_path: &Path,
     manifest: &mut Manifest,
@@ -673,12 +616,6 @@ fn manifest(path: &Path) -> Result<Manifest, String> {
         warnings: vec![],
     })
 }
-pub fn label(content: &str) -> Option<String> {
-    serde_json::from_str::<Manifest>(content)
-        .ok()
-        .filter(|m| m.lumo_knowledge == 1)
-        .map(|m| m.name)
-}
 pub async fn save(
     root: &Path,
     library: &str,
@@ -718,7 +655,7 @@ pub async fn save(
         )
     });
     if creating {
-        crate::resource_files::prepare_parent(cwd.unwrap_or(library), &path)?;
+        crate::storage_files::prepare_resource_parent(cwd.unwrap_or(library), &path)?;
     }
     let path = validate_path(library, cwd.unwrap_or(library), &path.to_string_lossy())?;
     let unchanged = || -> Result<(), String> {
@@ -751,26 +688,19 @@ pub async fn save(
     })
 }
 fn validate_path(library: &str, cwd: &str, path: &str) -> Result<PathBuf, String> {
-    let file = storage::within(library, path).or_else(|_| storage::within(cwd, path))?;
-    let valid = [library, cwd]
-        .iter()
-        .filter_map(|r| fs::canonicalize(r).ok())
-        .any(|r| {
-            file.strip_prefix(&r).ok().is_some_and(|relative| {
-                relative.starts_with(".lumo/knowledge")
-                    || (r.join(crate::data_home::MARKER).is_file()
-                        && relative.starts_with("knowledge"))
-            })
-        });
-    if !valid
-        || !matches!(
-            file.extension().and_then(|e| e.to_str()),
-            Some("md" | "json")
-        )
-    {
-        return Err("请选择知识库资源".into());
-    }
-    Ok(file)
+    knowledge_path([library, cwd], path)
+}
+
+fn knowledge_path<'a>(roots: impl IntoIterator<Item = &'a str>, path: &str) -> Result<PathBuf, String> {
+    roots.into_iter().find_map(|root| {
+        let root_path = fs::canonicalize(root).ok()?;
+        let file = storage::within(root, path).ok()?;
+        let relative = file.strip_prefix(&root_path).ok()?;
+        let in_library = relative.starts_with(".lumo/knowledge")
+            || (root_path.join(crate::data_home::MARKER).is_file() && relative.starts_with("knowledge"));
+        (in_library && matches!(file.extension().and_then(|e| e.to_str()), Some("md" | "json")))
+            .then_some(file)
+    }).ok_or_else(|| "请选择知识库资源".into())
 }
 pub async fn prepare(
     root: &Path,
@@ -778,9 +708,13 @@ pub async fn prepare(
     cwd: &str,
     paths: &[String],
 ) -> Result<Vec<String>, String> {
+    prepare_in_roots(root, &[library, cwd], paths).await
+}
+
+async fn prepare_in_roots(root: &Path, roots: &[&str], paths: &[String]) -> Result<Vec<String>, String> {
     let mut ids = vec![];
     for path in paths.iter().take(100) {
-        let path = validate_path(library, cwd, path)?;
+        let path = knowledge_path(roots.iter().copied(), path)?;
         let mut m = manifest(&path)?;
         m.id = hash(&path.to_string_lossy());
         let fingerprint = hash(&serde_json::to_string(&m.sources).map_err(|e| e.to_string())?);
@@ -803,6 +737,28 @@ pub async fn prepare(
     }
     update_embeddings(root, &ids).await;
     Ok(ids)
+}
+
+pub(crate) async fn attach(
+    root: &Path,
+    project_roots: &[String],
+    request: &mut crate::types::RunRequest,
+) -> Result<(), String> {
+    if request.knowledge_paths.is_empty() {
+        return Ok(());
+    }
+    if request.mcp_servers.iter().any(|server| server["name"] == "lumo_knowledge") {
+        return Err("lumo_knowledge 为内置知识库服务名称，请重命名同名 MCP".into());
+    }
+    let library = root.to_str().ok_or("应用目录编码无效")?;
+    let mut roots = vec![library, request.cwd.as_str()];
+    roots.extend(project_roots.iter().map(String::as_str));
+    let ids = prepare_in_roots(root, &roots, &request.knowledge_paths).await?;
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let collections = serde_json::to_string(&ids).map_err(|error| error.to_string())?;
+    request.mcp_servers.push(json!({"name":"lumo_knowledge","command":executable,
+        "args":["--knowledge-mcp",database(root),collections]}));
+    Ok(())
 }
 async fn update_embeddings(root: &Path, ids: &[String]) {
     if !embeddings::ready(root) {

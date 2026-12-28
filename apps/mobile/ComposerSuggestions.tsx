@@ -17,12 +17,11 @@ import {
   type ComposerScope,
   type composerToken,
 } from "./composer-catalog";
-const catalogs = createComposerCatalogCache(({ deviceId, background, ...args }, refresh) =>
-  connection.requestToDevice<RemoteComposerCatalog>(
-    deviceId,
-    background ? "native_composer" : "composer_catalog",
-    { ...args, refresh },
-  ),
+const catalogs = createComposerCatalogCache(({ deviceId, ...args }, refresh) =>
+  connection.requestToDevice<RemoteComposerCatalog>(deviceId, "composer_catalog", {
+    ...args,
+    refresh,
+  }),
 );
 export function useComposerCatalog(
   scope: ComposerScope | undefined,

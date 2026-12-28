@@ -148,6 +148,26 @@ fn idle_and_stale_indexes_skip_history_but_references_reset_only_after_validatio
 }
 
 #[test]
+fn saved_workspace_replacement_disqualifies_retention_scan_at_the_same_cursor() {
+    let (r, before, _, mut snapshot, at) = setup();
+    let file = r.dir.join("workspace.json");
+    observe(&r, &snapshot, at);
+    crate::workspace_history::save(&file, &snapshot).unwrap();
+    let stale = scan(&file, &r.store).unwrap().unwrap();
+    snapshot["sessions"] = json!([{"id":"copy","messages":[{"id":"m","blocks":[
+        {"type":"tool","checkpointId":before.id,"text":"x".repeat(8192)}
+    ]}]}]);
+    crate::workspace_history::save(&file, &snapshot).unwrap();
+    stale.expire(&file, &r.store, at + RETAIN_MS).unwrap();
+    assert_eq!(state(&r), "captured");
+    prepare_file(&file, &r.store, at + RETAIN_MS).unwrap();
+    let observations: i64 = r.store.connection().unwrap()
+        .query_row("SELECT COUNT(*) FROM task_checkpoint_retention", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(observations, 0);
+}
+
+#[test]
 fn identity_index_keeps_shared_sessions_and_exact_nested_ids_only() {
     let (r, _, after, mut snapshot, _) = setup();
     r.capture("other", "before");

@@ -24,6 +24,8 @@ import {
   Blocks,
   LoaderCircle,
   Search,
+  PanelLeft,
+  PanelRight,
   PanelsTopLeft,
   Save,
   Terminal,
@@ -59,9 +61,12 @@ import {
 } from "../lib/file-workbench-layout";
 import { FileWorkbenchLayoutEditor } from "./FileWorkbenchLayout";
 import { FileTypeIcon } from "./FileTypeIcon";
+import { FileGitChanges, gitDiffLabel } from "./FileGitChanges";
+import { FileGitDiff } from "./FileGitDiff";
 import { ExtensionPreparationTooltip } from "./ExtensionPreparationTooltip";
 import "../file-workbench.less";
 import { useToolDock, type FileTab, type ToolTab } from "../lib/tool-dock";
+import { workbenchGit, type GitDiff, type GitRepository } from "../lib/file-workbench-git";
 
 import {
   editorAction,
@@ -69,6 +74,7 @@ import {
   extensionEditorFile,
   setEditorExtensionsEnabled,
   type ExtensionEditorState,
+  type ExtensionPanel,
   type CodeLocationReader,
 } from "../lib/editor-extensions";
 const ExtensionWorkbench = lazy(() =>
@@ -171,25 +177,22 @@ export function FileWorkbench({
       window.removeEventListener("blur", release);
     };
   }, []);
-  const [toolsPanel, setToolsPanel] = useState<"extensions" | "search">();
+  const [toolsPanel, setToolsPanel] = useState<ExtensionPanel>();
   const [panelLayout, setPanelLayout] = useState<{
-    panel?: "extensions" | "search";
+    panel?: ExtensionPanel;
     pending: boolean;
     keepFiles: boolean;
   }>({ pending: false, keepFiles: false });
-  const reportPanelLayout = useCallback(
-    (panel: "extensions" | "search" | undefined, pending: boolean) => {
-      setPanelLayout((previous) => {
-        const keepFiles = pending && (previous.keepFiles || !previous.panel);
-        return previous.panel === panel &&
-          previous.pending === pending &&
-          previous.keepFiles === keepFiles
-          ? previous
-          : { panel, pending, keepFiles };
-      });
-    },
-    [],
-  );
+  const reportPanelLayout = useCallback((panel: ExtensionPanel | undefined, pending: boolean) => {
+    setPanelLayout((previous) => {
+      const keepFiles = pending && (previous.keepFiles || !previous.panel);
+      return previous.panel === panel &&
+        previous.pending === pending &&
+        previous.keepFiles === keepFiles
+        ? previous
+        : { panel, pending, keepFiles };
+    });
+  }, []);
   const [extensionEnabled, setExtensionEnabled] = useState(
     () => !source && desktop && editorExtensionsEnabled(cwd),
   );
@@ -215,6 +218,7 @@ export function FileWorkbench({
     if (extensionEnabled && visible) setExtensionStarted(true);
   }, [extensionEnabled, visible]);
   const [filesCollapsed, setFilesCollapsed] = useState(false);
+  const sidebarId = useId();
   const [preferredFilesWidth, setFilesWidth] = useState(230);
   const [workbenchWidth, setWorkbenchWidth] = useState(window.innerWidth);
   const sidebarMax = Math.min(480, Math.max(130, workbenchWidth * 0.65));
@@ -299,6 +303,14 @@ export function FileWorkbench({
         : "files",
   );
   const sourceMode = list === "sources";
+  const localGit = desktop && !source && !!cwd;
+  const localChanges = list === "changes" && localGit;
+  const [gitRead, setGitRead] = useState<{
+    worktree: string;
+    value?: GitRepository | null;
+    error?: string;
+  }>();
+  const git = gitRead?.worktree === worktree ? gitRead : undefined;
   const showGit = list === "files" || list === "changes";
   const localSourceSession = useHub((state) =>
     state.sessions.find((item) => item.id === sessionId),
@@ -329,10 +341,13 @@ export function FileWorkbench({
     }
   }, [tab.sourceRevision]);
   const listModes = [
-    { id: "artifacts", label: translate("产物", "Artifact") },
-    { id: "sources", label: translate("来源", "Source") },
-    { id: "files", label: translate("文件", "File") },
-    { id: "changes", label: translate("变更 {0}", "Change {0}.", changes.length) },
+    { id: "files", label: translate("文件", "Files") },
+    {
+      id: "changes",
+      label: translate("变更 {0}", "Changes {0}", git?.value?.files.length ?? changes.length),
+    },
+    { id: "artifacts", label: translate("产物", "Artifacts") },
+    { id: "sources", label: translate("来源", "Sources") },
   ] as const;
   const listPanel = useId();
   const [searchResults, setSearchResults] = useState<Entry[]>([]);
@@ -380,7 +395,10 @@ export function FileWorkbench({
     (!!toolsPanel ||
       !!panelLayout.panel ||
       panelLayout.pending ||
-      (!!active && !activeWantsPreview && extensionEditorFile(active.path, active.diff)));
+      (!!active &&
+        !active.gitDiff &&
+        !activeWantsPreview &&
+        extensionEditorFile(active.path, active.diff)));
   const extensionActive =
     extensionWanted &&
     connectedHost?.id === extensionState?.id &&
@@ -393,6 +411,12 @@ export function FileWorkbench({
   const backgroundExtensions = extensionEnabled && !extensionActive;
   const retainPreview = !!toolsPanel || !!panelLayout.panel || panelLayout.pending;
   const nativeSidebar = extensionActive && !!panelLayout.panel;
+  const sidebarShown = !filesCollapsed || nativeSidebar;
+  const collapseSidebar = () => {
+    setFilesCollapsed(true);
+    setToolsPanel(undefined);
+  };
+  const SidebarIcon = layout.files === "right" ? PanelRight : PanelLeft;
   const fixedNativeLayout = !source && desktop && /Mac/.test(navigator.platform);
   const nativeDock = useMemo(
     () =>
@@ -401,7 +425,6 @@ export function FileWorkbench({
             side: layout.files,
             width: filesCollapsed && !nativeSidebar ? 0 : filesWidth,
             visible: nativeSidebar,
-            collapsed: filesCollapsed && !nativeSidebar,
             terminal: terminalVisible ? layout.terminal : undefined,
             terminalHeight,
           }
@@ -465,7 +488,7 @@ export function FileWorkbench({
   useEffect(() => {
     if (extensionState?.phase === "ready") setEditorExtensionsEnabled(cwd, true);
   }, [cwd, extensionState?.phase]);
-  const togglePanel = (panel: "extensions" | "search") => {
+  const togglePanel = (panel: ExtensionPanel) => {
     if (toolsPanel === panel && !extensionState?.message) setToolsPanel(undefined);
     else {
       startExtensions();
@@ -474,28 +497,36 @@ export function FileWorkbench({
   };
   const preparingExtensions =
     extensionStarted && (!extensionState || extensionState.phase === "starting");
+  const gitLensOpen = toolsPanel === "gitlens";
+  const manageExtensions = translate(
+    "安装和管理 VS Code 扩展",
+    "Install and manage VS Code extensions",
+  );
+  const closeGitLens = translate("收起 GitLens", "Close GitLens");
   const extensionButton =
     desktop && !source && cwd ? (
       <ToolIconButton
         className="icon-button"
-        aria-label={translate("安装和管理 VS Code 扩展", "Install and manage VS Code extensions")}
-        aria-pressed={toolsPanel === "extensions"}
+        aria-label={gitLensOpen ? closeGitLens : manageExtensions}
+        aria-pressed={toolsPanel === "extensions" || gitLensOpen}
         aria-busy={preparingExtensions || undefined}
         tooltipContent={
           preparingExtensions ? <ExtensionPreparationTooltip state={extensionState} /> : undefined
         }
         tooltip={
           extensionState?.message ||
-          (toolsPanel === "extensions" && !extensionActive
-            ? translate(
-                "正在连接 VS Code 扩展管理，文件可继续编辑",
-                "Connecting VS Code extension management, files can continue editing",
-              )
-            : toolsPanel === "extensions"
-              ? translate("收起扩展管理", "Collapse extension management.")
-              : translate("安装和管理 VS Code 扩展", "Install and manage VS Code extensions"))
+          (gitLensOpen
+            ? closeGitLens
+            : toolsPanel === "extensions" && !extensionActive
+              ? translate(
+                  "正在连接 VS Code 扩展管理，文件可继续编辑",
+                  "Connecting VS Code extension management, files can continue editing",
+                )
+              : toolsPanel === "extensions"
+                ? translate("收起扩展管理", "Collapse extension management.")
+                : manageExtensions)
         }
-        onClick={() => togglePanel("extensions")}
+        onClick={() => (gitLensOpen ? setToolsPanel(undefined) : togglePanel("extensions"))}
       >
         {preparingExtensions ||
         (toolsPanel === "extensions" && !extensionActive && !extensionState?.message) ? (
@@ -533,6 +564,14 @@ export function FileWorkbench({
     if (active?.path === path && extensionActive) setFileActivation((value) => value + 1);
     if (diff) setList("changes");
   };
+  const openGitDiff = useCallback(
+    ({ path, gitDiff }: { path: string; gitDiff: GitDiff }) => {
+      setToolsPanel(undefined);
+      useToolDock.getState().openFile({ cwd, sessionId, path, diff: true, gitDiff });
+      setList("changes");
+    },
+    [cwd, sessionId],
+  );
   useLayoutEffect(() => {
     const strip = fileTabs.current;
     const selectedTab = strip?.querySelector('.workspace-file-tab[data-selected="true"]');
@@ -595,6 +634,19 @@ export function FileWorkbench({
         }).then((result) => {
           if (result) setGitState({ ...result, worktree });
         }),
+      );
+    }
+    if (localChanges) {
+      reads.push(
+        workbenchGit<GitRepository | null>(cwd, "status").then(
+          (value) => setGitRead({ worktree, value }),
+          (error) =>
+            setGitRead((previous) => ({
+              worktree,
+              value: previous?.worktree === worktree ? previous.value : undefined,
+              error: errorText(error),
+            })),
+        ),
       );
     }
     refreshing.current = Promise.allSettled(reads)
@@ -901,7 +953,9 @@ export function FileWorkbench({
                         {name}
                         {file.diffRunId
                           ? translate(" · 执行前后", " :: Before and after implementation")
-                          : ""}
+                          : file.gitDiff
+                            ? ` · ${gitDiffLabel(file.gitDiff)}`
+                            : ""}
                       </span>
                     </UiButton>
                     <ToolIconButton
@@ -920,6 +974,7 @@ export function FileWorkbench({
                         )
                           return;
                         if (
+                          !file.gitDiff &&
                           extensionEnabled &&
                           extensionState?.phase === "ready" &&
                           extensionStarted &&
@@ -968,7 +1023,24 @@ export function FileWorkbench({
             </div>
           )}
           <div className="workspace-toolbar-slot">
-            <FileToolbarHeader />
+            <FileToolbarHeader>
+              <div className="workspace-layout-actions">
+                {layoutButton}
+                <ToolIconButton
+                  className="icon-button workspace-files-toggle"
+                  tooltip={
+                    sidebarShown
+                      ? translate("折叠文件列表", "Collapse file list")
+                      : translate("展开文件列表", "Expand file list")
+                  }
+                  aria-expanded={sidebarShown}
+                  aria-controls={sidebarId}
+                  onClick={() => (sidebarShown ? collapseSidebar() : setFilesCollapsed(false))}
+                >
+                  <SidebarIcon size={15} aria-hidden="true" />
+                </ToolIconButton>
+              </div>
+            </FileToolbarHeader>
           </div>
         </header>
         <div className="workspace-file-body" data-native-dock={fixedNativeLayout || undefined}>
@@ -996,27 +1068,52 @@ export function FileWorkbench({
                 (retainPreview &&
                   !!active &&
                   (activeWantsPreview || !extensionEditorFile(active.path, active.diff)))) &&
-                files.map((file) => (
-                  <FileEditor
-                    key={file.id}
-                    file={file}
-                    viewerId={tab.id}
-                    cwd={cwd}
-                    sessionId={sessionId}
-                    active={!extensionActive && !sourceMode && file.id === active?.id}
-                    visible={visible && !sourceMode && !extensionActive && file.id === active?.id}
-                    refresh={refresh}
-                    refreshVersion={refreshVersion}
-                    terminalButton={file.id === active?.id ? terminalButton : null}
-                    extensionButton={extensionButton}
-                    searchButton={searchButton}
-                    nativeDirty={!!extensionState?.dirty?.includes(file.path)}
-                    knownChanges={changedPaths.has(file.path)}
-                    retainPreview={retainPreview && file.id === active?.id}
-                    onBasicBlock={reportBasicBlock}
-                    onLocationReady={reportLocation}
-                  />
-                ))}
+                files
+                  .filter((file) => !file.gitDiff)
+                  .map((file) => (
+                    <FileEditor
+                      key={file.id}
+                      file={file}
+                      viewerId={tab.id}
+                      cwd={cwd}
+                      sessionId={sessionId}
+                      active={!extensionActive && !sourceMode && file.id === active?.id}
+                      visible={visible && !sourceMode && !extensionActive && file.id === active?.id}
+                      refresh={refresh}
+                      refreshVersion={refreshVersion}
+                      terminalButton={file.id === active?.id ? terminalButton : null}
+                      extensionButton={extensionButton}
+                      searchButton={searchButton}
+                      nativeDirty={!!extensionState?.dirty?.includes(file.path)}
+                      knownChanges={changedPaths.has(file.path)}
+                      retainPreview={retainPreview && file.id === active?.id}
+                      onBasicBlock={reportBasicBlock}
+                      onLocationReady={reportLocation}
+                    />
+                  ))}
+              {!sourceMode && !extensionActive && active?.gitDiff && (
+                <FileGitDiff
+                  key={active.id}
+                  id={active.id}
+                  cwd={cwd}
+                  path={active.path}
+                  diff={active.gitDiff}
+                  revision={refreshVersion}
+                  toolbar={
+                    <FileToolbar
+                      extensions={extensionButton}
+                      search={searchButton}
+                      terminal={terminalButton}
+                      refresh={
+                        <RefreshButton
+                          title={translate("刷新差异", "Refresh diff")}
+                          onRefresh={refresh}
+                        />
+                      }
+                    />
+                  }
+                />
+              )}
               {extensionEnabled && extensionStarted && (
                 <Suspense fallback={null}>
                   <ExtensionWorkbench
@@ -1046,7 +1143,8 @@ export function FileWorkbench({
                     toolbar={
                       <FileToolbar
                         modes={
-                          active && (
+                          active &&
+                          !active.gitDiff && (
                             <>
                               {(activeHasChanges || previewKind(active.path) !== "code") && (
                                 <UiButton
@@ -1077,10 +1175,14 @@ export function FileWorkbench({
                         }
                         extensions={extensionButton}
                         search={searchButton}
-                        reveal={active && <RevealFileButton cwd={cwd} path={active.path} />}
+                        reveal={
+                          active &&
+                          !active.gitDiff && <RevealFileButton cwd={cwd} path={active.path} />
+                        }
                         terminal={terminalButton}
                         reference={
                           active &&
+                          !active.gitDiff &&
                           sessionId && (
                             <FileReferenceButton target={{ cwd, path: active.path, sessionId }} />
                           )
@@ -1182,7 +1284,7 @@ export function FileWorkbench({
               </section>
             )}
           </div>
-          {!filesCollapsed && (fixedNativeLayout || !nativeSidebar) && (
+          {sidebarShown && (fixedNativeLayout || !nativeSidebar) && (
             <ResizeHandle
               label={translate(
                 "调整产物与来源列表宽度",
@@ -1193,19 +1295,22 @@ export function FileWorkbench({
               max={sidebarMax}
               reverse={layout.files === "right"}
               onChange={setFilesWidth}
-              onCollapse={() => setFilesCollapsed(true)}
+              onCollapse={collapseSidebar}
             />
           )}
           <aside
-            className={`workspace-file-sidebar ${filesCollapsed ? "is-collapsed" : ""}`}
-            hidden={!fixedNativeLayout && nativeSidebar && !panelLayout.keepFiles}
+            id={sidebarId}
+            className="workspace-file-sidebar"
+            hidden={
+              !sidebarShown || (!fixedNativeLayout && nativeSidebar && !panelLayout.keepFiles)
+            }
             data-native-placeholder={(fixedNativeLayout && nativeSidebar) || undefined}
             data-panel-overlay={(nativeSidebar && panelLayout.keepFiles) || undefined}
-            style={{ width: filesCollapsed && !nativeSidebar ? 34 : filesWidth }}
+            style={{ width: filesWidth }}
             aria-label={translate("文件列表", "File List")}
           >
-            <div className="workspace-file-sidebar-header">
-              {!filesCollapsed && (
+            {!filesCollapsed && (
+              <div className="workspace-file-sidebar-header">
                 <div
                   className="workspace-list-modes"
                   role="tablist"
@@ -1244,22 +1349,9 @@ export function FileWorkbench({
                     </UiButton>
                   ))}
                 </div>
-              )}
-              {!filesCollapsed && layoutButton}
-              <ToolIconButton
-                className="workspace-files-toggle"
-                tooltip={
-                  filesCollapsed
-                    ? translate("展开文件列表", "Expand File List")
-                    : translate("折叠文件列表", "Collapse file list.")
-                }
-                aria-expanded={!filesCollapsed}
-                onClick={() => setFilesCollapsed((v) => !v)}
-              >
-                {filesCollapsed ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-              </ToolIconButton>
-            </div>
-            {!filesCollapsed && (
+              </div>
+            )}
+            {!filesCollapsed && !localChanges && (
               <>
                 <UiInput
                   aria-label={
@@ -1490,6 +1582,22 @@ export function FileWorkbench({
                   <div className="workspace-branch">{branch}</div>
                 )}
               </>
+            )}
+            {localGit && (
+              <FileGitChanges
+                key={worktree}
+                id={localChanges ? listPanel : `${listPanel}-git`}
+                cwd={cwd}
+                sessionId={sessionId}
+                visible={visible && localChanges && !filesCollapsed && !nativeSidebar}
+                result={git}
+                filter={filter}
+                onFilter={setFilter}
+                selected={active}
+                refresh={refresh}
+                onDiff={openGitDiff}
+                onGitLens={() => togglePanel("gitlens")}
+              />
             )}
           </aside>
         </div>

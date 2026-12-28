@@ -15,6 +15,7 @@ const MAX_TOTAL: u64 = 256 * 1024 * 1024;
 static ACTIVE_JOURNALS: LazyLock<Mutex<HashMap<PathBuf, Vec<PathBuf>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+#[cfg(feature = "desktop")]
 pub(crate) fn clear(
     directory: &std::path::Path,
     report: &mut crate::storage_maintenance::Report,
@@ -89,7 +90,7 @@ impl Journal {
         for (path, size, modified) in entries {
             let old = modified
                 .and_then(|t| t.elapsed().ok())
-                .is_some_and(|d| d.as_secs() >= crate::storage_maintenance::LOG_DAYS * 86400);
+                .is_some_and(|d| d.as_secs() >= crate::storage_files::LOG_DAYS * 86400);
             if (old || total > MAX_TOTAL)
                 && !active.contains_key(&path)
                 && !active.values().any(|segments| segments.contains(&path))

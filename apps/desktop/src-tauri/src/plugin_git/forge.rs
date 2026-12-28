@@ -296,6 +296,7 @@ fn serialize(value: impl Serialize) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| error.to_string())
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) async fn dispatch(
     app: &tauri::AppHandle,
     root: &Path,

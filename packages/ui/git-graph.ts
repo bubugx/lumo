@@ -1,8 +1,19 @@
 type GraphEdge = { from: number; to: number; color: number; top?: boolean; through?: boolean };
+type Lane = { sha: string; color: number };
+
+export type GitCommit = {
+  sha: string;
+  parents: string[];
+  subject: string;
+  author: string;
+  date: string;
+  refs: string;
+};
+
 // Carry pending parents down their current lane. A merge places its secondary
 // parents in free lanes and a convergence connects them back to one node.
-export function graphRows(commits) {
-  let pending: any[] = [];
+export function graphRows<T extends { sha: string; parents: string[] }>(commits: readonly T[]) {
+  let pending: (Lane | null)[] = [];
   let nextColor = 0;
   return commits.map((commit) => {
     const previous = pending;

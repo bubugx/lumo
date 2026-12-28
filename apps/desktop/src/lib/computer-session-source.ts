@@ -13,6 +13,7 @@ import { refreshComputerConversation, uploadComputerFile } from "./computer-conv
 import { devices } from "./devices";
 import { errorText } from "./bridge";
 import { readRemotePreview } from "./remote-preview";
+import { portableHTML } from "./portable-html";
 import type {
   ConversationSource,
   ConversationTextBlock,
@@ -192,6 +193,41 @@ export async function readComputerFile<T>(
       command: operation,
       args: parameters,
     });
+  if (
+    command === "portable_html" &&
+    devices.snapshotFor(deviceId)?.snapshot?.capabilities?.includes("workspace_files_v1")
+  ) {
+    const path = args.path;
+    if (typeof path !== "string") throw Error(t("请选择文件", "Select a file."));
+    const cwd = await request<string>("directory", {});
+    const fileArgs = { path, artifactMessageId: args.artifactMessageId };
+    const size = await request<number>("read_preview_size", fileArgs);
+    if (size > 4 * 1024 * 1024)
+      throw Error(t("HTML 文件超过 4 MB", "HTML files are limited to 4 MB."));
+    const read = () => readComputerFile<string>(deviceId, sessionId, "read_preview_file", fileArgs);
+    const html = typeof args.content === "string" ? args.content : await read();
+    try {
+      await request<number>("read_preview_size", { path });
+    } catch {
+      // A linked delivery grants only the delivered file itself.
+      return (await read()) as T;
+    }
+    const document = await portableHTML(cwd, path, html, async (asset) => {
+      const bytes = await request<number>("read_preview_size", { path: asset });
+      if (bytes > 12 * 1024 * 1024)
+        throw Error(t("网页资源超过 12 MB", "Page assets are limited to 12 MB."));
+      const { data } = await readComputerFile<{ data: string }>(
+        deviceId,
+        sessionId,
+        "read_preview_asset",
+        { path: asset },
+      );
+      return { data, bytes };
+    });
+    return new TextDecoder().decode(
+      Uint8Array.from(atob(document.data), (c) => c.charCodeAt(0)),
+    ) as T;
+  }
   if (
     command !== "read_preview_file" &&
     command !== "read_preview_asset" &&

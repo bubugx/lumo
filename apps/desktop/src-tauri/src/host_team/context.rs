@@ -389,7 +389,7 @@ fn recall(value: &Workflow, name: &str, args: &Value) -> Result<Value, String> {
         .into_iter()
         .find(|t| t["name"] == name)
         .ok_or("未知协作上下文工具")?;
-    crate::plugin_tools::validate_input(&spec["inputSchema"], args, 0)?;
+    crate::tool_input::validate_input(&spec["inputSchema"], args, 0)?;
     let records = records(value);
     let offset = args["offset"].as_u64().unwrap_or(0).min(usize::MAX as u64) as usize;
     if name == "team_context_read" {

@@ -10,12 +10,17 @@ use std::{
     io::{BufRead, Read, Write},
     sync::Arc,
 };
+use crate::worker_host::{Host, Services};
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{oneshot, RwLock};
 
 #[derive(Clone)]
 struct Bridge {
-    app: AppHandle,
+    #[cfg(feature = "desktop")]
+    app: Host,
+    #[cfg(not(feature = "desktop"))]
+    app: std::sync::Weak<crate::server::Server>,
     token: String,
     run_id: Arc<RwLock<Option<String>>>,
 }
@@ -41,6 +46,7 @@ pub(crate) fn tools() -> &'static Value {
     TOOLS.get_or_init(build_tools)
 }
 
+#[cfg(feature = "desktop")]
 fn build_tools() -> Value {
     let mut items = json!([
      {"name":"browser_open","description":"在 Lumo 右侧工具浏览器打开实际网页或本地开发服务；随后调用 browser_snapshot 检查页面，不能只凭编译通过宣称页面验收通过。","inputSchema":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false}},
@@ -76,6 +82,23 @@ fn build_tools() -> Value {
     items.as_array_mut().unwrap().extend(crate::skills::online::tools());
     items
 }
+#[cfg(not(feature = "desktop"))]
+fn build_tools() -> Value {
+    let mut items = crate::task_inbox::concierge::tools();
+    // These tools require desktop memory or workspace selection and confirmation.
+    items.retain(|tool| !matches!(tool["name"].as_str(),
+        Some("lumo_project_setup")));
+    items.extend(crate::host_team::context::tools());
+    items.extend(crate::task_inbox::tools());
+    items.extend(crate::schedule_tools::management_tools());
+    items.extend(crate::management_tools::tools().into_iter().filter(|tool| {
+        let name = tool["name"].as_str().unwrap_or_default();
+        ["role_", "session_", "workflow_", "task_inbox_"].iter().any(|prefix| name.starts_with(prefix))
+    }));
+    items.extend(crate::resource_tools::tools());
+    json!(items)
+}
+
 async fn handle(
     State(state): State<Arc<Bridge>>,
     headers: HeaderMap,
@@ -90,10 +113,12 @@ async fn handle(
     // acquire the next turn's permission or session when an idle CLI is reused.
     let binding = state.run_id.read().await;
     let run_id = binding.as_deref().ok_or(StatusCode::GONE)?;
-    if !state
-        .app
-        .state::<crate::Hub>()
-        .runs
+    #[cfg(feature = "desktop")]
+    let app = &state.app;
+    #[cfg(not(feature = "desktop"))]
+    let app = &state.app.upgrade().ok_or(StatusCode::GONE)?;
+    if !app
+        .runs()
         .lock()
         .await
         .get(run_id)
@@ -101,14 +126,183 @@ async fn handle(
     {
         return Err(StatusCode::GONE);
     }
+    #[cfg(feature = "desktop")]
+    {
     if request["method"]=="gateway_call" {
         let result=crate::tool_gateway::agent_call(&state.app,run_id,&request["args"],&request["callId"]).await;
         return Ok(Json(match result {Ok(result)=>json!({"result":result}),Err(error)=>json!({"error":error})}));
     }
     let result=crate::tool_gateway::agent_raw_call(&state.app,run_id,request["method"].as_str().unwrap_or(""),&request["args"],&request["callId"]).await;
     Ok(Json(match result {Ok(value)=>json!({"result":value}),Err(error)=>json!({"error":error})}))
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let result = server_call(app, run_id, &request).await;
+        Ok(Json(match result {
+            Ok(value) => json!({"result":value}),
+            Err(error) => json!({"error":error}),
+        }))
+    }
 }
 
+#[cfg(not(feature = "desktop"))]
+async fn server_call(app: &Host, run_id: &str, request: &Value) -> Result<Value, String> {
+    use crate::task_inbox::concierge;
+    if request["method"] != "gateway_call" {
+        return Err("未知工具入口".into());
+    }
+    let call = &request["args"];
+    let name = call["tool"].as_str().ok_or("缺少工具名称")?;
+    if call["module"].as_str().is_some_and(|module| module.starts_with("plugin:")) {
+        let run = app.runs().lock().await.get(run_id).cloned().ok_or("任务已结束")?;
+        crate::task_inbox::concierge::runtime::before_tool(&app.store(), Some(run_id), name)?;
+        let value = concierge::links::tool_result(name, crate::server_plugins::agent(app, &run, call, &request["callId"]).await?);
+        let store = app.store();
+        let run_id = run_id.to_owned();
+        let id = format!("gateway-{}", crate::host_store::fingerprint(&json!([run_id, name, request["callId"], call["arguments"]])));
+        return tokio::task::spawn_blocking(move || {
+            crate::task_inbox::concierge::runtime::bound_output(&store, Some(&run_id), &id, value)
+        }).await.map_err(|error| error.to_string())?;
+    }
+    let module = match name {
+        "memory_search" | "memory_read" | "memory_remember" | "memory_summarize" => "memory",
+        "knowledge_search" | "knowledge_read" => "knowledge",
+        name if name.starts_with("lumo_") => "concierge",
+        name if name.starts_with("team_context_") => "team_context",
+        name if name.starts_with("task_inbox_") => "task_inbox",
+        name if name.starts_with("role_") => "roles",
+        name if name.starts_with("session_") => "sessions",
+        name if name.starts_with("workflow_") => "workflows",
+        name if name.starts_with("schedule_") => "schedules",
+        name if name.starts_with("resource_") => "resources",
+        _ => return Err("工具不可用".into()),
+    };
+    let catalog_request = json!({"id":1,"method":"tools/list"});
+    let empty = std::path::Path::new("");
+    let service_specs = match module {
+        "memory" => crate::memory::rpc(&catalog_request, empty, "", ""),
+        "knowledge" => crate::knowledge::rpc(&catalog_request, empty, &[]),
+        _ => None,
+    };
+    let definitions = match &service_specs {
+        Some(manifest) => &manifest["result"]["tools"],
+        None => tools(),
+    };
+    let spec = definitions.as_array().into_iter().flatten()
+        .find(|tool| tool["name"] == name && call["module"] == module)
+        .ok_or("工具不可用")?;
+    if spec["annotations"]["readOnlyHint"] != true && request["callId"].is_null() {
+        return Err("工具写操作缺少请求标识".into());
+    }
+    let args = &call["arguments"];
+    crate::tool_input::validate_input(&spec["inputSchema"], args, 0)?;
+    let run = app.runs().lock().await.get(run_id).cloned().ok_or("任务已结束")?;
+    if *run.done.borrow() || *run.cancel.borrow() {
+        return Err("任务已结束".into());
+    }
+    let store = app.store();
+    let check = store.clone();
+    let (file, lock) = (app.workspace_file(), app.save_mutex());
+    let (session, run_id, tool) = (run.request.session_id.clone(), run_id.to_owned(), name.to_owned());
+    let validate_run = run_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let _lock = lock.blocking_lock();
+        let snapshot = crate::host_snapshot::load_compact(&file, &check)?;
+        if !snapshot["sessions"].as_array().into_iter().flatten().any(|item|
+            item["id"] == session && item["skydive"] != true && !item["archivedAt"].is_number())
+        {
+            return Err("来源会话不存在或已归档".into());
+        }
+        concierge::runtime::before_tool(&check, Some(&validate_run), &tool)
+    }).await.map_err(|e| e.to_string())??;
+    if matches!(module, "memory" | "knowledge") {
+        let entry = if module == "memory" { "--memory-mcp" } else { "--knowledge-mcp" };
+        let sources = run.request.mcp_servers.iter().find(|server| server["name"] == "lumo_tools")
+            .and_then(|server| server["env"]["LUMO_TOOL_SOURCES"].as_str())
+            .and_then(|sources| serde_json::from_str::<Vec<Value>>(sources).ok())
+            .ok_or("本轮未启用此工具")?;
+        let scope = sources.iter().find(|source| source["args"][0] == entry)
+            .and_then(|source| source["args"][2].as_str())
+            .ok_or("本轮未启用此工具或未设置范围")?.to_owned();
+        if spec["annotations"]["readOnlyHint"] != true && args["sourceRunId"] != run_id {
+            return Err("记忆操作只能引用本轮执行".into());
+        }
+        let root = app.workspace_file().parent().ok_or("应用目录不可用")?.to_owned();
+        let session = run.request.session_id.clone();
+        let request = json!({"id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+        return tokio::task::spawn_blocking(move || {
+            if *run.done.borrow() || *run.cancel.borrow() {
+                return Err("任务已结束".into());
+            }
+            let response = if entry == "--memory-mcp" {
+                crate::memory::rpc(&request, &root, &scope, &session)
+            } else {
+                let ids: Vec<String> = serde_json::from_str(&scope).map_err(|_| "知识库范围无效")?;
+                crate::knowledge::rpc(&request, &crate::knowledge::database(&root), &ids)
+            }.ok_or("工具没有回执")?;
+            Ok(response["result"].clone())
+        }).await.map_err(|error| error.to_string())?;
+    }
+    let call_key = format!("server-tool-{}", crate::host_store::fingerprint(&json!([
+        run.request.session_id, run_id, module, name,
+        args.get("commandId").unwrap_or(&request["callId"])
+    ])));
+    let value = if matches!(module, "roles" | "sessions" | "workflows")
+        || (module == "task_inbox" && name != "task_inbox_propose")
+    {
+        if spec["annotations"]["readOnlyHint"] != true && name != "session_send" {
+            run.authorize_host_operation("管理 Lumo 工作", json!({"method":name,"args":args})).await?;
+        }
+        if *run.done.borrow() || *run.cancel.borrow() {
+            return Err("任务已结束".into());
+        }
+        crate::management_tools::native::server(app, &run, module, name, args, &call_key).await?
+    } else if matches!(module, "schedules" | "resources") {
+        if spec["annotations"]["readOnlyHint"] != true {
+            run.authorize_host_operation("管理工作台", json!({"method":name,"args":args})).await?;
+        }
+        if *run.done.borrow() || *run.cancel.borrow() {
+            return Err("任务已结束".into());
+        }
+        if module == "schedules" {
+            crate::server_remote::workbench::schedules::agent(app, &run, name, args).await?
+        } else {
+            let snapshot = crate::server_remote::workbench::read(app, |file, store| {
+                crate::host_snapshot::load_compact(file, store)
+            }).await?;
+            let (value, _) = crate::resource_tools::execute(&app.workspace_file(), &snapshot,
+                &run.request.session_id, Some(&run.request.cwd), name, args).await?;
+            value
+        }
+    } else if module == "concierge" {
+        concierge::dispatch(app, &run_id, name, args).await?
+    } else if module == "task_inbox" {
+        run.authorize_host_operation("向任务收件箱提交提案", args.clone()).await?;
+        if *run.done.borrow() || *run.cancel.borrow() {
+            return Err("任务已结束".into());
+        }
+        crate::task_inbox::propose_from_session(
+            app, run.request.session_id.clone(), format!("agent:{}",run.request.agent.id),
+            Some(run_id.clone()), args,
+        ).await?
+    } else {
+        let store = store.clone();
+        let session = run.request.session_id.clone();
+        let (id, name, args) = (run_id.clone(), name.to_owned(), args.clone());
+        tokio::task::spawn_blocking(move || {
+            crate::host_team::context::dispatch(&store, &session, &id, &name, &args)
+        }).await.map_err(|e| e.to_string())??
+    };
+    let call_id = format!("gateway-{}", crate::host_store::fingerprint(
+        &json!([run_id, name, request["callId"], args])
+    ));
+    let value = concierge::links::tool_result(name, value);
+    tokio::task::spawn_blocking(move || {
+        concierge::runtime::bound_output(&store, Some(&run_id), &call_id, value)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(feature = "desktop")]
 pub(crate) async fn dispatch(
     app: &AppHandle,
     session_run: &str,
@@ -205,7 +399,7 @@ pub(crate) async fn dispatch(
         }
         "browser_navigate" => {
             let action = args["action"].as_str().ok_or("请输入导航动作")?;
-            crate::browser::browser_action(app.clone(), action.into(), Some(session_run.into()), None)?;
+            crate::browser::browser_action(app.clone(), action.into(), Some(session_run.into()), None).await?;
             Ok(json!({"accepted":true,"action":action,"next":"使用browser_wait等待页面，再读取快照确认结果"}))
         }
         "browser_wait" => {
@@ -235,28 +429,35 @@ pub(crate) async fn dispatch(
         _ => Err("未知浏览器工具".into()),
     }
 }
-pub async fn attach(
-    app: AppHandle,
+pub fn attach(
+    app: Host,
     run_id: String,
+    _session_id: &str,
     servers: &mut Vec<Value>,
 ) -> Result<Lease, String> {
     if servers.iter().any(|s| s["name"] == "lumo_browser") {
         return Err("lumo_browser 为内置浏览器服务名称".into());
     }
-    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .await
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .map_err(|e| e.to_string())?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let listener = tokio::net::TcpListener::from_std(listener).map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let token = uuid::Uuid::new_v4().to_string();
     let run_id = Arc::new(RwLock::new(Some(run_id)));
+    #[cfg(not(feature = "desktop"))]
+    let plugin_root = app.workspace_file().parent().ok_or("应用目录不可用")?.to_owned();
     let state = Arc::new(Bridge {
+        #[cfg(feature = "desktop")]
         app,
+        #[cfg(not(feature = "desktop"))]
+        app: Arc::downgrade(&app),
         run_id: run_id.clone(),
         token: token.clone(),
     });
     let (stop, stopped) = oneshot::channel();
     let router = Router::new().route("/rpc", post(handle)).with_state(state);
-    tauri::async_runtime::spawn(async move {
+    crate::worker_host::spawn(async move {
         let _ = axum::serve(listener, router)
             .with_graceful_shutdown(async {
                 let _ = stopped.await;
@@ -264,6 +465,11 @@ pub async fn attach(
             .await;
     });
     servers.push(json!({"name":"lumo_browser","command":std::env::current_exe().map_err(|e|e.to_string())?,"args":["--browser-mcp",format!("http://127.0.0.1:{port}/rpc")],"env":{"LUMO_BROWSER_CAPABILITY":token}}));
+    #[cfg(not(feature = "desktop"))]
+    if let Some(bridge) = servers.last_mut() {
+        bridge["serverPluginRoot"] = json!(plugin_root);
+        bridge["serverPluginSession"] = json!(_session_id);
+    }
     Ok(Lease {
         run_id,
         stop: Some(stop),
@@ -343,7 +549,7 @@ pub(crate) fn serve_stdio(args: &[String]) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
 

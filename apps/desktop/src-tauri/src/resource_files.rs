@@ -1,19 +1,11 @@
 //! Resource creation/import shared by global and explicitly selected project resources.
 use crate::{data_home, skills, storage, types::Resource};
 use serde_json::Value;
-use std::{io::Write, path::Path};
+use std::io::Write;
+#[cfg(all(test, feature = "desktop"))]
+use std::path::Path;
 
-pub(crate) fn prepare_parent(root: &str, target: &Path) -> Result<(), String> {
-    let parent = target.parent().ok_or("资源目录无效")?;
-    let ancestor = parent
-        .ancestors()
-        .find(|path| path.exists())
-        .ok_or("资源目录不存在")?;
-    storage::within(root, &ancestor.to_string_lossy())?;
-    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    storage::within(root, &parent.to_string_lossy())?;
-    Ok(())
-}
+pub(crate) use crate::storage_files::prepare_resource_parent as prepare_parent;
 
 pub fn destination(
     library: &str,
@@ -151,7 +143,7 @@ pub fn import(root: &str, kind: &str, path: &str) -> Result<Resource, String> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
     use std::fs;

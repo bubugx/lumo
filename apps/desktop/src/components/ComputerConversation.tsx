@@ -444,11 +444,14 @@ export function ComputerConversation({
     workspaceId,
   ]);
   const busy = !!session?.busy || ["thinking", "approval"].includes(session?.status || "");
-  const capable = !!sourceSnapshot?.capabilities?.includes("desktop_workspace_v1");
+  const desktopWorkspace = !!sourceSnapshot?.capabilities?.includes("desktop_workspace_v1");
+  const capable =
+    desktopWorkspace || !!sourceSnapshot?.capabilities?.includes("workbench_conversations_v1");
   const taskReview = useConversationTaskReview(
     target.sessionId,
     deviceId,
-    knownComputer && capable,
+    knownComputer &&
+      (desktopWorkspace || !!sourceSnapshot?.capabilities?.includes("task_inbox_v1")),
   );
   const hasInput = draft.hasText || !!(files.length || references.length);
   const canSend =

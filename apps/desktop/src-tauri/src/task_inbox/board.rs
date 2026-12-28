@@ -587,11 +587,11 @@ pub(super) fn pause_for_control(
     tx.commit().map_err(error)?;
     Ok((item, vec![]))
 }
-async fn stop_before_action(app: &AppHandle, request: &Action) -> Result<(), String> {
-    let next = app.clone();
+async fn stop_before_action(app: &Host, request: &Action) -> Result<(), String> {
+    let store = app.store();
     let command = request.clone();
-    let (item, events) = tauri::async_runtime::spawn_blocking(move || {
-        pause_for_control(&next.state::<crate::Hub>().host, &command)
+    let (item, events) = tokio::task::spawn_blocking(move || {
+        pause_for_control(&store, &command)
     })
     .await
     .map_err(error)??;
@@ -604,8 +604,7 @@ async fn stop_before_action(app: &AppHandle, request: &Action) -> Result<(), Str
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
     loop {
         let processes = app
-            .state::<crate::Hub>()
-            .runs
+            .runs()
             .lock()
             .await
             .values()
@@ -615,9 +614,9 @@ async fn stop_before_action(app: &AppHandle, request: &Action) -> Result<(), Str
         for process in processes {
             process.stop_and_wait().await?;
         }
-        let store = app.state::<crate::Hub>().host.clone();
+        let store = app.store();
         let id = item.id.clone();
-        let active = tauri::async_runtime::spawn_blocking(move || {
+        let active = tokio::task::spawn_blocking(move || {
             let db = store.connection()?;
             let current = get_on(&db, &id)?;
             is_active_on(&db, &current)
@@ -645,13 +644,13 @@ pub(super) fn release_failed_control(store: &HostStore, request: &Action) -> Res
     }
     tx.commit().map_err(error)
 }
-pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, String> {
+pub async fn task_inbox_action(app: Host, request: Action) -> Result<Item, String> {
     let linking = request.action == "link-session";
     if request.action == "delete" {
-        let store = app.state::<crate::Hub>().host.clone();
+        let store = app.store();
         let copy = request.clone();
         if let Some(deleted) =
-            tauri::async_runtime::spawn_blocking(move || delete_unlinked(&store, &copy))
+            tokio::task::spawn_blocking(move || delete_unlinked(&store, &copy))
                 .await
                 .map_err(error)??
         {
@@ -661,10 +660,10 @@ pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, 
     }
     if request.action == "stop" {
         // Replays must not pause a newer run that followed the original command.
-        let store = app.state::<crate::Hub>().host.clone();
+        let store = app.store();
         let copy = request.clone();
         if let Some(prior) =
-            tauri::async_runtime::spawn_blocking(move || replay(&store.connection()?, &copy))
+            tokio::task::spawn_blocking(move || replay(&store.connection()?, &copy))
                 .await
                 .map_err(error)??
         {
@@ -679,27 +678,26 @@ pub async fn task_inbox_action(app: AppHandle, request: Action) -> Result<Item, 
                 super::automation::cleanup_before_delete(&app, &request).await?;
             }
         }
-        let next = app.clone();
+        let (file, store, save) = (app.workspace_file(), app.store(), app.save_mutex());
         let command = request.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let hub = next.state::<crate::Hub>();
-            let _lock = hub.save_lock.blocking_lock();
+        tokio::task::spawn_blocking(move || {
+            let _lock = save.blocking_lock();
             if command.action == "rework" {
-                return dispatch::rework(&hub.host, &hub.file, &command);
+                return dispatch::rework(&store, &file, &command);
             }
             let snapshot = if ["delete", "link-session"].contains(&command.action.as_str()) {
-                Some(crate::host_snapshot::load_compact(&hub.file, &hub.host)?)
+                Some(crate::host_snapshot::load_compact(&file, &store)?)
             } else { None };
-            apply_latest(&hub.host, &command, snapshot)
+            apply_latest(&store, &command, snapshot)
         }).await.map_err(error)?
     }.await;
     let item = match result {
         Ok(item) => item,
         Err(failure) => {
             if controls_execution {
-                let store = app.state::<crate::Hub>().host.clone();
+                let store = app.store();
                 let copy = request.clone();
-                tauri::async_runtime::spawn_blocking(move || release_failed_control(&store, &copy))
+                tokio::task::spawn_blocking(move || release_failed_control(&store, &copy))
                     .await
                     .map_err(error)??;
                 changed(&app);
@@ -776,14 +774,14 @@ pub(super) fn record(
     Ok(item)
 }
 pub async fn task_inbox_record(
-    app: AppHandle,
+    app: Host,
     proposal: Proposal,
     stage: String,
     evidence: String,
 ) -> Result<Item, String> {
-    let store = app.state::<crate::Hub>().host.clone();
+    let store = app.store();
     let item =
-        tauri::async_runtime::spawn_blocking(move || record(&store, proposal, &stage, &evidence))
+        tokio::task::spawn_blocking(move || record(&store, proposal, &stage, &evidence))
             .await
             .map_err(error)??;
     changed(&app);

@@ -2,6 +2,7 @@
 use crate::{data_home, resource_files, storage, types::Resource};
 use serde_json::{json, Value};
 use std::{fs, io::Write, path::Path};
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter, Manager};
 
 pub(crate) fn tools() -> Vec<Value> {
@@ -170,6 +171,7 @@ fn files(root: &str, name: &str, args: &Value) -> Result<Value, String> {
     Ok(summary(&selected(root, args)?))
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) async fn dispatch(
     app: &AppHandle,
     run_id: &str,
@@ -180,7 +182,7 @@ pub(crate) async fn dispatch(
         .into_iter()
         .find(|t| t["name"] == name)
         .ok_or("未知资源工具")?;
-    crate::plugin_tools::validate_input(&spec["inputSchema"], args, 0)?;
+    crate::tool_input::validate_input(&spec["inputSchema"], args, 0)?;
     let hub = app.state::<crate::Hub>();
     let run = hub
         .runs
@@ -208,6 +210,7 @@ pub(crate) async fn dispatch(
     dispatch_context(&context, name, args).await
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) async fn dispatch_context(
     context: &crate::tool_gateway::Context,
     name: &str,
@@ -215,50 +218,84 @@ pub(crate) async fn dispatch_context(
 ) -> Result<Value, String> {
     let app = &context.app;
     let hub = app.state::<crate::Hub>();
-    let library = crate::resource_root(&hub.file)?;
     let snapshot = context.snapshot().await?;
+    let cwd = if context.lineage.run_id.is_some() {
+        Some(context.run().await?.request.cwd.clone())
+    } else {
+        None
+    };
+    let (result, root) = execute(
+        &hub.file,
+        &snapshot,
+        &context.lineage.session_id,
+        cwd.as_deref(),
+        name,
+        args,
+    )
+    .await?;
+    if !matches!(name, "resource_list" | "resource_get") {
+        let _ = app.emit_to("main", "resources-changed", json!({"root":root}));
+    }
+    Ok(result)
+}
+
+pub(crate) async fn execute(
+    file: &Path,
+    snapshot: &Value,
+    session_id: &str,
+    cwd: Option<&str>,
+    name: &str,
+    args: &Value,
+) -> Result<(Value, String), String> {
+    let library = std::fs::canonicalize(file.parent().ok_or("应用目录不可用")?)
+        .map_err(|error| error.to_string())?
+        .to_string_lossy()
+        .into_owned();
     let session = snapshot["sessions"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|s| s["id"] == context.lineage.session_id && !s["archivedAt"].is_number())
+        .find(|s| s["id"] == session_id && !s["archivedAt"].is_number())
         .ok_or("来源会话不存在")?;
     let scope = args["scope"].as_str();
     let has_project = session["workspaceId"]
         .as_str()
         .is_some_and(|id| !id.is_empty());
-    let project = if context.lineage.run_id.is_some() {
-        context.run().await?.request.cwd.clone()
-    } else {
-        session["directory"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                snapshot["workspaces"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|w| w["id"] == session["workspaceId"])
-                    .and_then(|w| w["path"].as_str())
-            })
-            .unwrap_or(&library)
-            .to_owned()
-    };
+    let project = cwd
+        .filter(|cwd| !cwd.is_empty())
+        .or_else(|| session["directory"].as_str().filter(|s| !s.is_empty()))
+        .or_else(|| {
+            snapshot["workspaces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|w| w["id"] == session["workspaceId"])
+                .and_then(|w| w["path"].as_str())
+        })
+        .unwrap_or(&library)
+        .to_owned();
     if scope == Some("project") && !has_project {
         return Err("当前会话未绑定项目，请选择 global".into());
     }
     let root = if scope == Some("global") || !has_project {
         library.clone()
     } else {
-        snapshot["workspaces"].as_array().into_iter().flatten()
+        snapshot["workspaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
             .find(|workspace| workspace["id"] == session["workspaceId"])
-            .and_then(|workspace| workspace["homePath"].as_str()).unwrap_or(&project).to_owned()
+            .and_then(|workspace| workspace["homePath"].as_str())
+            .unwrap_or(&project)
+            .to_owned()
     };
     let spec = tools()
         .into_iter()
         .find(|t| t["name"] == name)
         .ok_or("未知资源工具")?;
-    crate::plugin_tools::validate_input(&spec["inputSchema"], args, 0)?;
+    crate::tool_input::validate_input(&spec["inputSchema"], args, 0)?;
+    static RESOURCE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _lock = RESOURCE_LOCK.lock().await;
     let result = if name == "resource_save_knowledge" {
         if args.get("path").is_some() {
             check_revision(&selected(&root, args)?, args)?;
@@ -283,13 +320,11 @@ pub(crate) async fn dispatch_context(
         .await?;
         Ok(summary(&resource))
     } else {
-        static RESOURCE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        let _lock = RESOURCE_LOCK.lock().await;
         let root = root.clone();
         let project = project.clone();
         let name = name.to_owned();
         let args = args.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             if name == "resource_import" {
                 let source = storage::within(&project, args["sourcePath"].as_str().unwrap())?;
                 return Ok(summary(&resource_files::import(
@@ -303,10 +338,7 @@ pub(crate) async fn dispatch_context(
         .await
         .map_err(|e| e.to_string())?
     };
-    if result.is_ok() && spec["annotations"]["readOnlyHint"] != true {
-        let _ = app.emit_to("main", "resources-changed", json!({"root":root}));
-    }
-    result
+    result.map(|result| (result, root))
 }
 
 #[cfg(test)]

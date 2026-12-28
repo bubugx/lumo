@@ -311,6 +311,22 @@ describe("remote task center trust boundary", () => {
       beforeRunId: "boundary",
       expectedCount: 1,
     });
+    useHub.getState().update({
+      schedules: [
+        {
+          ...task,
+          nextRun: 2,
+          runs: [
+            { id: "new", sessionId: "new-session", started: 11, status: "completed" },
+            ...task.runs,
+          ],
+        },
+      ],
+    });
+    await expect(
+      manageTaskCenter("schedule_action", { ...base, runIds: ["chosen"] }),
+    ).resolves.toMatchObject({ clearedRuns: 1 });
+    expect(clearScheduledRuns).toHaveBeenLastCalledWith(task.id, { runIds: ["chosen"] });
   });
   test("invalid project and missing stable proposal identity are rejected", async () => {
     await expect(

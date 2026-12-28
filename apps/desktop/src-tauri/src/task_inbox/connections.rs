@@ -72,7 +72,7 @@ pub(super) fn link_session_on(
     Ok(())
 }
 
-pub(super) fn from_session(
+pub(crate) fn from_session(
     store: &HostStore,
     snapshot: &Value,
     session_id: &str,
@@ -165,6 +165,7 @@ pub(super) fn from_session(
     Ok(item)
 }
 
+#[cfg(feature = "desktop")]
 pub(super) fn resolve_resources(root: &Path, snapshot: &Value, item: &Item) -> Value {
     let mut sessions = BTreeMap::new();
     let resources: Vec<Value> = item
@@ -194,6 +195,7 @@ pub(super) fn resolve_resources(root: &Path, snapshot: &Value, item: &Item) -> V
     json!({"resources": resources})
 }
 
+#[cfg(feature = "desktop")]
 pub(super) fn resource(
     store: &HostStore,
     root: &Path,
@@ -261,8 +263,17 @@ pub(super) fn resource_context(
     if item.resources.is_empty() {
         return Ok(String::new());
     }
-    let root = file.parent().ok_or("资源目录不存在")?;
-    let resolved = resolve_resources(root, snapshot, item);
+    #[cfg(feature = "desktop")]
+    let resolved = resolve_resources(file.parent().ok_or("资源目录不存在")?, snapshot, item);
+    #[cfg(not(feature = "desktop"))]
+    let resolved = {
+        let _ = (file, snapshot);
+        let mut resources = item.resources.clone();
+        for resource in &mut resources {
+            resource["unavailable"] = json!(true);
+        }
+        json!({"resources": resources})
+    };
     let mut text = "\n\n任务关联资源（通过对应插件读取最新内容）：".to_string();
     for r in resolved["resources"].as_array().into_iter().flatten() {
         text.push_str(&format!(
@@ -282,6 +293,7 @@ pub(super) fn resource_context(
     Ok(text)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn task_inbox_from_session(
     view: tauri::Webview,
@@ -314,6 +326,7 @@ pub async fn task_inbox_from_session(
     Ok(item)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn task_inbox_resource(
     view: tauri::Webview,
@@ -349,6 +362,7 @@ pub async fn task_inbox_resource(
     Ok(item)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn task_inbox_resources(
     view: tauri::Webview,

@@ -27,16 +27,16 @@ pub(crate) fn damaged(error: &str) -> bool {
 // Checking a page on load and when the sidecar changes keeps a damaged page
 // out of future indexes without decompressing all history on every edit.
 #[derive(PartialEq, Eq)]
-struct Stamp {
+pub(crate) struct Stamp {
     modified: std::time::SystemTime,
     len: u64,
     #[cfg(unix)]
     identity: (u64, u64, i64, i64),
 }
-fn stamp(path: &Path) -> Option<Stamp> {
+pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
     stamp_metadata(&fs::metadata(path).ok()?)
 }
-fn stamp_metadata(meta: &fs::Metadata) -> Option<Stamp> {
+pub(crate) fn stamp_metadata(meta: &fs::Metadata) -> Option<Stamp> {
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     Some(Stamp {
@@ -738,7 +738,7 @@ fn indexes(file: &Path) -> Result<HashMap<std::path::PathBuf, Stamp>, String> {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if (name.starts_with("workspace.recovery-") && name.ends_with(".json"))
-            || (crate::storage_maintenance::is_workspace_temp(&name)
+            || (crate::storage_files::is_workspace_temp(&name)
                 && entry.file_type().map_err(failure)?.is_file())
         {
             inputs.insert(entry.path(), stamp(&entry.path()).ok_or(INVALID)?);

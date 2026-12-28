@@ -466,6 +466,7 @@ impl Catalog {
         Ok((a, m))
     }
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn cli_install_catalog() -> Result<serde_json::Value, String> {
     let system = if cfg!(target_os = "macos") {

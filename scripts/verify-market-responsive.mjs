@@ -7,14 +7,13 @@ const browser = await chromium.launch({ channel: "chrome", headless: true });
 const results = [];
 const origin = process.env.LUMO_WEB_URL || "http://127.0.0.1:1430";
 const output = resolve(process.env.LUMO_WEB_QA_OUTPUT || "work/deploy");
-const filingMode = process.env.VITE_LUMO_FILING_MODE !== "false";
 const platformFeatures =
   process.argv.includes("--platform-features") ||
-  (!filingMode && process.env.VITE_LUMO_PUBLIC_PLATFORM_FEATURES === "true");
+  (process.env.VITE_LUMO_PUBLIC_PLATFORM_FEATURES ?? "true") === "true";
 const marketplace =
   process.argv.includes("--marketplace") ||
-  (!filingMode && process.env.VITE_LUMO_PUBLIC_MARKETPLACE === "true");
-const sponsorLink = !filingMode && process.env.VITE_LUMO_PUBLIC_SPONSOR_LINK === "true";
+  (process.env.VITE_LUMO_PUBLIC_MARKETPLACE ?? "true") === "true";
+const sponsorLink = (process.env.VITE_LUMO_PUBLIC_SPONSOR_LINK ?? "true") === "true";
 await mkdir(join(output, "screenshots"), { recursive: true });
 
 const plugin = {

@@ -1,5 +1,6 @@
 //! Resource management shares the live-run gate and the desktop's existing stores.
 use serde_json::{json, Value};
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Manager};
 pub(crate) mod native;
 
@@ -91,6 +92,7 @@ pub(crate) fn tools() -> Vec<Value> {
     tools
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) async fn dispatch(
     app: &AppHandle,
     run_id: &str,
@@ -128,12 +130,14 @@ pub(crate) async fn dispatch(
     crate::schedule_tools::request(app, &run, name, args.clone()).await
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) fn handles_native(name: &str) -> bool {
     native::handles(name)
         && (name == "schedule_list" || name == "schedule_create"
             || tools().iter().any(|t| t["name"] == name))
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) async fn dispatch_context(
     context: &crate::tool_gateway::Context,
     name: &str,
@@ -165,7 +169,7 @@ mod tests {
                 } else {
                     input
                 };
-                crate::plugin_tools::validate_input(&tool["inputSchema"], &input, 0).unwrap();
+                crate::tool_input::validate_input(&tool["inputSchema"], &input, 0).unwrap();
             }
         }
     }
@@ -176,14 +180,14 @@ mod tests {
         assert_eq!(tool["annotations"]["readOnlyHint"], false);
         assert_eq!(tool["annotations"]["destructiveHint"], true);
         let valid = json!({"id":"task","revision":1,"commandId":"cleanup","action":"release"});
-        crate::plugin_tools::validate_input(&tool["inputSchema"], &valid, 0).unwrap();
+        crate::tool_input::validate_input(&tool["inputSchema"], &valid, 0).unwrap();
         for key in ["id", "revision", "commandId", "action"] {
             let mut invalid = valid.clone();
             invalid.as_object_mut().unwrap().remove(key);
-            assert!(crate::plugin_tools::validate_input(&tool["inputSchema"], &invalid, 0).is_err());
+            assert!(crate::tool_input::validate_input(&tool["inputSchema"], &invalid, 0).is_err());
         }
         let mut invalid = valid;
         invalid["path"] = json!("/arbitrary/directory");
-        assert!(crate::plugin_tools::validate_input(&tool["inputSchema"], &invalid, 0).is_err());
+        assert!(crate::tool_input::validate_input(&tool["inputSchema"], &invalid, 0).is_err());
     }
 }

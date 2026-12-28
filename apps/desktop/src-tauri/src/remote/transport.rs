@@ -1,5 +1,13 @@
-use super::*;
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+use crate::{remote_pairing::{self, base}, worker_host::{Host, Services}};
+#[cfg(feature = "desktop")]
+use super::{access::Access, AppHandle, Emitter, Relay};
+#[cfg(not(feature = "desktop"))]
+use super::Access;
 use std::time::{Duration, Instant};
+#[cfg(feature = "desktop")]
 use tauri::Manager;
 use tokio_tungstenite::tungstenite::Message;
 #[derive(Clone)]
@@ -13,17 +21,17 @@ pub struct Config {
 }
 pub(super) struct Outgoing {
     pub text: String,
-    pub grant: Option<super::access::Access>,
+    pub grant: Option<Access>,
 }
-pub(super) fn saved(app: &AppHandle, channel: &str) -> Result<Value, String> {
-    let hub = app.state::<crate::Hub>();
-    let key = super::credential_key(channel);
-    crate::credentials::read(hub.file.parent().ok_or("应用目录不可用")?, &key)?
+pub(super) fn saved(app: &Host, channel: &str) -> Result<Value, String> {
+    let file = app.workspace_file();
+    let key = remote_pairing::credential_key(channel);
+    crate::credentials::read(file.parent().ok_or("应用目录不可用")?, &key)?
         .map(|s| serde_json::from_str(&s).map_err(|_| "配对记录无效".into()))
         .transpose()
         .map(|v| v.unwrap_or(Value::Null))
 }
-fn trusted(app: &AppHandle, c: &Config) -> Option<Value> {
+fn trusted(app: &Host, c: &Config) -> Option<Value> {
     saved(app, &c.channel).ok().filter(|s| {
         s["trusted"] == true
             && s["revokePending"] != true
@@ -37,6 +45,7 @@ pub(super) fn screen_allowed(settings: &Value) -> bool {
         Some("screen" | "collaboration_screen")
     )
 }
+#[cfg(feature = "desktop")]
 pub(super) fn screen_authorized(app: &AppHandle, c: &Config) -> bool {
     trusted(app, c).as_ref().is_some_and(screen_allowed)
 }
@@ -84,10 +93,12 @@ mod tests {
     }
 }
 
-async fn collaboration_access(app: &AppHandle) -> Option<super::access::Access> {
+#[cfg(feature = "desktop")]
+async fn collaboration_access(app: &Host) -> Option<Access> {
     app.state::<Relay>().0.lock().await.collaboration_access()
 }
-fn event(app: &AppHandle, c: &Config, mut v: Value) {
+#[cfg(feature = "desktop")]
+fn event(app: &Host, c: &Config, mut v: Value) {
     // Local delivery metadata separates a stalled renderer from relay latency.
     v["receivedAt"] = json!(crate::host_store::now());
     v["connectionId"] = json!(c.connection_id);
@@ -105,8 +116,9 @@ fn transmit_peer(write: &crate::relay_io::Outbox, message: Message) -> Result<()
     let control = message.len() < 16 * 1024;
     write.peer(message, control)
 }
+#[cfg(feature = "desktop")]
 async fn native(
-    app: &AppHandle, c: &Config, access: &super::access::Access,
+    app: &Host, c: &Config, access: &Access,
     value: &Value, peer: tokio::sync::watch::Receiver<()>,
 ) -> Result<Option<Value>, String> {
     access.ensure_active()?;
@@ -169,7 +181,9 @@ async fn native(
                 params.remove("includePath");
             }
         }
-        crate::remote_tasks::dispatch(app, &c.room, method, params).await
+        crate::remote_tasks::dispatch(
+            app, crate::remote_tasks::Caller::Paired(c.room.clone()), method, params,
+        ).await
     } else {
         crate::remote_availability::dispatch(app, method, args()).await
     };
@@ -181,19 +195,23 @@ async fn native(
         Err(error) => json!({"type":"response","id":value["id"],"error":error}),
     }))
 }
+#[cfg(feature = "desktop")]
 pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Result<(), String> {
-    let mut url = base(&c.server)?
-        .join("/v1/relay")
-        .map_err(|e| e.to_string())?;
-    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
-    url.set_scheme(scheme).map_err(|_| "连接地址无效")?;
-    let (tx, mut rx) = mpsc::channel::<Outgoing>(32);
     let relay = app.state::<Relay>();
     let mut state = relay.0.lock().await;
     let access = state.connection_access(access_id)?;
     state.stop_channel(&c.channel).await;
     let name = c.channel.clone();
-    let owner = app.clone();
+    let (tx, job) = start(app.clone(), access, c)?;
+    state.connections.insert(name, (tx, job));
+    Ok(())
+}
+
+pub(super) fn start(owner: Host, access: Access, c: Config) -> Result<(mpsc::Sender<Outgoing>, tokio::task::JoinHandle<()>), String> {
+    let mut url = base(&c.server)?.join("/v1/relay").map_err(|e| e.to_string())?;
+    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+    url.set_scheme(scheme).map_err(|_| "连接地址无效")?;
+    let (tx, mut rx) = mpsc::channel::<Outgoing>(32);
     let job = tokio::spawn(async move {
         let mut attempt = 0u32;
         let mut peer_epoch = 0u64;
@@ -212,8 +230,17 @@ pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Resu
                 transmit(&write,Message::Text(json!({"type":"auth","role":"desktop","room":c.room,"token":c.token}).to_string().into()))?;
                 let mut tick=tokio::time::interval(Duration::from_secs(10));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 let authenticated_by=tokio::time::Instant::now()+Duration::from_secs(15);
-                let mut last=Instant::now();let mut ready=false;let mut authenticated_peer=false;let mut seen=super::replay::ReplayWindow::default();
+                let mut last=Instant::now();let mut ready=false;let mut authenticated_peer=false;
+                #[cfg(not(feature = "desktop"))]
+                let mut waiting_hello=false;let mut seen=super::replay::ReplayWindow::default();
+                #[cfg(feature = "desktop")]
                 let mut peer = tokio::sync::watch::channel(()).0;
+                #[cfg(not(feature = "desktop"))]
+                let mut cursor = None;
+                #[cfg(not(feature = "desktop"))]
+                let view = std::sync::Arc::new(tokio::sync::Mutex::new(super::workbench::View::default()));
+                let mut updates = tokio::time::interval(Duration::from_millis(650));
+                updates.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {tokio::select! {
                     _=access.closed()=>return Err("stopped".into()),
                     _=tokio::time::sleep_until(authenticated_by),if !ready=>{
@@ -221,17 +248,37 @@ pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Resu
                     },
                     result = &mut writing => {
                         if result.as_ref().is_err_and(|error| error==crate::relay_io::WRITE_TIMEOUT) {
-                            owner.state::<crate::diagnostics::Diagnostics>().outcome("remote_relay_write_stall",write.write_started(),false);
+                            owner.diagnostics().outcome("remote_relay_write_stall",write.write_started(),false);
                         }
                         return result;
                     },
+                    _=updates.tick(),if cfg!(not(feature = "desktop"))=>{
+                        #[cfg(not(feature = "desktop"))]
+                        if collaboration_enabled(&owner).await && trusted(&owner,&c).as_ref().is_some_and(collaboration_pairing) {
+                            if waiting_hello && !authenticated_peer {
+                                authenticated_peer = true;
+                                transmit_peer(&write,packet(&c,json!({"type":"consent","allowed":true,"scope":"collaboration"}))?)?;
+                            }
+                            if !authenticated_peer { continue; }
+                            let head = owner.store().head()?;
+                            if Some(head) != cursor {
+                                cursor = Some(head);
+                                let selection = view.lock().await.selected.clone();
+                                let result = super::workbench::snapshot(&owner, selection.as_deref(), None).await?;
+                                transmit_peer(&write,packet(&c,json!({"type":"snapshot","result":result}))?)?;
+                            }
+                        }
+                    },
                     _=tick.tick()=>{
                         access.ensure_active()?;
+                        #[cfg(not(feature = "desktop"))]
+                        if !authenticated_peer && !owner.remote.invitation_active(&c.channel).await
+                            && trusted(&owner, &c).is_none() { return Err("stopped".into()); }
                         let elapsed=last.elapsed().as_millis();
                         if elapsed>if ready{45_000}else{15_000}{return Err("连接心跳超时，正在恢复".into());}
                         transmit(&write,Message::Text(json!({"type":"ping"}).to_string().into()))?;
-                        if authenticated_peer && collaboration_access(&owner).await.is_some() && trusted(&owner,&c).as_ref().is_some_and(|settings| effective_scope(settings,true) != "approval") {
-                            transmit_peer(&write,packet(&c,json!({"type":"host_status","availability":owner.state::<crate::remote_availability::Availability>().status()}))?)?;
+                        if authenticated_peer && collaboration_enabled(&owner).await && trusted(&owner,&c).as_ref().is_some_and(|settings| effective_scope(settings,true) != "approval") {
+                            transmit_peer(&write,packet(&c,json!({"type":"host_status","availability":availability(&owner).await}))?)?;
                         }
                     },
                     incoming=read.next()=>{
@@ -241,12 +288,17 @@ pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Resu
                             Some(Ok(Message::Pong(_)))=>{last=Instant::now();},
                             Some(Ok(Message::Text(text)))=>{
                                 last=Instant::now();let Ok(value)=serde_json::from_str::<Value>(&text)else{continue};
-                                if value["type"]=="ready" {ready=true;attempt=0;owner.state::<crate::diagnostics::Diagnostics>().outcome("remote_relay_connected",started,true);}
+                                if value["type"]=="ready" {ready=true;attempt=0;owner.diagnostics().outcome("remote_relay_connected",started,true);}
                                 // Presence can be repeated by Redis refresh. Only an
                                 // actual disconnect invalidates this peer's requests.
                                 if value["type"]=="peer_disconnected" {
-                                    authenticated_peer=false;peer_epoch=peer_epoch.wrapping_add(1);write.set_epoch(peer_epoch);
-                                    peer = tokio::sync::watch::channel(()).0;
+                                    authenticated_peer=false;
+                                    #[cfg(not(feature = "desktop"))]
+                                    { waiting_hello=false; cursor=None; }
+                                    peer_epoch=peer_epoch.wrapping_add(1);write.set_epoch(peer_epoch);
+                                    #[cfg(feature = "desktop")]
+                                    { peer = tokio::sync::watch::channel(()).0; }
+                                    #[cfg(feature = "desktop")]
                                     access.screen.disconnect(&owner, &c);
                                 }
                                 if value["type"]=="packet" && c.key.is_some(){
@@ -254,31 +306,58 @@ pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Resu
                                     let Ok((body,time))=super::crypto::decrypt_timed(c.key.as_deref().unwrap(),&c.room,&value["payload"])else{continue};
                                     if !seen.accept(nonce,time,crate::host_store::now())? {continue;}
                                     if body["type"]=="hello" {
+                                        #[cfg(not(feature = "desktop"))]
+                                        {
+                                            waiting_hello=true;
+                                            owner.remote.hello(&c.channel, body["name"].as_str().unwrap_or("Client")).await;
+                                        }
                                         if let Some(settings)=trusted(&owner,&c) {
                                             authenticated_peer=true;
-                                            let scope=effective_scope(&settings,collaboration_access(&owner).await.is_some());
+                                            #[cfg(feature = "desktop")]
+                                            let scope=effective_scope(&settings,collaboration_enabled(&owner).await);
+                                            #[cfg(not(feature = "desktop"))]
+                                            let scope=if collaboration_pairing(&settings) && collaboration_enabled(&owner).await {"collaboration"} else {"approval"};
                                             let consent=json!({"type":"consent","allowed":true,"scope":consent_scope(scope,&body)});
                                             transmit_peer(&write,packet(&c,consent)?)?;
+                                            #[cfg(not(feature = "desktop"))]
+                                            if scope == "collaboration" {
+                                                cursor = Some(owner.store().head()?);
+                                                let result = super::workbench::snapshot(&owner, None, None).await?;
+                                                transmit_peer(&write,packet(&c,json!({"type":"snapshot","result":result}))?)?;
+                                            }
                                             if matches!(scope,"collaboration"|"collaboration_screen") {
-                                                transmit_peer(&write,packet(&c,json!({"type":"host_status","availability":owner.state::<crate::remote_availability::Availability>().status()}))?)?;
+                                                transmit_peer(&write,packet(&c,json!({"type":"host_status","availability":availability(&owner).await}))?)?;
                                             }
                                         }
                                     }
                                     if body["type"]=="request" {
+                                        #[cfg(not(feature = "desktop"))]
+                                        if !authenticated_peer { continue; }
                                         let method=body["method"].as_str().unwrap_or("");
                                         if method=="desktop_ping" {
-                                            let response=match native(&owner,&c,&access,&body,peer.subscribe()).await {Ok(Some(v))=>v,Ok(None)=>continue,Err(e)=>json!({"type":"response","id":body["id"],"error":e})};
+                                            #[cfg(feature = "desktop")]
+                                            let result = native(&owner,&c,&access,&body,peer.subscribe()).await;
+                                            #[cfg(not(feature = "desktop"))]
+                                            let result = native_server(&owner,&c,&access,&body,view.clone()).await;
+                                            let response=match result {Ok(Some(v))=>v,Ok(None)=>continue,Err(e)=>json!({"type":"response","id":body["id"],"error":e})};
                                             transmit_peer(&write,packet(&c,response)?)?;continue;
                                         }
-                                        if method.starts_with("remote_screen_") || matches!(method,"availability_status"|"availability_update"|"wake_device"|"native_upload_begin"|"native_upload_chunk"|"native_upload_finish"|"native_upload_remove"|"native_run"|"native_tasks"|"native_catalog"|"native_composer"|"native_models"|"native_session_read"|"native_assistant_work"|"native_run_status"|"native_resume"|"native_team_control"|"native_projects"|"native_project_create"|"native_stop"|"native_approval"){
+                                        if cfg!(not(feature = "desktop")) || method.starts_with("remote_screen_") || matches!(method,"availability_status"|"availability_update"|"wake_device"|"native_upload_begin"|"native_upload_chunk"|"native_upload_finish"|"native_upload_remove"|"native_run"|"native_tasks"|"native_catalog"|"native_composer"|"native_models"|"native_session_read"|"native_assistant_work"|"native_run_status"|"native_resume"|"native_team_control"|"native_projects"|"native_project_create"|"native_stop"|"native_approval"){
                                             if requests.len()>=16 {
                                                 write.peer(packet(&c,json!({"type":"response","id":body["id"],"error":"电脑正在处理较多请求，请稍后核对原操作"}))?,false)?;
                                             } else {
                                                 let app=owner.clone();let config=c.clone();let access=access.clone();let request_epoch=peer_epoch;
+                                                #[cfg(feature = "desktop")]
                                                 let peer = peer.subscribe();
+                                                #[cfg(not(feature = "desktop"))]
+                                                let view = view.clone();
                                                 let screen = method.starts_with("remote_screen_");
                                                 requests.spawn(async move {
-                                                    let response=match native(&app,&config,&access,&body,peer).await {
+                                                    #[cfg(feature = "desktop")]
+                                                    let result = native(&app,&config,&access,&body,peer).await;
+                                                    #[cfg(not(feature = "desktop"))]
+                                                    let result = native_server(&app,&config,&access,&body,view).await;
+                                                    let response=match result {
                                                         Ok(Some(v))=>v,
                                                         Ok(None)=>json!({"type":"response","id":body["id"],"error":"不支持的远程操作"}),
                                                         Err(e)=>json!({"type":"response","id":body["id"],"error":e}),
@@ -297,12 +376,15 @@ pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Resu
                     },
                     completed=requests.join_next(),if !requests.is_empty()=>{
                         access.ensure_active()?;
-                        if let Some(Ok((request_epoch,screen,mut response)))=completed {
+                        if let Some(Ok((request_epoch,_screen,response)))=completed {
                             if request_epoch==peer_epoch {
                                 if let Some(settings)=trusted(&owner,&c) {
-                                    if screen && !screen_allowed(&settings) && response.get("result").is_some() {
-                                        response=json!({"type":"response","id":response["id"],"error":super::screen::UNAUTHORIZED});
-                                    }
+                                    #[cfg(not(feature = "desktop"))]
+                                    if !collaboration_pairing(&settings) || !owner.remote_enabled() { continue; }
+                                    #[cfg(feature = "desktop")]
+                                    let response = if _screen && !screen_allowed(&settings) && response.get("result").is_some() {
+                                        json!({"type":"response","id":response["id"],"error":super::screen::UNAUTHORIZED})
+                                    } else { response };
                                     write.send(packet(&c,response)?,false,Some(request_epoch))?;
                                 }
                             }
@@ -311,13 +393,14 @@ pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Resu
                     outgoing=rx.recv()=>{
                         access.ensure_active()?;
                         let Some(outgoing)=outgoing else{return Err("stopped".into())};
-                        if outgoing.grant.as_ref().is_none_or(super::access::Access::active) {
+                        if outgoing.grant.as_ref().is_none_or(Access::active) {
                             write.send(Message::Text(outgoing.text.into()),false,Some(peer_epoch))?;
                         }
                     }
                 }}
             }.await;
-            access.screen.disconnect(&owner, &c);
+            #[cfg(feature = "desktop")]
+                                    access.screen.disconnect(&owner, &c);
             let reason = result.err().unwrap_or_default();
             let operation = match reason.as_str() {
                 "rate limit" => "remote_relay_rate_limit",
@@ -333,8 +416,7 @@ pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Resu
                 "连接心跳超时，正在恢复" => "remote_relay_heartbeat_timeout",
                 _ => "remote_relay_disconnected",
             };
-            owner
-                .state::<crate::diagnostics::Diagnostics>()
+            owner.diagnostics()
                 .outcome(operation, started, false);
             let permanent = matches!(
                 reason.as_str(),
@@ -361,6 +443,66 @@ pub async fn connect(app: AppHandle, access_id: Option<&str>, c: Config) -> Resu
             tokio::time::sleep(Duration::from_millis(delay)).await;
         }
     });
-    state.connections.insert(name, (tx, job));
-    Ok(())
+    Ok((tx, job))
+}
+
+
+#[cfg(feature = "desktop")]
+async fn availability(owner: &Host) -> Value {
+    json!(owner.state::<crate::remote_availability::Availability>().status())
+}
+
+#[cfg(feature = "desktop")]
+async fn collaboration_enabled(owner: &Host) -> bool {
+    collaboration_access(owner).await.is_some()
+}
+
+#[cfg(not(feature = "desktop"))]
+async fn collaboration_enabled(owner: &Host) -> bool {
+    owner.remote_enabled()
+}
+
+#[cfg(not(feature = "desktop"))]
+async fn availability(owner: &Host) -> Value {
+    super::workbench::availability(owner).await
+}
+
+#[cfg(not(feature = "desktop"))]
+fn event(_app: &Host, _c: &Config, _value: Value) {}
+
+#[cfg(not(feature = "desktop"))]
+fn collaboration_pairing(settings: &Value) -> bool {
+    settings.get("scope").is_none() || matches!(settings["scope"].as_str(), Some("collaboration" | "collaboration_screen"))
+}
+
+#[cfg(not(feature = "desktop"))]
+async fn native_server(
+    app: &Host, c: &Config, access: &Access, value: &Value,
+    view: std::sync::Arc<tokio::sync::Mutex<super::workbench::View>>,
+) -> Result<Option<Value>, String> {
+    access.ensure_active()?;
+    let settings = trusted(app, c).ok_or("请先在 Host 确认设备配对")?;
+    let method = value["method"].as_str().unwrap_or("");
+    let result = if method == "desktop_ping" {
+        Ok(json!({"ok":true}))
+    } else {
+        if !app.remote_enabled() || !collaboration_pairing(&settings) {
+            return Err("当前设备未授权 Lumo 远程连接".into());
+        }
+        let mut args = value.get("args").cloned().unwrap_or_else(|| json!({}));
+        if method.starts_with("native_") {
+            if let Some(params) = args.as_object_mut() {
+                params.remove("includePaths");
+                params.remove("includePath");
+            }
+            crate::remote_tasks::dispatch(app, crate::remote_tasks::Caller::Paired(c.room.clone()), method, args).await
+        } else {
+            super::workbench::dispatch(app, &c.room, method, args, view).await
+        }
+    };
+    access.ensure_active()?;
+    Ok(Some(match result {
+        Ok(result) => json!({"type":"response","id":value["id"],"result":result}),
+        Err(error) => json!({"type":"response","id":value["id"],"error":error}),
+    }))
 }

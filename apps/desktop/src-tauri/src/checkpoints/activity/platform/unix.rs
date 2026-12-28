@@ -9,7 +9,15 @@ pub(in crate::checkpoints::activity) struct Lock {
 }
 impl Lock {
     pub fn open(scope: Scope) -> Result<Self, String> {
-        private_directory(scope.runtime.parent().ok_or("工作区活动目录无效")?)?;
+        let runtime_root = scope.runtime.parent().ok_or("工作区活动目录无效")?;
+        #[cfg(not(test))]
+        {
+            // A Server can use a custom profile before the user's default
+            // Lumo directory has ever been created.
+            let lumo_home = runtime_root.parent().ok_or("Lumo 用户目录无效")?;
+            owned_directory(lumo_home, 0o022)?;
+        }
+        private_directory(runtime_root)?;
         private_directory(&scope.runtime)?;
         let file = fs::OpenOptions::new()
             .read(true)
@@ -91,13 +99,17 @@ impl Lock {
     }
 }
 fn private_directory(path: &Path) -> Result<(), String> {
+    owned_directory(path, 0o077)
+}
+
+fn owned_directory(path: &Path, forbidden_mode: u32) -> Result<(), String> {
     if let Err(error) = fs::DirBuilder::new().mode(0o700).create(path) {
         if error.kind() != std::io::ErrorKind::AlreadyExists {
             return Err(failure(error));
         }
     }
     let m = fs::symlink_metadata(path).map_err(failure)?;
-    if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o077 != 0 {
+    if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } || m.mode() & forbidden_mode != 0 {
         return Err("工作区活动目录不是当前用户独占的真实目录".into());
     }
     Ok(())

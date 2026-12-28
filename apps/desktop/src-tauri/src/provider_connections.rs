@@ -223,6 +223,7 @@ pub(crate) fn close_all() {
     for entry in entries().lock().unwrap().drain(..) {
         entry.connection.close();
     }
+    #[cfg(feature = "desktop")]
     crate::engine::skydive_warm::close_all();
 }
 

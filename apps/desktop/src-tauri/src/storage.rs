@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     sync::Mutex,
 };
 pub(crate) fn model_credentials(root: &Path, id: &str) -> Result<credentials::Entry, String> {
@@ -56,93 +56,9 @@ pub(crate) fn set_model_credentials(
     }
     credentials::write_entry(root, &id, Some(&entry))
 }
-pub fn save(path: &Path, value: &Value) -> Result<(), String> {
-    prepare_save(path, value)?.commit(value)
-}
+pub use crate::storage_files::{save, within};
+pub(crate) use crate::storage_files::{prepare_save, PreparedSave};
 
-pub(crate) struct PreparedSave {
-    temporary: PathBuf,
-    path: PathBuf,
-    written: fs::File,
-    committed: bool,
-}
-
-impl PreparedSave {
-    pub(crate) fn commit(mut self, value: &Value) -> Result<(), String> {
-        fs::rename(&self.temporary, &self.path).map_err(|e| e.to_string())?;
-        self.committed = true;
-        #[cfg(unix)]
-        if let Some(parent) = self.path.parent() {
-            fs::File::open(parent)
-                .and_then(|file| file.sync_all())
-                .map_err(|e| format!("文件已替换，但目录同步失败，请重新载入后确认保存状态：{e}"))?;
-        }
-        // fstat the owned file after rename: rename can update ctime. A later
-        // atomic writer has a different inode, so remember still rejects it.
-        if let Ok(metadata) = self.written.metadata() {
-            crate::host_snapshot::remember_saved(&self.path, &metadata, value);
-            crate::plugin_authorization::remember(&self.path, &metadata, value);
-        }
-        Ok(())
-    }
-}
-
-impl Drop for PreparedSave {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = fs::remove_file(&self.temporary);
-        }
-    }
-}
-
-pub(crate) fn prepare_save(path: &Path, value: &Value) -> Result<PreparedSave, String> {
-    use std::io::Write;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
-        if path.file_name().is_some_and(|name| name == "workspace.json") {
-            let mut writer = std::io::BufWriter::with_capacity(64 * 1024, &mut file);
-            serde_json::to_writer(&mut writer, value).map_err(|e| e.to_string())?;
-            writer.flush().map_err(|e| e.to_string())?;
-        } else {
-            let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-            file.write_all(&bytes).map_err(|e| e.to_string())?;
-        }
-        file.sync_all().map_err(|e| e.to_string())?;
-        let written = file;
-        Ok(PreparedSave { temporary: tmp.clone(), path: path.to_path_buf(), written, committed: false })
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
-}
-pub fn within(root: &str, relative: &str) -> Result<PathBuf, String> {
-    let base = fs::canonicalize(root).map_err(|e| e.to_string())?;
-    let path = base.join(relative);
-    let resolved = fs::canonicalize(&path)
-        .or_else(|_| {
-            path.parent()
-                .map(fs::canonicalize)
-                .unwrap_or_else(|| Err(std::io::Error::other("无效路径")))
-                .map(|p| p.join(path.file_name().unwrap_or_default()))
-        })
-        .map_err(|e| e.to_string())?;
-    if !resolved.starts_with(&base) {
-        return Err("路径超出了已选择的工作区".into());
-    }
-    Ok(resolved)
-}
 pub fn read_text(path: &Path) -> Result<String, String> {
     let meta = fs::metadata(path).map_err(|e| e.to_string())?;
     if meta.len() > crate::plugin_contract::contract().limits.asset_bytes as u64 {
@@ -152,7 +68,7 @@ pub fn read_text(path: &Path) -> Result<String, String> {
 }
 fn resource_label(path: &Path, kind: &str, content: &str) -> String {
     if kind == "knowledge" {
-        if let Some(name) = crate::knowledge::label(content) {
+        if let Some(name) = crate::knowledge_manifest::label(content) {
             return name;
         }
     }
@@ -297,7 +213,7 @@ pub fn scan(cwd: &str) -> Vec<Resource> {
                 let Ok(path) = within(cwd, &entry.path().to_string_lossy()) else { continue; };
                 if !skill_paths.insert(path.clone()) { continue; }
                 let Ok(content) = read_text(&path) else { continue; };
-                let name = crate::skills::metadata(&content).ok().and_then(|metadata| metadata.0)
+                let name = crate::skill_metadata::metadata(&content).ok().and_then(|metadata| metadata.0)
                     .unwrap_or_else(|| path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into());
                 result.push(Resource {
                     id: path.to_string_lossy().into(), name, kind: "skill".into(),
@@ -311,6 +227,10 @@ pub fn scan(cwd: &str) -> Vec<Resource> {
     result.dedup_by(|a, b| a.path == b.path);
     result
 }
+#[cfg(feature = "desktop")]
+mod plugin_storage {
+use super::*;
+
 fn plugin_icon_extension(path: &str) -> Result<&str, String> {
     if path.is_empty()
         || !Path::new(path)
@@ -949,3 +869,7 @@ mod deferred_plugin_tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+}
+#[cfg(feature = "desktop")]
+pub use plugin_storage::*;

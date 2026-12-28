@@ -792,7 +792,7 @@ pub(crate) fn bound_output(
         params![id, goal, body],
     )
     .map_err(error)?;
-    Ok(crate::browser_tools::tool_result(
+    Ok(crate::task_inbox::concierge::links::format_result(
         json!({"truncated":true,"outputId":id,"preview":excerpt(&body,4000),"readWith":"concierge.lumo_output，按 offset 分页读取完整原始工具回执"}),
     ))
 }
@@ -800,15 +800,15 @@ pub(crate) fn bound_output(
 #[derive(Default)]
 pub(crate) struct Scheduler(tokio::sync::Notify);
 
-pub(crate) fn wake(app: &AppHandle) {
-    if let Some(scheduler) = app.try_state::<Scheduler>() {
+pub(crate) fn wake(app: &Host) {
+    if let Some(scheduler) = app.concierge_if_ready() {
         scheduler.0.notify_one();
     }
 }
 
-pub(crate) fn start(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let scheduler = app.state::<Scheduler>();
+pub(crate) fn start(app: Host) {
+    crate::worker_host::spawn(async move {
+        let scheduler = app.concierge();
         loop {
             if let Err(reason) = reconcile(&app).await {
                 eprintln!("管家任务检查失败：{reason}");
@@ -819,9 +819,8 @@ pub(crate) fn start(app: AppHandle) {
 }
 
 /// Every pending child is recovered from durable state, independently of ordinary auto-dispatch.
-async fn reconcile(app: &AppHandle) -> Result<(), String> {
-    let hub = app.state::<crate::Hub>();
-    let store = hub.host.clone();
+async fn reconcile(app: &Host) -> Result<(), String> {
+    let store = app.store();
     let mut db = store.connection()?;
     let ids = {
         let mut q=db.prepare("SELECT id FROM lumo_goals g WHERE state='active' OR (state='stopped' AND (
@@ -840,10 +839,11 @@ async fn reconcile(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let data = {
-        let _save = hub.save_lock.lock().await;
-        let file = hub.file.clone();
+        let save = app.save_mutex();
+        let _save = save.lock().await;
+        let file = app.workspace_file();
         let host = store.clone();
-        tauri::async_runtime::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             crate::task_inbox::dispatch::load_snapshot(&file, &host)
         })
         .await
@@ -881,18 +881,17 @@ fn plan_reconciliation(db: &rusqlite::Connection, id: &str) -> Result<GoalReconc
 }
 
 async fn reconcile_goal(
-    app: &AppHandle,
+    app: &Host,
     db: &mut rusqlite::Connection,
     store: &HostStore,
     data: &Value,
     id: &str,
 ) -> Result<(), String> {
-    let hub = app.state::<crate::Hub>();
     let goal = match plan_reconciliation(db, id)? {
         GoalReconciliation::Active(goal) => goal,
         GoalReconciliation::Stop { runs, teams } => {
             for run in runs {
-                if let Some(p) = hub.runs.lock().await.get(&run) {
+                if let Some(p) = app.runs().lock().await.get(&run) {
                     let _ = p.cancel.send(true);
                 }
             }

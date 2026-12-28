@@ -8,6 +8,7 @@ if (process.argv.includes("--version")) {
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const notify = (method, params) => send({ jsonrpc: "2.0", method, params });
 let preparation;
+let failAfterApproval = false;
 for await (const line of createInterface({ input: process.stdin })) {
   const value = JSON.parse(line),
     reply = (result) => send({ jsonrpc: "2.0", id: value.id, result });
@@ -18,7 +19,12 @@ for await (const line of createInterface({ input: process.stdin })) {
         ? "REMOTE_APPROVAL_ACCEPTED"
         : "REMOTE_APPROVAL_DENIED";
     notify("item/agentMessage/delta", { itemId: "answer", delta: text });
-    notify("turn/completed", { turn: { id: "recovery-turn", status: "completed" } });
+    const turn = { id: "recovery-turn", status: "completed" };
+    if (failAfterApproval) {
+      turn.status = "failed";
+      turn.error = { message: "Expected task notification fixture failure" };
+    }
+    notify("turn/completed", { turn });
     continue;
   }
   switch (value.method) {
@@ -40,6 +46,11 @@ for await (const line of createInterface({ input: process.stdin })) {
             role: preparation?.developerInstructions?.includes("QA_ROLE_IDENTITY") || false,
             mcp: Object.hasOwn(preparation?.config?.mcp_servers || {}, "qa_composer"),
             model: preparation?.model,
+            ...(prompt.includes("QA_SESSION_SETTINGS") && {
+              effort: value.params.effort,
+              approvalPolicy: preparation?.approvalPolicy,
+              sandbox: preparation?.sandbox,
+            }),
           }
         : undefined;
       if (prompt.includes("QA_UPLOAD_CHECK") || prompt.includes("QA_FILE_CHECK")) {
@@ -57,8 +68,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       appendFileSync(process.env.LUMO_QA_RUN_LOG, JSON.stringify({ halted, composer }) + "\n");
       reply({ turn: { id: "recovery-turn" } });
       notify("turn/started", { turn: { id: "recovery-turn" } });
-      if (prompt.includes("APPROVE_REMOTE") || prompt.includes("ASK_REMOTE")) {
+      const delivered = prompt.match(/QA_LINKED_ARTIFACT ([^\n]+)/)?.[1];
+      if (!delivered && (prompt.includes("APPROVE_REMOTE") || prompt.includes("ASK_REMOTE"))) {
         const question = prompt.includes("ASK_REMOTE");
+        failAfterApproval = prompt.includes("QA_TASK_NOTICE_FAILURE");
         send({
           jsonrpc: "2.0",
           id: 990,
@@ -79,11 +92,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       notify("item/agentMessage/delta", {
         itemId: "answer",
-        delta: halted
-          ? "RECOVERY_PENDING"
-          : prompt.includes("QA_GOAL")
-            ? "QA_GOAL_COMPLETE\n<lumo-goal>complete</lumo-goal>"
-            : "RECOVERY_COMPLETE",
+        delta: delivered
+          ? `[Delivered report](<${delivered}>)`
+          : halted
+            ? "RECOVERY_PENDING"
+            : prompt.includes("QA_GOAL")
+              ? "QA_GOAL_COMPLETE\n<lumo-goal>complete</lumo-goal>"
+              : prompt.includes("QA_WORKFLOW_REVIEW")
+                ? "Verified workflow delivery\nWORKFLOW_DECISION: PASS"
+                : "RECOVERY_COMPLETE",
       });
       notify("thread/tokenUsage/updated", {
         threadId: "recovery-thread",

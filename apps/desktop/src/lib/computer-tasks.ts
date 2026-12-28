@@ -237,7 +237,11 @@ export function computerTaskClient(deviceId?: string): TaskInboxClient {
   const client = createTaskInboxClient({
     async request<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
       const capabilities = devices.snapshotFor(deviceId)?.snapshot.capabilities;
-      if (!capabilities?.includes("desktop_workspace_v1"))
+      if (
+        !capabilities?.some(
+          (capability) => capability === "desktop_workspace_v1" || capability === "task_inbox_v1",
+        )
+      )
         throw Error(
           t(
             "请更新 {0} 上的 Lumo，以管理完整任务看板。",
@@ -246,7 +250,7 @@ export function computerTaskClient(deviceId?: string): TaskInboxClient {
           ),
         );
       const request = sourceTaskArgs(deviceId, method, args);
-      if (method === "task_inbox_submit" && !capabilities.includes("task_global_automation_v1")) {
+      if (method === "task_inbox_submit" && !capabilities?.includes("task_global_automation_v1")) {
         const proposal = request.args.proposal as TaskInboxProposal;
         proposal.draft.automation = {
           roleMode: "auto",
@@ -337,7 +341,11 @@ export function computerTaskUnavailable(
       "执行电脑暂时无法连接，请重新连接后操作。",
       "Reconnect the host computer to continue.",
     );
-  if (!state.snapshot.capabilities?.includes("desktop_workspace_v1"))
+  if (
+    !state.snapshot.capabilities?.some(
+      (capability) => capability === "desktop_workspace_v1" || capability === "task_inbox_v1",
+    )
+  )
     return t("请更新执行电脑上的 Lumo。", "Update Lumo on the host computer.");
   if (draft.controlPending)
     return t(

@@ -110,10 +110,11 @@ export function splitMessageMentions(text: string, labels: readonly string[] = [
   let start = 0;
   for (const match of text.matchAll(/@/g)) {
     const index = match.index;
+    if (index < start) continue;
     if (index && /[\p{L}\p{N}_@/\\.:+%-]/u.test(text[index - 1])) continue;
     const rest = text.slice(index + 1);
     const known = names.find(
-      (name) => rest.startsWith(name) && !/[\w.-]/.test(rest[name.length] || ""),
+      (name) => rest.startsWith(name) && !/^(?:[\w-]|\.[\w.-])/.test(rest.slice(name.length)),
     );
     const label =
       known ||

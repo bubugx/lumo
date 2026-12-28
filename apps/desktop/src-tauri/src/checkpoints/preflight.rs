@@ -663,6 +663,21 @@ pub(super) fn inspect(store: &HostStore, session: &str, run: &str) -> Result<Pla
     })
 }
 
+pub(crate) fn report(store: &HostStore, file: &Path, session: &str, run: &str) -> Result<Report, String> {
+    let plan = inspect(store, session, run)?;
+    let mut report = plan.report;
+    let conversation = (|| {
+        let snapshot = super::restore::coordinator::load_source(file, store)?;
+        super::restore::coordinator::eligible(store, &snapshot, session, run, &plan.after.root)
+    })();
+    match conversation {
+        Ok(_) => report.conversation_ready = true,
+        Err(reason) => report.conversation_reason = Some(reason),
+    }
+    Ok(report)
+}
+
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn task_checkpoint_preflight(
     state: tauri::State<'_, crate::Hub>,
@@ -672,25 +687,7 @@ pub async fn task_checkpoint_preflight(
     let _save = state.save_lock.lock().await;
     let store = state.host.clone();
     let file = state.file.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut report = inspect(&store, &session_id, &run_id)?.report;
-        let conversation = (|| {
-            let snapshot = crate::host_snapshot::load(&file, &store)?;
-            let plan = inspect(&store, &session_id, &run_id)?;
-            super::restore::coordinator::eligible(
-                &store,
-                &snapshot,
-                &session_id,
-                &run_id,
-                &plan.after.root,
-            )
-        })();
-        match conversation {
-            Ok(_) => report.conversation_ready = true,
-            Err(reason) => report.conversation_reason = Some(reason),
-        }
-        Ok(report)
-    })
-    .await
-    .map_err(failure)?
+    tokio::task::spawn_blocking(move || report(&store, &file, &session_id, &run_id))
+        .await
+        .map_err(failure)?
 }

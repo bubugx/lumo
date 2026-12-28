@@ -105,7 +105,7 @@ fn authorized(
     server: &str,
     agent: bool,
 ) -> bool {
-    let Ok(data) = crate::plugin_tools::snapshot(root) else {
+    let Ok(data) = super::authorization_snapshot(root) else {
         return false;
     };
     let enabled = data["plugins"].as_array().is_some_and(|ps| {
@@ -352,7 +352,7 @@ fn transfer(
     timeout: u64,
 ) -> Result<String, String> {
     let saved = store::valid_session(root, session)?;
-    let data = crate::plugin_tools::snapshot(root)?;
+    let data = super::authorization_snapshot(root)?;
     let cwd = data["workspaces"]
         .as_array()
         .and_then(|ws| ws.iter().find(|w| w["id"] == saved["workspaceId"]))

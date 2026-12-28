@@ -160,7 +160,9 @@ fn validate_mutation(snapshot: &Value, mutation: &Mutation) -> Result<(), String
         } else if matches!(change.collection, Collection::Sessions) {
             if !ids.contains(&change.id) || (!change.value.is_null()
                 && !change.value.as_object().is_some_and(|fields| fields.keys().all(|k|
-                    matches!(k.as_str(), "name" | "renamed" | "archivedAt")))) {
+                    matches!(k.as_str(), "name" | "renamed" | "archivedAt" | "pinnedAt" |
+                        "agentId" | "profileId" | "nativeModel" | "providerInstanceId" |
+                        "reasoningEffort" | "permissionMode" | "mode" | "roleIds" | "execution")))) {
                 return Err("会话元数据变更无效".into());
             }
         } else if !change.value.is_null() && change.value["id"] != change.id {
@@ -264,7 +266,30 @@ pub(crate) fn commit(
     snapshot: &Value,
     mutation: &Mutation,
 ) -> Result<Committed, String> {
-    commit_inner(tx, command, session, kind, snapshot, mutation, true)
+    commit_inner(tx, command, session, kind, snapshot, mutation, Projection::Desktop)
+}
+
+/// A Server can validate the current durable turn at a newer event head
+/// while preserving events that a later desktop renderer still needs to replay.
+#[cfg(not(feature = "desktop"))]
+pub(crate) fn commit_server_checkpoint(
+    tx: &Transaction<'_>,
+    command: &str,
+    session: &str,
+    kind: &str,
+    saved: &Value,
+    mutation: &Mutation,
+    observed_head: u64,
+) -> Result<Committed, String> {
+    commit_inner(tx, command, session, kind, saved, mutation, Projection::Server(observed_head))
+}
+
+#[derive(Clone, Copy)]
+enum Projection {
+    Delta,
+    Desktop,
+    #[cfg(not(feature = "desktop"))]
+    Server(u64),
 }
 
 /// Pure creation can coexist with unread Agent events. It persists only the
@@ -285,7 +310,7 @@ pub(crate) fn commit_creation(
     {
         return Err("增量发布只允许创建会话，不能使已有会话失效".into());
     }
-    commit_inner(tx, command, session, kind, snapshot, mutation, false)
+    commit_inner(tx, command, session, kind, snapshot, mutation, Projection::Delta)
 }
 
 pub(crate) fn commit_archival(
@@ -306,7 +331,7 @@ pub(crate) fn commit_archival(
                 .collect(),
             relocate: Default::default(),
         },
-        false,
+        Projection::Delta,
     )
 }
 
@@ -343,7 +368,7 @@ pub(crate) fn commit_relocations(
             archive: Default::default(),
             relocate,
         },
-        false,
+        Projection::Delta,
     )
 }
 
@@ -360,7 +385,43 @@ pub(crate) fn commit_change(
         archive: Default::default(),
         relocate: Default::default(),
         changes: vec![change],
-    }, false)
+    }, Projection::Delta)
+}
+
+#[cfg(not(feature = "desktop"))]
+pub(crate) fn commit_session_settings(
+    tx: &Transaction<'_>,
+    command: &str,
+    session: &str,
+    snapshot: &Value,
+    settings: Value,
+    reset_context: bool,
+) -> Result<Committed, String> {
+    commit_inner(tx, command, session, "session.settings", snapshot, &Mutation {
+        changes: vec![Change { collection: Collection::Sessions, id: session.into(), value: settings }],
+        invalidate_native: if reset_context { vec![session.into()] } else { vec![] },
+        create: vec![],
+        archive: Default::default(),
+        relocate: Default::default(),
+    }, Projection::Delta)
+}
+
+#[cfg(not(feature = "desktop"))]
+pub(crate) fn commit_scheduled_turn(
+    tx: &Transaction<'_>,
+    command: &str,
+    session: &str,
+    snapshot: &Value,
+    change: Change,
+    created: Value,
+) -> Result<Committed, String> {
+    commit_inner(tx, command, session, "schedule.dispatch", snapshot, &Mutation {
+        create: vec![created],
+        invalidate_native: vec![],
+        archive: Default::default(),
+        relocate: Default::default(),
+        changes: vec![change],
+    }, Projection::Delta)
 }
 
 pub(crate) fn commit_lumo_message(
@@ -376,7 +437,7 @@ pub(crate) fn commit_lumo_message(
         archive: Default::default(),
         relocate: Default::default(),
         changes: vec![Change { collection: Collection::SessionMessages, id: session.into(), value: message }],
-    }, false)
+    }, Projection::Delta)
 }
 
 fn commit_inner(
@@ -386,7 +447,7 @@ fn commit_inner(
     kind: &str,
     snapshot: &Value,
     mutation: &Mutation,
-    checkpoint: bool,
+    projection: Projection,
 ) -> Result<Committed, String> {
     for id in [command, session, kind] {
         host_store::valid_id(id)?;
@@ -418,7 +479,9 @@ fn commit_inner(
         });
     }
     host_store::validate_projection_on(tx, snapshot)?;
-    if !checkpoint && projection_cursor(snapshot)?.is_none() {
+    let cursor = projection_cursor(snapshot)?;
+    let checkpoint = !matches!(projection, Projection::Delta);
+    if !checkpoint && cursor.is_none() {
         return Err("会话尚未迁移执行游标，请在客户端打开工作台后重试创建".into());
     }
     let head: u64 = tx.query_row(
@@ -427,7 +490,12 @@ fn commit_inner(
     ).map_err(failure)?;
     // Never advance a checkpoint past Agent output it has not actually
     // consumed. The coordinator syncs the projection and retries publication.
-    if checkpoint && projection_cursor(snapshot)? != Some(head) {
+    let observed = match projection {
+        Projection::Delta | Projection::Desktop => cursor,
+        #[cfg(not(feature = "desktop"))]
+        Projection::Server(head) => Some(head),
+    };
+    if checkpoint && observed != Some(head) {
         return Err("会话仍有未同步的执行记录，请同步后继续发布；文件不会重复恢复".into());
     }
     let revision = session_revision(snapshot)?
@@ -479,11 +547,16 @@ fn commit_inner(
     )
     .map_err(failure)?;
     if let Some(mut projected) = projected {
-        projected["hostEventCursor"] = json!(event.sequence);
+        let cursor = match projection {
+            Projection::Delta | Projection::Desktop => event.sequence,
+            #[cfg(not(feature = "desktop"))]
+            Projection::Server(_) => cursor.ok_or("尚无可重放的会话投影")?,
+        };
+        projected["hostEventCursor"] = json!(cursor);
         projected["hostSessionRevision"] = json!(revision);
         tx.execute(
             "INSERT INTO host_checkpoint(id,cursor,snapshot,created_at) VALUES(1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor,snapshot=excluded.snapshot,created_at=excluded.created_at",
-            params![event.sequence as i64,projected.to_string(),at as i64],
+            params![cursor as i64,projected.to_string(),at as i64],
         ).map_err(failure)?;
         tx.execute(
             "DELETE FROM host_session_creations WHERE revision<=?1",

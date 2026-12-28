@@ -20,19 +20,7 @@ export interface NotificationChannel {
   config: Record<string, string>;
   configuredSecrets: string[];
 }
-export interface NotificationReceipt {
-  channelId: string;
-  name: string;
-  status: "sent" | "error" | "unknown";
-  detail?: string | null;
-  at: number;
-}
-export interface ScheduleNotification {
-  channelIds: string[];
-  state: "pending" | "sending" | "sent" | "error" | "unknown";
-  receipts?: NotificationReceipt[];
-  detail?: string;
-}
+export type { NotificationReceipt, ScheduleNotification } from "@lumo/protocol/task-center";
 interface Field {
   key: string;
   label: string;

@@ -6,13 +6,12 @@ use crate::{
     host_snapshot,
     host_store::{self, HostStore, StoredEvent},
     types::SingleTurnPreparation,
-    Hub,
+    worker_host::{Host, Services},
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
 
 const KIND: &str = "session.assignment";
 
@@ -411,7 +410,7 @@ fn enqueue(
     Ok((receipts, events))
 }
 
-fn publish(app: &AppHandle, receipts: &[Receipt], events: Vec<StoredEvent>) {
+fn publish(app: &Host, receipts: &[Receipt], events: Vec<StoredEvent>) {
     host_execution::publish(app, events);
     for receipt in receipts {
         host_queue_runtime::start(app.clone(), receipt.session_id.clone());
@@ -419,7 +418,7 @@ fn publish(app: &AppHandle, receipts: &[Receipt], events: Vec<StoredEvent>) {
 }
 
 pub(crate) async fn dispatch(
-    app: &AppHandle,
+    app: &Host,
     run: &std::sync::Arc<Process>,
     tool: &str,
     args: &Value,
@@ -430,8 +429,8 @@ pub(crate) async fn dispatch(
             .as_str()
             .ok_or("缺少派发标识")?
             .to_owned();
-        let store = app.state::<Hub>().host.clone();
-        return tauri::async_runtime::spawn_blocking(move || {
+        let store = app.store();
+        return tokio::task::spawn_blocking(move || {
             let receipt = append_receipt(&store.connection()?, &source, &id)?;
             Ok(json!(receipt))
         })
@@ -453,15 +452,14 @@ pub(crate) async fn dispatch(
         instruction: &instruction,
     };
     input.validate()?;
-    let hub = app.state::<Hub>();
-    let store = hub.host.clone();
-    let file = hub.file.clone();
+    let store = app.store();
+    let file = app.workspace_file();
     let target_id = targets[0].clone();
     let source_id = source.clone();
     let origin_run = run.request.run_id.clone();
     let command_key = format!("session-assignment-{}", input.key());
     let fingerprint = input.fingerprint();
-    let (previous, approved) = tauri::async_runtime::spawn_blocking(move || {
+    let (previous, approved) = tokio::task::spawn_blocking(move || {
         let db = store.connection()?;
         if let Some(receipts) = prior_receipts(&db, &command_key, &fingerprint)? {
             return Ok((receipts.into_iter().next(), Value::Null));
@@ -484,13 +482,14 @@ pub(crate) async fn dispatch(
     .await?;
     let worker = app.clone();
     let run = run.clone();
-    let (receipts, events) = tauri::async_runtime::spawn_blocking(move || {
-        let hub = worker.state::<Hub>();
-        let _lock = hub.save_lock.blocking_lock();
-        let snapshot = host_snapshot::load_compact(&hub.file, &hub.host)?;
+    let (receipts, events) = tokio::task::spawn_blocking(move || {
+        let save = worker.save_mutex();
+        let _lock = save.blocking_lock();
+        let (file, store) = (worker.workspace_file(), worker.store());
+        let snapshot = host_snapshot::load_compact(&file, &store)?;
         enqueue(
-            &hub.host,
-            &hub.file,
+            &store,
+            &file,
             &snapshot,
             Assignment {
                 source: &source,

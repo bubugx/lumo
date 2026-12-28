@@ -2,7 +2,10 @@
 //! operation is performed. Journal acknowledgement and UI invalidation commit
 //! together, so a stale window cannot silently reattach the retired branch.
 use super::*;
-use crate::{host_sessions, host_snapshot, types::CheckpointSeedView, Hub};
+#[cfg(feature = "desktop")]
+use crate::Hub;
+use crate::{host_sessions, types::CheckpointSeedView};
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter, State};
 
 fn unresolved(store: &HostStore, intent: &Intent, saved: &Attempt) -> Result<bool, String> {
@@ -12,7 +15,7 @@ fn unresolved(store: &HostStore, intent: &Intent, saved: &Attempt) -> Result<boo
     })
 }
 
-fn list(store: &HostStore) -> Result<Vec<CheckpointSeedView>, String> {
+pub(crate) fn list(store: &HostStore) -> Result<Vec<CheckpointSeedView>, String> {
     let db = store.connection()?;
     // Filter before LIMIT: previously acknowledged sends must not hide older
     // unresolved records. Only identities are selected; private text stays here.
@@ -38,12 +41,24 @@ fn list(store: &HostStore) -> Result<Vec<CheckpointSeedView>, String> {
     Ok(result)
 }
 
+#[cfg(any(test, feature = "desktop"))]
 fn detach(
     store: &HostStore,
     snapshot: &Value,
     id: &str,
     session: &str,
     run: &str,
+) -> Result<Option<crate::host_store::StoredEvent>, String> {
+    detach_on(store, snapshot, id, session, run, None)
+}
+
+pub(crate) fn detach_on(
+    store: &HostStore,
+    snapshot: &Value,
+    id: &str,
+    session: &str,
+    run: &str,
+    observed_head: Option<u64>,
 ) -> Result<Option<crate::host_store::StoredEvent>, String> {
     for value in [id, session, run] {
         valid_id(value)?;
@@ -79,20 +94,35 @@ fn detach(
             "seed-detach-{}",
             &crate::host_store::fingerprint(&json!([id, session, run]))[..32]
         );
-        host_sessions::commit(
-            &tx,
-            &command,
-            session,
-            "checkpoint.seed.detach",
-            snapshot,
-            &host_sessions::Mutation {
-                changes: vec![],
-                create: vec![],
-                invalidate_native: vec![session.into()],
+        let mutation = host_sessions::Mutation {
+            changes: vec![],
+            create: vec![],
+            invalidate_native: vec![session.into()],
             archive: Default::default(),
-                relocate: Default::default(),
-            },
-        )?
+            relocate: Default::default(),
+        };
+        match observed_head {
+            #[cfg(not(feature = "desktop"))]
+            Some(head) => host_sessions::commit_server_checkpoint(
+                &tx,
+                &command,
+                session,
+                "checkpoint.seed.detach",
+                snapshot,
+                &mutation,
+                head,
+            )?,
+            #[cfg(feature = "desktop")]
+            Some(_) => return Err("桌面端需要已同步的会话投影".into()),
+            None => host_sessions::commit(
+                &tx,
+                &command,
+                session,
+                "checkpoint.seed.detach",
+                snapshot,
+                &mutation,
+            )?,
+        }
         .event
     } else {
         // Deleting a session does not erase uncertain execution evidence or
@@ -106,6 +136,7 @@ fn detach(
     Ok(event)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn task_checkpoint_seed_pending(
     state: State<'_, Hub>,
@@ -116,6 +147,7 @@ pub async fn task_checkpoint_seed_pending(
         .map_err(failure)?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn task_checkpoint_seed_detach(
     app: AppHandle,
@@ -130,7 +162,7 @@ pub async fn task_checkpoint_seed_detach(
     let store = state.host.clone();
     let file = state.file.clone();
     let event = tauri::async_runtime::spawn_blocking(move || {
-        let snapshot = host_snapshot::load(&file, &store)?;
+        let snapshot = crate::host_snapshot::load(&file, &store)?;
         detach(&store, &snapshot, &id, &session_id, &run_id)
     })
     .await

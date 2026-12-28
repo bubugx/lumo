@@ -197,18 +197,18 @@ fn commit_pending(
     Ok(events)
 }
 
-pub(super) async fn sync(app: &AppHandle, parent: &str, goal: &Value) -> Result<(), String> {
+pub(super) async fn sync(app: &Host, parent: &str, goal: &Value) -> Result<(), String> {
     let app2 = app.clone();
     let parent = parent.to_owned();
     let goal = goal.clone();
-    let events = tauri::async_runtime::spawn_blocking(move || {
-        let hub = app2.state::<crate::Hub>();
-        let db = hub.host.connection()?;
-        if pending(&db, &hub.host, &parent, &goal)?.is_empty() {
+    let events = tokio::task::spawn_blocking(move || {
+        let (file, store, save) = (app2.workspace_file(), app2.store(), app2.save_mutex());
+        let db = store.connection()?;
+        if pending(&db, &store, &parent, &goal)?.is_empty() {
             return Ok(vec![]);
         }
-        let _save = hub.save_lock.blocking_lock();
-        let mut snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
+        let _save = save.blocking_lock();
+        let mut snapshot = crate::host_snapshot::load_compact(&file, &store)?;
         if owner(&snapshot, &parent).is_err() {
             return Ok(vec![]);
         }
@@ -216,7 +216,7 @@ pub(super) async fn sync(app: &AppHandle, parent: &str, goal: &Value) -> Result<
         if runtime::load(&tx, goal["id"].as_str().unwrap())?["state"] != "active" {
             return Ok(vec![]);
         }
-        let updates = pending(&tx, &hub.host, &parent, &goal)?;
+        let updates = pending(&tx, &store, &parent, &goal)?;
         let events = commit_pending(&tx, &mut snapshot, &parent, updates)?;
         tx.commit().map_err(error)?;
         Ok::<_, String>(events)

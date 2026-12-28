@@ -384,6 +384,7 @@ fn legacy_cursor_requires_native_migration_and_invalid_recovery_does_not_multipl
     );
 }
 
+#[cfg(feature = "desktop")]
 #[test]
 fn management_receipt_and_delta_survive_reopen_without_replaying_the_write() {
     use crate::personal_tools::{edit_on, Edit};

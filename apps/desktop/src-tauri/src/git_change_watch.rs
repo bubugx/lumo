@@ -69,7 +69,7 @@ fn directory(cwd: String) -> Option<Arc<Directory>> {
     // Recursive registration may walk the whole project. Don't block other roots.
     let (signal, dirty) = watch::channel(None);
     let watched = root.clone();
-    let admin = crate::plugin_git::worktree_git_directory(&root)
+    let admin = crate::git_worktree::worktree_git_directory(&root)
         .and_then(|path| dunce::canonicalize(path).ok())
         .filter(|path| !path.starts_with(&root));
     let watched_admin = admin.clone();
@@ -90,7 +90,7 @@ fn directory(cwd: String) -> Option<Arc<Directory>> {
     }
     directories.retain(|_, directory| directory.strong_count() > 0);
     let (updates, updated) = watch::channel(None);
-    tauri::async_runtime::spawn(relay(dirty, updates));
+    tokio::task::spawn(relay(dirty, updates));
     let directory = Arc::new(Directory {
         updated,
         _watcher: watcher,
@@ -107,7 +107,7 @@ pub(crate) struct Watch {
 
 impl Watch {
     pub(crate) async fn new(cwd: String) -> Option<Self> {
-        let directory = tauri::async_runtime::spawn_blocking(move || directory(cwd))
+        let directory = tokio::task::spawn_blocking(move || directory(cwd))
             .await
             .ok()??;
         let seen = *directory.updated.borrow();

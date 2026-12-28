@@ -239,8 +239,8 @@ jobs:
           - platform: android
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
-    # A cold aarch64 cross-build on the Intel runner can exceed one hour.
-    timeout-minutes: ${{ matrix.platform == 'mac-arm64' && 100 || 60 }}
+    # Cold Linux jobs compile both the standalone and desktop variants.
+    timeout-minutes: ${{ (matrix.platform == 'mac-arm64' || startsWith(matrix.platform, 'linux-')) && 100 || 60 }}
     env:
       CARGO_INCREMENTAL: "0"
       GRADLE_USER_HOME: ${{ github.workspace }}/.tools/gradle
@@ -286,7 +286,10 @@ jobs:
         if: startsWith(matrix.platform, 'linux-') && (github.event_name != 'schedule' || steps.rust-cache.outputs.cache-hit != 'true')
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev xvfb x11-utils libfuse2t64 patchelf rpm squashfs-tools file
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config dpkg-dev file \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libfuse2t64 patchelf squashfs-tools xvfb xauth x11-utils dbus-daemon
       - uses: actions/setup-java@v5
         if: github.event_name != 'schedule' && matrix.platform == 'android'
         with:
@@ -314,7 +317,6 @@ jobs:
         shell: bash
         env:
           LUMO_CARGO_TIMINGS: "1"
-          APPIMAGE_EXTRACT_AND_RUN: "1"
           NODE_OPTIONS: --max-old-space-size=8192
           PLATFORM: ${{ matrix.platform }}
           MODE: ${{ needs.plan.outputs.mode }}
@@ -341,6 +343,42 @@ jobs:
           else
             pnpm run client:build "$PLATFORM"
           fi
+      - name: Verify the packaged Linux Server and desktop AppImage
+        if: startsWith(matrix.platform, 'linux-') && steps.compile.outcome == 'success'
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          shopt -s nullglob
+          appimages=(work/client-output/*-"$PLATFORM"-appimage-*.appimage)
+          server_packages=(work/client-output/*-"$PLATFORM"-deb-*.deb)
+          server_archives=(work/client-output/*-"$PLATFORM"-tar-gz-*.tar.gz)
+          test "${#appimages[@]}" -eq 1
+          test "${#server_packages[@]}" -eq 1
+          test "${#server_archives[@]}" -eq 1
+          bash scripts/verify-linux-server-packages.sh "${server_packages[0]}" "${server_archives[0]}"
+          chmod +x "${appimages[0]}"
+          xvfb-run -a dbus-run-session -- bash scripts/verify-desktop-appimage.sh "${appimages[0]}"
+      - name: Verify the macOS bundle CLI on the matching runner
+        if: steps.compile.outcome == 'success' && ((matrix.platform == 'mac-x64' && runner.arch == 'X64') || (matrix.platform == 'mac-arm64' && runner.arch == 'ARM64'))
+        env:
+          TARGET: ${{ matrix.target }}
+        run: node scripts/verify-installed-cli.mjs "$PWD/apps/desktop/src-tauri/target/$TARGET/release/bundle/macos/Lumo.app/Contents/MacOS/lumo"
+      - name: Verify the Windows installer and registered console command
+        if: matrix.platform == 'windows-x64' && steps.compile.outcome == 'success'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem work/client-output/Lumo-*-windows-x64-*.exe)
+          if ($installers.Count -ne 1) { throw 'Expected one staged Windows installer' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'Lumo CLI Smoke'
+          $installer = Start-Process $installers[0].FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Lumo installer exited $($installer.ExitCode)" }
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path
+          $command = (Get-Command lumo.exe -CommandType Application).Source
+          if ($command -ne (Join-Path $installDir 'cli\lumo.exe')) { throw "Unexpected lumo.exe at $command" }
+          node scripts/verify-installed-cli.mjs $command
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name != 'schedule' && startsWith(matrix.platform, 'mac-') && needs.plan.outputs.mode != 'check'
         with:

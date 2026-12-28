@@ -8,6 +8,7 @@ use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -488,6 +489,7 @@ pub(crate) fn mutate_on(
             [id], |row| row.get(0),
         ).optional().map_err(database)?.flatten();
         if let Some(run) = run {
+            #[cfg(feature = "desktop")]
             crate::task_inbox::concierge::runtime::record_child_result_on(&tx, &run)?;
         }
     }
@@ -521,6 +523,7 @@ pub(crate) fn mutate_on(
     )?);
     Ok((entry, records))
 }
+#[cfg(feature = "desktop")]
 async fn execute(
     app: AppHandle,
     state: State<'_, crate::Hub>,
@@ -536,6 +539,7 @@ async fn execute(
     host_execution::publish(&app, events);
     Ok(entry)
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_queue_list(state: State<'_, crate::Hub>) -> Result<Vec<QueueEntry>, String> {
     let store = state.host.clone();
@@ -543,6 +547,7 @@ pub async fn host_queue_list(state: State<'_, crate::Hub>) -> Result<Vec<QueueEn
         .await
         .map_err(database)?
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_queue_enqueue(
     app: AppHandle,
@@ -560,6 +565,7 @@ pub async fn host_queue_enqueue(
     )
     .await
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_queue_schedule(
     app: AppHandle,
@@ -580,6 +586,7 @@ pub async fn host_queue_schedule(
     crate::host_queue_runtime::start(app, session_id);
     Ok(entry)
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_queue_edit(
     app: AppHandle,
@@ -605,6 +612,7 @@ pub async fn host_queue_edit(
     )
     .await
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_queue_remove(
     app: AppHandle,
@@ -667,6 +675,7 @@ fn reorder(store: &HostStore, command: &str, session: &str, order: Vec<QueueOrde
     tx.commit().map_err(database)?;
     Ok((result,events))
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_queue_reorder(app: AppHandle, state: State<'_, crate::Hub>, command_id:String, session_id:String, order:Vec<QueueOrder>) -> Result<Vec<QueueEntry>,String> {
     let store = state.host.clone();

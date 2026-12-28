@@ -121,6 +121,7 @@ pub fn file(
         reason,
     })
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn task_checkpoint_list(
     state: tauri::State<'_, crate::Hub>,
@@ -132,6 +133,7 @@ pub async fn task_checkpoint_list(
         .await
         .map_err(failure)?
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn task_checkpoint_preview(
     state: tauri::State<'_, crate::Hub>,
@@ -143,6 +145,7 @@ pub async fn task_checkpoint_preview(
         .await
         .map_err(failure)?
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn task_checkpoint_file(
     state: tauri::State<'_, crate::Hub>,

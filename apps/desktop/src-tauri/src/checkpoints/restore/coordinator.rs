@@ -3,9 +3,44 @@
 //! accepts only the persisted projection at the actual host event head. A lost
 //! response never causes a second fork, file transaction or conversation.
 use super::*;
-use crate::{host_snapshot, types::CheckpointRestoreView, Hub};
+use crate::types::CheckpointRestoreView;
+#[cfg(feature = "desktop")]
+use crate::Hub;
 use serde_json::Value;
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter, State};
+
+use tokio::sync::Mutex;
+
+pub(crate) struct Runtime<'a> {
+    pub store: &'a HostStore,
+    pub file: &'a Path,
+    pub path: &'a str,
+    pub operations: &'a Mutex<()>,
+    pub lifecycle: &'a Mutex<()>,
+    pub save: &'a Mutex<()>,
+}
+
+#[cfg(feature = "desktop")]
+impl<'a> From<&'a Hub> for Runtime<'a> {
+    fn from(hub: &'a Hub) -> Self {
+        Self {
+            store: &hub.host,
+            file: &hub.file,
+            path: &hub.path,
+            operations: &hub.checkpoint_ops,
+            lifecycle: &hub.lifecycle,
+            save: &hub.save_lock,
+        }
+    }
+}
+
+pub(crate) fn load_source(file: &Path, store: &HostStore) -> Result<Value, String> {
+    #[cfg(feature = "desktop")]
+    return crate::host_snapshot::load(file, store);
+    #[cfg(not(feature = "desktop"))]
+    return crate::server::checkpoint_source(file, store);
+}
 
 fn view(intent: &Intent) -> CheckpointRestoreView {
     CheckpointRestoreView {
@@ -142,7 +177,7 @@ fn saved_error(store: &HostStore, id: &str, error: &str) {
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn reserve_saved(store: &HostStore, file: &Path, id: &str) -> Result<(), String> {
     let intent = read(&store.connection()?, id)?.ok_or("恢复记录不存在")?;
-    let snapshot = host_snapshot::load(file, store)?;
+    let snapshot = load_source(file, store)?;
     eligible(
         store,
         &snapshot,
@@ -159,11 +194,21 @@ fn reserve_saved(store: &HostStore, file: &Path, id: &str) -> Result<(), String>
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
 fn publish_saved(
     store: &HostStore,
     file: &Path,
     id: &str,
+) -> Result<crate::host_sessions::Committed, String> {
+    publish(store, file, id, false)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn publish(
+    store: &HostStore,
+    file: &Path,
+    id: &str,
+    standalone: bool,
 ) -> Result<crate::host_sessions::Committed, String> {
     let intent = read(&store.connection()?, id)?.ok_or("恢复记录不存在")?;
     // A committed operation can finish even after its source has been removed.
@@ -173,15 +218,24 @@ fn publish_saved(
         return Ok(committed);
     }
     scheduled_work(store, &intent.root)?;
-    let snapshot = host_snapshot::load(file, store)?;
-    let committed = publication::commit(store, id, &snapshot, vec![])?;
+    #[cfg(not(feature = "desktop"))]
+    let committed = if standalone {
+        let (view, saved, head) = crate::server::checkpoint_publication(file, store)?;
+        publication::commit_observed(store, id, &view, vec![], Some((&saved, head)))?
+    } else {
+        publication::commit(store, id, &crate::host_snapshot::load(file, store)?, vec![])?
+    };
+    #[cfg(feature = "desktop")]
+    let committed = {
+        let _ = standalone;
+        publication::commit(store, id, &crate::host_snapshot::load(file, store)?, vec![])?
+    };
     completion::finish(store, id)?;
     Ok(committed)
 }
 
-#[tauri::command]
-pub async fn task_checkpoint_restores(
-    state: State<'_, Hub>,
+pub(crate) fn list(
+    store: &HostStore,
     session_id: Option<String>,
     run_id: Option<String>,
 ) -> Result<Vec<CheckpointRestoreView>, String> {
@@ -194,15 +248,33 @@ pub async fn task_checkpoint_restores(
     if let Some(id) = &run_id {
         valid_id(id)?;
     }
-    let store = state.host.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let db = store.connection()?;
-        let mut q = db.prepare("SELECT id FROM task_checkpoint_restores WHERE (?1 IS NOT NULL AND json_extract(document,'$.session_id')=?1 AND json_extract(document,'$.run_id')=?2) OR (?1 IS NULL AND (state NOT IN ('published','abandoned','failed') OR (state='published' AND COALESCE(json_extract(document,'$.completed'),0)=0) OR (state='failed' AND json_type(document,'$.files')='object' AND COALESCE(json_extract(document,'$.compensated'),0)=0))) ORDER BY rowid DESC LIMIT 30").map_err(failure)?;
-        let ids = q.query_map(params![session_id, run_id], |r| r.get::<_, String>(0)).map_err(failure)?;
-        ids.map(|id| read(&store.connection()?, &id.map_err(failure)?)?.map(|intent| view(&intent)).ok_or("恢复记录不存在".into())).collect()
-    }).await.map_err(failure)?
+    let db = store.connection()?;
+    let mut q = db.prepare("SELECT id FROM task_checkpoint_restores WHERE (?1 IS NOT NULL AND json_extract(document,'$.session_id')=?1 AND json_extract(document,'$.run_id')=?2) OR (?1 IS NULL AND (state NOT IN ('published','abandoned','failed') OR (state='published' AND COALESCE(json_extract(document,'$.completed'),0)=0) OR (state='failed' AND json_type(document,'$.files')='object' AND COALESCE(json_extract(document,'$.compensated'),0)=0))) ORDER BY rowid DESC LIMIT 30").map_err(failure)?;
+    let ids = q
+        .query_map(params![session_id, run_id], |r| r.get::<_, String>(0))
+        .map_err(failure)?;
+    ids.map(|id| {
+        read(&store.connection()?, &id.map_err(failure)?)?
+            .map(|intent| view(&intent))
+            .ok_or("恢复记录不存在".into())
+    })
+    .collect()
 }
 
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn task_checkpoint_restores(
+    state: State<'_, Hub>,
+    session_id: Option<String>,
+    run_id: Option<String>,
+) -> Result<Vec<CheckpointRestoreView>, String> {
+    let store = state.host.clone();
+    tokio::task::spawn_blocking(move || list(&store, session_id, run_id))
+        .await
+        .map_err(failure)?
+}
+
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn task_checkpoint_restore(
     app: AppHandle,
@@ -212,29 +284,48 @@ pub async fn task_checkpoint_restore(
     run_id: String,
     fingerprint: String,
 ) -> Result<CheckpointRestoreView, String> {
+    let result = restore(
+        Runtime::from(state.inner()),
+        id,
+        session_id,
+        run_id,
+        fingerprint,
+    )
+    .await;
+    let _ = app.emit("task-restore-changed", ());
+    result
+}
+
+pub(crate) async fn restore(
+    runtime: Runtime<'_>,
+    id: String,
+    session_id: String,
+    run_id: String,
+    fingerprint: String,
+) -> Result<CheckpointRestoreView, String> {
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
-        let _ = (app, state, id, session_id, run_id, fingerprint);
+        let _ = (runtime, id, session_id, run_id, fingerprint);
         return Err("此系统尚未提供经过验证的工作区恢复锁。".into());
     }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     {
-        let _operation = state.checkpoint_ops.lock().await;
-        let store = state.host.clone();
-        let file = state.file.clone();
+        let _operation = runtime.operations.lock().await;
+        let store = runtime.store.clone();
+        let file = runtime.file.to_owned();
         let sid = session_id.clone();
         let run = run_id.clone();
         let command = id.clone();
         let initial = {
-            let _lifecycle = state.lifecycle.lock().await;
-            let _save = state.save_lock.lock().await;
+            let _lifecycle = runtime.lifecycle.lock().await;
+            let _save = runtime.save.lock().await;
             let store = store.clone();
-            tauri::async_runtime::spawn_blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 // begin binds the exact inputs even on retry; eligibility checks
                 // must not reject an already committed acknowledgement.
                 if read(&store.connection()?, &command)?.is_none() {
                     let plan = preflight::inspect(&store, &sid, &run)?;
-                    let snapshot = host_snapshot::load(&file, &store)?;
+                    let snapshot = load_source(&file, &store)?;
                     eligible(&store, &snapshot, &sid, &run, &plan.after.root)?;
                 }
                 begin(&store, &command, &sid, &run, &fingerprint)
@@ -249,12 +340,11 @@ pub async fn task_checkpoint_restore(
             let store_for_context = store.clone();
             let sid = session_id.clone();
             let run = run_id.clone();
-            let (mut request, boundary) = tauri::async_runtime::spawn_blocking(move || {
-                context::load(&store_for_context, &run, &sid)
-            })
-            .await
-            .map_err(failure)??;
-            let root = state.file.parent().ok_or("应用目录不存在")?;
+            let (mut request, boundary) =
+                tokio::task::spawn_blocking(move || context::load(&store_for_context, &run, &sid))
+                    .await
+                    .map_err(failure)??;
+            let root = runtime.file.parent().ok_or("应用目录不存在")?;
             let key = request
                 .profile
                 .as_mut()
@@ -263,7 +353,7 @@ pub async fn task_checkpoint_restore(
                 .map_err(|_| "无法读取原任务模型密钥，请检查模型设置")?;
             // The recorded request already contains the exact resolved CLI.
             // Do not replace it using the current edited Agent configuration.
-            let path = crate::cli_install::managed_path(root, &state.path);
+            let path = crate::cli_install::managed_path(root, runtime.path);
             let mut secrets = key.clone().into_iter().collect::<Vec<_>>();
             secrets.extend(crate::types::model_header_secrets(request.profile.as_ref()));
             secrets.extend(
@@ -290,11 +380,11 @@ pub async fn task_checkpoint_restore(
                 })?;
             let s = store.clone();
             let command = id.clone();
-            let file = state.file.clone();
+            let file = runtime.file.to_owned();
             {
-                let _lifecycle = state.lifecycle.lock().await;
-                let _save = state.save_lock.lock().await;
-                tauri::async_runtime::spawn_blocking(move || {
+                let _lifecycle = runtime.lifecycle.lock().await;
+                let _save = runtime.save.lock().await;
+                tokio::task::spawn_blocking(move || {
                     provider_ready(&s, &command, fork)?;
                     reserve_saved(&s, &file, &command)
                 })
@@ -303,7 +393,7 @@ pub async fn task_checkpoint_restore(
             }
             let s = store.clone();
             let command = id.clone();
-            tauri::async_runtime::spawn_blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 capture_rescue(&s, &command)?;
                 writer::apply(&s, &command)?;
                 Ok::<_, String>(())
@@ -317,19 +407,16 @@ pub async fn task_checkpoint_restore(
             let s = store.clone();
             let command = id.clone();
             let diagnostic = error.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || {
-                saved_error(&s, &command, &diagnostic)
-            })
-            .await;
-            let _ = app.emit("task-restore-changed", ());
+            let _ =
+                tokio::task::spawn_blocking(move || saved_error(&s, &command, &diagnostic)).await;
             return Err(error);
         }
         let intent = owned(&store, &id, &session_id, &run_id)?;
-        let _ = app.emit("task-restore-changed", ());
         Ok(view(&intent))
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn task_checkpoint_resolve(
     app: AppHandle,
@@ -339,9 +426,31 @@ pub async fn task_checkpoint_resolve(
     run_id: String,
     action: String,
 ) -> Result<CheckpointRestoreView, String> {
+    let result = resolve(Runtime::from(state.inner()), id, session_id, run_id, action).await;
+    let _ = app.emit("task-restore-changed", ());
+    let (view, event) = result?;
+    if let Some(event) = event {
+        let _ = app.emit("host-record", event);
+    }
+    Ok(view)
+}
+
+pub(crate) async fn resolve(
+    runtime: Runtime<'_>,
+    id: String,
+    session_id: String,
+    run_id: String,
+    action: String,
+) -> Result<
+    (
+        CheckpointRestoreView,
+        Option<crate::host_store::StoredEvent>,
+    ),
+    String,
+> {
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
-        let _ = (app, state, id, session_id, run_id, action);
+        let _ = (runtime, id, session_id, run_id, action);
         return Err("此系统尚未提供经过验证的工作区恢复锁。".into());
     }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -349,16 +458,16 @@ pub async fn task_checkpoint_resolve(
         if !["publish", "compensate", "abandon"].contains(&action.as_str()) {
             return Err("未知的恢复处理方式".into());
         }
-        let _operation = state.checkpoint_ops.lock().await;
-        let _lifecycle = state.lifecycle.lock().await;
-        let _save = state.save_lock.lock().await;
-        let store = state.host.clone();
-        let file = state.file.clone();
-        let result = tauri::async_runtime::spawn_blocking(move || {
+        let _operation = runtime.operations.lock().await;
+        let _lifecycle = runtime.lifecycle.lock().await;
+        let _save = runtime.save.lock().await;
+        let store = runtime.store.clone();
+        let file = runtime.file.to_owned();
+        let result = tokio::task::spawn_blocking(move || {
             owned(&store, &id, &session_id, &run_id)?;
             let operation = (|| {
                 let event = match action.as_str() {
-                    "publish" => publish_saved(&store, &file, &id)?.event,
+                    "publish" => publish(&store, &file, &id, cfg!(not(feature = "desktop")))?.event,
                     "compensate" => {
                         writer::compensate(&store, &id)?;
                         None
@@ -385,12 +494,7 @@ pub async fn task_checkpoint_resolve(
         })
         .await
         .map_err(failure)?;
-        let _ = app.emit("task-restore-changed", ());
-        let result = result?;
-        if let Some(event) = result.1 {
-            let _ = app.emit("host-record", event);
-        }
-        Ok(result.0)
+        result
     }
 }
 

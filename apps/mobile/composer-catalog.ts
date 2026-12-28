@@ -5,18 +5,9 @@ export type ComposerScope = {
   sessionId?: string;
   agentId: string;
   workspaceId?: string;
-  background?: boolean;
-  fileQuery?: string;
 };
 export const composerScopeKey = (scope: ComposerScope) =>
-  JSON.stringify([
-    scope.deviceId,
-    scope.agentId,
-    scope.workspaceId || scope.sessionId || "",
-    scope.background === true,
-    scope.fileQuery || "",
-    scope.background ? scope.sessionId || "" : "",
-  ]);
+  JSON.stringify([scope.deviceId, scope.agentId, scope.workspaceId || scope.sessionId || ""]);
 export function composerToken(text: string, caret: number) {
   const match = /(?:^|\s)([@＠/／])([^\s@＠/／]*)$/u.exec(text.slice(0, caret));
   if (match && /[/／]/u.test(match[1]) && text.slice(0, caret - match[2].length - 1).trim())

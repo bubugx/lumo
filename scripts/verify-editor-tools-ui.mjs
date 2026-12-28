@@ -555,7 +555,7 @@ try {
   );
   await modePage
     .locator(".workspace-file-sidebar")
-    .getByRole("button", { name: "文件", exact: true })
+    .getByRole("tab", { name: "文件", exact: true })
     .click();
   await modePage.locator(".workspace-file-row").filter({ hasText: "example.ts" }).first().click();
   await modePage.waitForFunction(
@@ -990,7 +990,7 @@ try {
   );
   await page
     .locator(".workspace-file-sidebar")
-    .getByRole("button", { name: "文件", exact: true })
+    .getByRole("tab", { name: "文件", exact: true })
     .click();
   await page.getByRole("button", { name: "打开项目终端", exact: true }).click();
   const native = await page.locator(".extension-native-host").elementHandle();
@@ -1201,19 +1201,14 @@ try {
   console.log(
     "PASS repeated small overlays expose only their own native cutout and keep editor pixels live without snapshots",
   );
-  await page
-    .locator(".workspace-file-sidebar")
-    .getByRole("button", { name: "折叠文件列表", exact: true })
-    .click();
+  const fileToolbar = page.locator(".workspace-file-header");
+  const fileSidebar = page.locator(".workspace-file-sidebar");
+  await fileToolbar.getByRole("button", { name: "折叠文件列表", exact: true }).click();
+  await fileSidebar.waitFor({ state: "hidden" });
   assert.equal(
-    await page.locator(".workspace-file-sidebar.is-collapsed button").count(),
+    await fileToolbar.getByRole("button", { name: "调整查看器布局", exact: true }).count(),
     1,
-    "collapsed file rail has extra controls",
-  );
-  assert.equal(
-    await page.getByRole("button", { name: "调整查看器布局", exact: true }).count(),
-    0,
-    "collapsed file rail still shows layout control",
+    "layout control is unavailable while the file list is collapsed",
   );
   await manager.click();
   await page.waitForFunction(
@@ -1227,17 +1222,9 @@ try {
       !document.querySelector(".workspace-file-sidebar").hasAttribute("data-native-placeholder") &&
       !document.querySelector(".extension-panel-frame"),
   );
-  assert.equal(
-    await page
-      .locator(".workspace-file-sidebar")
-      .getByRole("button", { name: "展开文件列表", exact: true })
-      .count(),
-    1,
-  );
-  await page
-    .locator(".workspace-file-sidebar")
-    .getByRole("button", { name: "展开文件列表", exact: true })
-    .click();
+  await fileSidebar.waitFor({ state: "hidden" });
+  await fileToolbar.getByRole("button", { name: "展开文件列表", exact: true }).click();
+  await fileSidebar.waitFor({ state: "visible" });
   await page.evaluate(() => {
     window.qaNoSnapshot = true;
   });

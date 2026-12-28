@@ -7,6 +7,17 @@ edition = "2021"
 default-run = "lumo"
 
 [features]
+default = ["desktop"]
+desktop = [
+    "dep:tauri",
+    "dep:tauri-build",
+    "dep:embed-resource",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-global-shortcut",
+    "dep:tauri-plugin-notification",
+    "dep:tauri-plugin-opener",
+    "dep:tauri-plugin-updater",
+]
 windows-cli = ["dep:winreg", "windows-sys/Win32_System_Environment"]
 
 [[bin]]
@@ -16,18 +27,19 @@ required-features = ["windows-cli"]
 
 [lib]
 name = "lumo_lib"
+path = "src/runtime_lib.rs"
 crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = [], optional = true }
 flate2 = "1"
-embed-resource = "3"
+embed-resource = { version = "3", optional = true }
 [dependencies]
-tauri = { version = "2", features = ["macos-private-api", "unstable"] }
-tauri-plugin-dialog = "2"
-tauri-plugin-global-shortcut = "2"
-tauri-plugin-opener = "2"
-tauri-plugin-updater = "2"
-tauri-plugin-notification = "2"
+tauri = { version = "2", features = ["macos-private-api", "unstable"], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-global-shortcut = { version = "2", optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2", optional = true }
+tauri-plugin-notification = { version = "2", optional = true }
 dirs = "7"
 dunce = "1"
 clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }

@@ -1,7 +1,9 @@
 use super::*;
 use crate::{host_store::HostStore, types::RunRequest};
 use std::path::PathBuf;
-use tauri::{Emitter, Manager};
+use crate::worker_host::{Host, Services};
+#[cfg(feature = "desktop")]
+use tauri::Emitter;
 
 /// Queue dispatch may precede the renderer's debounced snapshot save. Bind the
 /// durable user turn by identity and semantic digest rather than guessing from the expanded prompt.
@@ -409,26 +411,29 @@ async fn analyze_turn(
         .map_err(err)?;
     Ok(count)
 }
-pub fn start_worker(app: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
+pub fn start_worker(app: Host) {
+    crate::worker_host::spawn(async move {
         let mut last_prune = std::time::Instant::now();
         loop {
             tokio::time::sleep(Duration::from_secs(15)).await;
-            let hub = app.state::<crate::Hub>();
-            let root = hub.file.parent().unwrap_or(Path::new(".")).to_path_buf();
+            let file = app.workspace_file();
+            let Some(root) = file.parent().map(Path::to_path_buf) else {
+                return;
+            };
             let recovery_root = root.clone();
-            let host = hub.host.clone();
+            let host = app.store();
             let started = std::time::Instant::now();
-            let recovered = tauri::async_runtime::spawn_blocking(move || {
+            let recovered = tokio::task::spawn_blocking(move || {
                 let recovered = recover(&recovery_root, &host)?;
                 let consolidated = MemoryStore::open(&recovery_root)?.consolidate_missing()?;
                 Ok::<_, String>(recovered + consolidated)
             })
             .await;
-            let diagnostic = app.state::<crate::diagnostics::Diagnostics>();
+            let diagnostic = app.diagnostics();
             match recovered {
                 Ok(Ok(count)) if count > 0 => {
                     diagnostic.outcome("memory_consolidate", started, true);
+                    #[cfg(feature = "desktop")]
                     let _ = app.emit("memory-changed", ());
                 }
                 Ok(Ok(_)) => {}
@@ -437,14 +442,14 @@ pub fn start_worker(app: tauri::AppHandle) {
             if last_prune.elapsed() > Duration::from_secs(3600) {
                 last_prune = std::time::Instant::now();
                 let dir = root.clone();
-                let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = tokio::task::spawn_blocking(move || {
                     MemoryStore::open(&dir)?.prune(true)
                 })
                 .await;
             }
             // The analyzer is serial and sleeps between batches; it never queues Agent launches.
             let check_root = root.clone();
-            let analyze_needed = tauri::async_runtime::spawn_blocking(move || {
+            let analyze_needed = tokio::task::spawn_blocking(move || {
                 let store = MemoryStore::open(&check_root)?;
                 let settings = store.settings()?;
                 let count: i64 = store
@@ -463,13 +468,13 @@ pub fn start_worker(app: tauri::AppHandle) {
             if !matches!(analyze_needed, Ok(Ok(true))) {
                 continue;
             }
-            if hub.runs.lock().await.values().any(|p| !*p.done.borrow()) {
+            if app.runs().lock().await.values().any(|p| !*p.done.borrow()) {
                 continue;
             }
-            let file = hub.file.clone();
-            let host = hub.host.clone();
-            let Ok(_guard) = hub.save_lock.try_lock() else { continue };
-            let value = tauri::async_runtime::spawn_blocking(move || {
+            let host = app.store();
+            let save = app.save_mutex();
+            let Ok(_guard) = save.try_lock() else { continue };
+            let value = tokio::task::spawn_blocking(move || {
                 crate::host_snapshot::load_compact(&file, &host)
             })
             .await;
@@ -480,12 +485,13 @@ pub fn start_worker(app: tauri::AppHandle) {
             };
             let started = std::time::Instant::now();
             let analyzed = analyze(root, snapshot).await;
-            app.state::<crate::diagnostics::Diagnostics>().outcome(
+            app.diagnostics().outcome(
                 "memory_analyze",
                 started,
                 analyzed.is_ok(),
             );
-            let _ = app.emit("memory-changed", ());
+            #[cfg(feature = "desktop")]
+                    let _ = app.emit("memory-changed", ());
         }
     });
 }

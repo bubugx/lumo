@@ -49,7 +49,7 @@ export function FileToolbar(props: ToolbarProps) {
   return null;
 }
 
-export function FileToolbarHeader() {
+export function FileToolbarHeader({ children }: { children: ReactNode }) {
   const {
     modes,
     reveal,
@@ -154,6 +154,7 @@ export function FileToolbarHeader() {
           />
         </span>
       )}
+      {children}
     </div>
   );
 }

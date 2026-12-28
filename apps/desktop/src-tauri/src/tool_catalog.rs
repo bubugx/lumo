@@ -18,6 +18,7 @@ fn module_instructions(id:&str)->&'static str {
   "activity"=>"用 activity_list 读取实际活动和等待原因。若任务属于管家，结合 lumo_task 核对验收阶段。",
   "concierge"=>crate::task_inbox::concierge::INSTRUCTIONS,
   "lumo"=>"先用 lumo_guide 查询能力与使用步骤，再按当前用户目标提出方案。指南只读，不授予执行权限；需要实施时遵守用户请求及相关模块 instructions。",
+  #[cfg(feature = "desktop")]
   "skills"=>crate::skills::online::INSTRUCTIONS,
   "gateway"=>"用 gateway_graph 按需读取调用记录和调用链；记录只含元数据，不含工具参数、结果正文或凭据。running 表示尚未收到最终回执。",
   "sessions"=>"用 session_list/get 核对目标会话。查找本会话原始记录时，用 session_search 传 sessionId=current；读取明确引用的会话时使用引用中的 ID。会话 @ 引用随当前会话执行。用户明确要求委派时，先分析请求并整理目标、必要背景、约束和交付要求，再用 session_send 向现有单人会话派发这份交接指令，稳定复用 commandId；queued 表示已入队，用 session_assignment_get 和 queuedRunId 核对实际状态。创建空会话不启动执行，修改需要最新 revision；归档或删除前停止任务，当前来源会话不能删除。",
@@ -38,7 +39,7 @@ fn module_instructions(id:&str)->&'static str {
 #[derive(Clone)]
 struct Module { id:String, label:String, description:String, source:Value, tools:Vec<Value>, declared:Vec<Value> }
 #[derive(Default)]
-pub(crate) struct Gateway { pub(crate) sources:Vec<Value>, pub(crate) loaded:BTreeMap<String,BTreeSet<String>>, pub(crate) host:Option<crate::tool_gateway::Context>, browser_client:std::sync::OnceLock<reqwest::Client>, timings:bool, skydive_tools:bool }
+pub(crate) struct Gateway { pub(crate) sources:Vec<Value>, pub(crate) loaded:BTreeMap<String,BTreeSet<String>>, #[cfg(feature = "desktop")] pub(crate) host:Option<crate::tool_gateway::Context>, browser_client:std::sync::OnceLock<reqwest::Client>, timings:bool, skydive_tools:bool }
 fn brief(text:&str,max:usize)->String {text.chars().take(max).collect()}
 fn output(value:Value)->Value { json!({"content":[{"type":"text","text":value.to_string()}]}) }
 fn error(message:impl AsRef<str>)->Value {json!({"isError":true,"content":[{"type":"text","text":message.as_ref()}]})}
@@ -92,6 +93,7 @@ fn is_skydive_tool(name: &str) -> bool {
    "computer_key" | "computer_batch")
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) fn skydive_tool_schemas() -> impl Iterator<Item = Value> {
     crate::computer_tools::tools().into_iter().filter_map(|mut tool| {
         if !tool["name"].as_str().is_some_and(is_skydive_tool) { return None; }
@@ -106,7 +108,9 @@ impl Gateway {
   self.skydive_tools && is_skydive_tool(name)
  }
  fn advertised_tools(&self)->Value {
+  #[allow(unused_mut)]
   let mut tools=entry_tools();
+  #[cfg(feature = "desktop")]
   if self.skydive_tools {
    tools.as_array_mut().unwrap().extend(skydive_tool_schemas());
   }
@@ -117,6 +121,7 @@ impl Gateway {
   let matches=modules.iter().filter(|m|m.tools.iter().any(|t|t["name"]==name)).map(|m|m.id.clone()).collect::<Vec<_>>();
   if matches.len()!=1 {return Err("工具未注册、已撤销或名称冲突".into());}Ok(matches[0].clone())
  }
+ #[cfg(feature = "desktop")]
  pub(crate) fn local(context:crate::tool_gateway::Context, sources:Vec<Value>)->Self {Self{host:Some(context),sources,..Default::default()}}
 
  fn catalog(&self)->Result<Vec<Module>,String> { self.catalog_for(None) }
@@ -126,6 +131,7 @@ impl Gateway {
   let mut modules=if selected.is_none_or(|id|id=="lumo"){vec![lumo::module()]}else{vec![]};
   for source in &self.sources {
    let a=&source["args"];
+   #[cfg(feature = "desktop")]
    if let Some(id)=selected {
     let relevant=match a[0].as_str().unwrap_or("") {
      "--browser-mcp"=>matches!(id,"concierge"|"schedules"|"team_context"|"task_inbox"|"devices"|"browser"|"terminal"|"office"|"computer"|"skills"|"resources"|"roles"|"workflows"|"sessions"|"gateway"|"a2a") || crate::personal_tools::handles(id),
@@ -136,6 +142,17 @@ impl Gateway {
    }
    match a[0].as_str().unwrap_or("") {
     "--browser-mcp"=>{
+     #[cfg(not(feature = "desktop"))]
+     if selected.is_none_or(|id| id.starts_with("plugin:")) {
+      if let (Some(root), Some(session)) = (source["serverPluginRoot"].as_str(), source["serverPluginSession"].as_str()) {
+       for (id, tools) in crate::server_plugins::catalog(Path::new(root), session)? {
+        if selected.is_some_and(|selected| selected != id) { continue; }
+        let label = id.trim_start_matches("plugin:").to_string();
+        let declared = tools.iter().map(|tool| json!({"name":tool["name"],"description":brief(tool["description"].as_str().unwrap_or(""),140)})).collect();
+        modules.push(Module { id, label, description:"Server 原生插件工具".into(), source:source.clone(), tools, declared });
+       }
+      }
+     }
      if selected.is_none_or(|id| id == "a2a") {
       let tools=crate::browser_tools::tools().as_array().unwrap().iter().filter(|tool|tool["name"].as_str().is_some_and(|name|name.starts_with("a2a_"))).cloned().collect();
       modules.push(Module{id:"a2a".into(), label:"A2A Agent 配置".into(), description:"查询、新增和更新远端 A2A Agent 连接、Agent Card、请求头和令牌 agent configure remote endpoint header 创建 修改 静态配置".into(), source:source.clone(),tools,declared:vec![]});
@@ -147,11 +164,17 @@ impl Gateway {
       if !tools.is_empty(){modules.push(Module{id:id.into(),label:label.into(),description:description.into(),source:source.clone(),tools,declared:vec![]});}
      }
     }
-    "--memory-mcp"|"--knowledge-mcp"=>{
-     let memory=a[0]=="--memory-mcp";
-     let response=if memory {crate::memory::rpc(&rpc_request("tools/list"),Path::new(a[1].as_str().ok_or("记忆配置无效")?),a[2].as_str().unwrap_or(""),a[3].as_str().unwrap_or(""))} else {crate::knowledge::rpc(&rpc_request("tools/list"),Path::new(a[1].as_str().ok_or("知识库配置无效")?),&serde_json::from_str::<Vec<String>>(a[2].as_str().unwrap_or("[]")).map_err(|_|"知识库范围无效")?)}.ok_or("工具目录无效")?;
-     modules.push(Module{id:if memory{"memory"}else{"knowledge"}.into(),label:if memory{"会话记忆"}else{"项目知识库"}.into(),description:if memory{"用户偏好、历史经验和证据 memory recall search 记忆 偏好"}else{"已授权知识文档的检索、片段和来源 knowledge documents search 知识 文档"}.into(),source:source.clone(),tools:response["result"]["tools"].as_array().cloned().unwrap_or_default(),declared:vec![]});
+    "--memory-mcp"=>{
+     if selected.is_some_and(|id| id != "memory") {continue;}
+     let response=crate::memory::rpc(&rpc_request("tools/list"),Path::new(""),"","").ok_or("记忆工具目录无效")?;
+     modules.push(Module{id:"memory".into(),label:"会话记忆".into(),description:"用户偏好、历史经验和证据 memory recall search 记忆 偏好".into(),source:source.clone(),tools:response["result"]["tools"].as_array().cloned().unwrap_or_default(),declared:vec![]});
     }
+    "--knowledge-mcp"=>{
+     if selected.is_some_and(|id| id != "knowledge") {continue;}
+     let response=crate::knowledge::rpc(&rpc_request("tools/list"),Path::new(a[1].as_str().ok_or("知识库配置无效")?),&serde_json::from_str::<Vec<String>>(a[2].as_str().unwrap_or("[]")).map_err(|_|"知识库范围无效")?).ok_or("工具目录无效")?;
+     modules.push(Module{id:"knowledge".into(),label:"项目知识库".into(),description:"已授权知识文档的检索、片段和来源 knowledge documents search 知识 文档".into(),source:source.clone(),tools:response["result"]["tools"].as_array().cloned().unwrap_or_default(),declared:vec![]});
+    }
+    #[cfg(feature = "desktop")]
     "--plugin-mcp"=>{
      let data=crate::plugin_tools::snapshot(Path::new(a[1].as_str().ok_or("插件配置无效")?))?;
      let session=a[2].as_str().unwrap_or("");
@@ -259,10 +282,11 @@ impl Gateway {
   if read_only && (tool["annotations"]["readOnlyHint"] != true || tool["annotations"]["destructiveHint"] == true) {
    return Err("tools_read 仅允许明确声明的只读工具；写操作请使用 tools_call".into());
   }
-  crate::plugin_tools::validate_input(&tool["inputSchema"],&args["arguments"],0)?;
+  crate::tool_input::validate_input(&tool["inputSchema"],&args["arguments"],0)?;
   if module == "lumo" && name == "lumo_guide" {
    return Ok(output(lumo::guide(modules, args["arguments"]["question"].as_str().unwrap_or(""))));
   }
+  #[cfg(feature = "desktop")]
   if let Some(context)=&self.host {
    return crate::tool_gateway::execute(context,module,tool,&args["arguments"],id,&m.source).await;
   }
@@ -275,6 +299,8 @@ impl Gateway {
    let reply:Value=client.post(route["url"].as_str().ok_or("网关地址无效")?).bearer_auth(route["token"].as_str().unwrap_or("")).json(&json!({"method":"gateway_call","args":args,"callId":id})).send().await.map_err(|_|"网关连接中断，结果待核对")?.error_for_status().map_err(|_|"任务已结束或网关已失效")?.json().await.map_err(|_|"网关回执无效")?;
    return if let Some(e)=reply.get("error") {Err(e.as_str().unwrap_or("工具调用失败").into())} else {Ok(reply["result"].clone())};
   }
+  #[cfg(feature = "desktop")]
+  {
   let request=json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args["arguments"]}});
   let a=&m.source["args"];
   let response=match a[0].as_str().unwrap_or("") {
@@ -296,6 +322,9 @@ impl Gateway {
   }.ok_or("工具没有返回回执")?;
   if let Some(error)=response.get("error"){return Err(brief(&error.to_string(),500));}
   Ok(response["result"].clone())
+  }
+  #[cfg(not(feature = "desktop"))]
+  Err("未知工具来源".into())
  }
  pub(crate) async fn rpc(&mut self,req:&Value)->Option<Value> {
   let id=req.get("id")?;
@@ -309,7 +338,7 @@ impl Gateway {
     let mut dispatch_ms=0.0;
     let outcome=async {
      let specs=self.advertised_tools();let spec=specs.as_array().unwrap().iter().find(|t|t["name"]==name).ok_or("未知工具入口")?;
-     crate::plugin_tools::validate_input(&spec["inputSchema"],args,0)?;
+     crate::tool_input::validate_input(&spec["inputSchema"],args,0)?;
      let direct=self.skydive_tool(name);
      let direct_args=direct.then(||json!({"module":"computer","tool":name,"arguments":args}));
      let args=direct_args.as_ref().unwrap_or(args);
@@ -365,7 +394,7 @@ pub(crate) fn serve_stdio() {
  }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
  #[tokio::test]
  async fn host_and_plugin_tools_use_the_same_authenticated_gateway_route() {
@@ -472,18 +501,18 @@ mod tests {
   let mut args = json!({
    "requestId": "check-1", "title": "Review report", "instruction": "Review the import report"
   });
-  crate::plugin_tools::validate_input(schema, &args, 0).unwrap();
+  crate::tool_input::validate_input(schema, &args, 0).unwrap();
   for stage in ["clarify", "ready", "running", "review", "done"] {
    args["stage"] = json!(stage);
-   crate::plugin_tools::validate_input(schema, &args, 0).unwrap();
+   crate::tool_input::validate_input(schema, &args, 0).unwrap();
   }
   for invalid in [Value::Null, json!("pending"), json!("dismissed")] {
    args["stage"] = invalid;
-   assert!(crate::plugin_tools::validate_input(schema, &args, 0).is_err());
+   assert!(crate::tool_input::validate_input(schema, &args, 0).is_err());
   }
   args["stage"] = json!("ready");
   args["state"] = json!("started");
-  assert!(crate::plugin_tools::validate_input(schema, &args, 0).is_err());
+  assert!(crate::tool_input::validate_input(schema, &args, 0).is_err());
  }
 
  #[tokio::test]

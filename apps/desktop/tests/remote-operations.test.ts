@@ -53,6 +53,10 @@ test("workspace search scans once across pages and invalidates on query, body or
 test("remote transcript carries reference labels and distinguishes diagnostics from partial replies", async () => {
   const { id } = await request("new_session", { agentId: "codex" });
   useHub.setState({
+    agents: [
+      ...seed.agents,
+      { ...seed.agents[0], id: "merlin", name: "Merlin 排查助手", protocol: "a2a" },
+    ],
     resources: [
       { id: "guide", name: "设计 说明", kind: "skill", path: "/private/guide", content: "PRIVATE" },
     ],
@@ -66,14 +70,34 @@ test("remote transcript carries reference labels and distinguishes diagnostics f
         role: "user",
         name: "你",
         time: 1,
-        mentionIds: ["resource:guide", "directory:/private/src/", "file:/private/设计 说明.md"],
-        blocks: [{ id: "question-text", type: "text", text: "使用 @设计 说明 和 @src/ 继续" }],
+        mentionIds: [
+          "resource:guide",
+          "directory:/private/src/",
+          "file:/private/设计 说明.md",
+          "a2a:merlin",
+        ],
+        blocks: [
+          {
+            id: "question-text",
+            type: "text",
+            text: "使用 @设计 说明 和 @src/ 继续，请 @Merlin 排查助手核对。",
+          },
+        ],
+      },
+      {
+        id: "named-mention",
+        role: "user",
+        name: "你",
+        time: 2,
+        mentionIds: ["a2a:merlin"],
+        mentionNames: ["Merlin 历史助手"],
+        blocks: [{ id: "named-mention-text", type: "text", text: "@Merlin 历史助手分析一下" }],
       },
       {
         id: "reply",
         role: "assistant",
         name: "Codex",
-        time: 2,
+        time: 3,
         status: "error",
         sendError: "模型服务连接失败，执行已停止。",
         blocks: [
@@ -84,8 +108,17 @@ test("remote transcript carries reference labels and distinguishes diagnostics f
     ],
   }));
   const snapshot = await request("snapshot", { sessionId: id });
-  const [question, reply] = snapshot.sessions.find((session: any) => session.id === id)!.messages;
-  expect(question.mentionNames).toEqual(["设计 说明", "src/", "src", "设计 说明.md"]);
+  const [question, historical, reply] = snapshot.sessions.find(
+    (session: any) => session.id === id,
+  )!.messages;
+  expect(question.mentionNames).toEqual([
+    "设计 说明",
+    "src/",
+    "src",
+    "设计 说明.md",
+    "Merlin 排查助手",
+  ]);
+  expect(historical.mentionNames).toEqual(["Merlin 历史助手"]);
   expect(reply.sendError).toBe("模型服务连接失败，执行已停止。");
   expect(reply.blocks).toEqual([
     expect.objectContaining({ id: "partial", text: "已保留本轮改动。", status: undefined }),

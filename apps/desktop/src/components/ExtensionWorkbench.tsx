@@ -14,6 +14,7 @@ import {
   registerExtensionHost,
   type ExtensionDownload,
   type ExtensionEditorState,
+  type ExtensionPanel,
   type CodeEditorLocation,
 } from "../lib/editor-extensions";
 import { useHub } from "../lib/store";
@@ -36,7 +37,6 @@ type Dock = {
   side: "left" | "right";
   width: number;
   visible: boolean;
-  collapsed: boolean;
   terminal?: "left" | "right" | "bottom";
   terminalHeight: number;
 };
@@ -103,9 +103,9 @@ export function ExtensionWorkbench({
   onStateChange: (state: ExtensionEditorState) => void;
   onPrepared: (connection: { id: string; document: string } | undefined) => void;
   toolbar: ReactNode;
-  panel?: "extensions" | "search";
-  onPanelChange: (panel: "extensions" | "search" | undefined) => void;
-  onPanelLayout: (panel: "extensions" | "search" | undefined, pending: boolean) => void;
+  panel?: ExtensionPanel;
+  onPanelChange: (panel: ExtensionPanel | undefined) => void;
+  onPanelLayout: (panel: ExtensionPanel | undefined, pending: boolean) => void;
   sidebarWidth: number;
   onSidebarWidth: (width: number) => void;
   trackSidebar: boolean;
@@ -117,6 +117,7 @@ export function ExtensionWorkbench({
   const file = tab.files?.find(
     (file) =>
       file.id === tab.activeFileId &&
+      !file.gitDiff &&
       file.view !== "preview" &&
       extensionEditorFile(file.path, file.diff),
   );
@@ -162,7 +163,7 @@ export function ExtensionWorkbench({
     dock,
   };
   const pendingFocus = useRef(false);
-  const appliedPanel = useRef<"extensions" | "search" | undefined>(undefined);
+  const appliedPanel = useRef<ExtensionPanel>(undefined);
   const applyingPanel = useRef(false);
   const sawPanel = useRef(false);
   const pendingOpen = useRef(0);
@@ -255,6 +256,7 @@ export function ExtensionWorkbench({
       const viewer = dock.tabs.find((item) => item.id === current.current.tab.id);
       let saved = false;
       for (const file of viewer?.files || []) {
+        if (file.gitDiff) continue;
         if (file.dirty && !dirty.has(file.path)) saved = true;
         if (!!file.dirty !== dirty.has(file.path))
           dock.markFileDirty(current.current.tab.id, file.id, dirty.has(file.path));
@@ -271,6 +273,7 @@ export function ExtensionWorkbench({
         !pendingOpen.current &&
         acceptActive.current &&
         current.current.active &&
+        !viewer?.files?.find((file) => file.id === viewer.activeFileId)?.gitDiff &&
         state.active !==
           current.current.tab.files?.find((file) => file.id === current.current.tab.activeFileId)
             ?.path
@@ -412,14 +415,14 @@ export function ExtensionWorkbench({
         if (!valid) return;
         if (!startupSynced.current) {
           const restored = await execute<{ dirty: string[] }>("clear", {
-            paths: (tab.files || []).map((file) => file.path),
+            paths: (tab.files || []).filter((file) => !file.gitDiff).map((file) => file.path),
           });
           for (const path of restored.dirty || []) {
             const dock = useToolDock.getState();
             if (
               !dock.tabs
                 .find((viewer) => viewer.id === tab.id)
-                ?.files?.some((file) => file.path === path)
+                ?.files?.some((file) => !file.gitDiff && file.path === path)
             )
               dock.openFile({ cwd, sessionId: tab.sessionId, path }, false);
           }
@@ -437,9 +440,11 @@ export function ExtensionWorkbench({
               line: file.reveal?.line,
               ...(!current.current.shown ? { location, refresh: true } : {}),
             });
-          else if (panel && tab.files?.some((file) => file.id === tab.activeFileId)) {
-            const requested = tab.files.find((file) => file.id === tab.activeFileId)!;
-            if (requested.diff) {
+          else if (panel && tab.activeFileId) {
+            const requested = tab.files?.find(
+              (file) => file.id === tab.activeFileId && !file.gitDiff,
+            );
+            if (requested?.diff) {
               const checkpoint =
                 requested.diffRunId && tab.sessionId
                   ? await call<{ before?: string; after?: string }>("task_checkpoint_file", {
@@ -458,6 +463,7 @@ export function ExtensionWorkbench({
                 ...(checkpoint ? { modified: checkpoint.after ?? "" } : {}),
               });
             } else if (
+              requested &&
               /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg|md|markdown)$/i.test(requested.path)
             ) {
               await execute("preview", { path: requested.path });
@@ -683,8 +689,10 @@ export function ExtensionWorkbench({
         if (!result.state?.dirty || !current.current.shown) return;
         const dirty = new Set(result.state.dirty);
         const dock = useToolDock.getState();
-        for (const file of current.current.tab.files || [])
-          dock.markFileDirty(current.current.tab.id, file.id, dirty.has(file.path));
+        for (const file of current.current.tab.files || []) {
+          if (!file.gitDiff)
+            dock.markFileDirty(current.current.tab.id, file.id, dirty.has(file.path));
+        }
       })
       .catch(() => {});
   }, [shown, id, phase]);
@@ -748,19 +756,7 @@ export function ExtensionWorkbench({
       const minimized = !!node.closest(".tool-scaled-mirror");
       const body = node.closest<HTMLElement>(".workspace-file-body");
       const bodyRect = body?.getBoundingClientRect();
-      const rect =
-        dock && bodyRect
-          ? {
-              x: bodyRect.x + (dock.collapsed && dock.side === "left" ? 34 : 0),
-              y: bodyRect.y,
-              width: bodyRect.width - (dock.collapsed ? 34 : 0),
-              height: bodyRect.height,
-              left: bodyRect.left + (dock.collapsed && dock.side === "left" ? 34 : 0),
-              top: bodyRect.top,
-              right: bodyRect.right - (dock.collapsed && dock.side === "right" ? 34 : 0),
-              bottom: bodyRect.bottom,
-            }
-          : node.getBoundingClientRect();
+      const rect = dock && bodyRect ? bodyRect : node.getBoundingClientRect();
       const relative = (target: Element) => {
         const box = target.getBoundingClientRect();
         return { x: box.x - rect.x, y: box.y - rect.y, width: box.width, height: box.height };
@@ -1008,14 +1004,7 @@ export function ExtensionWorkbench({
           ref={host}
           className="extension-native-host"
           data-panel-transition={panelFrame ? "" : undefined}
-          style={
-            dock
-              ? {
-                  ...(dock.collapsed ? { [dock.side]: 34 } : {}),
-                  pointerEvents: "none",
-                }
-              : { clipPath: terminalClip(terminal), pointerEvents: "none" }
-          }
+          style={{ clipPath: dock ? undefined : terminalClip(terminal), pointerEvents: "none" }}
           aria-label={translate(
             "支持 VS Code 扩展的代码编辑器",
             "Code editor to support VS Code extensions",

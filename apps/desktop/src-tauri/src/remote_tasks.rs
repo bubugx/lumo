@@ -1,20 +1,41 @@
 //! Trusted paired phones submit durable work without a renderer. Remote
 //! arguments select saved configuration; they never supply executable paths.
-mod composer;
-mod conversation;
+pub(crate) mod composer;
+pub(crate) mod conversation;
 mod team;
-mod uploads;
+pub(crate) mod uploads;
 
 use crate::{
     host_queue,
     host_queue_runtime::PreparedTurn,
     host_sessions,
     host_store::{self, HostStore},
-    Hub,
 };
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use crate::worker_host::{Host, Services};
+#[cfg(feature = "desktop")]
+use tauri::Manager;
+
+#[derive(Clone)]
+pub(crate) enum Caller {
+    Local,
+    Paired(String),
+    #[cfg(not(feature = "desktop"))]
+    Workbench(String),
+}
+
+impl Caller {
+    fn room(&self) -> &str {
+        match self {
+            Self::Local => "local-host",
+            Self::Paired(room) => room,
+            #[cfg(not(feature = "desktop"))]
+            Self::Workbench(room) => room,
+        }
+    }
+}
+
 pub fn initialize(store: &HostStore) -> Result<(), String> {
     let mut db = store.connection()?;
     let tx = db
@@ -55,7 +76,7 @@ fn project_data(raw: Option<String>) -> Value {
     raw.and_then(|value| serde_json::from_str(&value).ok())
         .unwrap_or(Value::Null)
 }
-fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+pub(crate) fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     args[key]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -138,9 +159,10 @@ fn execution_command(text: &str) -> Result<Option<(&'static str, &str, Option<u6
 pub(crate) fn submit(
     store: &HostStore,
     file: &std::path::Path,
-    room: &str,
+    caller: &Caller,
     args: Value,
 ) -> Result<(Value, Vec<host_store::StoredEvent>), String> {
+    let room = caller.room();
     let request = str_arg(&args, "requestId")?;
     host_store::valid_id(request)?;
     let text = str_arg(&args, "text")?;
@@ -172,7 +194,7 @@ pub(crate) fn submit(
             vec![],
         ));
     }
-    let selection = conversation::select(&tx, &snapshot, room, &key, &args, text)?;
+    let selection = conversation::select(&tx, file, &snapshot, caller, &key, &args, text)?;
     let conversation::Selection {
         session,
         run,
@@ -186,9 +208,38 @@ pub(crate) fn submit(
         cwd,
         existing,
     } = selection;
+    #[cfg(not(feature = "desktop"))]
+    let settings = if existing && mode == "single" && matches!(caller, Caller::Local) {
+        use crate::server_remote::workbench::{conversation_settings::MODEL_FIELDS, lookup};
+        let previous = lookup(&snapshot, &session)?;
+        let changed = |field: &str| previous[field].as_str().unwrap_or_default()
+            != base[field].as_str().unwrap_or_default();
+        let reset_context = MODEL_FIELDS[..4].iter().any(|field| changed(field));
+        let patch: serde_json::Map<String, Value> = MODEL_FIELDS.iter()
+            .filter(|field| changed(field))
+            .map(|field| ((*field).to_owned(), base[*field].clone()))
+            .collect();
+        if reset_context {
+            logical["nativeIds"] = json!({});
+        }
+        if patch.is_empty() {
+            None
+        } else {
+            host_sessions::commit_session_settings(
+                &tx, &format!("remote.settings.{key}"), &session, &snapshot,
+                Value::Object(patch), reset_context,
+            )?.event
+        }
+    } else {
+        None
+    };
     let project_id = base["workspaceId"].as_str().ok_or("项目不可用")?;
-    composer::refresh_resources(&mut snapshot, project_id)?;
-    let workspace = composer::workspace(&snapshot, project_id)?;
+    let workspace = if project_id.is_empty() {
+        &Value::Null
+    } else {
+        composer::refresh_resources(&mut snapshot, project_id)?;
+        composer::workspace(&snapshot, project_id)?
+    };
     let agent = base["agentId"].as_str().ok_or("缺少 Agent")?.to_owned();
     let profile_id = base["profileId"].as_str().unwrap_or_default().to_owned();
     let mut effective_args = args.clone();
@@ -234,7 +285,7 @@ pub(crate) fn submit(
         metadata["executionKind"] = json!(kind);
     }
     let created = if existing {
-        if mode == "assistant" || mode == "team" || execution.is_some() {
+        if mode == "team" || execution.is_some() {
             host_sessions::commit_lumo_message(&tx, &session, &snapshot, user.clone())?.event
         } else {
             None
@@ -334,6 +385,10 @@ pub(crate) fn submit(
         }
     };
     if let Some(e) = created {
+        events.insert(0, e);
+    }
+    #[cfg(not(feature = "desktop"))]
+    if let Some(e) = settings {
         events.insert(0, e);
     }
     tx.execute("INSERT INTO remote_tasks(id,room,fingerprint,session_id,message_id,run_id,text,created,project,conversation) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![key,room,hash,session,message,run,text,time as i64,project_info.to_string(),metadata.to_string()]).map_err(|e|e.to_string())?;
@@ -481,7 +536,7 @@ fn wire_text(text: &str, limit: usize, remaining: &mut usize) -> (String, bool) 
     *remaining = remaining.saturating_sub(serde_json::to_vec(&value).map(|v| v.len()).unwrap_or(0));
     (value, end < text.len())
 }
-fn approval_data(record: &Value) -> Value {
+pub(crate) fn approval_data(record: &Value) -> Value {
     let input = record
         .get("params")
         .or_else(|| record["request"].get("input"))
@@ -540,35 +595,35 @@ fn managed_runs(store: &HostStore, task: &Value) -> Result<Vec<String>, String> 
     Ok(runs)
 }
 
-pub async fn dispatch(
-    app: &AppHandle,
-    room: &str,
+pub(crate) async fn dispatch(
+    app: &Host,
+    caller: Caller,
     method: &str,
     args: Value,
 ) -> Result<Value, String> {
+    let room = caller.room();
     match method {
         "native_upload_begin"
         | "native_upload_chunk"
         | "native_upload_finish"
         | "native_upload_remove" => {
-            let owner = app.clone();
+            let (file, save) = (app.workspace_file(), app.save_mutex());
             let room = room.to_owned();
             let method = method.to_owned();
-            tauri::async_runtime::spawn_blocking(move || {
-                let hub = owner.state::<Hub>();
-                let _lock = hub.save_lock.blocking_lock();
-                uploads::dispatch(&hub.file, &room, &method, &args)
+            tokio::task::spawn_blocking(move || {
+
+                let _lock = save.blocking_lock();
+                uploads::dispatch(&file, &room, &method, &args)
             })
             .await
             .map_err(|e| e.to_string())?
         }
         "native_run" => {
-            let owner = app.clone();
-            let room = room.to_owned();
-            let (value, events) = tauri::async_runtime::spawn_blocking(move || {
-                let hub = owner.state::<Hub>();
-                let _lock = hub.save_lock.blocking_lock();
-                submit(&hub.host, &hub.file, &room, args)
+            let (file, store, save) = (app.workspace_file(), app.store(), app.save_mutex());
+            let (value, events) = tokio::task::spawn_blocking(move || {
+
+                let _lock = save.blocking_lock();
+                submit(&store, &file, &caller, args)
             })
             .await
             .map_err(|e| e.to_string())??;
@@ -594,16 +649,15 @@ pub async fn dispatch(
             } else {
                 None
             };
-            let store = app.state::<Hub>().host.clone();
+            let store = app.store();
             let room = room.to_owned();
-            let mut value = tauri::async_runtime::spawn_blocking(move || {
+            let mut value = tokio::task::spawn_blocking(move || {
                 list_filtered(&store, &room, filter.as_deref())
             })
             .await
             .map_err(|e| e.to_string())??;
             let runs = app
-                .state::<Hub>()
-                .runs
+                .runs()
                 .lock()
                 .await
                 .values()
@@ -615,10 +669,10 @@ pub async fn dispatch(
             let mut approval_budget = 90_000usize;
             for task in value["tasks"].as_array_mut().unwrap() {
                 let mut approvals = Vec::new();
-                let store = app.state::<Hub>().host.clone();
+                let store = app.store();
                 let descriptor = task.clone();
                 let authorized_runs =
-                    tauri::async_runtime::spawn_blocking(move || managed_runs(&store, &descriptor))
+                    tokio::task::spawn_blocking(move || managed_runs(&store, &descriptor))
                         .await
                         .map_err(|e| e.to_string())??;
                 for run in runs
@@ -652,11 +706,11 @@ pub async fn dispatch(
             Ok(value)
         }
         "native_catalog" => {
-            let owner = app.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let hub = owner.state::<Hub>();
-                let _lock = hub.save_lock.blocking_lock();
-                let s = crate::host_snapshot::load(&hub.file, &hub.host)?;
+            let (file, store, save) = (app.workspace_file(), app.store(), app.save_mutex());
+            tokio::task::spawn_blocking(move || {
+
+                let _lock = save.blocking_lock();
+                let s = crate::host_snapshot::load(&file, &store)?;
                 let select = |key: &str| {
                     s[key]
                         .as_array()
@@ -672,32 +726,40 @@ pub async fn dispatch(
             .await
             .map_err(|e| e.to_string())?
         }
+        "local_sessions" if matches!(caller, Caller::Local) => {
+            let (file, store, save) = (app.workspace_file(), app.store(), app.save_mutex());
+            let offset = args["offset"].as_u64().and_then(|value| usize::try_from(value).ok()).unwrap_or(0);
+            tokio::task::spawn_blocking(move || {
+
+                let _lock = save.blocking_lock();
+                let snapshot = crate::host_snapshot::load_compact(&file, &store)?;
+                Ok(conversation::index(&snapshot, offset))
+            }).await.map_err(|e| e.to_string())?
+        }
         "native_session_read" | "native_assistant_work" => {
-            let owner = app.clone();
-            let room = room.to_owned();
+            let (file, store, save) = (app.workspace_file(), app.store(), app.save_mutex());
             let method = method.to_owned();
-            tauri::async_runtime::spawn_blocking(move || {
-                let hub = owner.state::<Hub>();
-                let _lock = hub.save_lock.blocking_lock();
+            tokio::task::spawn_blocking(move || {
+
+                let _lock = save.blocking_lock();
                 if method == "native_session_read" {
-                    conversation::read(&hub.host, &hub.file, &room, &args)
+                    conversation::read(&store, &file, &caller, &args)
                 } else {
                     let id = str_arg(&args, "sessionId")?;
-                    conversation::owned(&hub.host.connection()?, &room, id)?;
-                    assistant_work(&hub.host, id)
+                    conversation::authorize(&store.connection()?, &caller, id)?;
+                    assistant_work(&store, id)
                 }
             })
             .await
             .map_err(|e| e.to_string())?
         }
         "native_models" => {
-            let state = app.state::<Hub>();
-            let owner = app.clone();
+            let (file, store, save) = (app.workspace_file(), app.store(), app.save_mutex());
             let params = args.clone();
-            let (snapshot, mut agent, cwd) = tauri::async_runtime::spawn_blocking(move || {
-                let hub = owner.state::<Hub>();
-                let _lock = hub.save_lock.blocking_lock();
-                let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
+            let (snapshot, mut agent, cwd) = tokio::task::spawn_blocking(move || {
+
+                let _lock = save.blocking_lock();
+                let snapshot = crate::host_snapshot::load_compact(&file, &store)?;
                 let id = str_arg(&params, "agentId")?;
                 let saved = composer::agent(&snapshot, id)?;
                 let agent: crate::types::Agent =
@@ -724,13 +786,11 @@ pub async fn dispatch(
                 }
             }
             let protocol = agent.protocol.clone();
-            let native = crate::discover_agent_models(
-                state,
-                agent,
-                cwd,
-                optional_id(&args, "reasoningModel")?.map(str::to_owned),
-            )
-            .await;
+            let reasoning_model = optional_id(&args, "reasoningModel")?.map(str::to_owned);
+            #[cfg(feature = "desktop")]
+            let native = crate::discover_agent_models(app.state::<crate::Hub>(), agent, cwd, reasoning_model).await;
+            #[cfg(not(feature = "desktop"))]
+            let native = app.discover_models(agent, cwd, reasoning_model).await;
             let (models,error)=match native {
                 Ok(models)=>(models.into_iter().take(250).map(|model|json!({"id":model["id"],"name":model["name"],"isDefault":model["isDefault"],"supportedReasoningEfforts":model["supportedReasoningEfforts"],"defaultReasoningEffort":model["defaultReasoningEffort"]})).collect::<Vec<_>>(),None),
                 Err(_)=>(vec![],Some("无法读取 Agent 模型目录，可选择已保存的模型")),
@@ -762,19 +822,18 @@ pub async fn dispatch(
             )
         }
         "native_composer" => {
-            let owner = app.clone();
-            let room = room.to_owned();
-            tauri::async_runtime::spawn_blocking(move || {
-                let hub = owner.state::<Hub>();
+            let (file, store, save) = (app.workspace_file(), app.store(), app.save_mutex());
+            tokio::task::spawn_blocking(move || {
+
                 let mut snapshot = {
-                    let _lock = hub.save_lock.blocking_lock();
-                    crate::host_snapshot::load(&hub.file, &hub.host)?
+                    let _lock = save.blocking_lock();
+                    crate::host_snapshot::load(&file, &store)?
                 };
                 composer::refresh_resources(&mut snapshot, str_arg(&args, "workspaceId")?)?;
                 let mut catalog = composer::catalog(&snapshot, &args)?;
                 if let Some(session_id) = optional_id(&args, "sessionId")? {
-                    let _lock = hub.save_lock.blocking_lock();
-                    let history = conversation::read(&hub.host, &hub.file, &room, &json!({"sessionId":session_id,"limit":30}))?;
+                    let _lock = save.blocking_lock();
+                    let history = conversation::read(&store, &file, &caller, &json!({"sessionId":session_id,"limit":30}))?;
                     if history["workspaceId"] != args["workspaceId"] {return Err("会话不属于当前项目".into());}
                     let mentions = catalog["mentions"].as_array_mut().unwrap();
                     for message in history["messages"].as_array().into_iter().flatten().rev() {
@@ -791,12 +850,12 @@ pub async fn dispatch(
             .map_err(|e| e.to_string())?
         }
         "native_projects" => {
-            let owner = app.clone();
+            let (file, store, save) = (app.workspace_file(), app.store(), app.save_mutex());
             let include_paths = args["includePaths"] == true;
-            tauri::async_runtime::spawn_blocking(move || {
-                let hub = owner.state::<Hub>();
-                let _lock = hub.save_lock.blocking_lock();
-                crate::remote_projects::list_host(&hub.file, &hub.host, include_paths)
+            tokio::task::spawn_blocking(move || {
+
+                let _lock = save.blocking_lock();
+                crate::remote_projects::list_host(&file, &store, include_paths)
             })
             .await
             .map_err(|e| e.to_string())?
@@ -805,14 +864,14 @@ pub async fn dispatch(
             let request_id = str_arg(&args, "requestId")?.to_owned();
             let name = str_arg(&args, "name")?.to_owned();
             let path = str_arg(&args, "path")?.to_owned();
-            let owner = app.clone();
+            let (file, store, save) = (app.workspace_file(), app.store(), app.save_mutex());
             let room = room.to_owned();
-            let (project, events) = tauri::async_runtime::spawn_blocking(move || {
-                let hub = owner.state::<Hub>();
-                let _lock = hub.save_lock.blocking_lock();
+            let (project, events) = tokio::task::spawn_blocking(move || {
+
+                let _lock = save.blocking_lock();
                 crate::remote_projects::create_host(
-                    &hub.file,
-                    &hub.host,
+                    &file,
+                    &store,
                     &room,
                     &request_id,
                     &name,
@@ -831,25 +890,26 @@ pub async fn dispatch(
         "native_stop" | "native_approval" | "native_resume" | "native_team_control" => {
             let id = str_arg(&args, "id")?.to_owned();
             let room_key = room.to_owned();
-            let store = app.state::<Hub>().host.clone();
-            let (session,run,metadata,message,revision)=tauri::async_runtime::spawn_blocking(move||{
+            let store = app.store();
+            let (session,run,metadata,message,revision)=tokio::task::spawn_blocking(move||{
                 store.connection()?.query_row("SELECT t.session_id,COALESCE(j.run_id,json_extract(j.document,'$.request.runId'),t.run_id),t.conversation,t.message_id,q.revision FROM remote_tasks t LEFT JOIN host_queue q ON q.message_id=t.message_id LEFT JOIN host_queue_jobs j ON j.message_id=t.message_id WHERE t.id=?1 AND t.room=?2",params![id,room_key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<i64>>(4)?))).map_err(|_|"任务不属于这台配对设备".to_owned())
             }).await.map_err(|e|e.to_string())??;
             let metadata = project_data(metadata);
             if method == "native_approval" {
                 let task = json!({"sessionId":session,"runId":run,"conversation":metadata});
                 let target = optional_id(&args, "runId")?.unwrap_or(&run);
-                let store = app.state::<Hub>().host.clone();
+                let store = app.store();
                 let authorized =
-                    tauri::async_runtime::spawn_blocking(move || managed_runs(&store, &task))
+                    tokio::task::spawn_blocking(move || managed_runs(&store, &task))
                         .await
                         .map_err(|e| e.to_string())??;
                 if !authorized.iter().any(|id| id == target) {
                     return Err("审批不属于此任务".into());
                 }
+                #[cfg(feature = "desktop")]
                 crate::respond_approval(
                     app.clone(),
-                    app.state::<Hub>(),
+                    app.state::<crate::Hub>(),
                     target.into(),
                     str_arg(&args, "approvalId")?.into(),
                     args["allow"].as_bool().ok_or("审批结果无效")?,
@@ -857,6 +917,12 @@ pub async fn dispatch(
                     None,
                 )
                 .await?;
+                #[cfg(not(feature = "desktop"))]
+                app.approve(
+                    target, str_arg(&args, "approvalId")?,
+                    args["allow"].as_bool().ok_or("审批结果无效")?,
+                    args["answer"].as_str().map(str::to_owned),
+                ).await?;
             } else if metadata["executionKind"].is_string() {
                 let action = match method {
                     "native_stop" => "pause",
@@ -865,7 +931,7 @@ pub async fn dispatch(
                 };
                 let command = format!(
                     "remote.execution.{}",
-                    host_store::fingerprint(&json!([room, uuid::Uuid::new_v4()]))
+                    host_store::fingerprint(&json!([room, uuid::Uuid::new_v4().to_string()]))
                 );
                 if action == "guide" {
                     let text = str_arg(&args, "text")?;
@@ -873,9 +939,8 @@ pub async fn dispatch(
                         return Err("补充内容过长".into());
                     }
                     let user = json!({"id":format!("{command}-user"),"role":"user","name":"你","time":host_store::now(),"blocks":[{"id":format!("{command}-body"),"type":"text","text":text}]});
-                    return Ok(crate::host_execution::host_execution_guide(
+                    return Ok(crate::host_execution::execution_guide(
                         app.clone(),
-                        app.state::<Hub>(),
                         run,
                         session,
                         user,
@@ -886,9 +951,8 @@ pub async fn dispatch(
                 if !matches!(action, "pause" | "resume" | "clear") {
                     return Err("不支持的持续任务操作".into());
                 }
-                return crate::host_execution::host_execution_control(
+                return crate::host_execution::execution_control(
                     app.clone(),
-                    app.state::<Hub>(),
                     command,
                     run,
                     session,
@@ -915,9 +979,8 @@ pub async fn dispatch(
                         approve: args["allow"] == true,
                         member: None,
                     };
-                    crate::host_team_runtime::host_team_respond(
+                    crate::host_team_runtime::team_respond(
                         app.clone(),
-                        app.state::<Hub>(),
                         command,
                         run,
                         session,
@@ -940,9 +1003,8 @@ pub async fn dispatch(
                 } else {
                     None
                 };
-                crate::host_team_runtime::host_team_control(
+                crate::host_team_runtime::team_control(
                     app.clone(),
-                    app.state::<Hub>(),
                     command,
                     run,
                     session,
@@ -974,9 +1036,8 @@ pub async fn dispatch(
                 } else {
                     None
                 };
-                crate::host_queue_runtime::host_queue_control(
+                crate::host_queue_runtime::queue_control(
                     app.clone(),
-                    app.state::<Hub>(),
                     command,
                     session,
                     action.into(),
@@ -985,7 +1046,7 @@ pub async fn dispatch(
                 )
                 .await?;
                 if method == "native_stop" {
-                    let _ = crate::stop_agent(app.clone(), run).await;
+                    let _ = app.stop(run).await;
                 }
             }
             Ok(json!({"ok":true}))
@@ -1037,7 +1098,7 @@ mod tests {
         let file = root.join("workspace.json");
         crate::storage::save(&file, &snapshot).unwrap();
         let args = json!({"requestId":"request-1","workspaceId":"project","agentId":agent,"text":"verify"});
-        let (one, events) = submit(&store, &file, "room", args.clone()).unwrap();
+        let (one, events) = submit(&store, &file, &Caller::Paired("room".into()), args.clone()).unwrap();
         assert!(!events.is_empty());
         crate::data_paths::run_artifacts(
             &root,
@@ -1045,7 +1106,7 @@ mod tests {
             one["runId"].as_str().unwrap(),
         )
         .unwrap();
-        let (two, events) = submit(&store, &file, "room", args.clone()).unwrap();
+        let (two, events) = submit(&store, &file, &Caller::Paired("room".into()), args.clone()).unwrap();
         assert_eq!(one["id"], two["id"]);
         assert_eq!(one["project"], json!({"id":"project","name":"QA"}));
         assert_eq!(two["project"], one["project"]);
@@ -1056,11 +1117,11 @@ mod tests {
         assert!(events.is_empty());
         let mut changed = args.clone();
         changed["text"] = json!("different");
-        assert!(submit(&store, &file, "room", changed).is_err());
+        assert!(submit(&store, &file, &Caller::Paired("room".into()), changed).is_err());
         let mut invalid = args;
         invalid["requestId"] = json!("request-2");
         invalid["workspaceId"] = json!("missing");
-        assert!(submit(&store, &file, "room", invalid).is_err());
+        assert!(submit(&store, &file, &Caller::Paired("room".into()), invalid).is_err());
         assert_eq!(
             list(&store, "other-room").unwrap()["tasks"]
                 .as_array()
@@ -1077,5 +1138,79 @@ mod tests {
         );
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+pub(crate) async fn local_request(app: &Host, method: &str, params: Value) -> Result<Value, String> {
+    match method {
+        "project.list" => {
+            dispatch(
+                app,
+                Caller::Local,
+                "native_projects",
+                json!({"includePaths":true}),
+            )
+            .await
+        }
+        "host.catalog" => {
+            dispatch(app, Caller::Local, "native_catalog", json!({})).await
+        }
+        "host.models" => dispatch(app, Caller::Local, "native_models", params).await,
+        "host.composer" => {
+            dispatch(app, Caller::Local, "native_composer", params).await
+        }
+        "project.create" => {
+            let mut params = params;
+            params["includePath"] = json!(true);
+            dispatch(app, Caller::Local, "native_project_create", params).await
+        }
+        "run.submit" => {
+            let mut args = params;
+            args["requestId"] = args
+                .get("requestId")
+                .cloned()
+                .unwrap_or_else(|| json!(uuid::Uuid::new_v4().to_string()));
+            dispatch(app, Caller::Local, "native_run", args).await
+        }
+        "task.list" => dispatch(app, Caller::Local, "native_tasks", json!({})).await,
+        "session.list" => {
+            dispatch(app, Caller::Local, "local_sessions", params).await
+        }
+        "run.status" => {
+            let tasks =
+                dispatch(app, Caller::Local, "native_run_status", params).await?;
+            Ok(tasks["tasks"]
+                .as_array()
+                .and_then(|tasks| tasks.first())
+                .cloned()
+                .unwrap_or(Value::Null))
+        }
+        "session.read" => {
+            dispatch(app, Caller::Local, "native_session_read", params).await
+        }
+        "assistant.work" => {
+            dispatch(app, Caller::Local, "native_assistant_work", params).await
+        }
+        "run.approval" => {
+            dispatch(app, Caller::Local, "native_approval", params).await
+        }
+        "run.resume" => dispatch(app, Caller::Local, "native_resume", params).await,
+        "team.control" => {
+            dispatch(app, Caller::Local, "native_team_control", params).await
+        }
+        "event.replay" => {
+            let cursor = params["cursor"].as_u64().unwrap_or(0);
+            let limit = params["limit"].as_u64().unwrap_or(100) as usize;
+            let store = app.store();
+            let replay = tokio::task::spawn_blocking(move || store.replay(cursor, None, limit))
+                .await
+                .map_err(|error| error.to_string())??;
+            serde_json::to_value(replay).map_err(|error| error.to_string())
+        }
+        "run.cancel" => {
+            let id = params["id"].as_str().ok_or("缺少任务标识")?;
+            dispatch(app, Caller::Local, "native_stop", json!({"id":id})).await
+        }
+        _ => Err("Host 操作不存在".into()),
     }
 }

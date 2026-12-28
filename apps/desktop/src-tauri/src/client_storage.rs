@@ -170,6 +170,7 @@ pub fn project_grants(root:&Path,plugin:&str,value:Option<&Value>)->Result<Vec<S
 
 /// Run before any agent worker starts. Each legacy domain has its own atomic,
 /// durable receipt; subsequent launches do not reimport old data.
+#[cfg(feature = "desktop")]
 pub fn initialize(root:&Path)->Result<(),String>{
     drop(open(root)?);
     drop(crate::design::db(root)?);
@@ -269,6 +270,7 @@ mod tests {
   assert!(migrate(p,&mut main,"rollback",&old,&[("first","dest_first"),("second","dest_second")],None).is_err());assert_eq!(main.query_row("SELECT COUNT(*) FROM dest_first",[],|r|r.get::<_,i64>(0)).unwrap(),0);assert_eq!(main.query_row("SELECT COUNT(*) FROM client_migrations",[],|r|r.get::<_,i64>(0)).unwrap(),0);
   main.execute_batch("CREATE TABLE dest_second(id INTEGER PRIMARY KEY)").unwrap();migrate(p,&mut main,"rollback",&old,&[("first","dest_first"),("second","dest_second")],None).unwrap();
  }
+ #[cfg(feature = "desktop")]
  #[test]fn plugin_domains_share_the_existing_client_database(){
   let r=root();let p=r.path();let host=crate::host_store::HostStore::open(&p.join("host-runtime")).unwrap();initialize(p).unwrap();
   records(p,"lumo.agentplay","set",&json!({"key":"preferences","value":{"replay":true}})).unwrap();

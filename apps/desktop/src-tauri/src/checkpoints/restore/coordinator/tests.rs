@@ -1,4 +1,5 @@
 use super::*;
+use crate::host_snapshot;
 use crate::checkpoints::restore::tests::{fixture, fork, source_fixture};
 
 fn setup() -> (crate::checkpoints::tests::Repo, String, std::path::PathBuf) {

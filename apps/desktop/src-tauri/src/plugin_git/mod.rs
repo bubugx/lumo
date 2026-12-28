@@ -1,18 +1,20 @@
 //! Native Git primitives for the installable code-hosting plugin.
 mod command;
+#[cfg(feature = "desktop")]
 mod draft;
 mod forge;
 pub(crate) mod history;
 mod operations;
 mod repository;
-pub(crate) use repository::worktree_git_directory;
+#[cfg(feature = "desktop")]
+pub(crate) mod workbench;
 
-use crate::{
-    host_store::{fingerprint, Claim, HostStore},
-    Hub,
-};
+use crate::host_store::{fingerprint, Claim, HostStore};
+#[cfg(feature = "desktop")]
+use crate::Hub;
 use serde_json::{json, Value};
-use std::{path::{Path, PathBuf}, sync::LazyLock};
+use std::{path::{Path, PathBuf}};
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, State};
 
 pub(crate) const PLUGIN: &str = "lumo.git-workspace";
@@ -113,18 +115,6 @@ fn write_args(args: &Value) -> Result<&str, String> {
         .ok_or("未知的 Git 写操作".into())
 }
 
-static WRITERS: LazyLock<[tokio::sync::Mutex<()>; 32]> =
-    LazyLock::new(|| std::array::from_fn(|_| tokio::sync::Mutex::new(())));
-
-/// Collaboration finalization runs on a blocking host worker. Share the same
-/// repository lock as user Git operations so branch/HEAD validation and the
-/// final fast-forward cannot race the Git workspace's own writes.
-pub(crate) fn collaboration_writer(common: &str) -> tokio::sync::MutexGuard<'static, ()> {
-    let hash = fingerprint(&json!(common.trim_end()));
-    let index = usize::from_str_radix(&hash[..2], 16).unwrap_or_default() % WRITERS.len();
-    WRITERS[index].blocking_lock()
-}
-
 async fn write(
     store: &HostStore,
     cwd: &Path,
@@ -144,9 +134,8 @@ async fn write(
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )
     .await?;
-    let hash = fingerprint(&json!(common.trim_end()));
-    let index = usize::from_str_radix(&hash[..2], 16).unwrap_or_default() % WRITERS.len();
-    let _guard = WRITERS[index].lock().await;
+    let _guard = crate::git_writer::writer(&common).lock().await;
+
     let id = format!("git-{}", fingerprint(&json!([session_id, command_id])));
     let owner = if session_id.is_empty() {
         "git-workspace"
@@ -241,7 +230,12 @@ async fn execute(
                 .map_err(|_| "项目关联目录不可用，请编辑项目重新定位")?;
             if !paths.contains(&path) { paths.push(path); }
         }
-        Some(paths)
+        // Standalone projects can run in their own directory with no linked roots.
+        if cfg!(feature = "desktop") || !paths.is_empty() {
+            Some(paths)
+        } else {
+            None
+        }
     } else { None };
     let selection = |action, value: Option<&Path>| {
         crate::client_storage::records(
@@ -339,6 +333,7 @@ async fn execute(
             write(store, &cwd, &repo_id, session_id, args).await
         }
         "history" => history::list(&cwd).await,
+        #[cfg(feature = "desktop")]
         "commitDraft" if !agent => draft::staged_context(&cwd, args).await,
         "recordingSet" if !agent => Ok(json!(history::recording(
             root,
@@ -397,6 +392,7 @@ mod collaboration_scope_tests {
 }
 
 /// Read-only project Git state for the remote conversation menu.
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn project_git_info(
     view: tauri::Webview,
@@ -419,6 +415,7 @@ pub async fn project_git_info(
 }
 
 /// Minimal branch picker for the conversation header, including when the plugin is absent.
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn project_git_branch(
     view: tauri::Webview,
@@ -480,6 +477,7 @@ pub async fn project_git_branch(
     Ok(json!({"branch":name,"branches":refs}))
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn plugin_git(
     app: AppHandle,
@@ -597,5 +595,5 @@ pub async fn plugin_git(
     Ok(json!({"message":message}))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests;

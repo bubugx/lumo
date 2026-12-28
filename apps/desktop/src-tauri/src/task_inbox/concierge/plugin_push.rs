@@ -223,8 +223,13 @@ pub(crate) fn wake_allowed(file: &std::path::Path, plugin_id: &str) -> Result<bo
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(err) => return Err(error(err)),
     };
-    Ok(snapshot["lumoSettings"]["allowPluginWake"] == true
-        && authorized_plugin(&snapshot, plugin_id).is_ok())
+    let authorized = authorized_plugin(&snapshot, plugin_id).is_ok_and(|plugin| {
+        #[cfg(feature = "desktop")]
+        { let _ = plugin; true }
+        #[cfg(not(feature = "desktop"))]
+        { crate::server_plugins::enabled(plugin) }
+    });
+    Ok(snapshot["lumoSettings"]["allowPluginWake"] == true && authorized)
 }
 
 fn initial_permission<'a>(snapshot: &'a Value, settings: &'a Value) -> &'a str {
@@ -601,6 +606,7 @@ pub(super) fn execute(
     })
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn plugin_concierge_push(
     app: AppHandle,
@@ -634,7 +640,30 @@ pub(crate) async fn plugin_concierge_push(
     Ok(outcome.receipt)
 }
 
-#[cfg(test)]
+#[cfg(not(feature = "desktop"))]
+pub(crate) async fn push_server(
+    app: &crate::worker_host::Host,
+    id: String,
+    request: PushRequest,
+) -> Result<PushReceipt, String> {
+    let outcome = crate::server_remote::workbench::read(app, move |file, store| {
+        let snapshot = crate::host_snapshot::load_compact(file, store)?;
+        let plugin = authorized_plugin(&snapshot, &id)?;
+        if !crate::server_plugins::enabled(plugin) {
+            return Err("插件的 Server 后端未启用".into());
+        }
+        let root = file.parent().ok_or("应用目录不可用")?;
+        execute(store, snapshot, &id, request, root,
+            |session| crate::data_paths::managed_directory(file, "chats", session))
+    }).await?;
+    app.publish(outcome.events);
+    if outcome.start_queue {
+        crate::host_queue_runtime::start(app.clone(), outcome.receipt.session_id.clone());
+    }
+    Ok(outcome.receipt)
+}
+
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
     use crate::task_inbox::tests::Directory;

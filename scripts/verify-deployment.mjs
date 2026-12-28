@@ -109,6 +109,18 @@ try {
     (await request("/downloads/not-a-real-package.apk")).status === 404,
     "Missing download returns 404",
   );
+  const marketplaceRedirect = await request("/plugins/?search=lumo", { redirect: "manual" });
+  const marketplaceLocation = URL.parse(marketplaceRedirect.headers.get("location") || "", origin);
+  check(
+    marketplaceRedirect.status === 301 &&
+      marketplaceLocation?.pathname === "/plugins" &&
+      marketplaceLocation.search === "?search=lumo",
+    "Marketplace trailing slash redirects and preserves the query",
+  );
+  check(
+    (await request("/plugins/not-a-real-package.tgz")).status === 404,
+    "Plugin files return 404",
+  );
   const manifestResponse = await request("/downloads/latest.json");
   check(manifestResponse.ok, "Download manifest available");
   const manifest = await manifestResponse.json();
@@ -213,10 +225,9 @@ try {
     await image.waitFor();
     await image.evaluate((img) => img.decode());
   };
-  const filingMode = environment.VITE_LUMO_FILING_MODE !== "false";
-  const marketplace = !filingMode && environment.VITE_LUMO_PUBLIC_MARKETPLACE === "true";
-  const developer = !filingMode && environment.VITE_LUMO_PUBLIC_PLATFORM_FEATURES === "true";
-  const sponsors = !filingMode && environment.VITE_LUMO_PUBLIC_SPONSOR_LINK === "true";
+  const marketplace = (environment.VITE_LUMO_PUBLIC_MARKETPLACE ?? "true") === "true";
+  const developer = (environment.VITE_LUMO_PUBLIC_PLATFORM_FEATURES ?? "true") === "true";
+  const sponsors = (environment.VITE_LUMO_PUBLIC_SPONSOR_LINK ?? "true") === "true";
 
   await visit("/");
   await heading("让你的 Agent 一起工作").waitFor();

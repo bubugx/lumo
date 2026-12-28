@@ -24,7 +24,7 @@ import {
 import { Select } from "@lumo/ui/select";
 import { Tooltip, ToolIconButton } from "@lumo/ui/tooltip";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { graphRows } from "./graph.ts";
+import { graphRows, type GitCommit } from "@lumo/ui/git-graph";
 import { shortHash, errorText } from "./git.ts";
 import { Patch } from "./patch.tsx";
 import { SplitHandle } from "./SplitHandle.tsx";
@@ -229,7 +229,7 @@ export function Graph({
   const [closed, setClosed] = useState(false);
   const [copyError, setCopyError] = useState("");
   const graph = useGraph(read, target, revision);
-  const rows = useMemo(() => graphRows(graph.commits), [graph.commits]);
+  const rows = useMemo(() => graphRows<GitCommit>(graph.commits), [graph.commits]);
   const width = Math.max(2, ...rows.map((row) => row.width));
   const selected = selection?.sha || rows[0]?.sha;
   const extra = useRead(

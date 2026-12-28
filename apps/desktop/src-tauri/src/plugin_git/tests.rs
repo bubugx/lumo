@@ -144,6 +144,86 @@ async fn perform(cwd: &Path, store: &HostStore, op: &str, fields: Value) -> Valu
 }
 
 #[tokio::test]
+async fn file_workbench_git_commits_only_the_linked_checkout_index() {
+    let source = Fixture::new();
+    setup(&source.0);
+    let linked = Fixture::new();
+    git(
+        &source.0,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "viewer",
+            linked.0.to_str().unwrap(),
+        ],
+    );
+    let data = Fixture::new();
+    let store = HostStore::open(&data.0).unwrap();
+    let cwd = linked.0.join("src");
+    let path = "src/base.txt";
+    fs::write(linked.0.join(path), "staged\n").unwrap();
+    let status = workbench::execute(&store, &cwd, "viewer", "status", &Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(status["root"], json!(linked.0));
+    assert_eq!(status["branch"], "viewer");
+    let stage = json!({
+        "operation":"stage","commandId":"stage",
+        "repositoryId":status["id"],"expectedHead":status["head"],
+        "expectedBranch":status["branch"],"expectedVersion":status["version"],"paths":[path]
+    });
+    assert!(
+        workbench::execute(&store, &source.0, "viewer", "write", &stage)
+            .await
+            .is_err()
+    );
+    workbench::execute(&store, &cwd, "viewer", "write", &stage)
+        .await
+        .unwrap();
+    fs::write(linked.0.join(path), "working copy\n").unwrap();
+    let status = workbench::execute(&store, &cwd, "viewer", "status", &Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(status["files"][0]["index"], "M");
+    assert_eq!(status["files"][0]["tree"], "M");
+    let mut commit = json!({
+        "operation":"commit","commandId":"stale",
+        "repositoryId":status["id"],"expectedHead":status["head"],
+        "expectedBranch":status["branch"],"expectedVersion":stage["expectedVersion"],"message":"viewer commit"
+    });
+    assert!(workbench::execute(&store, &cwd, "viewer", "write", &commit)
+        .await
+        .is_err());
+    commit["commandId"] = json!("commit");
+    commit["expectedVersion"] = status["version"].clone();
+    workbench::execute(&store, &cwd, "viewer", "write", &commit)
+        .await
+        .unwrap();
+    assert_eq!(git(&linked.0, &["show", "HEAD:src/base.txt"]), "staged");
+    assert_eq!(
+        fs::read_to_string(linked.0.join(path)).unwrap(),
+        "working copy\n"
+    );
+    assert_eq!(git(&source.0, &["show", "HEAD:src/base.txt"]), "root");
+    let graph = workbench::execute(
+        &store,
+        &cwd,
+        "viewer",
+        "graph",
+        &json!({"repositoryId":status["id"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(graph["commits"][0]["subject"], "viewer commit");
+    let diff = workbench::execute(&store, &cwd, "viewer", "commitDiff", &json!({
+        "repositoryId":status["id"],"target":graph["commits"][0]["sha"],"path":path,"editor":true
+    })).await.unwrap();
+    assert_eq!(diff["original"], "root\n");
+    assert_eq!(diff["modified"], "staged\n");
+}
+
+#[tokio::test]
 async fn editor_diffs_use_head_index_and_worktree_as_separate_revisions() {
     let fixture = Fixture::new();
     let cwd = &fixture.0;

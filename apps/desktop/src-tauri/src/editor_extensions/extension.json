@@ -85,7 +85,7 @@
       "view/title": [
         {
           "command": "lumo.editor.collapseSidebar",
-          "when": "view == workbench.view.search || view =~ /^workbench\\.views\\.extensions\\./",
+          "when": "view == workbench.view.search || view =~ /^workbench\\.views\\.extensions\\./ || view =~ /^gitlens\\./",
           "group": "navigation@1000"
         }
       ]

@@ -69,7 +69,16 @@ fn snippet(text: &str, query: &str) -> String {
     text.chars().skip(start).take(500).collect()
 }
 
-fn search(root: &Path, snapshot: &Value, args: &Value) -> Result<Value, String> {
+pub(crate) fn search(root: &Path, snapshot: &Value, args: &Value) -> Result<Value, String> {
+    search_with_queue(root, snapshot, args, None)
+}
+
+pub(crate) fn search_with_queue(
+    root: &Path,
+    snapshot: &Value,
+    args: &Value,
+    queue: Option<&rusqlite::Connection>,
+) -> Result<Value, String> {
     let query = crate::personal_tools::name(args, "query", 300)?.to_lowercase();
     let query_vector = if args["semantic"] != false && crate::embeddings::ready(root) {
         crate::embeddings::try_embed_query(root, &query).ok().flatten()
@@ -80,7 +89,7 @@ fn search(root: &Path, snapshot: &Value, args: &Value) -> Result<Value, String> 
         let other = crate::embeddings::embed_passage(root, passage)?;
         Ok(vector.iter().zip(other).map(|(a, b)| a * b).sum())
     });
-    search_page(root, snapshot, args, &query, semantic)
+    search_page(root, snapshot, args, &query, semantic, queue)
 }
 
 fn search_page(
@@ -89,6 +98,7 @@ fn search_page(
     args: &Value,
     query: &str,
     semantic: Option<impl Fn(&str) -> Result<f32, String>>,
+    queue: Option<&rusqlite::Connection>,
 ) -> Result<Value, String> {
     // Keep the per-page inference budget while giving every session on the page a turn.
     const SEMANTIC_MESSAGES_PER_SESSION: usize = 2;
@@ -136,6 +146,14 @@ fn search_page(
     let mut matches = vec![];
     let mut unreadable = 0;
     for session in sessions.into_iter().skip(scan_offset).take(scan_size) {
+        let mut hydrated;
+        let session = if let Some(db) = queue {
+            hydrated = session.clone();
+            crate::remote_tasks::conversation::hydrate(db, &mut hydrated)?;
+            &hydrated
+        } else {
+            session
+        };
         let mut best = None;
         let mut semantic_count = 0;
         for message in session["messages"].as_array().into_iter().flatten().rev() {
@@ -217,6 +235,7 @@ fn search_page(
     Ok(result)
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) async fn dispatch(
     context: &crate::tool_gateway::Context,
     args: &Value,
@@ -301,11 +320,11 @@ mod tests {
         let score = |text: &str| Ok(if text == "审批交付成果" { 0.9 } else { 0.1 });
         let args = json!({"query":query});
         assert_eq!(search(root, &snapshot, &args).unwrap()["total"], 0);
-        let first = search_page(root, &snapshot, &args, query, Some(score)).unwrap();
+        let first = search_page(root, &snapshot, &args, query, Some(score), None).unwrap();
         assert_eq!(first["items"][0]["workspaceId"], "second");
         assert_eq!(first["items"][0]["match"], "semantic");
         assert_eq!(first["items"][0]["messageId"], "source");
-        let next = search_page(root, &snapshot, &json!({"scanOffset":first["nextScanOffset"]}), query, Some(score)).unwrap();
+        let next = search_page(root, &snapshot, &json!({"scanOffset":first["nextScanOffset"]}), query, Some(score), None).unwrap();
         assert_eq!(next["items"][0]["sessionId"], "older-1");
         assert!(next["nextScanOffset"].is_null());
     }

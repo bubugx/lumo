@@ -359,21 +359,21 @@ pub(super) fn create(
 }
 
 pub(super) async fn dispatch(
-    app: &AppHandle,
+    app: &Host,
     process: &crate::engine::Process,
     args: &Value,
     prepared: Value,
 ) -> Result<Value, String> {
-    let hub = app.state::<crate::Hub>();
+    let store = app.store();
     let parent = process.request.session_id.clone();
     let run = process.request.run_id.clone();
     let receipt = {
-        let db = hub.host.connection()?;
+        let db = store.connection()?;
         let goal = runtime::run_goal(&db, &run)?;
         let request = args["requestId"].as_str().ok_or("缺少请求标识")?;
         let id = format!("lumo-team-session-{}", team_key(&goal, request));
         if existing(&db, &parent, &id, args)? {
-            return sessions::result(&hub.host, &parent, &id, true);
+            return sessions::result(&store, &parent, &id, true);
         }
         prepared["card"].clone()
     };
@@ -383,11 +383,11 @@ pub(super) async fn dispatch(
     if *process.done.borrow() || *process.cancel.borrow() {return Err("管家执行已结束".into());}
     let next = app.clone();
     let args = args.clone();
-    let (result, events) = tauri::async_runtime::spawn_blocking(move || {
-        let hub = next.state::<crate::Hub>();
-        let _save = hub.save_lock.blocking_lock();
-        let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
-        create(&hub.host, &snapshot, &parent, &run, &args, &prepared)
+    let (result, events) = tokio::task::spawn_blocking(move || {
+        let save = next.save_mutex();
+        let _save = save.blocking_lock();
+        let snapshot = crate::host_snapshot::load_compact(&next.workspace_file(), &store)?;
+        create(&store, &snapshot, &parent, &run, &args, &prepared)
     })
     .await
     .map_err(error)??;
@@ -400,11 +400,11 @@ pub(super) async fn dispatch(
 }
 
 pub(super) async fn followup(
-    app: &AppHandle, run: &crate::engine::Process, args: &Value,
+    app: &Host, run: &crate::engine::Process, args: &Value,
 ) -> Result<Value,String> {
     let parent = &run.request.session_id;
     let id = args["id"].as_str().ok_or("缺少团队会话标识")?;
-    let store = &app.state::<crate::Hub>().host;
+    let store = &app.store();
     let current = sessions::result(store,parent,id,true)?;
     let team = current["teamId"].as_str().ok_or("该工作不是团队会话")?;
     if let Some(project) = args["workspaceId"].as_str() {
@@ -422,7 +422,7 @@ pub(super) async fn followup(
     let command = format!("lumo-team-guide-{}",host_store::fingerprint(&json!([parent,args["commandId"]])));
     let user = json!({"id":command,"role":"user","name":"Lumo","lumoHandoff":true,
         "blocks":[{"id":format!("{command}-text"),"type":"text","text":args["instruction"]}]});
-    host_team_runtime::host_team_control(app.clone(),app.state::<crate::Hub>(),
+    host_team_runtime::team_control(app.clone(),
         command,team.into(),id.into(),"guide".into(),Some(user)).await?;
     Ok(json!({"work":sessions::result(store,parent,id,true)?}))
 }
@@ -498,15 +498,14 @@ pub(super) fn active_in_goal(
 }
 
 pub(super) async fn pause(
-    app: &AppHandle,
+    app: &Host,
     session: &str,
     team: &str,
     command: &str,
 ) -> Result<(), String> {
     let key = host_store::fingerprint(&json!([team, command]));
-    let action = host_team_runtime::host_team_control(
+    let action = host_team_runtime::team_control(
         app.clone(),
-        app.state::<crate::Hub>(),
         format!("lumo-team-stop-{key}"),
         team.into(),
         session.into(),
@@ -521,13 +520,13 @@ pub(super) async fn pause(
 }
 
 pub(super) async fn stop(
-    app: &AppHandle,
+    app: &Host,
     parent: &str,
     session: &str,
     id: &str,
     args: &Value,
 ) -> Result<Value, String> {
-    let store = app.state::<crate::Hub>().host.clone();
+    let store = app.store();
     let current = sessions::result(&store, parent, session, false)?;
     if current["revision"] != args["revision"] {
         return Err("团队会话状态已更新，请重新核对后再停止".into());
@@ -563,7 +562,7 @@ mod tests {
             .into_iter()
             .find(|tool| tool["name"] == "lumo_team_dispatch")
             .unwrap();
-        crate::plugin_tools::validate_input(&spec["inputSchema"], &args, 0).unwrap();
+        crate::tool_input::validate_input(&spec["inputSchema"], &args, 0).unwrap();
         let parsed = plan(&snapshot, "manager", &args).unwrap();
         let tasks = &parsed.tasks;
         assert_eq!(parsed.draft.permission_mode, "ask");

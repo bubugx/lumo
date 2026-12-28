@@ -2,6 +2,7 @@ import { officialPluginMetadata } from "@lumo/i18n/official-plugins";
 import { computerReference } from "./computer-identity";
 import { create } from "zustand";
 import { getLocale, t } from "./i18n";
+import type { GitDiff } from "./file-workbench-git";
 
 export type ToolKind =
   | "browser"
@@ -21,10 +22,16 @@ export interface FileTab {
   artifactMessageId?: string;
   diff?: boolean;
   diffRunId?: string;
+  gitDiff?: GitDiff;
   dirty?: boolean;
   view?: "code" | "diff" | "preview";
   reveal?: { line: number; id: string };
 }
+
+function gitDiffKey(diff?: GitDiff) {
+  if (diff) return `${diff.repositoryId}:${"section" in diff ? diff.section : diff.target}`;
+}
+
 export interface ToolTab {
   id: string;
   kind: ToolKind;
@@ -220,7 +227,7 @@ export const useToolDock = create<{
     return tab;
   },
   openFile(
-    { cwd, sessionId, path, diff, diffRunId, reveal, view, artifactMessageId },
+    { cwd, sessionId, path, diff, diffRunId, gitDiff, reveal, view, artifactMessageId },
     foreground = true,
   ) {
     set((state) => {
@@ -232,12 +239,26 @@ export const useToolDock = create<{
             (!tab.cwd && (!!tab.sourceRevision || !!computerReference(sessionId)))),
       );
       const files = viewer?.files ?? [];
-      const existing = files.find((file) => file.path === path && file.diffRunId === diffRunId);
+      const existing = files.find(
+        (file) =>
+          file.path === path &&
+          file.diffRunId === diffRunId &&
+          gitDiffKey(file.gitDiff) === gitDiffKey(gitDiff),
+      );
       const file = existing
         ? foreground
-          ? { ...existing, diff, reveal, view, artifactMessageId }
+          ? { ...existing, diff, gitDiff, reveal, view, artifactMessageId }
           : existing
-        : { id: crypto.randomUUID(), path, diff, diffRunId, reveal, view, artifactMessageId };
+        : {
+            id: crypto.randomUUID(),
+            path,
+            diff,
+            diffRunId,
+            gitDiff,
+            reveal,
+            view,
+            artifactMessageId,
+          };
       const next: ToolTab = {
         ...viewer,
         id: viewer?.id ?? crypto.randomUUID(),

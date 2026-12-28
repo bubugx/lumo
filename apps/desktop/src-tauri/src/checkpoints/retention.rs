@@ -1,6 +1,6 @@
 //! Conservative mark/expire/sweep for abandoned task snapshots. The caller
-//! holds checkpoint_ops -> lifecycle -> save_lock while expiring. Ref sweeping
-//! runs after releasing those locks. No CLI-owned history or
+//! holds checkpoint_ops -> lifecycle -> save_lock while expiring. Reading the
+//! candidate workspace and sweeping refs run outside those locks. No CLI-owned history or
 //! restore staging directory is ever removed here. The private pending plan
 //! bridges SQLite expiry and Git's compare-and-delete across a process crash.
 use super::*;
@@ -335,8 +335,14 @@ fn sweep(store: &HostStore) -> Result<usize, String> {
     Ok(finished)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
-fn prepare_file(file: &Path, store: &HostStore, at: u64) -> Result<(), String> {
+#[cfg(any(all(feature = "desktop", unix), test))]
+pub(crate) struct RetentionSnapshot {
+    stamp: crate::workspace_history::Stamp,
+    snapshot: Value,
+}
+
+#[cfg(any(all(feature = "desktop", unix), test))]
+pub(crate) fn scan(file: &Path, store: &HostStore) -> Result<Option<RetentionSnapshot>, String> {
     // These read-only checks can only defer work. Never authorize expiry or
     // reset an observation using just an index or a stale projection.
     let db = store.connection()?;
@@ -351,17 +357,24 @@ fn prepare_file(file: &Path, store: &HostStore, at: u64) -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(failure)?;
     if sessions.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    let raw = match std::fs::read(file) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    let handle = match std::fs::File::open(file) {
+        Ok(handle) => handle,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(failure(e)),
     };
+    let metadata = handle.metadata().map_err(failure)?;
+    let Some(stamp) = crate::workspace_history::stamp_metadata(&metadata) else {
+        return Ok(None);
+    };
+    use std::io::Read;
+    let mut raw = Vec::new();
+    (&handle).read_to_end(&mut raw).map_err(failure)?;
     let mut snapshot: Value = serde_json::from_slice(&raw).map_err(failure)?;
     drop(raw);
     if projection_cursor(&snapshot)? != Some(store.head()?) {
-        return Ok(());
+        return Ok(None);
     }
     let visible: HashSet<_> = snapshot["sessions"]
         .as_array()
@@ -378,30 +391,42 @@ fn prepare_file(file: &Path, store: &HostStore, at: u64) -> Result<(), String> {
             )
             .map_err(failure)?
     {
-        return Ok(());
+        return Ok(None);
     }
     drop(db);
     // A copied tool block may be the last reference to a restore point.
     // Resolve it before opening the host write transaction, or abort this sweep.
     crate::workspace_history::hydrate(file, &mut snapshot, None)?;
-    prepare(store, &snapshot, at)?;
-    Ok(())
+    Ok(Some(RetentionSnapshot { stamp, snapshot }))
 }
 
-pub(crate) fn maintain(file: &Path, store: &HostStore) -> Result<(), String> {
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (file, store);
-        return Ok(());
+#[cfg(any(all(feature = "desktop", unix), test))]
+impl RetentionSnapshot {
+    fn expire(self, file: &Path, store: &HostStore, at: u64) -> Result<(), String> {
+        // A renderer save may replace the workspace at the same event cursor.
+        // Compare file identity under the save lock before using the scan.
+        if crate::workspace_history::stamp(file).as_ref() == Some(&self.stamp) {
+            prepare(store, &self.snapshot, at)?;
+        }
+        Ok(())
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
+
+    #[cfg(all(feature = "desktop", unix))]
+    pub(crate) fn maintain(self, file: &Path, store: &HostStore) -> Result<(), String> {
         // A live capture wins over background maintenance.
         let Ok(_capture) = CAPTURE_LOCK.try_lock() else {
             return Ok(());
         };
-        prepare_file(file, store, now())
+        self.expire(file, store, now())
     }
+}
+
+#[cfg(test)]
+fn prepare_file(file: &Path, store: &HostStore, at: u64) -> Result<(), String> {
+    if let Some(candidate) = scan(file, store)? {
+        candidate.expire(file, store, at)?;
+    }
+    Ok(())
 }
 
 /// Finish already-expired owned refs without holding UI or launch locks.

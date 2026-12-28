@@ -960,6 +960,7 @@ fn indexed_history_compacts_but_unindexed_or_attachment_history_is_preserved() {
     runtime::compact_history(&f.store(), &mut req, &session).unwrap();
     assert_eq!(req.prompt, before.prompt);
 }
+#[cfg(feature = "desktop")]
 #[test]
 fn compressed_native_model_is_lossless() {
     use base64::Engine;

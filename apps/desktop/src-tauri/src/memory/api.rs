@@ -1,7 +1,9 @@
 use super::*;
 use std::io::{BufRead, Write};
+#[cfg(feature = "desktop")]
 use tauri::State;
 
+#[cfg(feature = "desktop")]
 fn root(state: &crate::Hub) -> Result<std::path::PathBuf, String> {
     state
         .file
@@ -168,6 +170,7 @@ impl MemoryStore {
         Ok(json!({"ok":true}))
     }
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn memory_overview(
     state: State<'_, crate::Hub>,
@@ -186,6 +189,7 @@ pub async fn memory_overview(
     .await
     .map_err(err)?
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn memory_detail(state: State<'_, crate::Hub>, id: String) -> Result<Value, String> {
     let root = root(&state)?;
@@ -201,6 +205,7 @@ pub async fn memory_detail(state: State<'_, crate::Hub>, id: String) -> Result<V
         .await
         .map_err(err)?
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn memory_configure(
     state: State<'_, crate::Hub>,
@@ -211,6 +216,7 @@ pub async fn memory_configure(
         .await
         .map_err(err)?
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn memory_mutate(
     state: State<'_, crate::Hub>,
@@ -222,6 +228,7 @@ pub async fn memory_mutate(
         .await
         .map_err(err)?
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn memory_prune(state: State<'_, crate::Hub>, apply: bool) -> Result<Value, String> {
     let root = root(&state)?;
@@ -229,6 +236,7 @@ pub async fn memory_prune(state: State<'_, crate::Hub>, apply: bool) -> Result<V
         .await
         .map_err(err)?
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn memory_prepare_embeddings(state: State<'_, crate::Hub>) -> Result<usize, String> {
     let root = root(&state)?;

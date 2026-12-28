@@ -271,7 +271,7 @@ pub(super) async fn dependency(
     let target = target.to_owned();
     let plan = plan.clone();
     let ctx = context.clone();
-    tauri::async_runtime::spawn_blocking(move || unpack(&file, &target, &plan, &ctx))
+    tokio::task::spawn_blocking(move || unpack(&file, &target, &plan, &ctx))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -290,7 +290,7 @@ pub(super) async fn node_dependency(
     let target = target.to_owned();
     let plan = plan.clone();
     let ctx = context.clone();
-    tauri::async_runtime::spawn_blocking(move || match plan.format {
+    tokio::task::spawn_blocking(move || match plan.format {
         Format::TarGz => extract::extract_node(&file, &target, &plan.prefix, Some(&ctx)),
         Format::Zip => zip::extract(&file, &target, &plan.prefix, Some(&ctx)),
         _ => Err("Node.js 运行环境压缩格式无效".into()),
@@ -313,7 +313,7 @@ pub(super) async fn install(
     let extract_target = target.clone();
     let extract_plan = plan.clone();
     let ctx = context.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         unpack(&file, &extract_target, &extract_plan, &ctx)
     })
     .await

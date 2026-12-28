@@ -5,11 +5,57 @@ use std::{
     collections::VecDeque,
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Manager, State};
+/// Single daily diagnostics segment rolls instead of silently dropping events.
+pub fn diagnostic_segment(dir: &Path, day: u64, limit: u64) -> PathBuf {
+    let original = dir.join(format!("{day}.jsonl"));
+    if !fs::metadata(&original).is_ok_and(|m| m.len() >= limit) {
+        return original;
+    }
+    let mut segment = 1;
+    loop {
+        let p = dir.join(format!("{day}-{segment}.jsonl"));
+        if !fs::metadata(&p).is_ok_and(|m| m.len() >= limit) {
+            return p;
+        }
+        segment += 1;
+    }
+}
+pub fn diagnostic_files(dir: &Path, day: u64) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut out: Vec<_> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name();
+            let name = name.to_str()?;
+            let stem = name.strip_suffix(".jsonl")?;
+            let mut parts = stem.split('-');
+            if parts.next()?.parse::<u64>().ok()? != day {
+                return None;
+            }
+            let part = parts
+                .next()
+                .map(str::parse::<u64>)
+                .transpose()
+                .ok()?
+                .unwrap_or(0);
+            if parts.next().is_some() {
+                return None;
+            }
+            Some((part, e.path()))
+        })
+        .collect();
+    out.sort_by_key(|e| e.0);
+    out.into_iter().map(|e| e.1).collect()
+}
+
 const DAY: u64 = 86_400_000;
 const LIMIT: usize = 512 * 1024;
 const SEGMENT_LIMIT: u64 = 2 * 1024 * 1024;
@@ -52,6 +98,7 @@ impl Diagnostics {
     pub fn phase(&self, operation: &str, started: std::time::Instant) {
         self.outcome(operation, started, true);
     }
+    #[cfg(feature = "desktop")]
     pub(crate) fn clear(&self, report: &mut crate::storage_maintenance::Report) -> Result<(), String> {
         let mut segment = self.segment.lock().map_err(|_| "日志忙碌")?;
         crate::storage_cleanup::clear_files(&self.root, |path| {
@@ -125,7 +172,7 @@ impl Diagnostics {
         {
             *segment = Some((
                 day,
-                crate::storage_maintenance::diagnostic_segment(&self.root, day, SEGMENT_LIMIT),
+                diagnostic_segment(&self.root, day, SEGMENT_LIMIT),
             ));
         }
         let (_, path) = segment.as_ref().expect("diagnostic segment selected");
@@ -155,7 +202,7 @@ impl Diagnostics {
         let mut bytes = 0;
         let mut truncated = start / DAY + 6 < now() / DAY;
         for day in start / DAY..=end / DAY {
-            for path in crate::storage_maintenance::diagnostic_files(&self.root, day) {
+            for path in diagnostic_files(&self.root, day) {
                 if fs::metadata(&path)
                     .map(|m| m.len() >= SEGMENT_LIMIT)
                     .unwrap_or(false)
@@ -250,12 +297,14 @@ impl Diagnostics {
         });
     }
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn client_log(app: AppHandle, event: Event) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || app.state::<Diagnostics>().append(event))
         .await
         .map_err(|e| e.to_string())?
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn collect_client_logs(app: AppHandle, start: u64, end: u64) -> Result<Logs, String> {
     tauri::async_runtime::spawn_blocking(move || app.state::<Diagnostics>().collect(start, end))
@@ -280,6 +329,7 @@ pub struct Picture {
     mime: String,
     data: String,
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn submit_feedback(
     state: State<'_, Diagnostics>,
@@ -560,6 +610,7 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn cached_segment_rolls_at_the_size_limit_and_restarts_after_clear() {
         let root = std::env::temp_dir().join(format!("lumo-logs-{}", uuid::Uuid::new_v4()));

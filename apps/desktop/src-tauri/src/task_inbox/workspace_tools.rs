@@ -1,6 +1,6 @@
 //! Explicit, durable cleanup requests can outlive the Agent using the directory.
 use super::*;
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 
 pub(super) fn request_on(store: &HostStore, request: &board::Action) -> Result<Item, String> {
     let db = store.connection()?;
@@ -43,7 +43,7 @@ pub(super) fn request_on(store: &HostStore, request: &board::Action) -> Result<I
     Ok(item)
 }
 
-pub(crate) async fn dispatch(app: &AppHandle, args: &Value) -> Result<Value, String> {
+pub(crate) async fn dispatch(app: &Host, args: &Value) -> Result<Value, String> {
     let request = board::Action {
         id: args["id"].as_str().ok_or("缺少任务 ID")?.into(),
         revision: args["revision"].as_u64().ok_or("缺少 revision")?,
@@ -64,17 +64,17 @@ pub(crate) async fn dispatch(app: &AppHandle, args: &Value) -> Result<Value, Str
     if request.action == "restore-workspace" {
         automation::manage(app, request).await?;
     } else {
-        let runtime = app.state::<Arc<automation::Runtime>>();
+        let runtime = app.task_automation();
         let _gate = runtime.gate.lock().await;
-        let store = app.state::<crate::Hub>().host.clone();
-        tauri::async_runtime::spawn_blocking(move || request_on(&store, &request))
+        let store = app.store();
+        tokio::task::spawn_blocking(move || request_on(&store, &request))
             .await
             .map_err(error)??;
         changed(app);
     }
     drain(app).await?;
-    let store = app.state::<crate::Hub>().host.clone();
-    let item = tauri::async_runtime::spawn_blocking(move || get_on(&store.connection()?, &id))
+    let store = app.store();
+    let item = tokio::task::spawn_blocking(move || get_on(&store.connection()?, &id))
         .await
         .map_err(error)??;
     let status = if item.management.workspace_cleanup_requested.is_some() {
@@ -98,12 +98,11 @@ pub(crate) async fn dispatch(app: &AppHandle, args: &Value) -> Result<Value, Str
 
 /// Runs even when automatic task execution is disabled. Both database receipts
 /// and live processes must be idle; the normal release path retains all files.
-pub(super) async fn drain(app: &AppHandle) -> Result<(), String> {
-    let runtime = app.state::<Arc<automation::Runtime>>();
+pub(super) async fn drain(app: &Host) -> Result<(), String> {
+    let runtime = app.task_automation();
     let _gate = runtime.gate.lock().await;
-    let hub = app.state::<crate::Hub>();
-    let active: Vec<String> = hub
-        .runs
+    let active: Vec<String> = app
+        .runs()
         .lock()
         .await
         .values()
@@ -114,17 +113,19 @@ pub(super) async fn drain(app: &AppHandle) -> Result<(), String> {
         })
         .collect();
     let next = app.clone();
-    let changed_any = tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+    let changed_any = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+        #[cfg(feature = "desktop")]
         let hub = next.state::<crate::Hub>();
+        #[cfg(feature = "desktop")]
         let terminals = hub.terminals.lock().map_err(error)?;
-        let mut active = active;
-        active.extend(
+        #[cfg(feature = "desktop")]
+        let active = active.into_iter().chain(
             terminals
                 .values()
                 .filter(|t| t.output.lock().is_ok_and(|o| o.running()))
                 .map(|t| t.cwd.clone()),
-        );
-        drain_on(&hub.host, &hub.file, &active)
+        ).collect::<Vec<_>>();
+        drain_on(&next.store(), &next.workspace_file(), &active)
     })
     .await
     .map_err(error)??;

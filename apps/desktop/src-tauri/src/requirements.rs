@@ -379,6 +379,7 @@ mod tests{
    let archived=run(&p,"archive",json!({"id":d["id"],"expectedRevision":2,"commandId":"archive","archived":true})).unwrap();assert_eq!(archived["revision"],3);
    assert!(run(&p,"bound",json!({})).unwrap()["requirement"].is_null());std::fs::remove_dir_all(p).unwrap();
  }
+ #[cfg(feature = "desktop")]
  #[test]
  #[ignore = "interactive plugin QA; requires LUMO_REQUIREMENTS_QA_ROOT"]
  fn fixture_rpc() {

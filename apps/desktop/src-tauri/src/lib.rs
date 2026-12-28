@@ -1,3 +1,26 @@
+mod deveco_agreement;
+mod remote_pairing;
+mod git_writer;
+mod tool_input;
+mod worker_host;
+mod concierge_prompt;
+mod lumo_guide;
+mod knowledge_manifest;
+mod skill_metadata;
+mod git_worktree;
+mod project_composer;
+use project_composer::{project_commands, project_file_matches};
+mod git_snapshot;
+use git_snapshot::read_git_snapshot;
+mod agent_launch_path;
+use agent_launch_path::{
+    agent_entry, agent_launch_path, append_user_cli_paths, executable_candidate, local_agent_path, prepare_agent_launch,
+    refreshed_agent_path, resolve_command,
+};
+#[cfg(all(test, windows))]
+use agent_launch_path::WINDOWS_PATH_QUERY;
+#[cfg(windows)]
+use agent_launch_path::local_search_path;
 mod a2a;
 mod voice;
 mod skydive_window;
@@ -52,10 +75,16 @@ mod host_events;
 mod host_execution;
 mod headless_cli;
 mod headless_host;
+mod host_transport;
+mod host_runtime;
+mod host_profile;
+mod host_role_policy;
 mod host_preparation;
 mod host_queue;
 mod host_queue_runtime;
 mod host_sessions;
+mod schedule_timing;
+mod search_terms;
 mod host_snapshot;
 mod host_store;
 mod task_inbox;
@@ -119,6 +148,7 @@ mod oauth;
 mod provider_connections;
 mod skills;
 mod storage;
+mod storage_files;
 mod storage_inventory;
 mod storage_cleanup;
 mod storage_maintenance;
@@ -136,9 +166,8 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, io::Write, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
-/// Tao initializes GTK even when headless mode has no windows. Keep the Host
-/// usable on servers without a desktop session by giving GTK a private Xvfb
-/// display. The parent-death signal prevents the helper from outliving Lumo.
+/// Run the workbench on a private display when Linux has no usable X server.
+/// The parent-death signal keeps the display tied to the application instance.
 #[cfg(target_os = "linux")]
 struct HeadlessDisplay(std::process::Child);
 
@@ -154,6 +183,17 @@ impl Drop for HeadlessDisplay {
 fn ensure_headless_display(headless: bool) -> Result<Option<HeadlessDisplay>, String> {
     if !headless {
         return Ok(None);
+    }
+    if let Some(socket) = std::env::var_os("WAYLAND_DISPLAY").filter(|value| !value.is_empty()) {
+        let socket = PathBuf::from(socket);
+        let address = if socket.is_absolute() {
+            Some(socket)
+        } else {
+            std::env::var_os("XDG_RUNTIME_DIR").map(|dir| PathBuf::from(dir).join(socket))
+        };
+        if address.is_some_and(|path| std::os::unix::net::UnixStream::connect(path).is_ok()) {
+            return Ok(None);
+        }
     }
     if let Some(display) = std::env::var_os("DISPLAY").filter(|value| !value.is_empty()) {
         let available = std::process::Command::new("xdpyinfo")
@@ -171,7 +211,7 @@ fn ensure_headless_display(headless: bool) -> Result<Option<HeadlessDisplay>, St
     let parent = std::process::id() as libc::pid_t;
     let mut command = std::process::Command::new("Xvfb");
     command
-        .args(["-displayfd", "1", "-screen", "0", "1x1x24", "-nolisten", "tcp"])
+        .args(["-displayfd", "1", "-screen", "0", "1600x1000x24", "-nolisten", "tcp"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
     unsafe {
@@ -210,6 +250,7 @@ fn ensure_headless_display(headless: bool) -> Result<Option<HeadlessDisplay>, St
         return Err("Xvfb 返回了空显示编号".into());
     }
     std::env::set_var("DISPLAY", format!(":{display}"));
+    std::env::set_var("GDK_BACKEND", "x11");
     Ok(Some(HeadlessDisplay(child)))
 }
 
@@ -354,193 +395,6 @@ fn shell_path() -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
-}
-fn append_user_cli_paths(paths: &mut Vec<PathBuf>, home: &std::path::Path) {
-    for folder in [
-        ".local/bin",
-        ".cargo/bin",
-        ".cursor/bin",
-        ".gemini/bin",
-        ".npm-global/bin",
-        ".volta/bin",
-        ".asdf/shims",
-        ".local/share/mise/shims",
-        ".bun/bin",
-        ".local/share/pnpm",
-    ] {
-        let candidate = home.join(folder);
-        if !paths.contains(&candidate) {
-            paths.push(candidate);
-        }
-    }
-    // Finder/Start Menu launches do not always inherit shell-managed Node paths.
-    for (root, suffix) in [
-        (".nvm/versions/node", "bin"),
-        (".local/share/fnm/node-versions", "installation/bin"),
-        (
-            "Library/Application Support/fnm/node-versions",
-            "installation/bin",
-        ),
-    ] {
-        if let Ok(entries) = std::fs::read_dir(home.join(root)) {
-            let mut bins: Vec<PathBuf> = entries
-                .flatten()
-                .map(|entry| entry.path().join(suffix))
-                .filter(|path| path.is_dir())
-                .collect();
-            bins.sort();
-            bins.reverse();
-            for path in bins {
-                if !paths.contains(&path) {
-                    paths.push(path);
-                }
-            }
-        }
-    }
-}
-#[cfg(windows)]
-fn registry_agent_paths() -> &'static std::sync::Mutex<Vec<PathBuf>> {
-    static PATHS: std::sync::OnceLock<std::sync::Mutex<Vec<PathBuf>>> = std::sync::OnceLock::new();
-    PATHS.get_or_init(Default::default)
-}
-fn local_agent_path(base: &str) -> Vec<PathBuf> {
-    let mut paths: Vec<PathBuf> = std::env::split_paths(base).collect();
-    if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
-        append_user_cli_paths(&mut paths, std::path::Path::new(&home));
-    }
-    for key in ["NVM_SYMLINK", "PNPM_HOME", "VOLTA_HOME"] {
-        if let Some(value) = std::env::var_os(key) {
-            let path = PathBuf::from(value);
-            paths.push(if key == "VOLTA_HOME" {
-                path.join("bin")
-            } else {
-                path
-            });
-        }
-    }
-    #[cfg(windows)]
-    if let Ok(saved) = registry_agent_paths().lock() {
-        paths.extend(saved.iter().cloned());
-    }
-    paths
-}
-#[cfg(windows)]
-const WINDOWS_PATH_QUERY: &str = concat!(
-    // Windows PowerShell otherwise encodes piped output with the legacy
-    // console code page, losing characters before Rust can decode the path.
-    "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); ",
-    "[Environment]::GetEnvironmentVariable('Path','User'); ",
-    "[Environment]::GetEnvironmentVariable('Path','Machine')",
-);
-
-async fn refreshed_agent_path(base: &str) -> String {
-    let paths = local_agent_path(base);
-    #[cfg(windows)]
-    {
-        let mut paths = paths;
-        // A running GUI process does not inherit PATH changes made by a CLI installer.
-        let mut registry_path = Command::new("powershell.exe");
-        registry_path.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            WINDOWS_PATH_QUERY,
-        ]);
-        let result = cli_process::output(&mut registry_path, std::time::Duration::from_secs(5)).await;
-        if let Ok(output) = result {
-            if output.status.success() {
-                let registry = String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .flat_map(|line| std::env::split_paths(line.trim()).collect::<Vec<_>>())
-                    .collect::<Vec<_>>();
-                paths.extend(registry.iter().cloned());
-                if let Ok(mut saved) = registry_agent_paths().lock() {
-                    *saved = registry;
-                }
-            }
-        }
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            let root = PathBuf::from(appdata);
-            paths.push(root.join("npm"));
-            if let Ok(entries) = std::fs::read_dir(root.join("nvm")) {
-                for entry in entries.flatten() {
-                    if entry.path().is_dir() {
-                        paths.push(entry.path());
-                    }
-                }
-            }
-        }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let root = PathBuf::from(local);
-            paths.push(root.join("Microsoft/WinGet/Links"));
-            paths.push(root.join("agy/bin"));
-        }
-        return std::env::join_paths(paths)
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-    }
-    #[cfg(not(windows))]
-    std::env::join_paths(paths)
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
-}
-async fn prepare_agent_launch(agent: &mut Agent, base: &str) -> Result<String, String> {
-    #[cfg(any(windows, target_os = "macos"))]
-    if zcode_desktop::default_agent(agent) {
-        let search = refreshed_agent_path(base).await;
-        if let Some(command) = resolve_command(&agent.command, &search) {
-            agent.command = command;
-        } else {
-            zcode_desktop::prepare(agent)?;
-        }
-        return Ok(search);
-    }
-    let (command, search) = agent_entry(agent, base).await?;
-    agent.command = command;
-    Ok(search)
-}
-
-// Keep desktop fallback scoped to the built-in agent. The CLI installer
-// must still be able to tell that there is no standalone command.
-async fn agent_entry(agent: &Agent, base: &str) -> Result<(String, String), String> {
-    #[cfg(windows)]
-    if opencode_desktop::default_agent(agent) || qwen_desktop::default_agent(agent) {
-        let local = local_search_path(base);
-        if let Some(command) = resolve_command(&agent.command, &local) {
-            return Ok((command, local));
-        }
-        let search = refreshed_agent_path(base).await;
-        let command = if agent.id == "qwen" {
-            qwen_desktop::command(&search)?
-        } else {
-            opencode_desktop::command(&search)?
-        };
-        return Ok((command, search));
-    }
-    agent_launch_path(&agent.command, base).await
-}
-
-fn local_search_path(base: &str) -> String {
-    std::env::join_paths(local_agent_path(base))
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
-}
-
-// Normal turns already know the CLI. Resolve locally first; only an explicit
-// re-detection or a missing executable needs a Windows registry PATH refresh.
-// Keep the full search path for child tools (including Node/npm wrappers).
-async fn agent_launch_path(command: &str, base: &str) -> Result<(String, String), String> {
-    let local = local_search_path(base);
-    if let Some(command) = resolve_command(command, &local) {
-        return Ok((command, local));
-    }
-    let search = refreshed_agent_path(base).await;
-    resolve_command(command, &search)
-        .map(|command| (command, search))
-        .ok_or_else(|| "没有找到 Agent CLI。请在执行任务的电脑上打开「设置 → Agents」，安装 CLI 或配置可执行文件后重试。".into())
 }
 #[tauri::command]
 fn claim_onboarding(state: State<Hub>, legacy_complete: bool) -> Result<bool, String> {
@@ -846,81 +700,6 @@ fn auth_readiness(success: bool, stdout: &str, stderr: &str) -> (String, String)
         ("unknown".into(), "暂时无法确认登录状态。".into())
     }
 }
-fn resolve_command(command: &str, path: &str) -> Option<String> {
-    // Do not count a GUI executable as a CLI in detection or installation inventory.
-    #[cfg(any(windows, target_os = "macos"))]
-    if command == "zcode" {
-        return zcode_desktop::standalone(path);
-    }
-    let p = std::path::Path::new(command);
-    if p.is_absolute() {
-        return executable_candidate(p);
-    }
-    if command.contains(std::path::MAIN_SEPARATOR) {
-        return None;
-    }
-    #[cfg(windows)]
-    let accept = |file: &std::path::Path| command != "opencode" || !opencode_desktop::is_gui(file);
-    #[cfg(not(windows))]
-    let accept = |_: &std::path::Path| true;
-    for dir in std::env::split_paths(path) {
-        if let Some(found) = executable_candidate_matching(&dir.join(command), accept) {
-            return Some(found);
-        }
-    }
-    if command == "cursor-agent" {
-        if let Some(found) = resolve_command("agent", path) {
-            return Some(found);
-        }
-    }
-    // Other applications' private executables are not installed CLIs. On
-    // macOS their security-policy checks can stall before any stdio response,
-    // even though the file exists. Keep detection and launch on the same PATH
-    // contract; an explicitly configured absolute path is still respected.
-    None
-}
-fn executable_candidate(candidate: &std::path::Path) -> Option<String> {
-    executable_candidate_matching(candidate, |_| true)
-}
-fn executable_candidate_matching(
-    candidate: &std::path::Path,
-    accept: impl Fn(&std::path::Path) -> bool,
-) -> Option<String> {
-    #[cfg(windows)]
-    if candidate.extension().is_none() {
-        // npm installs both a Unix shell file and a Windows .cmd shim. Never
-        // select the extensionless shell file before its runnable Windows peer.
-        for extension in std::env::var("PATHEXT")
-            .unwrap_or(".EXE;.CMD;.BAT;.COM".into())
-            .split(';')
-            .filter(|ext| {
-                matches!(
-                    ext.to_ascii_lowercase().as_str(),
-                    ".exe" | ".cmd" | ".bat" | ".com"
-                )
-            })
-        {
-            let mut name = candidate.as_os_str().to_os_string();
-            name.push(extension);
-            let expanded = PathBuf::from(name);
-            // A rejected GUI can have a CLI shim later in PATHEXT in this same directory.
-            if expanded.is_file() && accept(&expanded) {
-                return Some(expanded.to_string_lossy().into());
-            }
-        }
-        // An explicitly extensionless native PE executable is still valid.
-        // Reading two bytes avoids loading large Agent binaries just to detect.
-        use std::io::Read;
-        let mut magic = [0u8; 2];
-        let native = std::fs::File::open(candidate)
-            .and_then(|mut file| file.read_exact(&mut magic))
-            .is_ok()
-            && magic == *b"MZ";
-        return (native && accept(candidate)).then(|| candidate.to_string_lossy().into());
-    }
-    (candidate.is_file() && accept(candidate)).then(|| candidate.to_string_lossy().into())
-}
-
 #[cfg(all(test, windows))]
 mod windows_command_resolution_tests {
     use super::*;
@@ -1243,24 +1022,7 @@ async fn launch_agent(
         }
         !reserved
     });
-    let activity_store = state.host.clone();
-    let activity_request = request.clone();
-    let (activity, native_context) = tauri::async_runtime::spawn_blocking(move || {
-        let activity = checkpoints::activity::run(
-            &activity_store,
-            &activity_request.cwd,
-            &activity_request.run_id,
-            &activity_request.session_id,
-        )?;
-        let native = checkpoints::activity::native::admit(
-            activity.as_ref(),
-            &activity_store,
-            &activity_request,
-        )?;
-        Ok::<_, String>((activity, native))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let (activity, native_context) = checkpoints::admit(state.host.clone(), request.clone()).await?;
     let checkpoint_store = state.host.clone();
     let checkpoint_cwd = request.cwd.clone();
     let checkpoint_run = request.run_id.clone();
@@ -1294,7 +1056,7 @@ async fn launch_agent(
         .as_ref()
         .is_some_and(|fence| fence.requires_file_refresh())
     {
-        request.instructions.push_str("\n当前工作区曾经过检查点恢复，本次使用新的原生上下文。历史对话中关于文件内容、执行结果及变更的假设可能已失效；请先检查当前实际文件与 Git 状态，再继续任务，不要将历史描述当作当前文件事实。\n");
+        request.instructions.push_str(checkpoints::REFRESH_FILES);
     }
     // Admission and recall must see the same durable turn. Only the snapshot
     // read (including recovery) needs the save lock. Memory stays best effort.
@@ -1400,18 +1162,8 @@ async fn launch_agent(
     }
     let mut checkpoint_request = request.clone();
     if !native_command && !direct_model && !request.knowledge_paths.is_empty() {
-        if request
-            .mcp_servers
-            .iter()
-            .any(|s| s["name"] == "lumo_knowledge")
-        {
-            return Err("lumo_knowledge 为内置知识库服务名称，请重命名同名 MCP".into());
-        }
         let root = state.file.parent().ok_or("应用目录不存在")?;
-        let library = resource_root(&state.file)?;
-        let ids =
-            knowledge::prepare(root, &library, &request.cwd, &request.knowledge_paths).await?;
-        request.mcp_servers.push(json!({"name":"lumo_knowledge","command":std::env::current_exe().map_err(|e|e.to_string())?,"args":["--knowledge-mcp",knowledge::database(root),serde_json::to_string(&ids).map_err(|e|e.to_string())?]}));
+        knowledge::attach(root, &[], &mut request).await?;
     }
     if !a2a && !native_command && !direct_model {
         let root = state.file.parent().ok_or("应用目录不存在")?;
@@ -1819,18 +1571,7 @@ async fn probe_model(state: State<'_, Hub>, mut profile: Profile) -> Result<Valu
     model_gateway::probe(&profile, &key).await
 }
 fn managed_directory(state: &Hub, group: &str, id: &str) -> Result<String, String> {
-    if id.is_empty() || id.len() > 128 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-    {
-        return Err("目录标识无效".into());
-    }
-    let root = state
-        .file
-        .parent()
-        .ok_or("应用目录不可用")?
-        .join(group)
-        .join(id);
-    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    Ok(root.to_string_lossy().into())
+    data_paths::managed_directory(&state.file, group, id)
 }
 #[tauri::command]
 fn session_directory(state: State<Hub>, id: String) -> Result<String, String> {
@@ -2110,103 +1851,11 @@ async fn search_project_files(cwd: String, query: String, offset: Option<usize>,
         &cwd, &query, offset.unwrap_or(0), limit.unwrap_or(40).clamp(1, 100)
     )).await.map_err(|e| e.to_string())?
 }
-fn project_file_matches(cwd: &str, query: &str, offset: usize, limit: usize) -> Result<Vec<Value>, String> {
-    let root = std::fs::canonicalize(&cwd).map_err(|e| e.to_string())?;
-    let query = query.to_lowercase();
-    #[cfg(windows)]
-    let query = query.replace('\\', "/");
-    let mut dirs = vec![(root.clone(), 0)];
-    let mut files = vec![];
-    let mut visited = 0;
-    while let Some((dir, depth)) = dirs.pop() {
-        if depth > 8 {
-            continue;
-        }
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                visited += 1;
-                if visited > 12000 {
-                    break;
-                }
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with('.')
-                    || ["node_modules", "target", "dist", "build", "vendor"]
-                        .contains(&name.as_str())
-                {
-                    continue;
-                }
-                let meta = entry.file_type().map_err(|e| e.to_string())?;
-                if meta.is_symlink() {
-                    continue;
-                }
-                let path = entry.path();
-                let relative = path
-                    .strip_prefix(&root)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/");
-                if (meta.is_dir() || meta.is_file()) && relative.to_lowercase().contains(&query) {
-                    let directory = meta.is_dir();
-                    files.push(json!({"id":format!("{}:{}",if directory {"directory"}else{"file"},path.to_string_lossy()),"name":if directory{format!("{relative}/")}else{relative},"kind":if directory{"directory"}else{"file"}}));
-                }
-                if meta.is_dir() {
-                    dirs.push((path, depth + 1));
-                }
-            }
-        }
-        if visited > 12000 {
-            break;
-        }
-    }
-    files.sort_by_cached_key(|v| (
-        v["name"].as_str().unwrap_or("").to_lowercase(),
-        v["id"].as_str().unwrap_or("").to_owned(),
-    ));
-    Ok(files.into_iter().skip(offset).take(limit).collect())
-}
 #[tauri::command]
 fn agent_commands(cwd: String, protocol: String) -> Vec<Value> {
     project_commands(&cwd, &protocol, None, true)
 }
 
-fn project_commands(cwd: &str, protocol: &str, selected: Option<&str>, include_prompt: bool) -> Vec<Value> {
-    let mut result = vec![];
-    let folders = if protocol == "claude" {
-        vec![".claude/commands", ".agents/commands"]
-    } else {
-        vec![".codex/prompts", ".agents/commands"]
-    };
-    for folder in folders {
-        if let Ok(root) = storage::within(cwd, folder) {
-            if let Ok(entries) = std::fs::read_dir(root) {
-                for entry in entries.flatten().take(100) {
-                    if entry.path().extension().and_then(|x| x.to_str()) != Some("md") {
-                        continue;
-                    }
-                    let path = entry.path();
-                    let name = path.file_stem().unwrap_or_default().to_string_lossy();
-                    if selected.is_some_and(|selected| selected != name) {
-                        continue;
-                    }
-                    if let Ok(path) = storage::within(cwd, &path.to_string_lossy()) {
-                        let mut command = json!({"id":format!("command:{name}"),"name":name,"description":"项目自定义命令"});
-                        if !include_prompt {
-                            if std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() <= crate::plugin_contract::contract().limits.asset_bytes as u64) {
-                                result.push(command);
-                            }
-                            continue;
-                        }
-                        if let Ok(content) = storage::read_text(&path) {
-                            command["prompt"] = json!(content);
-                            result.push(command);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    result
-}
 #[tauri::command]
 async fn mcp_authorization_status(state: State<'_, Hub>, server: Value) -> Result<Value, String> {
     oauth::authorization_status(state.file.parent().ok_or("应用目录不存在")?, &server).await
@@ -2657,35 +2306,9 @@ async fn write_workspace_file(view: tauri::Webview, state: State<'_, Hub>, cwd: 
 }
 #[tauri::command]
 async fn list_workspace_files(cwd: String, path: String) -> Result<Vec<Value>, String> {
-    tauri::async_runtime::spawn_blocking(move || workspace_files(&cwd, &path))
+    tauri::async_runtime::spawn_blocking(move || file_access::workspace_files(&cwd, &path))
         .await
         .map_err(|e| e.to_string())?
-}
-fn workspace_files(cwd: &str, path: &str) -> Result<Vec<Value>, String> {
-    let path = storage::within(cwd, path)?;
-    let mut list = vec![];
-    for e in std::fs::read_dir(path)
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .take(1000)
-    {
-        let p = e.path();
-        let name = e.file_name().to_string_lossy().to_string();
-        if [".git", "target", ".DS_Store"].contains(&name.as_str()) {
-            continue;
-        }
-        if storage::within(cwd, &p.to_string_lossy()).is_err() {
-            continue;
-        }
-        list.push(json!({"name":name,"path":p.strip_prefix(cwd).unwrap_or(&p).to_string_lossy(),"directory":p.is_dir()}));
-    }
-    list.sort_by_key(|v| {
-        (
-            !v["directory"].as_bool().unwrap_or(false),
-            v["name"].as_str().unwrap_or("").to_lowercase(),
-        )
-    });
-    Ok(list)
 }
 #[tauri::command]
 async fn read_chat_attachment(
@@ -2717,194 +2340,6 @@ pub(crate) async fn git_changes_since(
     since: std::time::Instant,
 ) -> Result<Value, String> {
     git_change_cache::read(cwd, true, Some(since)).await
-}
-fn read_git_snapshot(cwd: &str, details: bool) -> Result<Value, String> {
-    let git = || {
-        let mut command = std::process::Command::new("git");
-        #[cfg(windows)]
-        cli_process::hide_console_std(&mut command);
-        command.current_dir(cwd);
-        command
-    };
-    let status = git()
-        // A read-only changes view must not race checkpoint capture for the index.
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args([
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--",
-            ".",
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !status.status.success() {
-        let error = String::from_utf8_lossy(&status.stderr);
-        if error.contains("not a git repository") {
-            // A workspace can be a container for several independent projects.
-            // Aggregate their real Git records instead of showing an empty board.
-            let mut queue = vec![(PathBuf::from(cwd), 0)];
-            let mut files = vec![];
-            while let Some((directory, depth)) = queue.pop() {
-                if let Ok(entries) = std::fs::read_dir(&directory) {
-                    for entry in entries.flatten() {
-                        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-                            continue;
-                        }
-                        if [
-                            "node_modules",
-                            "target",
-                            "dist",
-                            "build",
-                            ".git",
-                            ".tools",
-                            ".venv",
-                            "venv",
-                        ]
-                        .contains(&entry.file_name().to_string_lossy().as_ref())
-                        {
-                            continue;
-                        }
-                        let child = entry.path();
-                        if child.join(".git").exists() {
-                            if let Ok(result) = read_git_snapshot(&child.to_string_lossy(), details) {
-                                let prefix = child
-                                    .strip_prefix(cwd)
-                                    .unwrap_or(&child)
-                                    .to_string_lossy()
-                                    .replace('\\', "/");
-                                for mut file in
-                                    result["files"].as_array().cloned().unwrap_or_default()
-                                {
-                                    file["path"] = json!(format!(
-                                        "{prefix}/{}",
-                                        file["path"].as_str().unwrap_or("")
-                                    ));
-                                    files.push(file);
-                                }
-                            }
-                        } else if depth < 2 {
-                            queue.push((child, depth + 1));
-                        }
-                    }
-                }
-            }
-            return Ok(json!({"repository":false,"branch":"","files":files}));
-        }
-        return Err(format!("无法读取 Git 变更：{}", error.trim()));
-    }
-    let branch = if details {
-        git()
-            .args(["branch", "--show-current"])
-            .output()
-            .map_err(|e| e.to_string())?
-            .stdout
-    } else {
-        vec![]
-    };
-    let branch = String::from_utf8_lossy(&branch);
-    let branch = branch.trim();
-    if status.stdout.is_empty() {
-        return Ok(json!({"repository":true,"branch":branch,"files":[]}));
-    }
-    let mut entries = String::from_utf8_lossy(&status.stdout)
-        .split('\0')
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect::<Vec<_>>()
-        .into_iter();
-    let mut files = vec![];
-    let prefix_output = git()
-        .args(["rev-parse", "--show-prefix"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    let prefix = String::from_utf8_lossy(&prefix_output.stdout)
-        .trim()
-        .to_string();
-    let stats = if details {
-        git()
-            .args(["-c", "diff.autoRefreshIndex=false"])
-            .args(["diff", "--numstat", "-z", "HEAD", "--", "."])
-            .output()
-            .ok()
-    } else {
-        None
-    };
-    let stats = stats
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default();
-    let mut numstats: HashMap<&str, (Option<usize>, Option<usize>)> = HashMap::new();
-    let mut records = stats.split_terminator('\0');
-    while let Some(record) = records.next() {
-        let mut columns = record.splitn(3, '\t');
-        let (Some(added), Some(removed), Some(mut path)) =
-            (columns.next(), columns.next(), columns.next())
-        else {
-            continue;
-        };
-        // With -z, renames and copies have an empty path followed by old and new names.
-        if path.is_empty() {
-            let Some(destination) = records.nth(1) else { break };
-            path = destination;
-        }
-        numstats.insert(path, (added.parse().ok(), removed.parse().ok()));
-    }
-    while let Some(entry) = entries.next() {
-        if entry.len() < 4 {
-            continue;
-        }
-        let code = &entry[..2];
-        let repo_path = &entry[3..];
-        let path = repo_path.strip_prefix(&prefix).unwrap_or(repo_path);
-        if !path.starts_with("../") {
-            let file = std::path::Path::new(cwd).join(path);
-            if file.is_dir() && file.join(".git").exists() {
-                if let Ok(nested) = read_git_snapshot(&file.to_string_lossy(), details) {
-                    for mut change in nested["files"].as_array().cloned().unwrap_or_default() {
-                        change["path"] = json!(format!(
-                            "{}/{}",
-                            path.trim_end_matches('/'),
-                            change["path"].as_str().unwrap_or("")
-                        ));
-                        files.push(change);
-                    }
-                }
-                continue;
-            }
-            let stamp = format!(
-                "{:?}",
-                std::fs::metadata(&file)
-                    .ok()
-                    .map(|m| (m.len(), m.modified().ok()))
-            );
-            if !details {
-                files.push(json!({"path":path,"stamp":stamp}));
-                if code.contains('R') || code.contains('C') {
-                    entries.next();
-                }
-                continue;
-            }
-            let (mut added, mut removed) = numstats.get(repo_path).copied().unwrap_or_default();
-            if code == "??" {
-                let bytes = storage::within(cwd, path).ok().and_then(|p| {
-                    std::fs::metadata(&p)
-                        .ok()
-                        .filter(|m| m.len() <= 8 * 1024 * 1024)
-                        .and_then(|_| std::fs::read(p).ok())
-                });
-                if let Some(text) = bytes.as_ref().and_then(|b| std::str::from_utf8(b).ok()) {
-                    added = Some(text.lines().count());
-                    removed = Some(0);
-                }
-            }
-            files.push(json!({"status":code.trim(),"path":path,"stamp":stamp,"additions":added,"deletions":removed}));
-        }
-        if code.contains('R') || code.contains('C') {
-            entries.next();
-        }
-    }
-    Ok(json!({"repository":true,"branch":branch,"files":files}))
 }
 #[tauri::command]
 async fn git_diff(cwd: String, path: String) -> Result<String, String> {
@@ -3077,6 +2512,9 @@ fn companion_diagnostic(state: State<Hub>, message: String) -> Result<(), String
 }
 #[tauri::command]
 fn show_pet(app: AppHandle) -> Result<(), String> {
+    if app.state::<headless_host::Presentation>().background() {
+        return Ok(());
+    }
     if let Some(w) = app.get_webview_window("pet") {
         w.show().map_err(|e| e.to_string())?;
     } else {
@@ -3126,9 +2564,27 @@ fn watch_pet_overlay(app: AppHandle, open: bool) -> Result<(), String> {
 }
 #[tauri::command]
 fn focus_main(app: AppHandle) -> Result<(), String> {
+    let presentation = app.state::<headless_host::Presentation>();
+    if presentation.private_display {
+        return Err("Lumo 正在虚拟显示环境运行，请使用终端或已配对客户端连接".into());
+    }
+    let was_background = presentation.background();
+    #[cfg(target_os = "macos")]
+    if was_background {
+        app.set_activation_policy(tauri::ActivationPolicy::Regular).map_err(|e|e.to_string())?;
+    }
     if let Some(w) = app.get_window("main") {
         w.show().map_err(|e| e.to_string())?;
+        w.unminimize().map_err(|e| e.to_string())?;
         w.set_focus().map_err(|e| e.to_string())?;
+        presentation.reveal();
+        if was_background {
+            let mut preference = json!({});
+            if pet_preferences::apply(&app.state::<Hub>().file, &mut preference).is_ok()
+                && preference["petEnabled"] == true {
+                let _ = show_pet(app.clone());
+            }
+        }
     }
     Ok(())
 }
@@ -3170,6 +2626,14 @@ fn open_browser(app: AppHandle, url: String) -> Result<(), String> {
     Ok(())
 }
 fn close_native_runtime(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static CLOSED: AtomicBool = AtomicBool::new(false);
+        if CLOSED.swap(true, Ordering::AcqRel) {
+            return;
+        }
+    }
     voice::shutdown(app);
     app.state::<diagnostics::Diagnostics>()
         .phase("native_exit", std::time::Instant::now());
@@ -3191,44 +2655,51 @@ fn close_native_runtime(app: &AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let launch_started = std::time::Instant::now();
-    let headless = std::env::args().any(|arg| arg == "--headless-host");
-    let _headless_display =
-        ensure_headless_display(headless).expect("Lumo 无法为 Headless Host 准备图形后端");
+    let background = std::env::args().any(|arg| matches!(arg.as_str(), "--headless-host" | "--background"));
     let mut context = tauri::generate_context!();
-    if headless {
-        context.config_mut().app.windows.clear();
+    if background {
+        for window in &mut context.config_mut().app.windows {
+            window.visible = false;
+            window.focus = false;
+        }
     }
-    #[cfg(target_os = "macos")]
-    macos::enable_overlay_scrollbars();
     #[cfg(windows)]
     let context = {
         let mut context = context;
         for window in &mut context.config_mut().app.windows {
             window.scroll_bar_style = tauri::utils::config::ScrollBarStyle::FluentOverlay;
         }
-        context
-    };
-    let home = user_home::directory().expect("Lumo 无法读取用户目录");
-    let destination = if headless {
-        headless_host::data_root(&home, &context.config().identifier)
-    } else {
-        data_home::root(&home, &context.config().identifier)
-    };
-    // Startup recovery owns every interrupted receipt in this data root.
-    let Some(lease) = data_home::try_lease(&destination).expect("Lumo 无法锁定客户端数据目录") else {
-        #[cfg(windows)]
-        if std::env::args_os().len() == 1 {
-            windows_reopen::activate(&context.config().identifier);
-        }
-        eprintln!("Lumo 已在运行，此实例未打开共享数据目录。");
-        return;
-    };
-    #[cfg(windows)]
-    let context = {
-        let mut context = context;
         windows_reopen::configure(context.config_mut());
         context
     };
+    let home = user_home::directory().expect("Lumo 无法读取用户目录");
+    let destination = headless_host::data_root(&home, &context.config().identifier);
+    // Acquire the same lease before opening a window, starting a virtual
+    // display, or performing startup recovery.
+    let Some(lease) = data_home::try_lease(&destination).expect("Lumo 无法锁定客户端数据目录") else {
+        if !background {
+            match headless_cli::activate_existing(&destination) {
+                Ok(instance) if instance["privateDisplay"] == true => {
+                    eprintln!("已连接本机 Lumo（PID {}），可通过终端或已配对客户端操作。", instance["pid"]);
+                }
+                Ok(_) => {
+                    #[cfg(windows)]
+                    windows_reopen::activate(&context.config().identifier);
+                }
+                Err(error) => {
+                    #[cfg(windows)]
+                    windows_reopen::activate(&context.config().identifier);
+                    eprintln!("Lumo 已在运行：{error}");
+                }
+            }
+        }
+        return;
+    };
+    let headless_display = ensure_headless_display(background)
+        .expect("Lumo 无法准备后台运行环境");
+    let private_display = headless_display.is_some();
+    #[cfg(target_os = "macos")]
+    macos::enable_overlay_scrollbars();
     #[cfg(target_os = "macos")]
     if context.config().identifier == "studio.lumo.desktop" {
         if let Err(error) = cli::macos_command::register(&home) {
@@ -3266,6 +2737,7 @@ pub fn run() {
     builder
         .on_page_load(move |view, payload| {
             if view.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
+                view.state::<headless_host::Presentation>().workbench_loading();
                 // The previous renderer may disappear without running React
                 // cleanup. Its native child views can still be attached.
                 voice::shutdown(view.app_handle());
@@ -3282,6 +2754,7 @@ pub fn run() {
                 }
             }
         })
+        .manage(headless_host::Presentation::new(background, private_display))
         .manage(voice::Voice::default())
         .manage(client_updates::Updates::default())
         .manage(html_preview::Previews::default())
@@ -3298,6 +2771,10 @@ pub fn run() {
         .on_menu_event(|app, event| menu::action(app, event.id().as_ref()))
         .setup(move |app| {
             let setup_started = std::time::Instant::now();
+            #[cfg(target_os = "macos")]
+            if background {
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
             let locale = language::install(app.handle())?;
             menu::install(app.handle(), locale)?;
             #[cfg(target_os = "macos")]
@@ -3307,7 +2784,7 @@ pub fn run() {
                 macos::align_titlebar(app.handle());
             }
             let previous = app.path().app_data_dir()?;
-            let previous = if headless && std::env::var_os("LUMO_HOST_DATA_ROOT").is_some() {
+            let previous = if std::env::var_os("LUMO_HOST_DATA_ROOT").is_some() {
                 // An explicitly selected service profile must not import desktop data.
                 destination.clone()
             } else if !previous.join("workspace.json").exists()
@@ -3320,28 +2797,8 @@ pub fn run() {
             } else {
                 previous
             };
-            let file =
-                data_home::initialize(&destination, &previous).map_err(std::io::Error::other)?;
-            if headless && !file.is_file() {
-                storage::save(
-                    &file,
-                    &json!({
-                        "version": 1,
-                        "sessions": [],
-                        "workspaces": [],
-                        "agents": [],
-                        "profiles": [],
-                        "roles": [],
-                        "resources": [],
-                        "plugins": [],
-                        "hostEventCursor": 0,
-                        "hostSessionRevision": 0,
-                        "activeSession": "",
-                        "activeWorkspace": ""
-                    }),
-                )
+            let file = host_runtime::prepare_data(&destination, &previous)
                 .map_err(std::io::Error::other)?;
-            }
             // The bundled tool instructions remain available even if the
             // user's shared library cannot currently accept new files.
             if let Err(error) = skills::online::install_builtin(&destination.to_string_lossy()) {
@@ -3356,23 +2813,7 @@ pub fn run() {
             let path = shell_path();
             app.state::<diagnostics::Diagnostics>().phase("startup_shell_path", phase_started);
             let phase_started = std::time::Instant::now();
-            let host = host_store::HostStore::open(&destination.join("host-runtime"))
-                .map_err(std::io::Error::other)?;
-            client_storage::initialize(&destination).map_err(std::io::Error::other)?;
-            deployment::recover(&destination).map_err(std::io::Error::other)?;
-            host.recover_interrupted().map_err(std::io::Error::other)?;
-            host.execution_schema().map_err(std::io::Error::other)?;
-            host.execution_recover().map_err(std::io::Error::other)?;
-            host_queue::schema(&host).map_err(std::io::Error::other)?;
-            session_tools::assignment::schema(&host).map_err(std::io::Error::other)?;
-            task_inbox::schema(&host).map_err(std::io::Error::other)?;
-            host_queue_runtime::recover(&host).map_err(std::io::Error::other)?;
-            host_team::schema(&host).map_err(std::io::Error::other)?;
-            host_team::recover(&host).map_err(std::io::Error::other)?;
-            checkpoints::schema(&host).map_err(std::io::Error::other)?;
-            checkpoints::recover(&host).map_err(std::io::Error::other)?;
-            control_mcp::initialize(&host).map_err(std::io::Error::other)?;
-            remote_tasks::initialize(&host).map_err(std::io::Error::other)?;
+            let host = host_runtime::open(&destination).map_err(std::io::Error::other)?;
             if tauri::is_dev() {
                 if let Ok(paths) = std::env::var("LUMO_DESKTOP_DEV_PLUGINS") {
                     let paths: Vec<String> = serde_json::from_str(&paths)?;
@@ -3437,15 +2878,8 @@ pub fn run() {
             });
             remote_availability::start(app.handle(), destination.clone());
             plugin_tool_runtime::watch_queue(app.handle().clone(), destination.clone());
-            if std::env::args().any(|arg| arg == "--background") {
-                if let Some(window) = app.get_webview_window("main") { let _ = window.hide(); }
-            }
             host_queue_runtime::start_all(app.handle().clone());
-            if headless {
-                let owner = app.handle().clone();
-                tauri::async_runtime::spawn(async move { remote::resume_host_pairings(owner).await });
-                headless_host::start(app.handle().clone(), destination.clone());
-            }
+            headless_host::start(app.handle().clone(), destination.clone());
             task_inbox::automation::start(app.handle().clone());
             task_inbox::concierge::runtime::start(app.handle().clone());
             notifications::wechat::start(app.handle().clone());
@@ -3481,24 +2915,38 @@ pub fn run() {
                             diagnostics.outcome("host_event_maintenance", started, success);
                         }
                     }
-                    // Maintenance yields to UI saves, restore preparation and
-                    // launch admission, using the same lock order as recovery.
-                    let checkpoint_maintenance = async {
-                        let _operation = hub.checkpoint_ops.try_lock().ok()?;
-                        let _lifecycle = hub.lifecycle.try_lock().ok()?;
-                        let _save = hub.save_lock.try_lock().ok()?;
+                    // Scan history on the blocking pool before competing with
+                    // UI saves and task launch. Expiry still uses the restore lock order.
+                    #[cfg(unix)]
+                    if hub.save_lock.try_lock().is_ok() {
                         let started = std::time::Instant::now();
                         let file = hub.file.clone();
                         let host = hub.host.clone();
                         let result = tauri::async_runtime::spawn_blocking(move || {
-                            checkpoints::retention::maintain(&file, &host)
-                        })
-                        .await;
-                        Some((started, matches!(result, Ok(Ok(())))))
-                    }.await;
-                    if let Some((started, success)) = checkpoint_maintenance {
+                            checkpoints::retention::scan(&file, &host)
+                        }).await;
+                        let success = matches!(&result, Ok(Ok(_)));
                         if !success || started.elapsed() >= slow {
-                            diagnostics.outcome("checkpoint_retention_maintenance", started, success);
+                            diagnostics.outcome("checkpoint_retention_scan", started, success);
+                        }
+                        if let Ok(Ok(Some(candidate))) = result {
+                            let maintenance = async {
+                                let _operation = hub.checkpoint_ops.try_lock().ok()?;
+                                let _lifecycle = hub.lifecycle.try_lock().ok()?;
+                                let _save = hub.save_lock.try_lock().ok()?;
+                                let started = std::time::Instant::now();
+                                let file = hub.file.clone();
+                                let host = hub.host.clone();
+                                let result = tauri::async_runtime::spawn_blocking(move || {
+                                    candidate.maintain(&file, &host)
+                                }).await;
+                                Some((started, matches!(result, Ok(Ok(())))))
+                            }.await;
+                            if let Some((started, success)) = maintenance {
+                                if !success || started.elapsed() >= slow {
+                                    diagnostics.outcome("checkpoint_retention_maintenance", started, success);
+                                }
+                            }
                         }
                     }
                     let host = hub.host.clone();
@@ -3784,6 +3232,7 @@ pub fn run() {
             plugin_git::plugin_git,
             plugin_git::project_git_info,
             plugin_git::project_git_branch,
+            plugin_git::workbench::file_workbench_git,
             document_editor::plugin_editor,
             plugin_api::plugin_knowledge,
             plugin_api::plugin_pick_knowledge,
@@ -3822,6 +3271,7 @@ pub fn run() {
             hide_pet,
             watch_pet_overlay,
             focus_main,
+            headless_host::host_workbench_ready,
             set_app_theme,
             language::get_app_language,
             language::set_app_language,
@@ -3885,20 +3335,15 @@ pub fn run() {
         .build(context)
         .expect("Lumo 无法启动")
         .run(move |app, event| {
-            if headless {
-                if let tauri::RunEvent::ExitRequested { api, .. } = &event {
-                    if !headless_host::exit_allowed() {
-                        api.prevent_exit();
-                        return;
-                    }
-                }
-            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = &event {
                 let _ = focus_main(app.clone());
             }
             if let tauri::RunEvent::Exit = event {
                 close_native_runtime(app);
+                if let Some(root) = app.state::<Hub>().file.parent() {
+                    headless_host::remove_endpoint(root);
+                }
                 // Tauri starts an updater relaunch immediately after this callback.
                 drop(lease.take());
             }
@@ -3915,12 +3360,12 @@ mod git_tests {
         std::fs::write(root.join("node_modules/pkg/index.js"), "export default 1").unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
         let cwd = root.to_string_lossy();
-        let top = workspace_files(&cwd, "").unwrap();
+        let top = file_access::workspace_files(&cwd, "").unwrap();
         assert!(top.iter().any(|entry| entry["name"] == "node_modules" && entry["directory"] == true));
         assert!(!top.iter().any(|entry| entry["name"] == "pkg" || entry["name"] == ".git"));
-        let dependencies = workspace_files(&cwd, "node_modules").unwrap();
+        let dependencies = file_access::workspace_files(&cwd, "node_modules").unwrap();
         assert!(dependencies.iter().any(|entry| entry["name"] == "pkg"));
-        assert!(workspace_files(&cwd, "..").is_err());
+        assert!(file_access::workspace_files(&cwd, "..").is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]

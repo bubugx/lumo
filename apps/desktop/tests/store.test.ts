@@ -282,14 +282,14 @@ describe("Agent execution lifecycle", () => {
       "snapshot unavailable",
     );
   });
-  it("keeps an A2A mention on the user turn while launching the local Lumo executor", async () => {
+  it("keeps the full A2A mention on the user turn while launching the local Lumo executor", async () => {
     useHub.setState({
       sessions: [{ ...session(), kind: "lumo" }],
       agents: [
         ...seed.agents,
         {
           id: "merlin-a2a",
-          name: "Merlin",
+          name: "Merlin 排查助手",
           protocol: "a2a",
           command: "",
           args: [],
@@ -306,12 +306,20 @@ describe("Agent execution lifecycle", () => {
       ],
     });
 
-    await useHub.getState().send("@Merlin 检查状态", [], { mentionIds: ["a2a:merlin-a2a"] });
+    await useHub
+      .getState()
+      .send('[@ id="a2a:merlin-a2a" label="Merlin 排查助手" escaped="true"]分析一下', [], {
+        mentionIds: ["a2a:merlin-a2a"],
+      });
 
     const runs = mock.call.mock.calls.filter(([command]) => command === "run_agent");
     expect(runs).toHaveLength(1);
     expect(runs[0][1].request.agent.id).toBe("codex");
-    expect(useHub.getState().sessions[0].messages[0].mentionIds).toEqual(["a2a:merlin-a2a"]);
+    expect(useHub.getState().sessions[0].messages[0]).toMatchObject({
+      mentionIds: ["a2a:merlin-a2a"],
+      mentionNames: ["Merlin 排查助手"],
+      blocks: [{ text: "@Merlin 排查助手分析一下" }],
+    });
   });
   it.each([{ detections: [] }, { detections: [{ id: "codex", installed: false }] }])(
     "lets the native launcher resolve a configured CLI when detection is empty or stale ($detections)",

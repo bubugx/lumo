@@ -1,7 +1,11 @@
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "desktop")]
 use std::fs;
+#[cfg(feature = "desktop")]
 use std::path::PathBuf;
+#[cfg(feature = "desktop")]
 use std::sync::Mutex;
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter, Manager, Webview};
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -60,11 +64,23 @@ impl AppLanguage {
     }
 }
 
+#[cfg(not(feature = "desktop"))]
+pub(crate) fn host_locale() -> Locale {
+    AppLanguage {
+        preference: Preference::System,
+        system_language: system_language(),
+        revision: 0,
+    }
+    .locale()
+}
+
+#[cfg(feature = "desktop")]
 pub struct Language {
     path: PathBuf,
     current: Mutex<AppLanguage>,
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) fn current_locale(app: &AppHandle) -> Locale {
     if let Some(language) = app.try_state::<Language>() {
         return language.current.lock().unwrap().locale();
@@ -77,6 +93,7 @@ pub(crate) fn current_locale(app: &AppHandle) -> Locale {
     .locale()
 }
 
+#[cfg(feature = "desktop")]
 pub fn install(app: &AppHandle) -> tauri::Result<Locale> {
     let path = app.path().app_config_dir()?.join("language.json");
     let preference = fs::read(&path)
@@ -96,6 +113,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<Locale> {
     Ok(locale)
 }
 
+#[cfg(feature = "desktop")]
 fn update(app: &AppHandle, preference: Option<Preference>) -> Result<AppLanguage, String> {
     let language = app.state::<Language>();
     let mut current = language.current.lock().unwrap();
@@ -135,6 +153,7 @@ fn update(app: &AppHandle, preference: Option<Preference>) -> Result<AppLanguage
     Ok(next)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn get_app_language(app: AppHandle, view: Webview) -> Result<AppLanguage, String> {
     if view.label() != view.window().label()
@@ -145,6 +164,7 @@ pub fn get_app_language(app: AppHandle, view: Webview) -> Result<AppLanguage, St
     update(&app, None)
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn set_app_language(
     app: AppHandle,

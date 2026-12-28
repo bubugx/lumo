@@ -4,6 +4,10 @@
 
 官方客户端的 Release PR、合并验证、多平台构建、GitHub Release 与官网自动同步见[客户端发布流水线](client-release-pipeline.md)。下文继续说明客户端行为、签名与手动管理入口。
 
+Linux 桌面版目前通过官网分发 AppImage 更新。退出 Lumo 后，给新版 AppImage 添加执行权限并打开。
+
+Linux 独立 Server 从官网下载对应架构的 `.deb` 或 `.tar.gz`。待执行中的任务完成后，使用 `apt` 安装新版 DEB，或停止 Host 并用新版归档替换 `lumo`，再启动服务。[Linux Server 指南](headless-host-linux.md)
+
 ## 用户流程
 
 1. 主窗口初始化完成、退出开屏引导后自动检查；也可从「设置 → 应用更新」或 macOS「Lumo → 检查更新…」手动检查。
@@ -69,7 +73,6 @@ pnpm --filter @lumo/desktop exec tauri signer sign --private-key-path /secure/lu
 | ------------------------------------ | --------------------------------------------------- |
 | `darwin-aarch64` / `darwin-x86_64`   | `Lumo.app.tar.gz` + `.sig`，不是普通 ZIP / DMG      |
 | `windows-x86_64` / `windows-aarch64` | NSIS EXE 或 MSI + `.sig`，被动安装后自动拉起        |
-| `linux-x86_64` / `linux-aarch64`     | AppImage / DEB / RPM + `.sig`，必须与原安装形式兼容 |
 
 将更新文件放在自己的 HTTPS 静态服务 / 对象存储中。后台仅保存发布元数据，不把大型客户端包写入 SQLite，不代替文件托管服务。
 

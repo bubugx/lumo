@@ -6,25 +6,37 @@ const existingPlatforms = {
 };
 
 const linuxPlatforms = ["linux-x64", "linux-arm64"];
-const linuxFormats = ["deb", "rpm", "appimage"];
 
 export const platforms = {
   ...existingPlatforms,
   ...Object.fromEntries(linuxPlatforms.map((platform) => [platform, null])),
 };
 
-export const installerExtensions = {
-  "mac-arm64": { "mac-arm64": ".zip" },
-  "mac-x64": { "mac-x64": ".zip" },
-  "windows-x64": { "windows-x64": ".exe" },
-  android: { android: ".apk" },
-  ...Object.fromEntries(
-    linuxPlatforms.map((platform) => [
-      platform,
-      Object.fromEntries(linuxFormats.map((format) => [`${platform}-${format}`, `.${format}`])),
-    ]),
-  ),
-};
+function withLinuxInstallers(linuxFormats) {
+  return {
+    "mac-arm64": { "mac-arm64": ".zip" },
+    "mac-x64": { "mac-x64": ".zip" },
+    "windows-x64": { "windows-x64": ".exe" },
+    android: { android: ".apk" },
+    ...Object.fromEntries(
+      linuxPlatforms.map((platform) => [
+        platform,
+        Object.fromEntries(
+          Object.entries(linuxFormats).map(([format, suffix]) => [`${platform}-${format}`, suffix]),
+        ),
+      ]),
+    ),
+  };
+}
+
+const serverFormats = { deb: ".deb", "tar-gz": ".tar.gz" };
+export const installerExtensions = withLinuxInstallers({ ...serverFormats, appimage: ".appimage" });
+export const previousLinuxInstallerExtensions = withLinuxInstallers(serverFormats);
+export const legacyLinuxInstallerExtensions = withLinuxInstallers({
+  deb: ".deb",
+  rpm: ".rpm",
+  appimage: ".appimage",
+});
 
 export function validReleasePlatformSet(actual, { allowLegacy = false } = {}) {
   if (!Array.isArray(actual)) return false;

@@ -1,22 +1,31 @@
 //! Notification credentials stay local; snapshots and remote projections contain only channel IDs.
+#[cfg(feature = "desktop")]
 pub mod control;
 mod providers;
 #[cfg(test)]
 mod tests;
 pub mod wechat;
 
-use crate::language::{current_locale, Locale};
+#[cfg(feature = "desktop")]
+use crate::language::current_locale;
+use crate::language::Locale;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+#[cfg(not(feature = "desktop"))]
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, Weak},
 };
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, State};
+#[cfg(feature = "desktop")]
 use tauri_plugin_notification::NotificationExt;
-use tokio::sync::{watch, Mutex, OwnedMutexGuard};
+#[cfg(any(feature = "desktop", test))]
+use tokio::sync::watch;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 const SECRET_FIELDS: &[&str] = &[
     "webhookUrl",
@@ -99,20 +108,26 @@ pub struct Delivery {
     pub at: u64,
 }
 pub struct Notifications {
+    #[cfg(feature = "desktop")]
     control: control::Control,
+    #[cfg(feature = "desktop")]
     wechat_logins: Mutex<BTreeMap<String, wechat::Login>>,
     root: PathBuf,
     configuration: Mutex<()>,
+    #[cfg(any(feature = "desktop", test))]
     configuration_changed: watch::Sender<()>,
     delivery: Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>>,
 }
 impl Notifications {
     pub fn new(root: PathBuf) -> Self {
         Self {
+            #[cfg(feature = "desktop")]
             control: control::Control::default(),
+            #[cfg(feature = "desktop")]
             wechat_logins: Mutex::new(BTreeMap::new()),
             root,
             configuration: Mutex::new(()),
+            #[cfg(any(feature = "desktop", test))]
             configuration_changed: watch::channel(()).0,
             delivery: Mutex::new(BTreeMap::new()),
         }
@@ -130,17 +145,27 @@ impl Notifications {
     fn write(&self, channels: &[Channel]) -> Result<(), String> {
         let value = serde_json::to_string(channels).map_err(|_| "通知配置序列化失败")?;
         crate::credentials::write(&self.root, STORE, Some(&value))?;
+        #[cfg(any(feature = "desktop", test))]
         self.configuration_changed.send_replace(());
         Ok(())
     }
+    #[cfg(any(feature = "desktop", test))]
     async fn save(&self, channel: Channel) -> Result<Channel, String> {
         self.save_channel(channel, false).await
     }
 
-    async fn save_channel(&self, mut channel: Channel, outbound_only: bool) -> Result<Channel, String> {
+    async fn save_channel(
+        &self,
+        mut channel: Channel,
+        outbound_only: bool,
+    ) -> Result<Channel, String> {
         let _lock = self.configuration.lock().await;
         let mut channels = self.read()?;
-        if outbound_only && channels.iter().any(|old| old.id == channel.id && control::enabled(old)) {
+        if outbound_only
+            && channels
+                .iter()
+                .any(|old| old.id == channel.id && old.get("controlEnabled") == "true")
+        {
             return Err("此渠道已启用接收端控制，请在客户端的通知设置中编辑".into());
         }
         if channel.id.is_empty()
@@ -179,65 +204,69 @@ impl Notifications {
         }
         // Renderer cannot move the replay cutoff backwards. Enabling control starts
         // a new epoch; messages queued under an older opt-in are never dispatched.
-        let old = channels.iter().find(|c| c.id == channel.id);
-        if channel.get("controlEnabled") == "true" {
-            let since = old
-                .filter(|c| {
-                    c.kind == channel.kind
-                        && c.get("controlEnabled") == "true"
-                        && [
-                            "controlAgentId",
-                            "controlWorkspaceId",
-                            "controlPermissionMode",
-                            "allowedSenders",
-                            "targetId",
-                            "targetType",
-                            "controlChatId",
-                            "appId",
-                            "appSecret",
-                            "token",
-                            "botToken",
-                            "appToken",
-                            "botId",
-                            "botSecret",
-                            "receiveUrl",
-                            "endpoint",
-                            "threadId",
-                            "chatId",
-                        ]
-                        .iter()
-                        .all(|key| c.get(key) == channel.get(key))
-                })
-                .map(|c| c.get("controlSince").to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| format!("{}:{}", now(), uuid::Uuid::new_v4()));
-            channel.config.insert("controlSince".into(), since);
-        } else {
-            channel.config.remove("controlSince");
-        }
-        control::validate(&channel)?;
-        providers::validate(&channel, false)?;
-        if control::enabled(&channel) {
-            let key = match channel.kind.as_str() {
-                "wechat" | "wecom" => "botId",
-                "telegram" => "token",
-                "slack" => "appToken",
-                "qq-onebot" => "receiveUrl",
-                _ => "appId",
-            };
-            if !channel.get(key).is_empty()
-                && channels.iter().any(|c| {
-                    c.id != channel.id
-                        && c.kind == channel.kind
-                        && control::enabled(c)
-                        && c.get(key) == channel.get(key)
-                })
-            {
-                return Err(
-                    "此机器人已在另一渠道启用任务控制，请编辑原渠道，避免接收连接冲突".into(),
-                );
+        #[cfg(feature = "desktop")]
+        {
+            let old = channels.iter().find(|c| c.id == channel.id);
+            if channel.get("controlEnabled") == "true" {
+                let since = old
+                    .filter(|c| {
+                        c.kind == channel.kind
+                            && c.get("controlEnabled") == "true"
+                            && [
+                                "controlAgentId",
+                                "controlWorkspaceId",
+                                "controlPermissionMode",
+                                "allowedSenders",
+                                "targetId",
+                                "targetType",
+                                "controlChatId",
+                                "appId",
+                                "appSecret",
+                                "token",
+                                "botToken",
+                                "appToken",
+                                "botId",
+                                "botSecret",
+                                "receiveUrl",
+                                "endpoint",
+                                "threadId",
+                                "chatId",
+                            ]
+                            .iter()
+                            .all(|key| c.get(key) == channel.get(key))
+                    })
+                    .map(|c| c.get("controlSince").to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("{}:{}", now(), uuid::Uuid::new_v4()));
+                channel.config.insert("controlSince".into(), since);
+            } else {
+                channel.config.remove("controlSince");
+            }
+            control::validate(&channel)?;
+
+            if control::enabled(&channel) {
+                let key = match channel.kind.as_str() {
+                    "wechat" | "wecom" => "botId",
+                    "telegram" => "token",
+                    "slack" => "appToken",
+                    "qq-onebot" => "receiveUrl",
+                    _ => "appId",
+                };
+                if !channel.get(key).is_empty()
+                    && channels.iter().any(|c| {
+                        c.id != channel.id
+                            && c.kind == channel.kind
+                            && control::enabled(c)
+                            && c.get(key) == channel.get(key)
+                    })
+                {
+                    return Err(
+                        "此机器人已在另一渠道启用任务控制，请编辑原渠道，避免接收连接冲突".into(),
+                    );
+                }
             }
         }
+        providers::validate(&channel, false)?;
         if !channels.iter().any(|c| c.id == channel.id) && channels.len() >= 100 {
             return Err("通知渠道最多 100 个".into());
         }
@@ -254,9 +283,23 @@ impl Notifications {
 
     pub(crate) async fn save_outbound(&self, channel: Channel) -> Result<Channel, String> {
         if channel.config.keys().any(|key| {
-            !SECRET_FIELDS.contains(&key.as_str()) && !matches!(key.as_str(),
-                "botId" | "appId" | "chatId" | "threadId" | "targetId" | "targetType" |
-                "endpoint" | "clearSecrets" | "baseUrl" | "userId" | "accountId" | "receiverId")
+            !SECRET_FIELDS.contains(&key.as_str())
+                && !matches!(
+                    key.as_str(),
+                    "botId"
+                        | "appId"
+                        | "chatId"
+                        | "threadId"
+                        | "targetId"
+                        | "targetType"
+                        | "sandbox"
+                        | "endpoint"
+                        | "clearSecrets"
+                        | "baseUrl"
+                        | "userId"
+                        | "accountId"
+                        | "receiverId"
+                )
         }) {
             return Err("包含出站通知未支持的配置字段".into());
         }
@@ -270,6 +313,64 @@ impl Notifications {
         self.write(&channels)
     }
 
+    #[cfg(not(feature = "desktop"))]
+    pub(crate) async fn deliver_external(
+        &self,
+        key: &str,
+        ids: &[String],
+        title: String,
+        text: String,
+    ) -> Result<Vec<Delivery>, String> {
+        let notice = Notice {
+            title,
+            text,
+            locale: crate::language::host_locale(),
+        };
+        notice.validate()?;
+        let mut ids = ids.to_vec();
+        ids.sort();
+        ids.dedup();
+        let receipts =
+            futures_util::future::join_all(ids.iter().map(|id| {
+                self.deliver_one(key, id, &notice, |_| Err("Server 仅发送外部通知".into()))
+            }))
+            .await;
+        receipts.into_iter().collect()
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    pub(crate) async fn test_external(&self, id: &str) -> Result<(), String> {
+        let channel = self
+            .read()?
+            .into_iter()
+            .find(|channel| channel.id == id && channel.enabled)
+            .ok_or("通知渠道不存在或未启用")?;
+        let locale = crate::language::host_locale();
+        let notice = Notice {
+            title: locale
+                .text("Lumo · 通知连接测试", "Lumo · Test notification")
+                .into(),
+            text: locale
+                .text(
+                    "Lumo Server 通知渠道已连接。",
+                    "Lumo Server notification channel connected.",
+                )
+                .into(),
+            locale,
+        };
+        providers::send(&channel, &notice).await
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    pub(crate) fn channel_choices(root: &Path) -> Result<Value, String> {
+        let channels: Vec<_> = Self::read_at(root)?.into_iter()
+            .filter(|channel| channel.id != "system")
+            .map(|channel| json!({"id":channel.id,"name":channel.name,"kind":channel.kind,"enabled":channel.enabled}))
+            .collect();
+        Ok(json!(channels))
+    }
+
+    #[cfg(feature = "desktop")]
     pub(crate) async fn public_test(
         &self,
         app: &AppHandle,
@@ -298,6 +399,7 @@ impl Notifications {
         providers::send(&channel, &notice).await
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) async fn public_deliver(
         &self,
         app: &AppHandle,
@@ -343,16 +445,15 @@ impl Notifications {
         };
         let lease = Arc::new(lease.lock_owned().await);
         let reading_path = path.clone();
-        let previous =
-            tauri::async_runtime::spawn_blocking(move || match std::fs::read(reading_path) {
-                Ok(raw) => serde_json::from_slice::<Delivery>(&raw)
-                    .map(Some)
-                    .map_err(|_| "通知回执损坏，未自动重发".to_string()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(error.to_string()),
-            })
-            .await
-            .map_err(|e| e.to_string())??;
+        let previous = tokio::task::spawn_blocking(move || match std::fs::read(reading_path) {
+            Ok(raw) => serde_json::from_slice::<Delivery>(&raw)
+                .map(Some)
+                .map_err(|_| "通知回执损坏，未自动重发".to_string()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        })
+        .await
+        .map_err(|e| e.to_string())??;
         if let Some(mut receipt) = previous {
             if receipt.status == "sending" {
                 receipt.status = "unknown".into();
@@ -364,7 +465,7 @@ impl Notifications {
             None
         } else {
             let root = self.root.clone();
-            tauri::async_runtime::spawn_blocking(move || Self::read_at(&root))
+            tokio::task::spawn_blocking(move || Self::read_at(&root))
                 .await
                 .map_err(|e| e.to_string())??
                 .into_iter()
@@ -409,7 +510,7 @@ async fn save_receipt(
     lease: Arc<OwnedMutexGuard<()>>,
 ) -> Result<(), String> {
     let (path, receipt) = (path.to_path_buf(), receipt.clone());
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         // A cancelled caller must not let a retry overtake an unfinished disk write.
         let _lease = lease;
         crate::storage::save(&path, &json!(receipt))
@@ -423,9 +524,11 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
+#[cfg(feature = "desktop")]
 fn system(app: &AppHandle, notice: &Notice) -> Result<(), String> {
     show_system(app, &notice.title, &notice.truncate(&notice.text, 500))
 }
+#[cfg(feature = "desktop")]
 pub(crate) fn show_system(app: &AppHandle, title: &str, text: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     if tauri::is_dev() {
@@ -445,6 +548,7 @@ pub(crate) fn show_system(app: &AppHandle, title: &str, text: &str) -> Result<()
         .show()
         .map_err(|_| "系统通知发送失败，请检查系统通知权限".into())
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn plugin_notification_send(
     app: AppHandle,
@@ -471,12 +575,14 @@ pub async fn plugin_notification_send(
     let text = providers::truncate_with_suffix(&notice.text, 500, "…");
     show_system(&app, &notice.title, &text)
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn notification_channels(
     state: State<'_, Notifications>,
 ) -> Result<Vec<Channel>, String> {
     state.public_channels().await
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn notification_channel_save(
     state: State<'_, Notifications>,
@@ -484,6 +590,7 @@ pub async fn notification_channel_save(
 ) -> Result<Channel, String> {
     state.save(channel).await
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn notification_channel_delete(
     state: State<'_, Notifications>,
@@ -491,6 +598,7 @@ pub async fn notification_channel_delete(
 ) -> Result<(), String> {
     state.public_delete(&id).await
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn notification_test(
     app: AppHandle,
@@ -499,6 +607,7 @@ pub async fn notification_test(
 ) -> Result<(), String> {
     state.public_test(&app, &channel_id).await
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn notification_deliver(
     app: AppHandle,
@@ -507,7 +616,9 @@ pub async fn notification_deliver(
     channel_ids: Vec<String>,
     notice: Notice,
 ) -> Result<Vec<Delivery>, String> {
-    state.public_deliver(&app, delivery_id, channel_ids, notice).await
+    state
+        .public_deliver(&app, delivery_id, channel_ids, notice)
+        .await
 }
 impl Notifications {
     async fn deliver<F>(
@@ -577,6 +688,7 @@ impl Notifications {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn notification_qq_recipient(
     state: State<'_, Notifications>,

@@ -3,7 +3,8 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
 };
-use tauri::Emitter;
+#[cfg(feature = "desktop")]
+use tauri::{Emitter, Manager};
 
 const PLUGIN: &str = "lumo.workflow-studio";
 const COLLECTION: &str = "workflows";
@@ -112,7 +113,7 @@ fn visit<'a>(
     Ok(())
 }
 
-fn validate(definition: &Value, snapshot: &Value, session: &Value) -> Result<(), String> {
+pub(crate) fn validate(definition: &Value, snapshot: &Value, session: &Value) -> Result<(), String> {
     let id = reference(definition, "id", true)?;
     text(definition, "name", 80, true)?;
     text(definition, "description", 300, false)?;
@@ -285,7 +286,7 @@ fn validate(definition: &Value, snapshot: &Value, session: &Value) -> Result<(),
     Ok(())
 }
 
-fn child_library<'a>(
+pub(crate) fn child_library<'a>(
     definitions: &'a [Value],
     workflow: &'a Value,
     ancestors: &mut Vec<&'a str>,
@@ -397,11 +398,18 @@ fn change(
     let request = json!({"module":"workflows","tool":method,"arguments":args});
     crate::client_storage::records_checked(root, PLUGIN, action, &input, |db| {
         validate_committed_graph(db, action, &input)?;
-        crate::personal_tools::record_receipt(db, required(session, "id")?, command, &request, &result)
+        crate::personal_tools::record_receipt(
+            db,
+            required(session, "id")?,
+            command,
+            &request,
+            &result,
+        )
     })?;
     Ok(result)
 }
 
+#[cfg(feature = "desktop")]
 pub(super) async fn dispatch(
     context: &Context,
     method: &str,
@@ -415,57 +423,82 @@ pub(super) async fn dispatch(
     let method = method.to_owned();
     let input = args.clone();
     let write = !matches!(method.as_str(), "workflow_list" | "workflow_get");
-    let lock = app.state::<Hub>().save_lock.clone().lock_owned().await;
-    let result =
-        tauri::async_runtime::spawn_blocking(move || {
-            let _lock = lock;
-            let hub = next.state::<Hub>();
-            let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
-            let plugin = record(&snapshot, "plugins", &json!(PLUGIN))
-                .filter(|p| p["enabled"] == true)
-                .ok_or("请先安装并启用工作流插件")?;
-            if !entries(&plugin["manifest"], "permissions").any(|p| p == "storage") {
-                return Err("工作流插件缺少存储权限".into());
-            }
-            match method.as_str() {
-                "workflow_list" => {
-                    let mut items = definitions(&root)?;
-                    items.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-                    Ok(page_of(items.into_iter().map(|item|json!({
-                    "id":item["id"],"name":item["name"],"description":item["description"]
-                })),&input))
-                }
-                "workflow_get" => {
-                    let id = reference(&input, "id", true)?;
-                    let value = crate::client_storage::records(
-                        &root,
-                        PLUGIN,
-                        "get",
-                        &json!({"collection":COLLECTION,"key":id}),
-                    )?;
-                    if value["id"] != id {
-                        return Err("工作流不存在".into());
-                    }
-                    Ok(json!({"revision":host_store::fingerprint(&value),"definition":value}))
-                }
-                _ => {
-                    let session =
-                        record(&snapshot, "sessions", &json!(source)).ok_or("来源会话不存在")?;
-                    change(
-                        &root,
-                        &snapshot,
-                        session,
-                        &method,
-                        &input,
-                        command.as_deref().ok_or("缺少工作流工具请求标识")?,
-                    )
-                }
-            }
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+    let lock = app.state::<crate::Hub>().save_lock.clone().lock_owned().await;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _lock = lock;
+        let hub = next.state::<crate::Hub>();
+        let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
+        execute(
+            &root,
+            &hub.host,
+            &snapshot,
+            &source,
+            command.as_deref(),
+            &method,
+            &input,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     if write {
         let _ = app.emit("lumo:workflows-changed", ());
     }
     Ok(result)
+}
+
+pub(crate) fn execute(
+    root: &Path,
+    _store: &crate::host_store::HostStore,
+    snapshot: &Value,
+    source: &str,
+    command: Option<&str>,
+    method: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    let plugin = record(snapshot, "plugins", &json!(PLUGIN))
+        .filter(|p| p["enabled"] == true)
+        .ok_or("请先安装并启用工作流插件")?;
+    #[cfg(not(feature = "desktop"))]
+    if !crate::server_plugins::enabled(plugin) {
+        return Err("工作流 Server 后端未启用".into());
+    }
+    if !entries(&plugin["manifest"], "permissions").any(|p| p == "storage") {
+        return Err("工作流插件缺少存储权限".into());
+    }
+    match method {
+        "workflow_list" => {
+            let mut items = definitions(root)?;
+            items.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+            Ok(page_of(
+                items.into_iter().map(|item| {
+                    json!({
+                        "id":item["id"],"name":item["name"],"description":item["description"]
+                    })
+                }),
+                args,
+            ))
+        }
+        "workflow_get" => {
+            let id = reference(args, "id", true)?;
+            let value = crate::client_storage::records(
+                root,
+                PLUGIN,
+                "get",
+                &json!({"collection":COLLECTION,"key":id}),
+            )?;
+            if value["id"] != id {
+                return Err("工作流不存在".into());
+            }
+            Ok(json!({"revision":host_store::fingerprint(&value),"definition":value}))
+        }
+        _ => {
+            let session = record(snapshot, "sessions", &json!(source)).ok_or("来源会话不存在")?;
+            let command = command.ok_or("缺少工作流工具请求标识")?;
+            let request = json!({"module":"workflows","tool":method,"arguments":args});
+            if let Some(receipt) = crate::personal_tools::receipt(_store, command, &request)? {
+                return Ok(receipt);
+            }
+            change(root, snapshot, session, method, args, command)
+        }
+    }
 }

@@ -103,7 +103,7 @@ async fn launch(
         Arc::new(move |e| {
             let _ = tx.send(e);
         }),
-        None,
+
         true,
         Some(fence),
     )

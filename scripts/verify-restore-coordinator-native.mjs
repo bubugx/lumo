@@ -286,7 +286,7 @@ const until=async(fn,label)=>{for(let i=0;i<600;i++){const r=await fn();if(r)ret
  await syncHostProjection();
  const args={sessionId:'qa',runId:assistant.runId};
  const preflight=await call('task_checkpoint_preflight',args);check(preflight.fileReady&&preflight.conversationReady,JSON.stringify(preflight));
- const trigger=await until(()=>[...document.querySelectorAll('button')].find(b=>b.textContent==='检查点'),'检查点按钮');trigger.click();
+ const trigger=await until(()=>document.querySelector('button.message-change-undo:not(:disabled), button[aria-label=检查点]'),'检查点按钮');trigger.click();
  const find=text=>[...document.querySelectorAll('.checkpoint-modal button')].find(b=>b.textContent===text);
  await until(()=>find('检查恢复条件'),'恢复检查按钮');find('检查恢复条件').click();
  await until(()=>find('恢复到本轮之前')&&!find('恢复到本轮之前').disabled,'检查通过可恢复');

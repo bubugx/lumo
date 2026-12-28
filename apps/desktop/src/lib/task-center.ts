@@ -403,9 +403,19 @@ export async function manageTaskCenter(
         true,
       );
     }
+    const runIds =
+      args.action === "clear-selected" &&
+      args.beforeRunId === undefined &&
+      Array.isArray(args.runIds) &&
+      args.runIds.length &&
+      args.runIds.every((id) => typeof id === "string" && id.length > 0)
+        ? args.runIds
+        : undefined;
+    // Explicit run IDs stay scoped to this schedule even when its other runs change.
     if (
       !task ||
-      (args.revision !== scheduleRevision(task) &&
+      (!runIds &&
+        args.revision !== scheduleRevision(task) &&
         args.revision !== scheduleViewRevisions.get(task))
     )
       throw new Error("计划已更新，请重新打开后操作");
@@ -426,13 +436,8 @@ export async function manageTaskCenter(
       await clearScheduledRuns(task.id);
     } else if (args.action === "clear-selected") {
       let removed: number;
-      if (
-        Array.isArray(args.runIds) &&
-        args.runIds.length &&
-        args.runIds.every((id) => typeof id === "string" && id.length > 0) &&
-        args.beforeRunId === undefined
-      ) {
-        removed = await clearScheduledRuns(task.id, { runIds: args.runIds });
+      if (runIds) {
+        removed = await clearScheduledRuns(task.id, { runIds });
       } else if (
         args.runIds === undefined &&
         typeof args.beforeRunId === "string" &&

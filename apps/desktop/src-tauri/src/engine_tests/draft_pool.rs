@@ -276,7 +276,7 @@ async fn acp_keeps_a_completed_live_session_without_loading_and_cannot_borrow_an
             Arc::new(move |e| {
                 let _ = tx.send(e);
             }),
-            None,
+
             true,
             None,
         )

@@ -88,7 +88,7 @@ import { SessionList } from "./components/SessionList";
 import { Menu } from "./components/Select";
 import { closeActiveTool, ToolPanel } from "./components/Tools";
 import { UsageViewer } from "./components/UsageViewer";
-import { desktop, errorText } from "./lib/bridge";
+import { call, desktop, errorText } from "./lib/bridge";
 import { openWorkspaceBrowser, useTaskBrowser } from "./lib/browser-navigation";
 import { initClientUpdates, useClientUpdates } from "./lib/client-updates";
 import { deviceCoordinator, devices } from "./lib/devices";
@@ -168,7 +168,9 @@ function startWorkbench() {
             })
             .catch(() => {});
         }
-        void initRemote().catch((e) => useHub.getState().notify(errorText(e)));
+        void initRemote()
+          .then(() => desktop && call("host_workbench_ready"))
+          .catch((e) => useHub.getState().notify(errorText(e)));
         void initTaskInbox().catch((e) => useHub.getState().notify(errorText(e)));
       },
       (error) => {

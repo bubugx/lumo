@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { graphRows } from "../src/graph.ts";
+import { graphRows } from "@lumo/ui/git-graph";
 import { changes, hostedRemote, operationFailure, operationSuccess } from "../src/git.ts";
 
 test("Git results summarize user-visible changes and keep command output in the disclosure", () => {

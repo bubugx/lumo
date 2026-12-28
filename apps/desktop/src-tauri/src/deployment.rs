@@ -6,6 +6,13 @@ mod tests;
 mod transport;
 use serde_json::{json, Value};
 use std::path::Path;
+fn authorization_snapshot(root: &Path) -> Result<Value, String> {
+    #[cfg(feature = "desktop")]
+    { crate::plugin_tools::snapshot(root) }
+    #[cfg(not(feature = "desktop"))]
+    { crate::server_plugins::snapshot(root) }
+}
+
 pub const READ_ACTIONS: &[&str] = &["catalog", "context", "job", "history"];
 pub(crate) fn deliveries(root:&Path,plugin:&str,session:&str)->Result<Vec<Value>,String>{
     let db=store::database(root,plugin)?;
@@ -116,6 +123,7 @@ pub fn execute(
         _ => Err("不支持的部署操作".into()),
     }
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn plugin_deploy(
     state: tauri::State<'_, crate::Hub>,

@@ -1,13 +1,21 @@
 //! Personal workspace capabilities, shared by Agent and plugin callers.
+#[cfg(feature = "desktop")]
 mod accounts;
+#[cfg(feature = "desktop")]
 mod activity;
+#[cfg(feature = "desktop")]
 mod notifications;
+#[cfg(feature = "desktop")]
 mod plugins;
+#[cfg(feature = "desktop")]
 mod projects;
 
-use crate::{host_sessions, host_store, tool_gateway::Context, Hub};
+use crate::{host_sessions, host_store};
+#[cfg(feature = "desktop")]
+use crate::{tool_gateway::Context, Hub};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
+#[cfg(feature = "desktop")]
 use tauri::Manager;
 
 pub(crate) fn spec(
@@ -75,6 +83,7 @@ pub(crate) fn check_revision(record: &Value, args: &Value) -> Result<(), String>
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) fn tools() -> Vec<Value> {
     let mut tools = projects::tools();
     tools.extend(notifications::tools());
@@ -84,6 +93,7 @@ pub(crate) fn tools() -> Vec<Value> {
     tools
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) fn handles(module: &str) -> bool {
     matches!(
         module,
@@ -91,6 +101,7 @@ pub(crate) fn handles(module: &str) -> bool {
     )
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) async fn dispatch(
     context: &Context,
     module: &str,
@@ -246,6 +257,7 @@ pub(crate) fn record_receipt(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) async fn edit(
     context: &Context,
     module: &'static str,
@@ -275,6 +287,7 @@ pub(crate) async fn edit(
     Ok(result)
 }
 
+#[cfg(feature = "desktop")]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,7 +348,7 @@ mod tests {
             ("建立周期巡检", "schedules"),
             ("启用需求插件", "plugins"),
         ] {
-            assert!(crate::tool_catalog::lumo::routes(query).contains(&module));
+            assert!(crate::lumo_guide::routes(query).contains(&module));
         }
     }
 }

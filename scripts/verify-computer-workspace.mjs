@@ -325,6 +325,25 @@ acceptance: try {
       hostPages.B.evaluate(() =>
         window.__computerQA.hub.getState().schedules[0].runs.map((run) => run.id),
       );
+    const completeRemoteRun = (id, completeOlder = false) =>
+      hostPages.B.evaluate(
+        ({ id, completeOlder }) => {
+          const hub = window.__computerQA.hub;
+          hub.setState({
+            schedules: hub.getState().schedules.map((task) => ({
+              ...task,
+              nextRun: task.nextRun + 60_000,
+              runs: [
+                { id, sessionId: id, started: Date.now(), status: "completed" },
+                ...task.runs.map((run) =>
+                  completeOlder && run.id === "cleanup-2" ? { ...run, status: "completed" } : run,
+                ),
+              ],
+            })),
+          });
+        },
+        { id, completeOlder },
+      );
     await open();
     const checkboxes = dialog.getByRole("checkbox");
     await checkboxes.nth(0).check();
@@ -332,9 +351,11 @@ acceptance: try {
     await dialog.getByRole("button", { name: "第 2 页", exact: true }).click();
     await checkboxes.nth(1).check();
     await dialog.getByRole("status").getByText("已选 2 条", { exact: true }).waitFor();
+    await completeRemoteRun("new-during-selection");
     await confirm(2);
     await dialog.waitFor({ state: "hidden" });
     assert.deepEqual(await sourceRuns(), [
+      "new-during-selection",
       "cleanup-1",
       "cleanup-2",
       "cleanup-3",
@@ -346,13 +367,61 @@ acceptance: try {
     await dialog.getByRole("tab", { name: "勾选记录", selected: true }).press("ArrowRight");
     assert.equal(await before.getAttribute("aria-selected"), "true");
     assert(await before.evaluate((tab) => tab === document.activeElement));
-    await dialog.getByRole("radio").nth(0).check();
+    await dialog.getByRole("radio").nth(1).check();
+    await completeRemoteRun("new-during-range", true);
     await shot("remote-schedule-cleanup");
     await confirm(3);
     await dialog.waitFor({ state: "hidden" });
-    assert.deepEqual(await sourceRuns(), ["cleanup-1", "cleanup-2"]);
+    assert.deepEqual(await sourceRuns(), [
+      "new-during-range",
+      "new-during-selection",
+      "cleanup-1",
+      "cleanup-2",
+    ]);
     checks.push(
-      "remote schedule UI clears selected records across pages or before a boundary and preserves pending approvals",
+      "Remote cleanup preserves the reviewed selection across pages and by boundary when new runs finish, including when an older protected run finishes after selection.",
+    );
+
+    await page.evaluate(() => {
+      const hub = window.__computerQA.hub;
+      const [task] = hub.getState().schedules;
+      const runs = Array.from({ length: 1158 }, (_, index) => ({
+        id: "local-cleanup-" + index,
+        sessionId: "local-session-" + index,
+        started: Date.now() - (index + 1) * 60_000,
+        status: "completed",
+      }));
+      hub.setState({
+        schedules: [{ ...task, id: "local-cleanup", name: "本机清理测试", enabled: false, runs }],
+      });
+      window.__computerQA.setScope("schedules", "local");
+    });
+    await page.getByRole("button", { name: "查看 本机清理测试 详情", exact: true }).click();
+    await open();
+    await before.click();
+    await dialog.getByRole("button", { name: "第 2 页", exact: true }).click();
+    await dialog.getByRole("radio").first().check();
+    await page.evaluate(() => {
+      const hub = window.__computerQA.hub;
+      const [task] = hub.getState().schedules;
+      const newRun = {
+        id: "local-new",
+        sessionId: "local-new",
+        started: Date.now(),
+        status: "completed",
+      };
+      hub.setState({ schedules: [{ ...task, runs: [newRun, ...task.runs] }] });
+    });
+    await confirm(1152);
+    await dialog.waitFor({ state: "hidden" });
+    assert.deepEqual(
+      await page.evaluate(() =>
+        window.__computerQA.hub.getState().schedules[0].runs.map((run) => run.id),
+      ),
+      ["local-new", ...Array.from({ length: 6 }, (_, index) => "local-cleanup-" + index)],
+    );
+    checks.push(
+      "Local cleanup deletes 1,152 reviewed records and preserves the boundary and new run.",
     );
     await report();
     break acceptance;

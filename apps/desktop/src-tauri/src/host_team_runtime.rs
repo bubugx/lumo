@@ -13,34 +13,36 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Emitter, Manager, State};
+use crate::worker_host::{Host, Services};
 use tokio::sync::{Mutex, Notify};
 #[derive(Default)]
 pub struct Runtime {
     workers: Mutex<HashSet<String>>,
     pub changed: Notify,
 }
-pub fn start(app: AppHandle, id: String) {
-    let runtime = app.state::<Arc<Runtime>>().inner().clone();
-    tauri::async_runtime::spawn(async move {
+pub fn start(app: Host, id: String) {
+    let runtime = app.team();
+    crate::worker_host::spawn(async move {
         if !runtime.workers.lock().await.insert(id.clone()) {
             runtime.changed.notify_waiters();
             return;
         }
         if drive(&app, &id).await.is_err() {
-            let db = app.state::<crate::Hub>().host.clone();
+            let db = app.store();
             let key = id.clone();
             if let Ok(Ok((value, events))) =
-                tauri::async_runtime::spawn_blocking(move || host_team::fail(&db, &key)).await
+                tokio::task::spawn_blocking(move || host_team::fail(&db, &key)).await
             {
                 host_execution::publish(&app, events);
                 stop(&app, &value).await;
             }
         }
         runtime.workers.lock().await.remove(&id);
-        let db = app.state::<crate::Hub>().host.clone();
+        let db = app.store();
         let key = id.clone();
-        let needs = tauri::async_runtime::spawn_blocking(move || host_team::get(&db, &key))
+        let needs = tokio::task::spawn_blocking(move || host_team::get(&db, &key))
             .await
             .ok()
             .and_then(Result::ok)
@@ -50,21 +52,21 @@ pub fn start(app: AppHandle, id: String) {
         }
     });
 }
-async fn stop(app: &AppHandle, value: &Workflow) {
+async fn stop(app: &Host, value: &Workflow) {
     for a in &value.active {
-        let _ = crate::stop_agent(app.clone(), a.run_id.clone()).await;
+        let _ = app.stop(a.run_id.clone()).await;
     }
 }
-async fn read(app: &AppHandle, id: &str) -> Result<Workflow, String> {
-    let db = app.state::<crate::Hub>().host.clone();
+async fn read(app: &Host, id: &str) -> Result<Workflow, String> {
+    let db = app.store();
     let id = id.to_owned();
-    tauri::async_runtime::spawn_blocking(move || host_team::get(&db, &id))
+    tokio::task::spawn_blocking(move || host_team::get(&db, &id))
         .await
         .map_err(database)?
 }
-async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
-    let store = app.state::<crate::Hub>().host.clone();
-    let runtime = app.state::<Arc<Runtime>>().inner().clone();
+async fn drive(app: &Host, id: &str) -> Result<(), String> {
+    let store = app.store();
+    let runtime = app.team();
     let mut samples: HashMap<String, (Option<Watch>, Option<String>)> = HashMap::new();
     let mut launches = tokio::task::JoinSet::<Result<Option<(String, Watch)>, String>>::new();
     let mut handoffs = tokio::task::JoinSet::new();
@@ -88,8 +90,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
             // Steering is cooperative and never races a known running tool or
             // approval. Its RPC runs independently from this team's actor.
             let process = app
-                .state::<crate::Hub>()
-                .runs
+                .runs()
                 .lock()
                 .await
                 .get(&a.run_id)
@@ -106,7 +107,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
                 if let Some(guidance)=scoped {
                     if process.checkpoint_ready().await&&process.checkpoint_safe() {
                         let db=store.clone();let key=id.to_owned();let guidance_id=guidance.id.clone();
-                        let (claimed,events)=tauri::async_runtime::spawn_blocking(move||host_team::collaboration::guidance_state(&db,&key,&guidance_id,"queued","steering")).await.map_err(database)??;
+                        let (claimed,events)=tokio::task::spawn_blocking(move||host_team::collaboration::guidance_state(&db,&key,&guidance_id,"queued","steering")).await.map_err(database)??;
                         host_execution::publish(app,events);
                         if claimed {
                             let app=app.clone();let db=store.clone();let key=id.to_owned();let process=process.clone();
@@ -116,7 +117,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
                                 let delivered=crate::engine::steer(process.clone(),text,attachments).await;
                                 let next=if delivered.is_ok(){"steered"}else{"delivery-uncertain"};
                                 let guidance_id=guidance.id.clone();
-                                if let Ok(Ok((_,events)))=tauri::async_runtime::spawn_blocking(move||host_team::collaboration::guidance_state(&db,&key,&guidance_id,"steering",next)).await {host_execution::publish(&app,events);}
+                                if let Ok(Ok((_,events)))=tokio::task::spawn_blocking(move||host_team::collaboration::guidance_state(&db,&key,&guidance_id,"steering",next)).await {host_execution::publish(&app,events);}
                                 if delivered.is_err() {process.emit("notice",json!({"code":"task_guidance_queued","message":"本任务补充投递未确认，已持久保存；将在本任务阶段接续中使用，未调整其他任务"}));}
                             });
                         }
@@ -132,7 +133,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
                     let db = store.clone();
                     let key = id.to_owned();
                     let run = a.run_id.clone();
-                    let claimed = tauri::async_runtime::spawn_blocking(move || {
+                    let claimed = tokio::task::spawn_blocking(move || {
                         host_team::request_checkpoint(&db, &key, &run, revision)
                     })
                     .await
@@ -152,7 +153,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
             let db = store.clone();
             let run = a.run_id.clone();
             let inactive = value.cleared || value.spec.team.status != "active";
-            let result = tauri::async_runtime::spawn_blocking(move || {
+            let result = tokio::task::spawn_blocking(move || {
                 if inactive && db.get(&run)?.is_none() {
                     return Ok(Some(TurnResult {
                         status: "cancelled".into(),
@@ -178,7 +179,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
                 let key = id.to_owned();
                 let run = a.run_id.clone();
                 let capture_result = result.clone();
-                match tauri::async_runtime::spawn_blocking(move || {
+                match tokio::task::spawn_blocking(move || {
                     host_team::collaboration::capture(&db, &key, &run, &capture_result)
                 }).await.map_err(database)? {
                     Ok(records) => host_execution::publish(app, records),
@@ -190,7 +191,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
                 let db = store.clone();
                 let key = id.to_owned();
                 let run = a.run_id.clone();
-                let records = tauri::async_runtime::spawn_blocking(move || {
+                let records = tokio::task::spawn_blocking(move || {
                     host_team::finish(&db, &key, &run, result)
                 })
                 .await
@@ -212,7 +213,7 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
             let db = store.clone();
             let key = id.to_owned();
             let launch =
-                tauri::async_runtime::spawn_blocking(move || host_team::dispatch(&db, &key))
+                tokio::task::spawn_blocking(move || host_team::dispatch(&db, &key))
                     .await
                     .map_err(database)??;
             if let Some(launch) = launch {
@@ -245,11 +246,11 @@ async fn drive(app: &AppHandle, id: &str) -> Result<(), String> {
 /// The actor owns reservations; this future owns only preparation and launch.
 /// Recheck after preparation so pause/clear cannot resurrect a cancelled slot.
 async fn launch_member(
-    app: &AppHandle,
+    app: &Host,
     id: &str,
     mut launch: host_team::Launch,
 ) -> Result<Option<(String, Watch)>, String> {
-    let store = app.state::<crate::Hub>().host.clone();
+    let store = app.store();
     let run = launch.attempt.run_id.clone();
     let current = read(app, id).await?;
     if !launch_allowed(&current, &run) {
@@ -258,7 +259,7 @@ async fn launch_member(
     let db = store.clone();
     let key = id.to_owned();
     let preparing_run = run.clone();
-    let prepared = tauri::async_runtime::spawn_blocking(move || {
+    let prepared = tokio::task::spawn_blocking(move || {
         host_team::collaboration::prepare(&db, &key, &preparing_run)
     }).await.map_err(database)?;
     match prepared {
@@ -291,7 +292,7 @@ async fn launch_member(
             let db = store.clone();
             let key = id.to_owned();
             let failed_run = run.clone();
-            let records = tauri::async_runtime::spawn_blocking(move || host_team::finish(
+            let records = tokio::task::spawn_blocking(move || host_team::finish(
                 &db, &key, &failed_run,
                 TurnResult { status: "failed".into(), text: format!("未启动执行：{error}"), thread: None, goal: None },
             )).await.map_err(database)??;
@@ -314,7 +315,7 @@ async fn launch_member(
             let db = store.clone();
             let key = id.to_owned();
             let run = run.clone();
-            tauri::async_runtime::spawn_blocking(move || {
+            tokio::task::spawn_blocking(move || {
                 host_team::baseline(&db, &key, &run, before)
             })
             .await
@@ -340,17 +341,17 @@ async fn launch_member(
         }
     }
     let db=store.clone();let key=id.to_owned();let checking_run=run.clone();
-    let (allowed,events)=tauri::async_runtime::spawn_blocking(move||host_team::role_policy::check_launch(&db,&key,&checking_run)).await.map_err(database)??;
+    let (allowed,events)=tokio::task::spawn_blocking(move||host_team::role_policy::check_launch(&db,&key,&checking_run)).await.map_err(database)??;
     host_execution::publish(app,events);
     if !allowed {return Ok(None);}
-    if crate::run_agent(app.clone(), app.state::<crate::Hub>(), launch.request, None)
+    if app.run(launch.request)
         .await
         .is_err()
     {
         let db = store.clone();
         let key = id.to_owned();
         let run = run.clone();
-        let records = tauri::async_runtime::spawn_blocking(move || {
+        let records = tokio::task::spawn_blocking(move || {
             host_team::finish(
                 &db,
                 &key,
@@ -369,7 +370,7 @@ async fn launch_member(
     }
     // A control command may race the final registration in run_agent.
     if !launch_allowed(&read(app, id).await?, &run) {
-        let _ = crate::stop_agent(app.clone(), run).await;
+        let _ = app.stop(run).await;
         return Ok(None);
     }
     Ok(watch.map(|watch| (run, watch)))
@@ -409,7 +410,7 @@ mod collaboration_path_tests {
     }
 }
 async fn capture(
-    app: &AppHandle,
+    app: &Host,
     store: &HostStore,
     value: &Workflow,
     a: &host_team::Attempt,
@@ -431,7 +432,7 @@ async fn capture(
     let cwd = host_team::collaboration::actual_target(value, &a.run_id)
         .map(|target| &target.working_directory).unwrap_or(template_cwd);
     let after = crate::git_changes_since(cwd.clone(), since).await.ok()?;
-    let _ = app.emit_to("main", "git-changes-observed", json!({"cwd":cwd}));
+    app.observed_git(cwd);
     let mut files = host_execution::file_delta(before, &after);
     if !task.paths.is_empty() {
         files.retain(|file| {
@@ -462,7 +463,7 @@ async fn capture(
     let db = store.clone();
     let id = value.spec.team.id.clone();
     let session = value.spec.session_id.clone();
-    let records = tauri::async_runtime::spawn_blocking(move || {
+    let records = tokio::task::spawn_blocking(move || {
         let mut db = db.connection()?;
         let tx = db.transaction().map_err(database)?;
         let e = event(&tx, &id, &session, "team.files", data, now())?;
@@ -475,6 +476,7 @@ async fn capture(
     host_execution::publish(app, records);
     Some(digest)
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_team_start(
     app: AppHandle,
@@ -483,7 +485,7 @@ pub async fn host_team_start(
 ) -> Result<Value, String> {
     let db = state.host.clone();
     let (value, events) =
-        tauri::async_runtime::spawn_blocking(move || host_team::submit(&db, spec))
+        tokio::task::spawn_blocking(move || host_team::submit(&db, spec))
             .await
             .map_err(database)??;
     let id = value.spec.team.id.clone();
@@ -491,15 +493,17 @@ pub async fn host_team_start(
     start(app, id);
     Ok(value.view())
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_team_list(state: State<'_, crate::Hub>) -> Result<Vec<Value>, String> {
     let db = state.host.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         Ok(host_team::list(&db)?.iter().map(Workflow::view).collect())
     })
     .await
     .map_err(database)?
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_team_control(
     app: AppHandle,
@@ -510,9 +514,21 @@ pub async fn host_team_control(
     action: String,
     user: Option<Value>,
 ) -> Result<Value, String> {
-    let db = state.host.clone();
+    let _ = state;
+    team_control(app, command_id, id, session_id, action, user).await
+}
+
+pub async fn team_control(
+    app: Host,
+    command_id: String,
+    id: String,
+    session_id: String,
+    action: String,
+    user: Option<Value>,
+) -> Result<Value, String> {
+    let db = app.store();
     let stop_members = ["pause", "clear"].contains(&action.as_str());
-    let (value, events) = tauri::async_runtime::spawn_blocking(move || {
+    let (value, events) = tokio::task::spawn_blocking(move || {
         host_team::control(&db, &command_id, &id, &session_id, &action, user)
     })
     .await
@@ -524,6 +540,7 @@ pub async fn host_team_control(
     start(app, value.spec.team.id.clone());
     Ok(value.view())
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_team_respond(
     app: AppHandle,
@@ -533,8 +550,19 @@ pub async fn host_team_respond(
     session_id: String,
     response: host_team::governance::Response,
 ) -> Result<Value, String> {
-    let db = state.host.clone();
-    let (value, events) = tauri::async_runtime::spawn_blocking(move || {
+    let _ = state;
+    team_respond(app, command_id, id, session_id, response).await
+}
+
+pub async fn team_respond(
+    app: Host,
+    command_id: String,
+    id: String,
+    session_id: String,
+    response: host_team::governance::Response,
+) -> Result<Value, String> {
+    let db = app.store();
+    let (value, events) = tokio::task::spawn_blocking(move || {
         host_team::governance::respond(&db, &command_id, &id, &session_id, response)
     })
     .await

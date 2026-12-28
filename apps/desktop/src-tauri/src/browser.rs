@@ -94,11 +94,17 @@ fn browser_favicon_urls(data: &Value) -> Vec<&str> {
         .collect()
 }
 
-fn sync_browser_state(app: &AppHandle, view: &tauri::Webview, tab: Option<String>) -> Result<(), String> {
+fn sync_browser_state(
+    app: &AppHandle,
+    view: &tauri::Webview,
+    tab: Option<String>,
+    complete: Option<tokio::sync::mpsc::Sender<()>>,
+) -> Result<(), String> {
     let app = app.clone();
     let id = view.label().to_string();
     // This evaluates only in the real main frame; pages receive no native IPC.
     view.eval_with_callback("JSON.stringify({url:location.href,title:document.title.slice(0,512),loading:document.readyState!=='complete',faviconUrls:window.__lumoBrowserEvents?.faviconUrls(),events:window.__lumoBrowserEvents?.drain()||[]})", move |raw| {
+        if let Some(complete) = &complete { let _ = complete.try_send(()); }
         if raw.len() > 256 * 1024 { return; }
         let Ok(Value::String(text)) = serde_json::from_str::<Value>(&raw) else { return; };
         let Ok(data) = serde_json::from_str::<Value>(&text) else { return; };
@@ -276,7 +282,7 @@ pub async fn browser_open(
           if mirrors().lock().unwrap().contains(&page_label) {
               let _ = view.eval("window.__lumoMirror=true");
           }
-          let _ = sync_browser_state(&page_app, &view, page_tab.clone());
+          let _ = sync_browser_state(&page_app, &view, page_tab.clone(), None);
           if let Some(theme) = picking().lock().unwrap().get(&page_label) {
               let _ = view.eval(format!("window.__lumoPicker?.setActive(true,{})", json!(theme)));
           }
@@ -398,7 +404,7 @@ pub async fn browser_close(app: AppHandle, tab_id: Option<String>) -> Result<(),
     }).await
 }
 #[tauri::command]
-pub fn browser_action(
+pub async fn browser_action(
     app: AppHandle,
     action: String,
     tab_id: Option<String>,
@@ -407,7 +413,17 @@ pub fn browser_action(
     let id = label(tab_id.as_deref())?;
     let view = app.get_webview(&id).ok_or("请先打开网页")?;
     let script = match action.as_str() {
-        "sync" => return sync_browser_state(&app, &view, tab_id),
+        "sync" => {
+            // The renderer schedules its next poll after the page has answered,
+            // rather than after evaluateJavaScript has merely been enqueued.
+            let (done, mut result) = tokio::sync::mpsc::channel(1);
+            sync_browser_state(&app, &view, tab_id, Some(done))?;
+            return match tokio::time::timeout(std::time::Duration::from_secs(2), result.recv()).await {
+                Ok(Some(())) => Ok(()),
+                Ok(None) => Err("浏览器状态同步已中断".into()),
+                Err(_) => Err("浏览器状态同步超时".into()),
+            };
+        }
         "back" => "history.back()",
         "forward" => "history.forward()",
         "reload" => return view.reload().map_err(|e| e.to_string()),

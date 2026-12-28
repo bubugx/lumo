@@ -17,7 +17,9 @@ pub(super) fn prepare(
     cwd: &Path,
 ) -> Result<host_team::Spec, String> {
     let all_mentions = user["mentionIds"].as_array().cloned().unwrap_or_default();
+    let selected_roles = logical["roleIds"].as_array().filter(|ids| !ids.is_empty());
     let roles: Vec<_> = super::composer::roles(snapshot)
+        .filter(|role| selected_roles.is_none_or(|ids| ids.contains(&role["id"])))
         .filter(|role| role["automaticPaused"] != true || all_mentions.contains(&role["id"]))
         .take(100)
         .collect();
@@ -143,7 +145,7 @@ pub(super) fn prepare(
             identity: member.identity.clone(),
         })
         .collect();
-    let workcopy_policy = if crate::plugin_git::worktree_git_directory(cwd).is_some() {
+    let workcopy_policy = if crate::git_worktree::worktree_git_directory(cwd).is_some() {
         host_team::workcopy::root(cwd)?;
         Some("git-task-isolated".into())
     } else {

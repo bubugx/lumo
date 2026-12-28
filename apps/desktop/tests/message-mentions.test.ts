@@ -76,6 +76,13 @@ test("selected file and directory names can include spaces and path separators",
   expect(tags(tree)).toEqual(["@设计 说明.md", "@src/"]);
 });
 
+test("spaced names preserve sentence punctuation and nested at signs", () => {
+  const original = parseMarkdown("Read @Design notes.md. Then ask @Ops @East about it.");
+  const tree = highlightMessageMentions(original, ["Design notes.md", "Ops @East"]);
+  expect(tags(tree)).toEqual(["@Design notes.md", "@Ops @East"]);
+  expect(text(tree)).toBe(text(original));
+});
+
 test("long names and literal HTML remain text without injected elements", () => {
   const original = parseMarkdown("@" + "long-".repeat(100) + 'name <img src=x onerror="alert(1)">');
   const tree = highlightMessageMentions(original);

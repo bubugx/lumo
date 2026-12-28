@@ -238,7 +238,7 @@ impl MemoryStore {
 fn query_terms(query: &str, limit: usize) -> Vec<String> {
     const GENERIC: &str = "项目 检查 帮我 一下 目前 请你 进行 继续 如何 工作 任务 需要 实现 the this please project check continue";
     static STOP: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
-    let stop = STOP.get_or_init(|| crate::knowledge::terms(GENERIC).into_iter().collect());
+    let stop = STOP.get_or_init(|| crate::search_terms::terms(GENERIC).into_iter().collect());
     let mut query = sanitize(query, 500);
     // Remove Chinese phrases before producing bigrams, including their boundaries.
     for phrase in GENERIC.split_whitespace().filter(|p| !p.is_ascii()) {
@@ -249,7 +249,7 @@ fn query_terms(query: &str, limit: usize) -> Vec<String> {
         .filter(|c| *c as u32 >= 0x2e80)
         .map(|c| format!("z{:x}", c as u32))
         .collect();
-    let mut terms = crate::knowledge::terms(&query);
+    let mut terms = crate::search_terms::terms(&query);
     terms.retain(|s| !singles.contains(s) && !stop.contains(s));
     terms.sort();
     terms.dedup();

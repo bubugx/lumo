@@ -1,6 +1,7 @@
 //! Logical projects and their optional, ordered directory mounts.
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "desktop")]
 use tauri::Manager;
 
 pub(crate) fn roots(project: &Value) -> Vec<Value> {
@@ -106,6 +107,7 @@ pub(crate) fn prepare(base: &Path, id: &str, name: &str, input: &[Value]) -> Res
     )
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn prepare_project(
     app: tauri::AppHandle,

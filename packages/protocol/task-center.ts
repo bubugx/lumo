@@ -43,6 +43,19 @@ export const taskInboxOutputInstruction = `本计划的输出目标是任务收�
 填写稳定的 requestId、简明 title、可直接实施的 instruction 和发现依据 evidence；需要项目时设置 projectRequired=true，待补充参数使用 requiredParameters。
 没有发现可执行工作时不提交任务，并在结果中说明。只有工具返回任务 id 才表示已进入收件箱；工具不可用或提交失败时，明确说明失败，不宣称已入队。
 提交后只汇报接收结果，等待用户在电脑或手机确认后实施。`;
+export interface NotificationReceipt {
+  channelId: string;
+  name: string;
+  status: "sent" | "error" | "unknown";
+  detail?: string | null;
+  at: number;
+}
+export interface ScheduleNotification {
+  channelIds: string[];
+  state: "pending" | "sending" | "sent" | "error" | "unknown";
+  receipts?: NotificationReceipt[];
+  detail?: string;
+}
 export type RemoteSchedule = ScheduleSettings & {
   viewRevision?: string;
   timezone?: string;
@@ -62,5 +75,6 @@ export type RemoteSchedule = ScheduleSettings & {
     dispatchState?: string;
     clearable?: boolean;
     resultAvailable: boolean;
+    notification?: ScheduleNotification | null;
   }[];
 };

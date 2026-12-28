@@ -7,17 +7,18 @@ import { chromium, webkit } from "playwright";
 const output = resolve(process.env.LUMO_MESSAGE_QA_OUTPUT || "work/qa/message-mentions");
 await mkdir(output, { recursive: true });
 const prose =
-  "让加载提示融入页面背景，使用 @unslop 和 @架构 说明进行检查。\n\n查看 @设计 说明.md 和 @src/，保留历史引用 @old-skill。\n\n邮箱 user@example.com、`@literal`、@scope/package 和 [@link](https://example.com) 保持原样。";
+  "让加载提示融入页面背景，使用 @unslop 和 @架构 说明进行检查。\n\n@Merlin 排查助手分析一下。查看 @设计 说明.md 和 @src/，保留历史引用 @old-skill。\n\n邮箱 user@example.com、`@literal`、@scope/package 和 [@link](https://example.com) 保持原样。";
 const source = `
 import React from 'react';import{createRoot}from'react-dom/client';
 import{App}from'./App';import{useHub}from'./lib/store';
 import'./styles.less';import'./theme.less';import'./pet.less';import'./quick-starts.less';import'@lumo/ui/style.less';
 const prose=${JSON.stringify(prose)};
-const question={id:'tag-question',role:'user',name:'你',time:Date.now(),status:'completed',mentionIds:['resource:ui-skill','resource:ui-guide','file:/qa/设计 说明.md','directory:/qa/src/'],blocks:[{id:'question-text',type:'text',text:prose}]};
+const question={id:'tag-question',role:'user',name:'你',time:Date.now(),status:'completed',mentionIds:['resource:ui-skill','resource:ui-guide','a2a:merlin','file:/qa/设计 说明.md','directory:/qa/src/'],blocks:[{id:'question-text',type:'text',text:prose}]};
 const reply={id:'tag-reply',role:'assistant',name:'Codex',agentId:'codex',time:Date.now(),status:'completed',blocks:[{id:'reply-text',type:'text',text:'已调整加载提示的布局，Agent 正文中的 @assistant 保持原样。'}]};
 const session={id:'tag-session',name:'会话引用样式',created:Date.now(),workspaceId:'project',agentId:'codex',profileId:'',roleIds:[],contextIds:[],nativeIds:{},mode:'single',status:'completed',messages:[question,reply]};
 useHub.setState({ready:true,page:'workbench',activeSession:session.id,activeWorkspace:'project',init:async()=>{},scan:async()=>{},save:async()=>{},sessions:[session],workspaces:[{id:'project',name:'Lumo',path:'/qa'}],detections:[{id:'codex',installed:true}],plugins:[],resources:[{id:'ui-skill',name:'unslop',kind:'skill',path:'/qa/unslop/SKILL.md',content:'验收用技能'},{id:'ui-guide',name:'架构 说明',kind:'knowledge',path:'/qa/guide.md',content:'验收用规范'}],activityFloatEnabled:false});
-window.messageUI={theme:value=>document.documentElement.dataset.theme=value,text:text=>useHub.setState({sessions:[{...session,messages:[{...question,blocks:[{id:'question-text',type:'text',text}]},reply]}]})};
+useHub.setState((state)=>({agents:[...state.agents,{id:'merlin',name:'Merlin 排查助手',protocol:'a2a',a2a:{url:'https://example.com/a2a',version:'1.0',binding:'JSONRPC',streaming:false}}]}));
+window.messageUI={theme:value=>document.documentElement.dataset.theme=value,text:(text,mentionNames)=>useHub.setState({sessions:[{...session,messages:[{...question,mentionNames,blocks:[{id:'question-text',type:'text',text}]},reply]}]})};
 createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);
 `;
 const target = process.env.LUMO_MESSAGE_QA_URL;
@@ -72,6 +73,7 @@ else {
     assert.deepEqual(await user.locator(".message-mention").allTextContents(), [
       "@unslop",
       "@架构 说明",
+      "@Merlin 排查助手",
       "@设计 说明.md",
       "@src/",
       "@old-skill",
@@ -128,12 +130,18 @@ else {
       result.measurements.push({ theme, ...measurement });
     }
     result.checks.push("明暗主题中，正文与输入框共用浅底、细边框、4px 圆角和正常字重的标签样式");
-    await page.setViewportSize({ width: 1050, height: 700 });
-    await page.evaluate(
-      (text) => window.messageUI.text(text),
-      "长引用 @" + "reference-".repeat(80) + "end",
+    await page.evaluate(() =>
+      window.messageUI.text("@Merlin 历史助手分析一下。", ["Merlin 历史助手"]),
     );
-    const long = user.locator(".message-mention");
+    await user.getByText("@Merlin 历史助手", { exact: true }).waitFor();
+    assert.deepEqual(await user.locator(".message-mention").allTextContents(), [
+      "@Merlin 历史助手",
+    ]);
+    result.checks.push("旧消息可通过 Agent ID 查找名称，已保存的引用沿用发送时的名称");
+    await page.setViewportSize({ width: 1050, height: 700 });
+    const longName = "@" + "reference-".repeat(80) + "end";
+    await page.evaluate((text) => window.messageUI.text(text), "长引用 " + longName);
+    const long = user.locator(".message-mention").filter({ hasText: longName });
     await long.waitFor();
     const bounds = await long.boundingBox();
     assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 1050);

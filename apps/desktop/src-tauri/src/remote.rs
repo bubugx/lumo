@@ -3,9 +3,8 @@ mod crypto;
 mod replay;
 pub mod screen;
 mod transport;
-use futures_util::StreamExt;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, State, Webview};
+use tauri::{AppHandle, Emitter, State, Webview};
 use tokio::{
     sync::{mpsc, Mutex},
     task::JoinHandle,
@@ -29,81 +28,8 @@ impl RelayState {
         self.desktop.screen.clear(Some(channel));
     }
 }
-fn device_channel(channel: &str, kind: &str) -> bool {
-    channel == kind
-        || channel
-            .split_once(':')
-            .is_some_and(|(prefix, id)| prefix == kind && uuid::Uuid::parse_str(id).is_ok())
-}
-fn remote_channel(channel: Option<String>) -> Result<String, String> {
-    let channel = channel.unwrap_or_else(|| "desktop".into());
-    if !["mobile", "desktop"].iter().any(|kind| device_channel(&channel, kind))
-        && !channel.strip_prefix("assisted:").is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()) {
-        return Err("连接类型无效".into());
-    }
-    Ok(channel)
-}
-
-/// Reconnect the saved pairings without a desktop renderer.
-pub(crate) async fn resume_host_pairings(app: AppHandle) {
-    let Some(grant) = app.state::<Relay>().0.lock().await.collaboration_access() else {
-        return;
-    };
-    let mut channels = vec!["desktop".to_owned(), "mobile".to_owned()];
-    let hub = app.state::<crate::Hub>();
-    if let Some(root) = hub.file.parent() {
-        let registered = crate::credentials::read(root, "device-controller:incoming-pairings")
-            .and_then(|value| {
-                value
-                    .map(|value| serde_json::from_str::<Vec<String>>(&value).map_err(|e| e.to_string()))
-                    .transpose()
-            });
-        match registered {
-            Ok(Some(registered)) => {
-                for channel in registered {
-                    if (device_channel(&channel, "desktop") || device_channel(&channel, "mobile"))
-                        && !channels.contains(&channel)
-                    {
-                        channels.push(channel);
-                    }
-                }
-            }
-            Ok(None) => {}
-            Err(error) => eprintln!("无法读取 Headless Host 远程配对索引：{error}"),
-        }
-    }
-    for channel in channels {
-        let Ok(pairing) = transport::saved(&app, &channel) else {
-            continue;
-        };
-        if pairing["trusted"] != true
-            || pairing["revokePending"] == true
-            || !matches!(pairing["scope"].as_str(), None | Some("collaboration" | "collaboration_screen"))
-        {
-            continue;
-        }
-        let field = |name: &str| pairing[name].as_str().filter(|value| !value.is_empty());
-        let (Some(server), Some(room), Some(token), Some(key)) = (
-            field("server"), field("room"), field("desktopToken"), field("key"),
-        ) else {
-            continue;
-        };
-        if let Err(error) = transport::connect(app.clone(), Some(&grant.info.id), transport::Config {
-            server: server.into(),
-            room: room.into(),
-            token: token.into(),
-            key: Some(key.into()),
-            connection_id: uuid::Uuid::new_v4().to_string(),
-            channel,
-        }).await {
-            eprintln!("无法恢复 Headless Host 远程配对：{error}");
-        }
-    }
-}
-
-fn credential_key(channel: &str) -> String {
-    match channel { "mobile" => "remote:pairing:mobile".into(), "desktop" => "remote:pairing".into(), _ => format!("remote:pairing:{channel}") }
-}
+use crate::remote_pairing::{base, credential_key, device_channel, remote_channel};
+pub(crate) use crate::remote_pairing::configured_service;
 /// Controller pairings are private application credentials, never part of the
 /// workspace projection or a remotely-readable snapshot.
 #[tauri::command]
@@ -142,25 +68,6 @@ pub fn device_controller_storage(
         _ => Err("设备存储操作无效".into()),
     }
 }
-fn base(server: &str) -> Result<reqwest::Url, String> {
-    let url = reqwest::Url::parse(server).map_err(|e| e.to_string())?;
-    if url.scheme() != "https"
-        && !(url.scheme() == "http"
-            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))
-    {
-        return Err("服务地址需要 HTTPS".into());
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("服务地址无效".into());
-    }
-    Ok(url)
-}
-pub(crate) fn configured_service() -> &'static str {
-    option_env!("VITE_LUMO_API")
-        .filter(|value| !value.is_empty())
-        .unwrap_or("http://127.0.0.1:4545")
-}
-
 #[tauri::command]
 pub async fn remote_conversation_share(
     window: Webview,

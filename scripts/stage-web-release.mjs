@@ -37,7 +37,8 @@ if (
   )
 )
   throw new Error("不支持的平台标识");
-const extension = extname(values.file).toLowerCase();
+const suffix = values.file.toLowerCase();
+const extension = suffix.endsWith(".tar.gz") ? ".tar.gz" : extname(suffix);
 if (
   linuxFormats
     ? linuxFormats[values.platform] !== extension

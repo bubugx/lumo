@@ -179,7 +179,7 @@ fn bound_log(log: &mut String) {
 impl Installations {
     pub async fn start(&self, id: String, target: Target, plan: Value) -> Result<Begin, String> {
         let manager = self.clone();
-        tauri::async_runtime::spawn_blocking(move || manager.begin(&id, target, &plan))
+        tokio::task::spawn_blocking(move || manager.begin(&id, target, &plan))
             .await
             .map_err(|e| e.to_string())?
     }
@@ -238,7 +238,7 @@ impl Installations {
     /// Keep task receipts/idempotency indefinitely; expire only diagnostic text.
     pub fn maintain_logs(&self) -> Result<u64,String> {
         let mut state=self.0.state.lock().map_err(|_|"安装状态不可用")?;
-        let cutoff=now().saturating_sub(crate::storage_maintenance::LOG_DAYS*86400*1000);
+        let cutoff=now().saturating_sub(crate::storage_files::LOG_DAYS*86400*1000);
         let mut order=state.tasks.values().filter(|t|t.phase.terminal()).map(|t|(t.updated_at,t.id.clone())).collect::<Vec<_>>();order.sort();
         let mut total=state.tasks.values().map(|t|t.logs.len()as u64).sum::<u64>();
         for(updated,id)in order {let task=state.tasks.get_mut(&id).unwrap();if !task.logs.is_empty()&&(updated<cutoff||total>64*1024*1024){total=total.saturating_sub(task.logs.len()as u64);task.logs.clear();self.persist(task)?;}}
@@ -452,7 +452,7 @@ impl Lease {
         Ok(task)
     }
     pub async fn complete(self, result: Result<(), String>) -> Result<Task, String> {
-        tauri::async_runtime::spawn_blocking(move || self.finish(result))
+        tokio::task::spawn_blocking(move || self.finish(result))
             .await
             .map_err(|e| e.to_string())?
     }
@@ -472,7 +472,7 @@ impl Context {
     pub async fn step(&self, phase: Phase, detail: &str) -> Result<Task, String> {
         let context = self.clone();
         let detail = detail.to_owned();
-        tauri::async_runtime::spawn_blocking(move || context.advance(phase, &detail))
+        tokio::task::spawn_blocking(move || context.advance(phase, &detail))
             .await
             .map_err(|e| e.to_string())?
     }
@@ -514,10 +514,11 @@ impl Context {
         })
     }
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn installation_tasks(state: tauri::State<'_, crate::Hub>) -> Result<Vec<Task>, String> {
     let manager = state.installations.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let mut tasks = manager.list()?;
         tasks.truncate(100);
         // The list is a summary. Read bounded logs only for the selected task.
@@ -529,23 +530,25 @@ pub async fn installation_tasks(state: tauri::State<'_, crate::Hub>) -> Result<V
     .await
     .map_err(|e| e.to_string())?
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn installation_task(
     state: tauri::State<'_, crate::Hub>,
     task_id: String,
 ) -> Result<Option<Task>, String> {
     let manager = state.installations.clone();
-    tauri::async_runtime::spawn_blocking(move || manager.get(&task_id))
+    tokio::task::spawn_blocking(move || manager.get(&task_id))
         .await
         .map_err(|e| e.to_string())?
 }
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn cancel_installation(
     state: tauri::State<'_, crate::Hub>,
     task_id: String,
 ) -> Result<Task, String> {
     let manager = state.installations.clone();
-    tauri::async_runtime::spawn_blocking(move || manager.cancel(&task_id))
+    tokio::task::spawn_blocking(move || manager.cancel(&task_id))
         .await
         .map_err(|e| e.to_string())?
 }

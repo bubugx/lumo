@@ -125,7 +125,7 @@ pub fn load_profiled(file: &Path, store: &HostStore, pages: Option<&mut crate::w
                 if changed {
                     crate::workspace_history::save(file, &projected)?;
                 }
-                crate::host_team::role_policy::publish(store,&projected)?;
+                crate::host_role_policy::publish(store,&projected)?;
                 return Ok((projected, generation.filter(|_| !changed && !compacted)));
             }
             Err(error) => error.clone(),
@@ -170,7 +170,7 @@ pub fn load_profiled(file: &Path, store: &HostStore, pages: Option<&mut crate::w
     } else {
         "已从宿主快照恢复会话；任务不会重复执行。"
     });
-    crate::host_team::role_policy::publish(store,&snapshot)?;
+    crate::host_role_policy::publish(store,&snapshot)?;
     Ok((snapshot,None))
 }
 pub(crate) struct PreparedSnapshot {
@@ -260,7 +260,7 @@ pub(crate) fn publish_save(
     prepared: PreparedSnapshot,
 ) -> Result<(), String> {
     let projection = commit_save(file, store, snapshot, prepared)?;
-    crate::host_team::role_policy::publish(store, projection.as_ref().unwrap_or(snapshot))
+    crate::host_role_policy::publish(store, projection.as_ref().unwrap_or(snapshot))
 }
 
 // Successful return is the publication boundary. Subsequent host projections
@@ -295,7 +295,7 @@ pub(crate) fn commit_save(
     prepared.staged.commit(file, snapshot)
 }
 
-#[cfg(test)]
+#[cfg(any(test, not(feature = "desktop")))]
 pub fn save(file: &Path, store: &HostStore, snapshot: &mut Value) -> Result<(), String> {
     let prepared = prepare_save(file, snapshot)?;
     publish_save(file, store, snapshot, prepared)

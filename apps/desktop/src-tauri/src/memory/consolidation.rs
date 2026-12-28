@@ -109,7 +109,7 @@ impl MemoryStore {
                 "extractive",
             )
         };
-        let search_terms = crate::knowledge::terms(&format!(
+        let search_terms = crate::search_terms::terms(&format!(
             "{} {} {}",
             turn.user_text, summary, turn.assistant_text
         ))

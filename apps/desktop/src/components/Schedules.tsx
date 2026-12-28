@@ -256,7 +256,8 @@ function ScheduleRunCleanup({
   initialPage: number;
   onClose: () => void;
 }) {
-  const sessions = useHub((state) => state.sessions);
+  // The cleanup preview and submission use the same set of reviewed records.
+  const [clearable] = useState(() => clearableScheduleRuns(task, useHub.getState().sessions));
   const [mode, setMode] = useState<"selected" | "before">("selected");
   const [page, setPage] = useState(initialPage);
   const [selected, setSelected] = useState<string[]>([]);
@@ -268,28 +269,25 @@ function ScheduleRunCleanup({
     setMode(value);
     setError("");
   };
-  const clearable = clearableScheduleRuns(task, sessions);
   const boundaryIndex = task.runs.findIndex((run) => run.id === boundaryId);
   const ids = new Set(selected);
-  const selectedIds = selected.filter((id) => clearable.has(id));
-  const count =
+  const runIds =
     mode === "selected"
-      ? selectedIds.length
+      ? selected
       : boundaryIndex < 0
-        ? 0
-        : task.runs.slice(boundaryIndex + 1).filter((run) => clearable.has(run.id)).length;
+        ? []
+        : task.runs
+            .slice(boundaryIndex + 1)
+            .filter((run) => clearable.has(run.id))
+            .map((run) => run.id);
+  const count = runIds.length;
   const boundary = task.runs[boundaryIndex];
   const submit = async () => {
     if (!count || pending) return;
     setError("");
     setPending(true);
     try {
-      const { removed, historyComplete } = await clearScheduledRuns(
-        task,
-        mode === "selected"
-          ? { runIds: selectedIds }
-          : { beforeRunId: boundaryId, expectedCount: count },
-      );
+      const { removed, historyComplete } = await clearScheduledRuns(task, { runIds });
       const message = removed
         ? translate("已清理 {0} 条执行记录", "{0} executory record cleared", removed)
         : translate("选中的执行记录已变化", "Selected executable record changed");

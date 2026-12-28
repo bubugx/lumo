@@ -16,6 +16,7 @@ export const useComputerSchedules = create<{ pages: Record<string, SchedulePage>
 }));
 const rawSchedules = new WeakMap<ScheduledTask, RemoteSchedule>();
 const pending = new Map<string, Promise<void>>();
+const refreshAgain = new Set<string>();
 const fullDetails = new Map<string, ScheduledTask>();
 export const computerScheduleSource = (task: ScheduledTask) => rawSchedules.get(task);
 function mapSchedule(deviceId: string, remote: RemoteSchedule): ScheduledTask {
@@ -29,6 +30,7 @@ function mapSchedule(deviceId: string, remote: RemoteSchedule): ScheduledTask {
       ...run,
       id: computerObjectId(deviceId, run.id),
       sessionId: computerObjectId(deviceId, run.sessionId),
+      notification: run.notification || undefined,
       status: ["idle", "thinking", "approval", "completed", "error", "cancelled"].includes(
         run.status,
       )
@@ -62,7 +64,10 @@ function publishSchedule(deviceId: string, task: ScheduledTask) {
 }
 export function refreshComputerSchedules(deviceId: string) {
   const current = pending.get(deviceId);
-  if (current) return current;
+  if (current) {
+    refreshAgain.add(deviceId);
+    return current;
+  }
   const previous = useComputerSchedules.getState().pages[deviceId];
   const publish = (value: SchedulePage) => {
     if (useComputerWorkspace.getState().computers.some((computer) => computer.id === deviceId))
@@ -75,7 +80,7 @@ export function refreshComputerSchedules(deviceId: string) {
     updated: previous?.updated || 0,
   });
   const request = (async () => {
-    try {
+    const readPage = async () => {
       const items = new Map<string, ScheduledTask>();
       let offset = 0;
       for (;;) {
@@ -87,12 +92,21 @@ export function refreshComputerSchedules(deviceId: string) {
         for (const remote of page.items) {
           const id = computerObjectId(deviceId, remote.id);
           const full = fullDetails.get(id);
-          items.set(
-            id,
-            full && rawSchedules.get(full)?.viewRevision === remote.viewRevision
-              ? full
-              : mapSchedule(deviceId, remote),
-          );
+          const cached = full && rawSchedules.get(full);
+          if (cached && remote.viewRevision && cached.viewRevision === remote.viewRevision) {
+            // The Server derives the latest run status from its execution queue.
+            // A run can finish without changing the stored schedule or history order.
+            const updated = new Map(remote.runs.map((run) => [run.id, run]));
+            const merged = mapSchedule(deviceId, {
+              ...cached,
+              busy: remote.busy,
+              runs: cached.runs.map((run) => updated.get(run.id) || run),
+            });
+            items.set(id, merged);
+            fullDetails.set(id, merged);
+          } else {
+            items.set(id, mapSchedule(deviceId, remote));
+          }
         }
         offset += page.items.length;
         if (offset >= page.total) break;
@@ -101,7 +115,15 @@ export function refreshComputerSchedules(deviceId: string) {
             t("定时任务列表尚未取回完整。", "The list of scheduled tasks is incomplete."),
           );
       }
-      publish({ items: [...items.values()], error: "", loading: false, updated: Date.now() });
+      return [...items.values()];
+    };
+    try {
+      let items: ScheduledTask[];
+      do {
+        refreshAgain.delete(deviceId);
+        items = await readPage();
+      } while (refreshAgain.has(deviceId));
+      publish({ items, error: "", loading: false, updated: Date.now() });
     } catch (error) {
       publish({
         items: previous?.items || [],
@@ -110,7 +132,10 @@ export function refreshComputerSchedules(deviceId: string) {
         updated: previous?.updated || 0,
       });
     }
-  })().finally(() => pending.delete(deviceId));
+  })().finally(() => {
+    pending.delete(deviceId);
+    refreshAgain.delete(deviceId);
+  });
   pending.set(deviceId, request);
   return request;
 }
@@ -205,42 +230,49 @@ export const deleteComputerScheduledTask = async (id: string, original?: Schedul
   computerReference(id) ? action(id, "delete", {}, original) : local.deleteScheduledTask(id);
 export async function clearComputerScheduledRuns(
   task: ScheduledTask,
-  scope: local.ScheduleRunCleanup,
+  scope: { runIds: readonly string[] },
 ) {
   const reference = computerReference(task.id);
-  if (!reference) {
-    if (
-      "beforeRunId" in scope &&
-      useHub.getState().schedules?.find((entry) => entry.id === task.id)?.runs !== task.runs
-    )
-      throw Error(t("执行记录已变化，请重新打开详情。", "The run changed. Reopen its details."));
+  if (!reference)
     return { removed: await local.clearScheduledRuns(task.id, scope), historyComplete: true };
+  const runIds = scope.runIds.map((id) => sourceObjectId(id, reference.deviceId));
+  let removed = 0;
+  let moreRuns = false;
+  // Long histories can exceed the relay packet limit. A batch of UUIDs fits in one request.
+  const batchSize = 500;
+  for (let offset = 0; offset < runIds.length; offset += batchSize) {
+    const args = { runIds: runIds.slice(offset, offset + batchSize) };
+    const result = await action(
+      task.id,
+      "clear-selected",
+      args,
+      offset === 0 ? task : undefined,
+    ).catch(async (error) => {
+      // Older execution hosts still check the plan revision for a list of run IDs.
+      if (errorText(error) !== "计划已更新，请重新打开后操作") throw error;
+      const current = await computerRequest<RemoteSchedule>(reference.deviceId, "schedule_get", {
+        id: reference.id,
+      });
+      return action(task.id, "clear-selected", args, mapSchedule(reference.deviceId, current));
+    });
+    if ("deleted" in result || typeof result.clearedRuns !== "number")
+      throw Error(
+        t(
+          "执行电脑未确认清理结果，请重新打开详情。",
+          "The host did not confirm the cleanup. Reopen the details.",
+        ),
+      );
+    removed += result.clearedRuns;
+    moreRuns = (result.runsTotal || 0) > result.runs.length;
   }
-  const args =
-    "runIds" in scope
-      ? { runIds: scope.runIds.map((id) => sourceObjectId(id, reference.deviceId)) }
-      : {
-          ...scope,
-          beforeRunId: sourceObjectId(scope.beforeRunId, reference.deviceId),
-          viewRevision: rawSchedules.get(task)?.viewRevision,
-        };
-  // Older hosts reject this action instead of interpreting a scoped request as clear-all.
-  const result = await action(task.id, "clear-selected", args, task);
-  if ("deleted" in result || typeof result.clearedRuns !== "number")
-    throw Error(
-      t(
-        "执行电脑未确认清理结果，请重新打开详情。",
-        "The host did not confirm the cleanup. Reopen the details.",
-      ),
-    );
-  if ((result.runsTotal || 0) > result.runs.length) {
+  if (moreRuns) {
     try {
       await readComputerSchedule(task.id);
     } catch {
-      return { removed: result.clearedRuns, historyComplete: false };
+      return { removed, historyComplete: false };
     }
   }
-  return { removed: result.clearedRuns, historyComplete: true };
+  return { removed, historyComplete: true };
 }
 export const resolveComputerScheduledRun = async (
   id: string,

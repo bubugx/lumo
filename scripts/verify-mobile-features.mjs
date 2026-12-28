@@ -366,7 +366,6 @@ verification: try {
     }),
   );
   await ready;
-  const backgroundTasks = [];
   let deviceTask;
   const availability = {
     settings: {
@@ -478,29 +477,10 @@ verification: try {
           if (request.method === "view_session" && sendProjection) await sendProjection;
           const fixtures = {
             availability_status: availability,
-            native_catalog: {
-              agents: [{ id: "codex", name: "Codex" }],
-              workspaces: [{ id: "qa-project", name: "示例项目" }],
-            },
-            native_tasks: { tasks: backgroundTasks },
             device_task_result: { text: "来自电脑的协作结果", nextOffset: null },
           };
           let result;
-          if (request.method === "native_run") {
-            assert.equal(request.args.text, "整理今天的后台记录");
-            const task = {
-              id: "qa-native-task",
-              sessionId: "qa-background-chat",
-              runId: "qa-background-run",
-              text: request.args.text,
-              createdAt: Date.now(),
-              status: "completed",
-              approvals: [],
-              result: { status: "completed", text: "后台执行结果已同步" },
-            };
-            if (!backgroundTasks.length) backgroundTasks.push(task);
-            result = { id: task.id, sessionId: task.sessionId, runId: task.runId, accepted: true };
-          } else if (request.method === "dispatch_device_task") {
+          if (request.method === "dispatch_device_task") {
             assert.equal(request.args.text, "在电脑上检查构建状态");
             assert.equal(request.args.origin.deviceName, "手机");
             deviceTask = request.args.taskId;
@@ -2446,17 +2426,12 @@ verification: try {
 
   await page.goto(address);
   await page.setViewportSize({ width: 393, height: 852 });
-  await page.getByRole("button", { name: "会话模式", exact: true }).click();
-  await page.getByRole("button", { name: "后台执行", exact: true }).click();
-  await page.getByRole("button", { name: "选择项目", exact: true }).click();
-  await page.getByText("示例项目", { exact: true }).click();
-  await composer.fill("整理今天的后台记录");
-  await capturePanel("mobile-background-composer");
-  await page.getByRole("button", { name: "发送消息", exact: true }).click();
-  await page.getByText("后台执行结果已同步", { exact: true }).waitFor();
-  await capturePanel("mobile-background-conversation");
-  await page.reload();
-  await page.getByText("后台执行结果已同步", { exact: true }).waitFor();
+  const conversationMode = page.getByRole("button", { name: "会话模式", exact: true });
+  await conversationMode.click();
+  const modePicker = page.getByRole("dialog", { name: "选择面板" });
+  await modePicker.getByRole("button", { name: "切换为单 Agent", exact: true }).waitFor();
+  assert.equal(await modePicker.getByRole("button", { name: /^后台/ }).count(), 0);
+  await modePicker.getByRole("button", { name: "关闭选择", exact: true }).click();
   await page.getByRole("button", { name: "新建会话", exact: true }).click();
   await page.getByRole("button", { name: "选择项目", exact: true }).click();
   await page.getByText("浏览电脑目录", { exact: true }).click();
@@ -2476,7 +2451,7 @@ verification: try {
   await page.reload();
   await page.getByText("来自电脑的协作结果", { exact: true }).waitFor();
   console.log(
-    "PASS: background send and computer mention send from the composer, with replies restored after reload",
+    "PASS: the normal mode picker has no background modes and computer mentions resume after reload",
   );
 
   const privacyContext = await browser.newContext({

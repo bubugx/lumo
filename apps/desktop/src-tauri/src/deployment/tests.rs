@@ -14,7 +14,29 @@ impl Fixture {
             "../../../../../plugins/deploy/lumo.plugin.json"
         ))
         .unwrap();
-        std::fs::write(root.join("workspace.json"),json!({"plugins":[{"id":"lumo.deploy","enabled":true,"manifest":manifest}],"workspaces":[{"id":"project","path":root}],"sessions":[{"id":"a","workspaceId":"project","directory":root},{"id":"b","directory":root}]}).to_string()).unwrap();
+        std::fs::write(
+            root.join("workspace.json"),
+            json!({
+                "version": 1,
+                "plugins": [{
+                    "id": "lumo.deploy",
+                    "enabled": true,
+                    "serverBackendEnabled": true,
+                    "manifest": manifest
+                }],
+                "workspaces": [{"id": "project", "path": root}],
+                "sessions": [
+                    {"id": "a", "workspaceId": "project", "directory": root, "messages": []},
+                    {"id": "b", "directory": root, "messages": []}
+                ],
+                "agents": [],
+                "profiles": [],
+                "roles": [],
+                "resources": []
+            })
+            .to_string(),
+        )
+        .unwrap();
         Self { root }
     }
     fn exec(&self, action: &str, args: Value, session: &str, agent: bool) -> Result<Value, String> {
@@ -150,21 +172,20 @@ fn restart_marks_pending_work_interrupted_without_replay() {
 }
 #[test]
 fn manifest_and_platform_commands_use_host_bound_tools() {
-    let manifest: Value = serde_json::from_str(include_str!(
-        "../../../../../plugins/deploy/lumo.plugin.json"
-    ))
-    .unwrap();
-    crate::plugin_tools::validate(&manifest).unwrap();
     let f = Fixture::new();
-    let data = crate::plugin_tools::snapshot(&f.root).unwrap();
-    let tools = crate::plugin_tools::tools(&data, "a");
-    assert_eq!(
-        tools
-            .iter()
-            .filter(|t| t["name"].as_str().unwrap_or("").starts_with("lumo_deploy_"))
-            .count(),
-        10
-    );
+    #[cfg(feature = "desktop")]
+    {
+        let data = crate::plugin_tools::snapshot(&f.root).unwrap();
+        crate::plugin_tools::validate(&data["plugins"][0]["manifest"]).unwrap();
+        let tools = crate::plugin_tools::tools(&data, "a");
+        assert_eq!(
+            tools
+                .iter()
+                .filter(|t| t["name"].as_str().unwrap_or("").starts_with("lumo_deploy_"))
+                .count(),
+            10
+        );
+    }
     assert!(transport::service_script(
         &json!({"os":"posix"}),
         &json!({"manager":"systemd","operation":"restart","name":"nginx; rm /"})
@@ -306,6 +327,7 @@ fn real_ssh_execution_transfers_cancellation_and_host_pinning() {
     assert!(done["detail"].as_str().unwrap().contains("指纹"));
 }
 
+#[cfg(feature = "desktop")]
 #[tokio::test]
 async fn mcp_transport_exposes_deploy_tools_and_rechecks_session_and_permission(){
  let f=Fixture::new();let server=f.server("MCP 节点");let env=f.env(&server);

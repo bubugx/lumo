@@ -99,6 +99,17 @@ fn retry_setup<T>(mut setup: impl FnMut() -> rusqlite::Result<T>) -> rusqlite::R
         }
     }
 }
+pub(crate) fn seal_unaccepted_on(db: &Connection, session: &str) -> Result<Value, String> {
+    valid_id(session)?;
+    let count: i64 = db.query_row("SELECT COUNT(*) FROM host_commands WHERE session_id=?1", [session], |r| r.get(0)).map_err(err)?;
+    if count != 0 {
+        return Err("宿主已有该会话的接纳或操作记录，请查看原会话并核对回执；不能按未派发解除。".into());
+    }
+    db.execute("INSERT OR IGNORE INTO host_dispatch_seals(session_id,sealed_at) VALUES(?1,?2)", rusqlite::params![session,now() as i64]).map_err(err)?;
+    let at: i64 = db.query_row("SELECT sealed_at FROM host_dispatch_seals WHERE session_id=?1", [session], |r|r.get(0)).map_err(err)?;
+    Ok(serde_json::json!({"sessionId":session,"status":"not-started","sealedAt":at}))
+}
+
 pub(crate) fn valid_id(id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > 200 || id.chars().any(char::is_control) {
         return Err("执行标识无效".into());
@@ -461,14 +472,9 @@ impl HostStore {
         valid_id(session)?;
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
-        let count: i64 = tx.query_row("SELECT COUNT(*) FROM host_commands WHERE session_id=?1", [session], |r| r.get(0)).map_err(err)?;
-        if count != 0 {
-            return Err("宿主已有该会话的接纳或操作记录，请查看原会话并核对回执；不能按未派发解除。".into());
-        }
-        tx.execute("INSERT OR IGNORE INTO host_dispatch_seals(session_id,sealed_at) VALUES(?1,?2)", rusqlite::params![session,now() as i64]).map_err(err)?;
-        let at: i64 = tx.query_row("SELECT sealed_at FROM host_dispatch_seals WHERE session_id=?1", [session], |r|r.get(0)).map_err(err)?;
+        let result = seal_unaccepted_on(&tx, session)?;
         tx.commit().map_err(err)?;
-        Ok(serde_json::json!({"sessionId":session,"status":"not-started","sealedAt":at}))
+        Ok(result)
     }
     pub fn get(&self, id: &str) -> Result<Option<Receipt>, String> {
         self.connection()?
