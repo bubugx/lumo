@@ -1,9 +1,9 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { desktopVersion } from "./lib/release-version.mjs";
 
 export const repositoryRoot = resolve(import.meta.dirname, "..");
-export const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 export function releaseNotes(changelog, version) {
   const lines = changelog.split(/\r?\n/);
@@ -22,7 +22,7 @@ export function releaseNotes(changelog, version) {
 export async function desktopReleaseVersion(root = repositoryRoot, { write = false } = {}) {
   const read = (path) => readFile(resolve(root, path), "utf8");
   const version = (await read("apps/desktop/version.txt")).trim();
-  if (!stableVersion.test(version)) throw Error("Desktop version must be stable SemVer");
+  if (!desktopVersion.test(version)) throw Error("Desktop version must use X.Y.Z or X.Y.Z-beta");
   const files = new Map();
   for (const path of ["apps/desktop/package.json", "apps/desktop/src-tauri/tauri.conf.json"]) {
     const text = await read(path);

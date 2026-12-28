@@ -121,7 +121,7 @@ test("desktop version synchronization supports Windows CRLF Cargo files", async 
   );
 });
 
-function signer() {
+function signer(releaseVersion = version) {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const keyId = randomBytes(8);
   const raw = publicKey.export({ type: "spki", format: "der" }).subarray(-32);
@@ -133,7 +133,7 @@ function signer() {
     signature(bytes) {
       const signature = sign(null, createHash("blake2b512").update(bytes).digest(), privateKey);
       const record = Buffer.concat([Buffer.from("ED"), keyId, signature]);
-      const comment = `timestamp:123 version:${version}`;
+      const comment = `timestamp:123 version:${releaseVersion}`;
       const global = sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey);
       return Buffer.from(
         `untrusted comment: test\n${record.toString("base64")}\ntrusted comment: ${comment}\n${global.toString("base64")}\n`,
@@ -141,11 +141,12 @@ function signer() {
     },
   };
 }
-async function artifacts(t) {
+async function artifacts(t, releaseVersion = version) {
+  const releaseTag = `v${releaseVersion}`;
   const root = await directory(t),
     input = join(root, "input"),
     output = join(root, "output");
-  const signing = signer();
+  const signing = signer(releaseVersion);
   for (const [platform, target] of Object.entries(platforms)) {
     const dir = join(input, platform);
     const installers = [];
@@ -155,7 +156,7 @@ async function artifacts(t) {
       await put(dir, filename, installer);
       installers.push({
         platform: id,
-        version: platform === "android" ? mobileVersion : version,
+        version: platform === "android" ? mobileVersion : releaseVersion,
         url: "/downloads/" + filename,
         bytes: installer.length,
         sha256: hash(installer),
@@ -168,7 +169,7 @@ async function artifacts(t) {
       json({
         schemaVersion: 1,
         sourceSha: sha,
-        desktopVersion: version,
+        desktopVersion: releaseVersion,
         mobileVersion,
         platform,
         kind: "release",
@@ -183,7 +184,7 @@ async function artifacts(t) {
         dir,
         "updates.json",
         json({
-          version,
+          version: releaseVersion,
           notes: "Verified fixes",
           artifacts: [
             {
@@ -199,7 +200,7 @@ async function artifacts(t) {
     }
   }
   const assemble = () =>
-    assembleRelease(input, output, repository, tag, signing.key, {
+    assembleRelease(input, output, repository, releaseTag, signing.key, {
       sourceSha: sha,
       mobileVersion,
       publicOrigin,
@@ -358,7 +359,7 @@ test("rejects corrupt archives, missing platforms and wrong signing keys", async
   );
 });
 
-function fakeGitHub() {
+function fakeGitHub(releaseTag = tag) {
   const state = {
     sourceSha: undefined,
     release: undefined,
@@ -375,7 +376,7 @@ function fakeGitHub() {
     state: "uploaded",
     size: bytes.length,
     digest: "sha256:" + hash(bytes),
-    browser_download_url: releaseBase(repository, tag) + name,
+    browser_download_url: releaseBase(repository, releaseTag) + name,
     bytes,
   });
   const api = async (path, options = {}) => {
@@ -389,7 +390,7 @@ function fakeGitHub() {
       return {};
     }
     if (path === "releases/latest") return state.latest;
-    if (path === "releases/tags/" + tag)
+    if (path === "releases/tags/" + releaseTag)
       return state.release && !state.release.draft
         ? { ...state.release, assets: state.assets }
         : undefined;
@@ -401,7 +402,7 @@ function fakeGitHub() {
       );
     }
     if (path === "releases" && method === "POST") {
-      state.release = { id: 1, ...options.body, prerelease: false };
+      state.release = { id: 1, ...options.body };
       return state.release;
     }
     if (path === "releases/1" && method === "PATCH") {
@@ -433,10 +434,10 @@ function fakeGitHub() {
   };
   return { api, state, asset };
 }
-async function publication(t) {
-  const fixture = await artifacts(t);
+async function publication(t, releaseVersion = version) {
+  const fixture = await artifacts(t, releaseVersion);
   await fixture.assemble();
-  const github = fakeGitHub();
+  const github = fakeGitHub(`v${releaseVersion}`);
   const publish = (mode = "publish") =>
     publishRelease({
       api: github.api,
@@ -518,6 +519,66 @@ test("publishes only after every upload is verified and retries public publicati
     }),
     /different public origin/,
   );
+});
+
+test("publishes and verifies a signed preview without modifying the stable downloads or updates", async (t) => {
+  const beta = "0.4.0-beta";
+  const betaTag = `v${beta}`;
+  const fixture = await publication(t, beta);
+  fixture.state.latest = { tag_name: tag };
+  await fixture.publish();
+  assert.equal(fixture.state.release.prerelease, true);
+  assert.equal(fixture.state.release.make_latest, "false");
+  const release = await publishedRelease({
+    api: fixture.api,
+    repository,
+    tag: betaTag,
+    expectedSourceSha: sha,
+  });
+  assert.equal(release.latest.artifacts.length, 10);
+  assert.ok(release.latest.artifacts.every((item) => item.preview));
+
+  const incoming = join(fixture.root, "incoming");
+  const published = join(fixture.root, "website");
+  const stable = json({
+    artifacts: [{ platform: "mac-arm64", version, url: "/downloads/stable.zip" }],
+  });
+  await put(published, "latest.json", stable);
+  await put(published, "updates.json", json({ version }));
+  await put(incoming, "latest.json", json(release.latest));
+  const publisher = resolve(import.meta.dirname, "../publish-downloads-remote.mjs");
+  const run = (...args) =>
+    spawnSync(process.execPath, [publisher, incoming, published, ...args], { encoding: "utf8" });
+  assert.match(run().stderr, /version does not match its channel/);
+  await put(incoming, "updates.json", json(release.updates));
+  assert.match(run("preview.json").stderr, /cannot publish automatic updates/);
+  await rm(join(incoming, "updates.json"));
+  const result = run("preview.json");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(await readFile(join(published, "latest.json"), "utf8"), stable);
+  assert.deepEqual(JSON.parse(await readFile(join(published, "updates.json"))), { version });
+  assert.deepEqual(JSON.parse(await readFile(join(published, "preview.json"))), release.latest);
+
+  let feedVersion = version;
+  const verify = () =>
+    verifyDistribution({
+      ...release,
+      origin: publicOrigin,
+      publicKey: fixture.signing.key,
+      fetch: async (raw) => {
+        const url = new URL(raw);
+        if (url.pathname === "/health") return Response.json({ ok: true });
+        if (url.pathname === "/downloads/preview.json") return Response.json(release.latest);
+        if (url.pathname.startsWith("/v1/client-updates/"))
+          return Response.json({ version: feedVersion });
+        const file = fixture.state.assets.find((item) => item.browser_download_url === url.href);
+        assert.ok(file, url.href);
+        return new Response(file.bytes);
+      },
+    });
+  await verify();
+  feedVersion = beta;
+  await assert.rejects(verify(), /Stable update feed contains a beta/);
 });
 
 test("an interrupted upload leaves a draft that can be completed at the same source and version", async (t) => {
@@ -1040,7 +1101,7 @@ test("a new annotated version tag builds only the verified matching release bran
       ...automatic,
       workflowRef: "refs/heads/main",
     }),
-    /stable vX.Y.Z tag/,
+    /vX.Y.Z-beta tag/,
   );
 });
 

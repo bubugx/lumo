@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { githubClient, tagCommit, versionTag } from "./lib/release-github.mjs";
+import { compareReleaseCore, isBetaRelease } from "./lib/release-version.mjs";
 
 export const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 
@@ -19,13 +20,7 @@ export function assertReleaseChange(runGit, base, sha, tag) {
     versionAt(runGit, sha) !== version
   )
     throw Error("The branch, tag and desktop version must match");
-  const nextParts = version.split(".");
-  const previousParts = previous.split(".");
-  const firstDifference = nextParts.findIndex((part, index) => part !== previousParts[index]);
-  if (
-    firstDifference < 0 ||
-    BigInt(nextParts[firstDifference]) < BigInt(previousParts[firstDifference])
-  )
+  if (compareReleaseCore(version, previous) <= 0)
     throw Error("A release must increase the desktop version");
   const allowed = new Set([
     "apps/desktop/version.txt",
@@ -51,6 +46,7 @@ export async function verifyReleasePull({ event, repository, api, runGit = git }
   const version = versionAt(runGit, "HEAD");
   if (version === versionAt(runGit, base)) return;
   const tag = `v${version}`;
+  if (isBetaRelease(version)) throw Error("Beta releases stay on their versioned release branch");
   if (pr.head.repo?.full_name !== repository || pr.head.ref !== `release/${tag}`)
     throw Error("Desktop version bumps must arrive from the matching release branch");
   assertReleaseChange(runGit, base, "HEAD", tag);

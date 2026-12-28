@@ -1,3 +1,4 @@
+import { versionTag } from "./release-version.mjs";
 import { releaseBase } from "./release-location.mjs";
 import { platforms } from "./release-platforms.mjs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -140,7 +141,7 @@ export async function tagCommit(api, tag) {
   throw Error("Release tag does not resolve to a commit");
 }
 
-export const versionTag = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+export { versionTag };
 
 function verifiedRun(run, repository, sha, branch) {
   return (

@@ -62,6 +62,12 @@ Linux x86-64 和 ARM64 各发布一个桌面版 AppImage，以及 Server 的 `.d
 
 首次正式发布前，可在已通过 Verify 的 `main` 上手动运行 `Client release`，选择 `mode=check`。检查构建上传两种架构的 Linux 包，正式发布使用相同的构建和验收步骤。Windows 构建会运行安装器，通过注册后的 `lumo.exe` 验证 CLI。macOS 构建在 runner 与包架构相同时运行包内的 CLI。
 
+## Beta 预发布
+
+从已通过 Verify 的 `main` 创建 `release/vX.Y.Z-beta`，按正式流程同步桌面版本和更新说明。发布分支通过 Verify 后推送对应的 `vX.Y.Z-beta` tag。预发布沿用相同的安装包构建、签名和验收步骤，在 GitHub 标记为 Pre-release。
+
+同步把下载清单写入 `/downloads/preview.json`。部署后的官网下载页在清单可用时显示「Beta 预览版」，可通过 `/download?channel=beta` 直接进入。预发布分支保留版本记录，稳定发布继续从 `main` 创建，客户端可在更高版本的稳定版上线后正常收到更新。Android 沿用独立的移动版本号。
+
 ## 一次性仓库配置
 
 仓库 Settings → Branches 中，`main` 要求通过 PR 合入，必需检查为 GitHub Actions 的 `Verified`，管理员也受此规则限制。禁用强推和删除。为配合单维护者和 CI 回合，PR 无固定审批人数，且无需先更新到最新 `main`；GitHub 仍检查合并冲突。发布分支只承载版本相关文件。Settings → Rulesets 中，`v*` tag 仅允许仓库管理员创建，禁止修改和删除。Settings → Actions → General 中，允许 GitHub Actions 创建 PR，并保留默认只读权限。发布工作流按 job 申请所需的写权限。仓库需允许 merge commit。

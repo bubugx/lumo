@@ -4,6 +4,7 @@ import { releaseBase, validateManifests, verifyBytes } from "../github-release.m
 import { verifyUpdateSignature } from "../update-signature.mjs";
 import { assetMatches, validateProvenance } from "./release-publication.mjs";
 import { tagCommit } from "./release-github.mjs";
+import { isBetaRelease } from "./release-version.mjs";
 import { mapConcurrent, readWithRetry } from "./release-io.mjs";
 
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -20,8 +21,13 @@ export async function publishedRelease({
   if (!sourceSha || (expectedSourceSha && sourceSha !== expectedSourceSha))
     throw Error("Published tag does not match the requested source commit");
   const release = await api(`releases/tags/${tag}`);
-  if (release.draft || release.prerelease || release.tag_name !== tag || !release.published_at)
-    throw Error("Expected a publicly available stable GitHub release");
+  if (
+    release.draft ||
+    Boolean(release.prerelease) !== isBetaRelease(tag) ||
+    release.tag_name !== tag ||
+    !release.published_at
+  )
+    throw Error("Expected a public GitHub release matching the requested channel");
   const assets = new Map(release.assets.map((asset) => [asset.name, asset]));
   if (assets.size !== release.assets.length) throw Error("Duplicate release assets");
   const metadata = async (name) => {
@@ -89,7 +95,8 @@ export async function verifyDistribution({
   const json = (url) => readWithRetry(new URL(url, origin), { fetch: request });
   if ((await json("/health")).ok !== true) throw Error("Public API health check failed");
   onCheck("Public HTTPS API health");
-  const site = await json("/downloads/latest.json");
+  const beta = isBetaRelease(updates.version);
+  const site = await json(beta ? "/downloads/preview.json" : "/downloads/latest.json");
   for (const item of latest.artifacts) {
     const published = site.artifacts?.find((a) => a.platform === item.platform);
     if (
@@ -139,6 +146,16 @@ export async function verifyDistribution({
   for (const item of updates.artifacts) {
     const [os, arch] = item.target.split("-");
     const path = `/v1/client-updates/${os}/${arch}/`;
+    if (beta) {
+      const feed = await readWithRetry(new URL(path + "0.0.0", origin), {
+        fetch: request,
+        consume: (response) => (response.status === 204 ? null : response.json()),
+      });
+      if (feed?.version && isBetaRelease(feed.version))
+        throw Error(`Stable update feed contains a beta: ${item.target}`);
+      onCheck(`Verified stable feed excludes beta releases: ${item.target}`);
+      continue;
+    }
     const feed = await json(path + "0.0.0");
     if (
       feed.version !== updates.version ||

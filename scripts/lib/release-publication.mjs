@@ -3,6 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { tagCommit } from "./release-github.mjs";
 import { releaseBase } from "./release-location.mjs";
+import { compareReleaseCore, isBetaRelease } from "./release-version.mjs";
 import { validReleasePlatformSet } from "./release-platforms.mjs";
 import { serviceOrigin } from "../deployment-environment.mjs";
 
@@ -53,7 +54,7 @@ export function assetMatches(actual, expected) {
 async function publicationRelease(api, tag) {
   const published = await api(`releases/tags/${tag}`, { missing: true });
   if (published) return published;
-  // GitHub's tag endpoint excludes drafts. Resume a stable draft rather than
+  // GitHub's tag endpoint excludes drafts. Resume a draft rather than
   // creating a new one after every interrupted upload.
   let draft;
   for (let page = 1; ; page++) {
@@ -79,7 +80,8 @@ export async function prepareRelease({ api, repository, sourceSha, tag, mode, no
   let release = await publicationRelease(api, tag);
   if (release && !existingSha) throw Error("Existing release has no matching source tag");
   if (release && !release.draft) {
-    if (release.prerelease) throw Error("Expected a stable published release");
+    if (Boolean(release.prerelease) !== isBetaRelease(tag))
+      throw Error("Published release channel does not match its tag");
     return { tag, sourceSha, status: "already-published", release };
   }
   if (mode === "publish") {
@@ -87,10 +89,7 @@ export async function prepareRelease({ api, repository, sourceSha, tag, mode, no
     if (repo.private) throw Error("Public downloads require a public repository");
     const latest = await api("releases/latest", { missing: true });
     if (latest && /^v\d+\.\d+\.\d+$/.test(latest.tag_name)) {
-      const current = latest.tag_name.slice(1).split(".").map(Number);
-      const proposed = tag.slice(1).split(".").map(Number);
-      const changed = proposed.findIndex((part, index) => part !== current[index]);
-      if (changed < 0 || proposed[changed] < current[changed])
+      if (compareReleaseCore(tag.slice(1), latest.tag_name.slice(1)) <= 0)
         throw Error("New public releases must advance the latest stable version");
     }
   }
@@ -105,6 +104,7 @@ export async function prepareRelease({ api, repository, sourceSha, tag, mode, no
         name: `Lumo ${tag}`,
         body: notes,
         draft: true,
+        prerelease: isBetaRelease(tag),
       },
     });
   return { tag, sourceSha, status: "draft-ready", release };
@@ -151,7 +151,7 @@ export async function publishRelease({ api, directory, repository, sourceSha, mo
   if (release && !release.draft) {
     const assets = await listAssets();
     if (
-      release.prerelease ||
+      Boolean(release.prerelease) !== isBetaRelease(tag) ||
       assets.length !== files.length ||
       files.some(
         (file) =>
@@ -208,18 +208,18 @@ export async function publishRelease({ api, directory, repository, sourceSha, mo
         tag_name: tag,
         target_commitish: sourceSha,
         draft: false,
-        prerelease: false,
-        make_latest: "true",
+        prerelease: isBetaRelease(tag),
+        make_latest: isBetaRelease(tag) ? "false" : "true",
       },
     });
     if (
       published.id !== release.id ||
       published.tag_name !== tag ||
       published.draft ||
-      published.prerelease ||
+      Boolean(published.prerelease) !== isBetaRelease(tag) ||
       !published.published_at
     )
-      throw Error("Published release does not retain the verified tag or stable public state");
+      throw Error("Published release does not retain the verified tag or publication channel");
   }
   return { tag, sourceSha, status: mode === "publish" ? "published" : "draft" };
 }

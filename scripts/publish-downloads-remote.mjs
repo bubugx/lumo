@@ -11,7 +11,19 @@ const digest = async (file) => {
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest("hex");
 };
+const manifestName = process.argv[4] || "latest.json";
+if (!["latest.json", "preview.json"].includes(manifestName))
+  throw Error("Invalid download channel");
+const preview = manifestName === "preview.json";
 const incoming = (await read("latest.json")).artifacts;
+const atomic = async (name, value) => {
+  const path = join(target, name + ".part");
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(path, JSON.stringify(value, null, 2) + "\n", { mode: 0o644 });
+  await chmod(path, 0o644);
+  await rename(path, join(target, name));
+};
+
 let updates;
 try {
   updates = await read("updates.json");
@@ -19,8 +31,22 @@ try {
   if (error.code !== "ENOENT") throw error;
 }
 if (!Array.isArray(incoming) || !incoming.length) throw Error("Empty download manifest");
+const stableVersion = /^\d+\.\d+\.\d+$/;
+const betaVersion = /^\d+\.\d+\.\d+-beta$/;
+if (
+  incoming.some(
+    ({ version, platform }) =>
+      !(preview && platform !== "android" ? betaVersion : stableVersion).test(version),
+  )
+)
+  throw Error("Download version does not match its channel");
+if (preview && updates) throw Error("Beta releases cannot publish automatic updates");
 const compare = (left, right) => {
-  if (![left, right].every((version) => /^\d+\.\d+\.\d+$/.test(version)))
+  if (preview) {
+    left = left.replace(/-beta$/, "");
+    right = right.replace(/-beta$/, "");
+  }
+  if (![left, right].every((version) => stableVersion.test(version)))
     throw Error("Invalid download version");
   const a = left.split(".").map(Number),
     b = right.split(".").map(Number);
@@ -29,7 +55,7 @@ const compare = (left, right) => {
 };
 let old = [];
 try {
-  old = JSON.parse(await readFile(join(target, "latest.json"), "utf8")).artifacts;
+  old = JSON.parse(await readFile(join(target, manifestName), "utf8")).artifacts;
 } catch (error) {
   if (error.code !== "ENOENT") throw error;
 }
@@ -59,6 +85,28 @@ if (updates) {
     const { isDeepStrictEqual } = await import("node:util");
     if (!isDeepStrictEqual(previous, updates)) throw Error("Immutable signed update conflict");
   }
+}
+if (preview) {
+  const betaArtifacts =
+    /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/(v\d+\.\d+\.\d+-beta)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/;
+  const version = incoming.find((item) => item.platform !== "android")?.version;
+  if (
+    !version ||
+    incoming.some((item) => {
+      const match = betaArtifacts.exec(item.downloadUrl);
+      return (
+        item.preview !== true ||
+        match?.[1] !== `v${version}` ||
+        item.url !== `/downloads/${match?.[2]}` ||
+        (item.platform !== "android" && item.version !== version)
+      );
+    })
+  )
+    throw Error("Invalid beta download manifest");
+  await atomic(manifestName, { artifacts: incoming });
+  await rm(join(source, "latest.json"));
+  console.log(`Published ${incoming.length} preview installers`);
+  process.exit(0);
 }
 const external =
   /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/v\d+\.\d+\.\d+\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -118,13 +166,6 @@ for (const filename of await readdir(source)) {
     await rename(pending, destination);
   }
 }
-const atomic = async (name, value) => {
-  const path = join(target, name + ".part");
-  const { writeFile } = await import("node:fs/promises");
-  await writeFile(path, JSON.stringify(value, null, 2) + "\n", { mode: 0o644 });
-  await chmod(path, 0o644);
-  await rename(path, join(target, name));
-};
 if (Object.keys(redirects).length) await atomic("github-redirects.json", redirects);
 if (updates) await atomic("updates.json", updates);
 const platforms = new Set(incoming.map((item) => item.platform)),

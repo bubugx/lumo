@@ -14,7 +14,7 @@ mod git_snapshot;
 use git_snapshot::read_git_snapshot;
 mod agent_launch_path;
 use agent_launch_path::{
-    agent_entry, agent_launch_path, append_user_cli_paths, executable_candidate, local_agent_path, prepare_agent_launch,
+    agent_entry, agent_launch_path, append_user_cli_paths, executable_candidate, prepare_agent_launch,
     refreshed_agent_path, resolve_command,
 };
 #[cfg(all(test, windows))]

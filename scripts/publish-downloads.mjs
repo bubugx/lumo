@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -7,6 +8,8 @@ import {
   deploymentHost,
   deploymentSshArgs,
 } from "./deployment-environment.mjs";
+const { values } = parseArgs({ options: { preview: { type: "boolean" } } });
+const manifestName = values.preview ? "preview.json" : "latest.json";
 const environment = deploymentEnvironment();
 const host = deploymentHost(environment);
 const root = resolve(import.meta.dirname, "..");
@@ -19,6 +22,7 @@ try {
 } catch (error) {
   if (error.code !== "ENOENT") throw error;
 }
+if (values.preview) updates = undefined;
 const uploads = [...manifest.artifacts, ...(updates?.artifacts || [])];
 const artifactFiles = uploads
   .filter((item) => !item.downloadUrl && !item.url.startsWith("https://github.com/"))
@@ -26,7 +30,7 @@ const artifactFiles = uploads
     if (!/^\/downloads\/[A-Za-z0-9.-]+$/.test(item.url)) throw new Error("安装包路径无效");
     return item.url.slice("/downloads/".length);
   });
-if (environment.LUMO_DOWNLOAD_METADATA_ONLY === "1" && artifactFiles.length)
+if ((values.preview || environment.LUMO_DOWNLOAD_METADATA_ONLY === "1") && artifactFiles.length)
   throw new Error("GitHub registration accepts metadata only");
 const sshArgs = deploymentSshArgs(environment);
 const incoming = `/opt/lumo/shared/incoming/${randomUUID()}`;
@@ -68,6 +72,6 @@ await new Promise((done, reject) => {
 // Serialize publications on the host; execute JavaScript in the running API's trusted image.
 const publisher = await readFile(resolve(root, "scripts/publish-downloads-remote.mjs"), "utf8");
 await ssh(
-  `image=$(docker inspect --format '{{.Config.Image}}' lumo-api-1) && flock -x /opt/lumo/shared/downloads/.publish.lock docker run --rm -i --network none --user 0:0 --cap-drop ALL --security-opt no-new-privileges -v '${incoming}:/incoming' -v /opt/lumo/shared/downloads:/downloads --entrypoint node "$image" --input-type=module - /incoming /downloads && rmdir '${incoming}'`,
+  `image=$(docker inspect --format '{{.Config.Image}}' lumo-api-1) && flock -x /opt/lumo/shared/downloads/.publish.lock docker run --rm -i --network none --user 0:0 --cap-drop ALL --security-opt no-new-privileges -v '${incoming}:/incoming' -v /opt/lumo/shared/downloads:/downloads --entrypoint node "$image" --input-type=module - /incoming /downloads ${manifestName} && rmdir '${incoming}'`,
   publisher,
 );

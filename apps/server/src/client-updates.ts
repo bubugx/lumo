@@ -27,7 +27,7 @@ function artifactURL(value, production) {
     throw fail("更新包需要 HTTPS 地址；本地开发仅允许回环 HTTP");
   return url.href;
 }
-export function validateClientRelease(body, production = true) {
+export function validateClientRelease(body, production = true, { allowPrerelease = false } = {}) {
   if (!body || Object.keys(body).some((key) => !["version", "notes", "artifacts"].includes(key)))
     throw fail("版本配置包含未知字段");
   if (
@@ -35,7 +35,7 @@ export function validateClientRelease(body, production = true) {
     !semver.valid(body.version) ||
     semver.clean(body.version) !== body.version ||
     body.version.includes("+") ||
-    semver.prerelease(body.version)
+    (!allowPrerelease && semver.prerelease(body.version))
   )
     throw fail("请输入正式语义版本号，例如 0.1.1");
   if (typeof body.notes !== "string" || !body.notes.trim() || body.notes.length > 12000)

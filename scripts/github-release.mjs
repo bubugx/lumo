@@ -15,6 +15,7 @@ import {
 } from "./lib/release-platforms.mjs";
 import { serviceOrigin } from "./deployment-environment.mjs";
 import { releaseBase } from "./lib/release-location.mjs";
+import { isBetaRelease } from "./lib/release-version.mjs";
 
 export { platforms, releaseBase };
 
@@ -68,8 +69,10 @@ export function validateManifests(latest, updates, base, tag, { allowLegacy = fa
   for (const item of artifacts) {
     if (
       !Object.hasOwn(expected, item.platform) ||
-      !/^\d+\.\d+\.\d+$/.test(item.version) ||
-      (item.platform !== "android" && item.version !== version)
+      (item.platform === "android"
+        ? !/^\d+\.\d+\.\d+$/.test(item.version)
+        : item.version !== version) ||
+      (isBetaRelease(tag) && item.preview !== true)
     )
       throw Error("Invalid installer platform or version");
     const url = checkAsset(item, base, clientDownloadURL(item));
@@ -85,11 +88,19 @@ export function validateManifests(latest, updates, base, tag, { allowLegacy = fa
   )
     throw Error("Signed desktop updates must cover all desktop platforms");
   for (const item of updates.artifacts) checkAsset(item, base, item.url);
-  validateClientRelease({
-    version,
-    notes: updates.notes,
-    artifacts: updates.artifacts.map(({ target, url, signature }) => ({ target, url, signature })),
-  });
+  validateClientRelease(
+    {
+      version,
+      notes: updates.notes,
+      artifacts: updates.artifacts.map(({ target, url, signature }) => ({
+        target,
+        url,
+        signature,
+      })),
+    },
+    true,
+    { allowPrerelease: isBetaRelease(tag) },
+  );
   return buildPlatforms;
 }
 
@@ -149,7 +160,12 @@ export async function assembleRelease(
       const url = checkAsset(item, base, base + filename);
       await verifyBytes(item, createReadStream(source));
       await copyFile(source, resolve(output, filename));
-      if (installers.includes(item)) latest.artifacts.push({ ...item, downloadUrl: url });
+      if (installers.includes(item))
+        latest.artifacts.push({
+          ...item,
+          ...(isBetaRelease(tag) ? { preview: true } : {}),
+          downloadUrl: url,
+        });
       else {
         verifyUpdateSignature(key, item, updates.version, await readFile(source));
         updates.artifacts.push({ ...item, url });

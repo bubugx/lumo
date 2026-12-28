@@ -49,6 +49,7 @@ jobs:
       tooling_sha: ${{ steps.plan.outputs.tooling_sha }}
       version: ${{ steps.plan.outputs.version }}
       tag: ${{ steps.plan.outputs.tag }}
+      beta: ${{ steps.plan.outputs.beta }}
       release_branch: ${{ steps.plan.outputs.release_branch }}
       mode: ${{ steps.plan.outputs.mode }}
       source: ${{ steps.plan.outputs.source }}
@@ -676,7 +677,7 @@ jobs:
 
   merge:
     needs: [plan, sync]
-    if: needs.sync.result == 'success' && needs.plan.outputs.release_branch != ''
+    if: needs.sync.result == 'success' && needs.plan.outputs.release_branch != '' && needs.plan.outputs.beta != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

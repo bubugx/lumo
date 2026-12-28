@@ -3,7 +3,7 @@ import { useMotion } from "@lumo/ui";
 import { Button as UiButton } from "@lumo/web-shared/primitives";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Download, Monitor, Smartphone, Check, ArrowRight } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { detectPlatform, linuxDownloadFormats, platforms, suggestedVariant } from "./platform.ts";
 import { clientDownloadURL } from "@lumo/protocol/client-download";
 import { useWebsiteLanguage } from "./language";
@@ -29,7 +29,10 @@ export default function DownloadPage({ mobileOnly = false }) {
   const [linuxFormat, setLinuxFormat] = useState(
     () => new URLSearchParams(window.location.search).get("package") ?? "appimage",
   );
+  const [searchParams, setSearchParams] = useSearchParams();
+  const preview = !mobileOnly && searchParams.get("channel") === "beta";
   const [release, setRelease] = useState(null);
+  const [previewRelease, setPreviewRelease] = useState(null);
   const [loadError, setLoadError] = useState(false);
   useEffect(() => {
     let active = true;
@@ -45,26 +48,30 @@ export default function DownloadPage({ mobileOnly = false }) {
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    fetch("/downloads/latest.json", {
-      cache: "no-cache",
-      signal: controller.signal,
-    })
-      .then(async (response) => {
+    const load = (file: string) =>
+      fetch(`/downloads/${file}.json`, {
+        cache: "no-cache",
+        signal: controller.signal,
+      }).then(async (response) => {
         if (!response.ok) throw new Error("Release manifest unavailable");
         const data = await response.json();
         if (!Array.isArray(data.artifacts)) throw new Error("Invalid release manifest");
-        setRelease(
-          data.artifacts.flatMap((item) => {
-            const url = clientDownloadURL(item);
-            return url ? [{ ...item, url }] : [];
-          }),
-        );
-      })
+        return data.artifacts.flatMap((item) => {
+          const url = clientDownloadURL(item);
+          return url ? [{ ...item, url }] : [];
+        });
+      });
+    load("latest")
+      .then(setRelease)
       .catch((error) => {
         if (error.name !== "AbortError") setLoadError(true);
       });
+    if (!mobileOnly)
+      load("preview")
+        .then(setPreviewRelease)
+        .catch(() => setPreviewRelease([]));
     return () => controller.abort();
-  }, []);
+  }, [mobileOnly]);
   const choices = mobileOnly
     ? platforms.filter((item) => ["ios", "android"].includes(item.id))
     : platforms;
@@ -80,10 +87,12 @@ export default function DownloadPage({ mobileOnly = false }) {
   const variant = platform.variants.find((item) => item.id === selected);
   const variantLabel = t(variant.label[0], variant.label[1]);
   const linux = platform.id === "linux";
-  const legacyLinuxPackages = linux && release?.some((item) => item.platform === `${selected}-rpm`);
+  const available = preview ? previewRelease : release;
+  const legacyLinuxPackages =
+    linux && available?.some((item) => item.platform === `${selected}-rpm`);
   const linuxFormats = linux
     ? Object.entries(linuxDownloadFormats).flatMap(([id, label]) => {
-        const artifact = release?.find((item) => item.platform === `${selected}-${id}`);
+        const artifact = available?.find((item) => item.platform === `${selected}-${id}`);
         const desktop = id === "appimage" || id === "rpm" || (id === "deb" && legacyLinuxPackages);
         return artifact ? [{ id, label, artifact, desktop }] : [];
       })
@@ -92,7 +101,7 @@ export default function DownloadPage({ mobileOnly = false }) {
   const linuxServer = linux && !linuxPackage?.desktop;
   const artifact = linux
     ? linuxPackage?.artifact
-    : release?.find((item) => item.platform === selected);
+    : available?.find((item) => item.platform === selected);
   const mobile = ["ios", "android"].includes(platform.id);
   const previousMobile = useRef(mobile);
   useLayoutEffect(() => {
@@ -242,6 +251,36 @@ export default function DownloadPage({ mobileOnly = false }) {
                 ))}
               </div>
             )}
+            {!mobileOnly && (preview || previewRelease?.length > 0) && (
+              <div
+                className="download-architectures"
+                role="group"
+                aria-label={t("发布通道", "Release channel")}
+              >
+                <UiButton
+                  aria-pressed={!preview}
+                  onClick={() =>
+                    setSearchParams((old) => {
+                      old.delete("channel");
+                      return old;
+                    })
+                  }
+                >
+                  {t("稳定版", "Stable")}
+                </UiButton>
+                <UiButton
+                  aria-pressed={preview}
+                  onClick={() =>
+                    setSearchParams((old) => {
+                      old.set("channel", "beta");
+                      return old;
+                    })
+                  }
+                >
+                  {t("Beta 预览版", "Beta preview")}
+                </UiButton>
+              </div>
+            )}
             {iosWeb ? (
               <UiButton asChild variant="default" size="lg" className="download-action">
                 <a href={iosPath}>
@@ -273,12 +312,12 @@ export default function DownloadPage({ mobileOnly = false }) {
               </>
             ) : (
               <div className="download-unavailable" role="status">
-                {loadError
+                {!preview && loadError
                   ? t(
                       "暂时无法获取下载信息，请稍后重新打开本页。",
                       "Download information couldn’t be loaded. Reload this page in a moment.",
                     )
-                  : !release
+                  : !available
                     ? t("正在获取可用版本…", "Checking available versions…")
                     : t(
                         "此版本正在准备中，暂未开放下载。",

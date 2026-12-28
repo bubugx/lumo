@@ -11,6 +11,7 @@ import {
 import { githubClient } from "./lib/release-github.mjs";
 import { publishedRelease, verifyDistribution } from "./lib/release-distribution.mjs";
 import { markReleasePr } from "./lib/release-publication.mjs";
+import { isBetaRelease } from "./lib/release-version.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -42,10 +43,11 @@ if (values.help || !values.tag) {
     ? await mkdtemp(join(tmpdir(), "lumo-release-"))
     : resolve(environment.LUMO_CLIENT_OUTPUT);
   await mkdir(directory, { recursive: true });
+  const beta = isBetaRelease(values.tag);
   const report = { tag: values.tag, sourceSha: release.sourceSha, passed: false, checks: [] };
-  const run = (script) =>
+  const run = (script, ...args) =>
     new Promise((done, reject) => {
-      const child = spawn(process.execPath, ["--experimental-strip-types", script], {
+      const child = spawn(process.execPath, ["--experimental-strip-types", script, ...args], {
         env: { ...environment, LUMO_CLIENT_OUTPUT: directory, LUMO_DOWNLOAD_METADATA_ONLY: "1" },
         stdio: "inherit",
       });
@@ -66,8 +68,8 @@ if (values.help || !values.tag) {
         JSON.stringify(release.provenance, null, 2) + "\n",
       );
     // The download publisher rejects stale versions before the update DB changes.
-    await run("scripts/publish-downloads.mjs");
-    await run("scripts/publish-client-update-over-ssh.mjs");
+    await run("scripts/publish-downloads.mjs", ...(beta ? ["--preview"] : []));
+    if (!beta) await run("scripts/publish-client-update-over-ssh.mjs");
     if (values.verify)
       await verifyDistribution({
         ...release,
@@ -78,7 +80,7 @@ if (values.help || !values.tag) {
           console.log("PASS " + check);
         },
       });
-    if (environment.GITHUB_ACTIONS === "true") await markReleasePr(api, release.sourceSha);
+    if (!beta && environment.GITHUB_ACTIONS === "true") await markReleasePr(api, release.sourceSha);
     report.passed = true;
   } catch (error) {
     report.error = error.message;

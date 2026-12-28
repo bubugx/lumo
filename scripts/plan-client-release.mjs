@@ -12,6 +12,7 @@ import {
   requireReusableBuild,
 } from "./lib/release-github.mjs";
 import { assertReleaseChange, git as runGit, versionAt } from "./verify-release-policy.mjs";
+import { isBetaRelease } from "./lib/release-version.mjs";
 
 export async function planRelease({
   eventName,
@@ -48,7 +49,7 @@ export async function planRelease({
   const namedTag = ref.replace(/^refs\/tags\//, "");
   const tagged = versionTag.test(namedTag);
   if (automatic && (!tagged || !ref.startsWith("refs/tags/") || event.deleted || !event.created))
-    throw Error("A new stable vX.Y.Z tag is required for automatic publication");
+    throw Error("A new vX.Y.Z or vX.Y.Z-beta tag is required for automatic publication");
   // Resolve dispatch input as an argument, never as shell code.
   const sha = git(
     "rev-parse",
@@ -106,6 +107,7 @@ export async function planRelease({
     release_branch: releaseBranch,
     version,
     tag,
+    beta: isBetaRelease(version),
     mode,
     source,
     artifact_run_id: artifactRunId,
@@ -123,8 +125,8 @@ export async function planRelease({
   if (existingSha && existingSha !== sha)
     throw Error(`Tag ${tag} already belongs to a different source commit`);
   if (published) {
-    if (!existingSha || release.prerelease)
-      throw Error("Expected a stable published release with a source tag");
+    if (!existingSha || Boolean(release.prerelease) !== isBetaRelease(version))
+      throw Error("Published release channel or source tag does not match");
     result.sync = ["publish", "sync"].includes(mode);
   } else {
     if (!releaseBranch) throw Error("New publications require a verified release branch and tag");

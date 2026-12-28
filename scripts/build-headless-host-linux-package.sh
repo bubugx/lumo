@@ -54,7 +54,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
   mkdir -p "$package/DEBIAN"
   cat > "$package/DEBIAN/control" <<CONTROL
 Package: lumo-server
-Version: $version
+Version: ${version/-beta/~beta}
 Architecture: $architecture
 Maintainer: Lumo
 Depends: libc6 (>= 2.39), libgcc-s1, zlib1g, ca-certificates
