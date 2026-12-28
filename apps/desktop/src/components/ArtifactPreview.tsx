@@ -8,7 +8,18 @@ import { useArtifactMedia } from "../lib/use-artifact-media";
 import type { PreviewProgress, PreviewTransfer } from "../lib/remote-preview";
 import { useHub } from "../lib/store";
 import { ErrorState, Button as UiButton } from "@lumo/ui";
-import { lazy, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { MermaidDiagram, isMermaid } from "@lumo/ui/mermaid";
+import { readMarkdownCode } from "@lumo/markdown/render";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import { ConversationSessionScope } from "../lib/conversation-scope";
 import ReactMarkdown from "react-markdown";
 import { artifactUrlTransform } from "../lib/file-preview";
@@ -24,6 +35,13 @@ import {
 import { openWorkspaceBrowser } from "../lib/browser-navigation";
 import "../file-workbench.less";
 const SpreadsheetPreview = lazy(() => import("./SpreadsheetPreview"));
+
+function MarkdownArtifactCodeBlock({ children, className }: ComponentProps<"pre">) {
+  const { source, language } = readMarkdownCode(children);
+  if (source !== undefined && isMermaid(source, language))
+    return <MermaidDiagram source={source.trimEnd()} />;
+  return <pre className={className}>{children}</pre>;
+}
 
 function RemotePreviewProgress({ received, total }: PreviewProgress) {
   const units = total >= 1024 * 1024 ? 1024 * 1024 : 1024;
@@ -881,6 +899,7 @@ export function ArtifactPreview({
           remarkPlugins={[remarkGfm]}
           urlTransform={artifactUrlTransform}
           components={{
+            pre: MarkdownArtifactCodeBlock,
             img: ({ src, alt }) => (
               <MarkdownImage
                 cwd={cwd}

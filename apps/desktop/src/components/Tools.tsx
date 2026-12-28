@@ -56,6 +56,35 @@ import { ToolHistory } from "./ToolHistory";
 import { useToolRequest } from "../lib/tool-navigation";
 import { initialFileView, useFileRequest } from "../lib/file-preview";
 
+function BrowserTabIcon({ urls }: { urls?: string[] }) {
+  const [index, setIndex] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const url = urls?.[index];
+  return (
+    <>
+      {!loaded && <Globe size={14} aria-hidden />}
+      {url && (
+        <img
+          key={url}
+          className="dock-tab-favicon"
+          src={url}
+          alt=""
+          width={14}
+          height={14}
+          hidden={!loaded}
+          draggable={false}
+          referrerPolicy="no-referrer"
+          onLoad={() => setLoaded(true)}
+          onError={() => {
+            setLoaded(false);
+            setIndex((index) => index + 1);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
 function syncToolTab(tab?: ToolTab) {
   useHub.getState().update({
     tool: tab ? toolPanelView(tab.kind) : null,
@@ -417,19 +446,17 @@ export function ToolPanel({
           >
             {tabs.map((tab) => {
               const Icon =
-                tab.kind === "browser"
-                  ? Globe
-                  : tab.kind === "files"
-                    ? Folder
-                    : tab.kind === "task"
-                      ? ListTodo
-                      : tab.kind === "lumo-execution"
-                        ? SquareTerminal
-                        : tab.kind === "lumo-discussion"
-                          ? MessagesSquare
-                          : tab.kind === "subagents"
-                            ? Bot
-                            : Terminal;
+                tab.kind === "files"
+                  ? Folder
+                  : tab.kind === "task"
+                    ? ListTodo
+                    : tab.kind === "lumo-execution"
+                      ? SquareTerminal
+                      : tab.kind === "lumo-discussion"
+                        ? MessagesSquare
+                        : tab.kind === "subagents"
+                          ? Bot
+                          : Terminal;
               return (
                 <div key={tab.id} className={"dock-tab " + (tab.id === activeId ? "active" : "")}>
                   <UiButton
@@ -441,7 +468,9 @@ export function ToolPanel({
                     onClick={() => select(tab)}
                     title={tab.url || toolTabTitle(tab)}
                   >
-                    {tab.kind === "plugin" && pluginTools.some((p) => p.id === tab.pluginId) ? (
+                    {tab.kind === "browser" ? (
+                      <BrowserTabIcon key={tab.faviconUrls?.join("\n")} urls={tab.faviconUrls} />
+                    ) : tab.kind === "plugin" && pluginTools.some((p) => p.id === tab.pluginId) ? (
                       <PluginIcon
                         plugin={pluginTools.find((p) => p.id === tab.pluginId)!}
                         size={14}

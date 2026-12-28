@@ -64,25 +64,19 @@ export function ClientReleases({ request }) {
     );
   }
   return (
-    <section className="card client-releases">
+    <section className="client-releases">
       <div className="client-release-toolbar">
-        <p>
-          {t(
-            "版本默认保存为草稿，确认更新包签名和平台后再发布。",
-            "Releases start as drafts. Verify each platform and signature before publishing.",
-          )}
-        </p>
         <div>
           <UiButton
-            className="button"
+            variant="outline"
             loading={loading}
             onClick={() => void load()}
             aria-label={t("刷新客户端版本", "Refresh client releases")}
           >
-            <RefreshCw size={15} />
+            {!loading && <RefreshCw size={15} aria-hidden="true" />}
           </UiButton>
           <UiButton
-            className="button primary"
+            variant="default"
             onClick={() => {
               setCreating(true);
               setFormError("");

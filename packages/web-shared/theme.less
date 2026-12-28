@@ -261,11 +261,58 @@ textarea {
   color: var(--foreground);
 }
 
-.web-tabs-trigger[data-state="active"] {
+.web-tabs-trigger:is([data-state="active"], [aria-pressed="true"]) {
   border-color: var(--border);
   background: var(--card);
   color: var(--foreground);
   box-shadow: 0 1px 2px #0001;
+}
+
+.web-table-container {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior-x: contain;
+}
+
+.web-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: start;
+  font-size: 0.875rem;
+
+  [data-slot="table-row"] {
+    border-bottom: 1px solid var(--border);
+  }
+
+  [data-slot="table-body"] > :last-child {
+    border-bottom: 0;
+  }
+
+  [data-slot="table-body"] > :hover,
+  [data-slot="table-row"][data-state="selected"] {
+    background: var(--secondary);
+  }
+
+  :where([data-slot="table-head"], [data-slot="table-cell"]) {
+    text-align: start;
+    padding: 8px;
+    vertical-align: middle;
+  }
+
+  [data-slot="table-header"] [data-slot="table-head"] {
+    height: 38px;
+    white-space: nowrap;
+    color: var(--foreground);
+    font-weight: 550;
+  }
+
+  [data-slot="table-footer"] {
+    border-top: 1px solid var(--border);
+    background: var(--secondary);
+    font-weight: 550;
+  }
 }
 
 .auth-card,

@@ -1,6 +1,18 @@
+import {
+  Button,
+  Empty,
+  MessageFeedback,
+  Select,
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+  TableContainer,
+} from "@lumo/web-shared/primitives";
 import { adminError } from "./errors";
 import { useWebsiteLanguage, getWebsiteLocale } from "@lumo/web-shared/language";
-import { Button, Empty, MessageFeedback, Select } from "@lumo/web-shared/primitives";
 import { useEffect, useRef, useState } from "react";
 import { Chart } from "./AnalyticsChart";
 import { AdminPagination, useListPagination } from "./AdminPagination";
@@ -78,7 +90,7 @@ export default function SponsorAnalytics({
   );
 
   return (
-    <section className="card" aria-labelledby="sponsor-analytics-title" aria-busy={!current}>
+    <section aria-labelledby="sponsor-analytics-title" aria-busy={!current}>
       <header className="analytics-heading">
         <h2 id="sponsor-analytics-title">{t("赞助点击统计", "Sponsor clicks")}</h2>
         <div className="sponsor-analytics-filters">
@@ -150,13 +162,14 @@ export default function SponsorAnalytics({
               <div className="plugin-trend-heading">
                 <h3>{t("每日趋势 · UTC", "Daily trend · UTC")}</h3>
                 <div
-                  className="segmented chart-metrics"
+                  className="web-tabs-list segmented chart-metrics"
                   role="group"
                   aria-label={t("赞助趋势指标", "Sponsor trend metric")}
                 >
                   {(Object.entries(measures) as [keyof typeof measures, string][]).map(
                     ([value, label]) => (
                       <Button
+                        className="web-tabs-trigger"
                         key={value}
                         aria-pressed={measure === value}
                         onClick={() => setMeasure(value)}
@@ -195,10 +208,10 @@ export default function SponsorAnalytics({
                 />
               </div>
               <h3 className="plugin-ranking-title">{t("条目明细", "Breakdown by entry")}</h3>
-              <div className="table-scroll sponsor-analytics-table">
-                <table role="table" aria-label={t("赞助点击条目明细", "Sponsor clicks by entry")}>
-                  <thead>
-                    <tr role="row">
+              <TableContainer className="table-scroll sponsor-analytics-table">
+                <Table role="table" aria-label={t("赞助点击条目明细", "Sponsor clicks by entry")}>
+                  <TableHeader>
+                    <TableRow role="row">
                       {[
                         t("名称", "Name"),
                         t("来源", "Source"),
@@ -208,39 +221,42 @@ export default function SponsorAnalytics({
                         t("网站", "Website"),
                         t("文档", "Docs"),
                       ].map((label) => (
-                        <th role="columnheader" scope="col" key={label}>
+                        <TableHead role="columnheader" scope="col" key={label}>
                           {label}
-                        </th>
+                        </TableHead>
                       ))}
-                    </tr>
-                  </thead>
-                  <tbody>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
                     {items.map((row) => (
-                      <tr role="row" key={`${row.source}/${row.entryId}`}>
-                        <th role="rowheader" scope="row">
+                      <TableRow role="row" key={`${row.source}/${row.entryId}`}>
+                        <TableHead role="rowheader" scope="row">
                           {row.name}
-                        </th>
-                        <td role="cell">{sources[row.source]}</td>
-                        <td role="cell" data-label={t("点击次数", "Clicks")}>
+                        </TableHead>
+                        <TableCell role="cell">{sources[row.source]}</TableCell>
+                        <TableCell role="cell" data-label={t("点击次数", "Clicks")}>
                           {format(row.clicks)}
-                        </td>
-                        <td role="cell" data-label={t("去重访客估计", "Est. unique visitors")}>
+                        </TableCell>
+                        <TableCell
+                          role="cell"
+                          data-label={t("去重访客估计", "Est. unique visitors")}
+                        >
                           {t("约", "≈")} {format(row.visitors)}
-                        </td>
-                        <td role="cell" data-label={t("接入", "Setup")}>
+                        </TableCell>
+                        <TableCell role="cell" data-label={t("接入", "Setup")}>
                           {format(row.setup)}
-                        </td>
-                        <td role="cell" data-label={t("网站", "Website")}>
+                        </TableCell>
+                        <TableCell role="cell" data-label={t("网站", "Website")}>
                           {format(row.website)}
-                        </td>
-                        <td role="cell" data-label={t("文档", "Docs")}>
+                        </TableCell>
+                        <TableCell role="cell" data-label={t("文档", "Docs")}>
                           {format(row.docs)}
-                        </td>
-                      </tr>
+                        </TableCell>
+                      </TableRow>
                     ))}
-                  </tbody>
-                </table>
-              </div>
+                  </TableBody>
+                </Table>
+              </TableContainer>
               <AdminPagination
                 {...pagination}
                 label={t("赞助点击明细分页", "Sponsor click pages")}

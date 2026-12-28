@@ -34,14 +34,22 @@ export function DistributionToggle({
   const { t } = useWebsiteLanguage();
   return (
     <div
-      className="segmented distribution-toggle"
+      className="web-tabs-list segmented distribution-toggle"
       role="group"
       aria-label={t(`${label}展示方式`, `${label} view`)}
     >
-      <Button aria-pressed={value === "chart"} onClick={() => onChange("chart")}>
+      <Button
+        className="web-tabs-trigger"
+        aria-pressed={value === "chart"}
+        onClick={() => onChange("chart")}
+      >
         <ChartPie size={14} aria-hidden="true" /> {t("图表", "Chart")}
       </Button>
-      <Button aria-pressed={value === "table"} onClick={() => onChange("table")}>
+      <Button
+        className="web-tabs-trigger"
+        aria-pressed={value === "table"}
+        onClick={() => onChange("table")}
+      >
         <Table2 size={14} aria-hidden="true" /> {t("表格", "Table")}
       </Button>
     </div>

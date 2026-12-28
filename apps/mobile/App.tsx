@@ -878,6 +878,7 @@ function Mobile({ locale }: { locale: Locale }) {
       rowSelector: '[id^="conversation-message-"]',
       readingSelector: '[id^="conversation-reading-"]',
       initial: view.position,
+      bottomSettleMs: window.matchMedia("(pointer: coarse)").matches ? 180 : undefined,
       onChange: (position) => {
         followMessages.current = position.follow;
         setShowLatest(!position.follow);

@@ -74,6 +74,19 @@ it("follows the latest message through layout changes and delayed scroll events"
     expect(viewport.scrollTop).toBe(1100);
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ follow: true }));
 
+    viewport.scrollTop = 650;
+    viewport.dispatchEvent(new Event("scroll"));
+    expect(viewport.scrollTop).toBe(1100);
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ follow: true }));
+
+    // A scrollbar drag can arrive while the old bottom write is settling.
+    // Only a replay of the previous offset can be corrected back to bottom.
+    viewport.scrollTop = 210;
+    viewport.dispatchEvent(new Event("scroll"));
+    expect(viewport.scrollTop).toBe(210);
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ follow: false }));
+
+    scroll.bottom();
     viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -80 }));
     viewport.scrollTop = 1020;
     viewport.dispatchEvent(new Event("scroll"));

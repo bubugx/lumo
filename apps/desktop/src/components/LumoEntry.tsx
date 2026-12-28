@@ -26,7 +26,10 @@ export function LumoEntry({ active, deviceId }: { active: boolean; deviceId?: st
   );
   const work = useLumoWork(session?.id || "");
   const appearance = useHub((state) => state.lumoAppearance);
-  useEffect(() => (session ? watchLumoWork(session.id) : undefined), [session?.id]);
+  useEffect(
+    () => (session && !deviceId ? watchLumoWork(session.id) : undefined),
+    [session?.id, deviceId],
+  );
   return deviceId ? (
     <RemoteLumoEntry key={deviceId} deviceId={deviceId} />
   ) : (

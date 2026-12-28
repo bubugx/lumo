@@ -1,6 +1,15 @@
+import {
+  Button,
+  Select,
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+} from "@lumo/web-shared/primitives";
 import { adminError } from "./errors";
 import { useWebsiteLanguage, getWebsiteLocale } from "@lumo/web-shared/language";
-import { Button, Select } from "@lumo/web-shared/primitives";
 import { useEffect, useRef, useState } from "react";
 import { Chart } from "./AnalyticsChart";
 import { LoadingState } from "./LoadingState";
@@ -152,22 +161,22 @@ export function ShareAnalytics({
             <summary>
               {t("按日查看", "View daily values for")} {labels[metric]}
             </summary>
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">{t("日期（UTC）", "Date (UTC)")}</th>
-                  <th scope="col">{labels[metric]}</th>
-                </tr>
-              </thead>
-              <tbody>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead scope="col">{t("日期（UTC）", "Date (UTC)")}</TableHead>
+                  <TableHead scope="col">{labels[metric]}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {dailyPages.items.map((date) => (
-                  <tr key={date}>
-                    <td>{date}</td>
-                    <td>{format(metric, byDay.get(date) || 0)}</td>
-                  </tr>
+                  <TableRow key={date}>
+                    <TableCell>{date}</TableCell>
+                    <TableCell>{format(metric, byDay.get(date) || 0)}</TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
             <AdminPagination
               {...dailyPages.pagination}
               label={t("会话分享每日数值分页", "Daily sharing pages")}

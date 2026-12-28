@@ -248,7 +248,9 @@ export async function call(command,args={}){
   return;
  }
  return null;
-}`;
+}
+export const callWithProgress=async(command,args,onProgress)=>call(command,args);
+`;
       },
       transform(code, id) {
         if (
@@ -812,7 +814,40 @@ try {
     await inject("goal", { status: "complete" });
     await finish();
     pass(14, "普通消息排队自动接续、可立即发送；目标补充直接引导");
-    // 15: preserve IME composition DOM instead of serializing on each letter.
+    // A blocked goal clarification resumes the same execution identity instead
+    // of falling through to a new ordinary conversation run.
+    await reset();
+    await page.evaluate(() => {
+      const h = window.__qa.hub;
+      h.getState().update({
+        sessions: h.getState().sessions.map((t) => ({
+          ...t,
+          execution: {
+            id: "blocked-goal",
+            kind: "goal",
+            objective: "继续完成并验证目标",
+            status: "blocked",
+            detail: "需要补充信息或外部条件，处理后继续。",
+            createdAt: Date.now(),
+            elapsedMs: 100,
+            iterations: 1,
+            native: true,
+          },
+        })),
+      });
+      void h.getState().send("澄清：可以使用现有 Docker 环境继续验证");
+    });
+    await page.waitForFunction(
+      () =>
+        !!window.__request &&
+        window.__request.prompt.includes("可以使用现有 Docker 环境继续验证") &&
+        window.__qa.hub.getState().sessions[0].execution?.status === "active",
+    );
+    assert.equal(await page.evaluate(() => window.__qa.hub.getState().sessions.length), 1);
+    await inject("goal", { status: "complete" });
+    await finish();
+    pass(15, "等待澄清的目标收到补充后沿用原目标和执行会话继续运行");
+    // 16: preserve IME composition DOM instead of serializing on each letter.
     await reset();
     await editor().fill("");
     await editor().click();
@@ -823,7 +858,7 @@ try {
     await compose("compositionend", "mpc");
     await page.keyboard.insertText(" next");
     assert.equal(await editor().textContent(), "mpc next");
-    pass(15, "输入法组合输入转英文后字母保持连续");
+    pass(16, "输入法组合输入转英文后字母保持连续");
     // Regressions reported on Nov 4. Exercise the production UI, including the
     // DOM composition shape that was absent from the earlier input test.
     await reset();

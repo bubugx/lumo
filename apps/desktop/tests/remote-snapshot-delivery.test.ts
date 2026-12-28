@@ -1,5 +1,16 @@
 import { expect, test, vi } from "vitest";
-import { decryptPacket, encryptPacket, encode64 } from "@lumo/protocol";
+import {
+  assistedScreenPermissionCapability,
+  decryptPacket,
+  encryptPacket,
+  encode64,
+  pairingDelegationCapability,
+} from "@lumo/protocol";
+import {
+  combinedRemoteScopeCapability,
+  positionedScrollCapability,
+} from "@lumo/protocol/remote-types";
+import type { PacketJob, PacketResult } from "../src/lib/remote-packet";
 
 const boundary = vi.hoisted(() => ({
   call: vi.fn(),
@@ -33,6 +44,133 @@ vi.mock("../src/lib/store", () => ({
 }));
 import { createRemote } from "../src/lib/remote";
 import { useRemoteAccess } from "../src/lib/remote-access";
+
+test("worker replies survive screen permission edits and cannot reach a replacement pairing", async () => {
+  vi.useFakeTimers();
+  const jobs: PacketJob[] = [];
+  let deliver!: (data: PacketResult) => void;
+  vi.stubGlobal(
+    "Worker",
+    class {
+      set onmessage(handler: (event: { data: PacketResult }) => void) {
+        deliver = (data) => handler({ data });
+      }
+      postMessage(job: PacketJob) {
+        jobs.push(job);
+      }
+    },
+  );
+  vi.stubGlobal("window", new EventTarget());
+  const server = "http://127.0.0.1:4545";
+  vi.stubEnv("VITE_LUMO_API", server);
+  boundary.call.mockReset().mockResolvedValue(null);
+  useRemoteAccess.setState({ access: { id: "test-access", accepting: true } });
+  const remote = createRemote("mobile");
+  const random = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+  const config = {
+    server,
+    room: "first",
+    desktopToken: "d",
+    mobileToken: "m",
+    key: encode64(random(32)),
+    expires: 0,
+    trusted: true,
+    peerName: "fixture",
+    scope: "collaboration" as const,
+  };
+  try {
+    await remote.initRemote();
+    await remote.remoteStart(config);
+    const receive = boundary.listeners.get("remote-relay")!;
+    const start = (message: object) => {
+      const request = receive({
+        payload: {
+          type: "packet",
+          payload: encryptPacket(config.key, config.room, message, random),
+        },
+      });
+      const decode = jobs.shift();
+      if (decode?.operation !== "decode") throw Error("Expected packet decoding");
+      deliver({ id: decode.id, value: message });
+      return request;
+    };
+    const encode = async () => {
+      await vi.advanceTimersByTimeAsync(0);
+      const job = jobs.shift();
+      if (job?.operation !== "encode") throw Error("Expected packet encoding");
+      return () =>
+        deliver({ id: job.id, value: encryptPacket(job.key, job.room, job.value, random) });
+    };
+    const hello = start({ type: "hello", capabilities: [combinedRemoteScopeCapability] });
+    (await encode())();
+    await hello;
+
+    const request = start({ type: "request", id: "index", method: "session_index" });
+    const reply = await encode();
+    const scope = remote.publishPairingScope(config.room, "collaboration_screen");
+    const permission = await encode();
+    reply();
+    permission();
+    await Promise.all([request, scope]);
+    const sent = boundary.call.mock.calls
+      .filter(([name]) => name === "remote_send")
+      .map(([, args]) => decryptPacket(config.key, config.room, args.packet));
+    expect(sent).toContainEqual({
+      type: "response",
+      id: "index",
+      result: expect.objectContaining({ items: [], total: 0 }),
+    });
+
+    const snapshot = start({ type: "request", id: "snapshot", method: "snapshot" });
+    await vi.advanceTimersByTimeAsync(0);
+    const trim = jobs.shift();
+    if (trim?.operation !== "trim") throw Error("Expected snapshot trimming");
+    const screenCapabilities = [
+      "remote_screen_v1",
+      positionedScrollCapability,
+      pairingDelegationCapability,
+      assistedScreenPermissionCapability,
+    ];
+    expect(trim.snapshot).toMatchObject({
+      capabilities: expect.arrayContaining(screenCapabilities),
+    });
+    deliver({ id: trim.id, value: trim.snapshot });
+    const beforeRevoke = await encode();
+    const revoked = remote.publishPairingScope(config.room, "collaboration");
+    (await encode())();
+    await revoked;
+    beforeRevoke();
+    (await encode())();
+    await snapshot;
+    const result = boundary.call.mock.calls
+      .filter(([name]) => name === "remote_send")
+      .map(
+        ([, args]) =>
+          decryptPacket(config.key, config.room, args.packet) as {
+            id?: string;
+            result?: { capabilities: string[] };
+          },
+      )
+      .find(({ id }) => id === "snapshot");
+    expect(result?.result?.capabilities).toContain("message_history");
+    for (const capability of screenCapabilities)
+      expect(result?.result?.capabilities).not.toContain(capability);
+
+    boundary.call.mockClear();
+    const pending = start({ type: "request", id: "second", method: "session_index" });
+    const stale = await encode();
+    await remote.remoteStart({ ...config, room: "replacement", key: encode64(random(32)) });
+    stale();
+    await pending;
+    expect(boundary.call).not.toHaveBeenCalledWith("remote_send", expect.anything());
+  } finally {
+    remote.dispose();
+    useRemoteAccess.setState({ access: null });
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
 
 test("saving a pairing does not reconnect a departed peer or send workspace changes without access", async () => {
   vi.useFakeTimers();

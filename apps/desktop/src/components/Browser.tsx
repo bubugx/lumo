@@ -186,40 +186,49 @@ export function Browser({
         else unsubscribers.push(off);
       });
     };
-    listenTo<{ url: string; loading?: boolean; title?: string; restore?: boolean }>(
-      "browser-state",
-      (data) => {
-        if (data.restore) {
-          if (mirrorRef.current && ["workbench", "inbox"].includes(useHub.getState().page))
-            restoreToolTab(useToolDock.getState().tabs.find((t) => t.id === tab.id) || tab);
-          return;
-        }
-        if (localFileRef.current) return;
-        if (!/^https?:\/\//i.test(data.url)) return;
-        const changed = navigating.current !== data.url;
-        navigating.current = data.url;
-        setCurrent(data.url);
-        const displayUrl =
-          localSource.current &&
-          data.url.startsWith(localSource.current.url.split("/").slice(0, 4).join("/") + "/")
-            ? localSource.current.source
-            : data.url;
-        if (changed) setUrl(displayUrl);
-        const title =
-          data.title ||
-          (displayUrl.startsWith("file:")
-            ? decodeURIComponent(
-                new URL(displayUrl).pathname.split("/").pop() ||
-                  translate("本地文件", "Local File"),
-              )
-            : new URL(data.url).host);
-        const dock = useToolDock.getState();
-        const existing = dock.tabs.find((item) => item.id === tab.id);
-        if (existing?.url !== displayUrl || existing.title !== title)
-          dock.patch(tab.id, { url: displayUrl, title });
-        if (data.loading !== undefined) setLoading(data.loading);
-      },
-    );
+    listenTo<{
+      url: string;
+      loading?: boolean;
+      title?: string;
+      faviconUrls?: string[];
+      restore?: boolean;
+    }>("browser-state", (data) => {
+      if (data.restore) {
+        if (mirrorRef.current && ["workbench", "inbox"].includes(useHub.getState().page))
+          restoreToolTab(useToolDock.getState().tabs.find((t) => t.id === tab.id) || tab);
+        return;
+      }
+      if (localFileRef.current) return;
+      if (!/^https?:\/\//i.test(data.url)) return;
+      const changed = navigating.current !== data.url;
+      navigating.current = data.url;
+      setCurrent(data.url);
+      const displayUrl =
+        localSource.current &&
+        data.url.startsWith(localSource.current.url.split("/").slice(0, 4).join("/") + "/")
+          ? localSource.current.source
+          : data.url;
+      if (changed) setUrl(displayUrl);
+      const title =
+        data.title ||
+        (displayUrl.startsWith("file:")
+          ? decodeURIComponent(
+              new URL(displayUrl).pathname.split("/").pop() || translate("本地文件", "Local File"),
+            )
+          : new URL(data.url).host);
+      const dock = useToolDock.getState();
+      const existing = dock.tabs.find((item) => item.id === tab.id);
+      if (!existing) return;
+      const urlChanged = existing.url !== displayUrl;
+      const faviconUrls = data.faviconUrls ?? (urlChanged ? undefined : existing.faviconUrls);
+      if (
+        urlChanged ||
+        existing.title !== title ||
+        faviconUrls?.join("\n") !== existing.faviconUrls?.join("\n")
+      )
+        dock.patch(tab.id, { url: displayUrl, title, faviconUrls });
+      if (data.loading !== undefined) setLoading(data.loading);
+    });
     listenTo<{ active: boolean }>("browser-picker", (data) => setPicking(data.active));
     listenTo<{ message: string }>("browser-notice", ({ message }) => {
       setLoading(false);
@@ -454,6 +463,7 @@ export function Browser({
       setCurrent(target);
       useToolDock.getState().patch(tab.id, {
         url: requested,
+        faviconUrls: undefined,
         title: requested.startsWith("file:")
           ? decodeURIComponent(
               new URL(requested).pathname.split("/").pop() || translate("本地文件", "Local File"),

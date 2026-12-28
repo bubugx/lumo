@@ -1,6 +1,19 @@
+import {
+  Button,
+  Empty,
+  Input,
+  MessageFeedback,
+  Select,
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+  TableContainer,
+} from "@lumo/web-shared/primitives";
 import { adminError } from "./errors";
 import { useWebsiteLanguage, getWebsiteLocale } from "@lumo/web-shared/language";
-import { Button, Empty, Input, MessageFeedback, Select } from "@lumo/web-shared/primitives";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { EChartsCoreOption } from "echarts/core";
 import { Chart } from "./AnalyticsChart";
@@ -229,12 +242,17 @@ export function PluginAnalytics({ request, days, platform, revision }) {
                 {name} {t("· 每日趋势", "· Daily trend")}
               </h3>
               <div
-                className="segmented chart-metrics"
+                className="web-tabs-list segmented chart-metrics"
                 role="group"
                 aria-label={t("插件趋势指标", "Plugin trend metric")}
               >
                 {Object.entries(labels).map(([id, label]) => (
-                  <Button key={id} aria-pressed={metric === id} onClick={() => setMetric(id)}>
+                  <Button
+                    className="web-tabs-trigger"
+                    key={id}
+                    aria-pressed={metric === id}
+                    onClick={() => setMetric(id)}
+                  >
                     {label}
                   </Button>
                 ))}
@@ -251,32 +269,32 @@ export function PluginAnalytics({ request, days, platform, revision }) {
             </div>
             <details className="daily-data">
               <summary>{t("查看插件每日数值", "View daily plugin usage")}</summary>
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>{t("日期（UTC）", "Date (UTC)")}</th>
-                      <th>{t("打开次数", "Opens")}</th>
-                      <th>{t("活跃设备估计", "Est. active devices")}</th>
-                      <th>{t("调用成功", "Successful calls")}</th>
-                      <th>{t("调用失败", "Failed calls")}</th>
-                      <th>{t("工具成功率", "Tool success rate")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+              <TableContainer className="table-scroll">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t("日期（UTC）", "Date (UTC)")}</TableHead>
+                      <TableHead>{t("打开次数", "Opens")}</TableHead>
+                      <TableHead>{t("活跃设备估计", "Est. active devices")}</TableHead>
+                      <TableHead>{t("调用成功", "Successful calls")}</TableHead>
+                      <TableHead>{t("调用失败", "Failed calls")}</TableHead>
+                      <TableHead>{t("工具成功率", "Tool success rate")}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
                     {dailyPages.items.map((row) => (
-                      <tr key={row.day}>
-                        <td>{row.day}</td>
-                        <td>{count(row.opens)}</td>
-                        <td>{count(row.activeInstallations)}</td>
-                        <td>{count(row.toolCompleted)}</td>
-                        <td>{count(row.toolFailed)}</td>
-                        <td>{percent(rate(row))}</td>
-                      </tr>
+                      <TableRow key={row.day}>
+                        <TableCell>{row.day}</TableCell>
+                        <TableCell>{count(row.opens)}</TableCell>
+                        <TableCell>{count(row.activeInstallations)}</TableCell>
+                        <TableCell>{count(row.toolCompleted)}</TableCell>
+                        <TableCell>{count(row.toolFailed)}</TableCell>
+                        <TableCell>{percent(rate(row))}</TableCell>
+                      </TableRow>
                     ))}
-                  </tbody>
-                </table>
-              </div>
+                  </TableBody>
+                </Table>
+              </TableContainer>
               <AdminPagination
                 {...dailyPages.pagination}
                 label={t("插件每日数值分页", "Daily plugin usage pages")}
@@ -292,12 +310,13 @@ export function PluginAnalytics({ request, days, platform, revision }) {
             </header>
             <div className="distribution-controls">
               <div
-                className="segmented"
+                className="web-tabs-list segmented"
                 role="group"
                 aria-label={t("插件分布指标", "Plugin distribution metric")}
               >
                 {(["opens", "toolCalls"] as const).map((id) => (
                   <Button
+                    className="web-tabs-trigger"
                     key={id}
                     aria-pressed={distributionMetric === id}
                     onClick={() => setDistributionMetric(id)}
@@ -313,7 +332,7 @@ export function PluginAnalytics({ request, days, platform, revision }) {
               </span>
             </div>
             {view === "table" && shown.length ? (
-              <div
+              <TableContainer
                 className="table-scroll plugin-usage-table"
                 tabIndex={0}
                 role="region"
@@ -322,26 +341,26 @@ export function PluginAnalytics({ request, days, platform, revision }) {
                   "Plugin usage details, scroll horizontally",
                 )}
               >
-                <table aria-label={t("各插件使用明细", "Usage by plugin")}>
-                  <thead>
-                    <tr>
-                      <th>{t("插件", "Plugins")}</th>
-                      <th>{t("打开次数", "Opens")}</th>
-                      <th>{t("活跃设备估计", "Est. active devices")}</th>
-                      <th>{t("工具调用", "Tool calls")}</th>
-                      <th>{t("调用失败", "Failed calls")}</th>
-                      <th>{t("工具成功率", "Tool success rate")}</th>
-                      <th>
+                <Table aria-label={t("各插件使用明细", "Usage by plugin")}>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t("插件", "Plugins")}</TableHead>
+                      <TableHead>{t("打开次数", "Opens")}</TableHead>
+                      <TableHead>{t("活跃设备估计", "Est. active devices")}</TableHead>
+                      <TableHead>{t("工具调用", "Tool calls")}</TableHead>
+                      <TableHead>{t("调用失败", "Failed calls")}</TableHead>
+                      <TableHead>{t("工具成功率", "Tool success rate")}</TableHead>
+                      <TableHead>
                         {labels[distributionMetric]}
                         {t("占比", " share")}
-                      </th>
-                      <th>{t("最近上报使用", "Last reported")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                      </TableHead>
+                      <TableHead>{t("最近上报使用", "Last reported")}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
                     {pluginPages.items.map((row) => (
-                      <tr key={row.id} data-selected={row.id === pluginId}>
-                        <td>
+                      <TableRow key={row.id} data-selected={row.id === pluginId}>
+                        <TableCell>
                           <Button
                             className="plugin-usage-name"
                             aria-label={t(`分析 ${row.name}`, `Analyze ${row.name}`)}
@@ -351,32 +370,32 @@ export function PluginAnalytics({ request, days, platform, revision }) {
                             <strong>{row.name}</strong>
                             <small>{row.id}</small>
                           </Button>
-                        </td>
-                        <td>{count(row.opens)}</td>
-                        <td>{count(row.activeInstallations)}</td>
-                        <td>{count(calls(row))}</td>
-                        <td>{count(row.toolFailed)}</td>
-                        <td>{percent(rate(row))}</td>
-                        <td>
+                        </TableCell>
+                        <TableCell>{count(row.opens)}</TableCell>
+                        <TableCell>{count(row.activeInstallations)}</TableCell>
+                        <TableCell>{count(calls(row))}</TableCell>
+                        <TableCell>{count(row.toolFailed)}</TableCell>
+                        <TableCell>{percent(rate(row))}</TableCell>
+                        <TableCell>
                           {percent(
                             distributionTotal
                               ? (distributionValue(row) / distributionTotal) * 100
                               : null,
                           )}
-                        </td>
-                        <td>
+                        </TableCell>
+                        <TableCell>
                           {row.lastUsedAt
                             ? new Date(row.lastUsedAt).toLocaleString(getWebsiteLocale(), {
                                 dateStyle: "short",
                                 timeStyle: "short",
                               })
                             : t("尚无上报", "No reports")}
-                        </td>
-                      </tr>
+                        </TableCell>
+                      </TableRow>
                     ))}
-                  </tbody>
-                </table>
-              </div>
+                  </TableBody>
+                </Table>
+              </TableContainer>
             ) : view === "chart" && distributionTotal ? (
               <div className="plugin-distribution">
                 <Donut

@@ -595,36 +595,54 @@ async fn save_workspace(
     let (snapshot, prepared) = prepared?;
     let waiting = std::time::Instant::now();
     let lock = hub.save_lock.clone().lock_owned().await;
+    let acquired = std::time::Instant::now();
     let file = hub.file.clone();
     let host = hub.host.clone();
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let _lock = lock;
         let log = app.state::<diagnostics::Diagnostics>();
-        if waiting.elapsed() >= std::time::Duration::from_secs(1) {
-            log.phase("snapshot_save_wait", waiting);
-        }
         let started = std::time::Instant::now();
+        let slow = std::time::Duration::from_secs(1);
         let generation = prepared.generation().map(str::to_owned);
         let saved = host_snapshot::commit_save(&file, &host, &snapshot, prepared);
-        if saved.is_err() || started.elapsed() >= std::time::Duration::from_secs(1) {
-            log.outcome("snapshot_save_persist", started, saved.is_ok());
+        let persist = started.elapsed();
+        let mut projection_timing = None;
+        let result = saved.map(|projection| {
+            let projection_started = std::time::Instant::now();
+            let snapshot = projection.as_ref().unwrap_or(&snapshot);
+            let projections = host_team::role_policy::publish(&host, snapshot)
+                .and_then(|_| host.execution_reconcile_completed(snapshot));
+            let post_commit_error = match projections {
+                Ok(events) => {
+                    if !events.is_empty() { host_execution::publish(&app, events); }
+                    None
+                }
+                Err(error) => Some(error),
+            };
+            projection_timing = Some((projection_started.elapsed(), post_commit_error.is_none()));
+            SaveReceipt { generation, post_commit_error }
+        });
+        let held = acquired.elapsed();
+        drop(lock);
+        for (operation, elapsed) in [
+            ("snapshot_save_wait", started.duration_since(waiting)),
+            ("snapshot_save_lock_wait", acquired.duration_since(waiting)),
+            ("snapshot_save_dispatch", started.duration_since(acquired)),
+            ("snapshot_save_lock_hold", held),
+        ] {
+            if elapsed >= slow {
+                log.duration(operation, elapsed, true);
+            }
         }
-        let projection = saved?;
-        let snapshot = projection.as_ref().unwrap_or(&snapshot);
-        let projections = host_team::role_policy::publish(&host, snapshot)
-            .and_then(|_| host.execution_reconcile_completed(snapshot));
-        let post_commit_error = match projections {
-            Ok(events) => {
-                if !events.is_empty() { host_execution::publish(&app, events); }
-                None
+        if persist >= slow || result.is_err() {
+            log.duration("snapshot_save_persist", persist, result.is_ok());
+        }
+        if let Some((duration, success)) = projection_timing {
+            if duration >= slow || !success {
+                log.duration("snapshot_save_projection", duration, success);
             }
-            Err(error) => {
-                log.outcome("snapshot_save_projection", started, false);
-                Some(error)
-            }
-        };
-        Ok(SaveReceipt { generation, post_commit_error })
+        }
+        result
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -3272,28 +3290,42 @@ pub fn run() {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                     let hub = app_handle.state::<Hub>();
-                    if let Ok(_lock) = hub.save_lock.try_lock() {
+                    let slow = std::time::Duration::from_secs(1);
+                    let diagnostics = app_handle.state::<diagnostics::Diagnostics>();
+                    if let Ok(lock) = hub.save_lock.try_lock() {
+                        let started = std::time::Instant::now();
                         let file = hub.file.clone();
                         let host = hub.host.clone();
-                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let result = tauri::async_runtime::spawn_blocking(move || {
                             host_snapshot::maintain(&file, &host)
                         })
                         .await;
+                        drop(lock);
+                        let success = matches!(result, Ok(Ok(())));
+                        if !success || started.elapsed() >= slow {
+                            diagnostics.outcome("host_event_maintenance", started, success);
+                        }
                     }
                     // Maintenance yields to UI saves, restore preparation and
                     // launch admission, using the same lock order as recovery.
-                    if let Ok(_operation) = hub.checkpoint_ops.try_lock() {
-                        if let Ok(_lifecycle) = hub.lifecycle.try_lock() {
-                            if let Ok(_save) = hub.save_lock.try_lock() {
-                                let file = hub.file.clone();
-                                let host = hub.host.clone();
-                                let _ = tauri::async_runtime::spawn_blocking(move || {
-                                    checkpoints::retention::maintain(&file, &host)
-                                })
-                                .await;
-                            }
+                    let checkpoint_maintenance = async {
+                        let _operation = hub.checkpoint_ops.try_lock().ok()?;
+                        let _lifecycle = hub.lifecycle.try_lock().ok()?;
+                        let _save = hub.save_lock.try_lock().ok()?;
+                        let started = std::time::Instant::now();
+                        let file = hub.file.clone();
+                        let host = hub.host.clone();
+                        let result = tauri::async_runtime::spawn_blocking(move || {
+                            checkpoints::retention::maintain(&file, &host)
+                        })
+                        .await;
+                        Some((started, matches!(result, Ok(Ok(())))))
+                    }.await;
+                    if let Some((started, success)) = checkpoint_maintenance {
+                        if !success || started.elapsed() >= slow {
+                            diagnostics.outcome("checkpoint_retention_maintenance", started, success);
                         }
-                    };
+                    }
                     let host = hub.host.clone();
                     let _ = tauri::async_runtime::spawn_blocking(move || {
                         checkpoints::retention::collect(&host)

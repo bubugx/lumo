@@ -1,6 +1,6 @@
 :root {
   --admin-bar: 60px;
-  --admin-pad: clamp(16px, 3vw, 48px);
+  --admin-pad: clamp(16px, 2.4vw, 36px);
   --admin-panel-padding: 22px;
   --admin-gap: 20px;
   --admin-rail: color-mix(in srgb, var(--foreground) 2.3%, var(--background));
@@ -61,7 +61,7 @@ body {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 20px 12px;
+    padding: 12px 10px;
   }
 
   .admin-brand {
@@ -106,20 +106,20 @@ body {
   display: grid;
   gap: 3px;
   + .admin-nav-group {
-    margin-top: 28px;
+    margin-top: 18px;
   }
   p {
     font-size: 0.75rem;
     color: var(--muted);
     margin: 0 0 4px;
-    padding: 0 12px;
+    padding: 0 9px;
     font-weight: 500;
   }
   .web-button {
-    min-height: 40px;
+    min-height: 34px;
     justify-content: flex-start;
-    padding: 8px 12px;
-    gap: 12px;
+    padding: 6px 9px;
+    gap: 9px;
     text-align: left;
     color: var(--muted);
     font-weight: 480;
@@ -129,22 +129,11 @@ body {
     &:hover {
       color: var(--text);
     }
-    &.active {
-      color: var(--text);
-      background: color-mix(in srgb, var(--foreground) 7%, var(--admin-rail));
+    &[data-active="true"] {
+      color: var(--foreground);
+      background: var(--secondary);
       font-weight: 580;
     }
-  }
-  i {
-    margin-inline-start: auto;
-    background: var(--text);
-    color: var(--background);
-    padding: 0 6px;
-    border-radius: 5px;
-    min-width: 20px;
-    font-size: 0.75rem;
-    font-style: normal;
-    text-align: center;
   }
 }
 .admin-user {
@@ -190,7 +179,7 @@ body {
   border-bottom: 1px solid var(--border);
   justify-content: space-between;
   gap: 12px;
-  padding-inline: calc(var(--admin-pad) - 10px);
+  padding-inline: var(--admin-pad);
 }
 .admin-breadcrumb {
   gap: 12px;
@@ -247,7 +236,7 @@ body {
   width: 100%;
   max-width: 1552px;
   margin-inline: auto;
-  padding: 32px var(--admin-pad) 68px;
+  padding: 24px var(--admin-pad) 48px;
   &:focus {
     outline: none;
   }
@@ -256,17 +245,12 @@ body {
     justify-content: space-between;
     align-items: center;
     gap: 16px;
-    margin-bottom: 24px;
-    p {
-      margin: 5px 0 0;
-      font-size: 0.875rem;
-      color: var(--muted);
-    }
+    margin-bottom: 16px;
   }
   h1 {
     font-weight: 600;
     line-height: 1.2;
-    font-size: 1.875rem;
+    font-size: 1.625rem;
     margin: 0;
     text-wrap: balance;
   }
@@ -423,35 +407,27 @@ body {
   border-radius: var(--radius);
   font-size: 0.875rem;
 }
-:is(.admin-main, .lumo-dialog) .table-scroll {
-  width: 100%;
-  min-width: 0;
-  overflow: auto;
-  overscroll-behavior-x: contain;
+.data-table-frame {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
-:is(.admin-main, .lumo-dialog) table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.875rem;
-  text-align: left;
+.admin-shell .web-table,
+.lumo-dialog .web-table {
+  :where(th, td) {
+    padding-inline: 12px;
+  }
+
+  td {
+    font-size: 0.8125rem;
+  }
+
+  .table-actions {
+    text-align: end;
+    white-space: nowrap;
+  }
 }
-:is(.admin-main, .lumo-dialog) :where(th, td) {
-  border-bottom: 1px solid var(--border);
-  padding: 14px 12px;
-  font-size: 0.8125rem;
-  vertical-align: middle;
-}
-:is(.admin-main, .lumo-dialog) thead th {
-  font-size: 0.75rem;
-  font-weight: 520;
-  color: var(--muted);
-  text-align: left;
-  background: var(--admin-rail);
-  padding-block: 11px;
-  white-space: nowrap;
-}
-.admin-main .table-scroll tbody tr:hover {
-  background: var(--admin-rail);
+.table-actions :is(.row-actions, .recommendation-actions) {
+  justify-content: flex-end;
 }
 .admin-main td strong,
 .lumo-dialog td strong {
@@ -470,7 +446,6 @@ body {
   padding: 6px 10px;
 }
 .table-toolbar,
-.recommendation-bar,
 .recommendation-actions,
 .row-actions,
 .review-name,
@@ -482,49 +457,22 @@ body {
   gap: 8px;
 }
 .table-toolbar,
-.recommendation-bar,
 .review-name,
 .feedback-detail-heading {
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 16px;
+  gap: 10px;
+  margin-bottom: 12px;
 }
-.table-toolbar h2 small {
-  margin-left: 6px;
-  color: var(--muted);
-  font-weight: 450;
-}
-.admin-shell :is(.segmented, .status-tabs) {
-  display: inline-flex;
-  align-items: center;
+.admin-tabs-list,
+.admin-shell .web-tabs-list.segmented {
   flex-wrap: wrap;
-  gap: 2px;
-  padding: 4px;
-  background: var(--secondary);
-  border-radius: calc(var(--radius) + 2px);
   max-width: 100%;
-  button {
-    padding: 5px 12px;
-    min-height: 30px;
-    font-size: 0.8125rem;
-    font-weight: 530;
-    color: var(--muted);
-    border: 1px solid transparent;
-    border-radius: calc(var(--radius) - 2px);
-    background: transparent;
-    &:hover {
-      color: var(--text);
-    }
-    &[aria-pressed="true"] {
-      color: var(--text);
-      background: var(--surface);
-      border-color: var(--border);
-      box-shadow: 0 1px 2px #0000000a;
-    }
-  }
 }
-.status-tabs {
-  margin-bottom: 18px;
+.sponsor-tabs {
+  margin-bottom: 12px;
+}
+.admin-retention {
+  margin: 0 0 10px;
 }
 .admin-shell :is(.feedback-status, .release-status, .official),
 .lumo-dialog :is(.feedback-status, .release-status) {
@@ -553,9 +501,6 @@ body {
   td:first-child {
     width: 28%;
     min-width: 180px;
-  }
-  td:last-child {
-    width: 222px;
   }
 }
 .plugin-detail-dialog,
@@ -678,12 +623,6 @@ body {
     color: var(--accent);
   }
 }
-.feedback-table td:last-child {
-  white-space: nowrap;
-}
-.feedback-inbox > .muted {
-  margin: 16px 0 0;
-}
 .feedback-shots {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(142px, 100%), 1fr));
@@ -777,8 +716,7 @@ body {
     .admin-brand > span,
     .admin-nav-group p,
     .admin-user > span,
-    .admin-user > div,
-    .admin-nav-group i {
+    .admin-user > div {
       display: none;
     }
     .admin-nav-group .web-button {
@@ -849,7 +787,7 @@ body {
     display: inline-flex;
   }
   .admin-main {
-    padding-top: 24px;
+    padding-top: 20px;
   }
 }
 @media (max-width: 760px) {
@@ -858,9 +796,8 @@ body {
     --admin-pad: 16px;
   }
   .admin-main > header {
-    align-items: flex-start;
-    gap: 12px;
-    margin-bottom: 18px;
+    gap: 10px;
+    margin-bottom: 14px;
   }
   .admin-main h1 {
     font-size: 1.5rem;
@@ -868,7 +805,6 @@ body {
   .admin-main h2 {
     font-size: 1rem;
   }
-  .admin-main > header p,
   .admin-main .muted {
     font-size: 0.8125rem;
   }
@@ -876,13 +812,9 @@ body {
   .lumo-dialog .web-input {
     font-size: 1rem;
   }
-  .admin-shell :is(.segmented, .status-tabs) button {
-    min-height: 38px;
-    flex: auto;
+  .admin-shell .web-tabs-trigger {
+    min-height: 36px;
     padding-inline: 9px;
-  }
-  .admin-shell .status-tabs {
-    display: flex;
   }
   .admin-main :is(.admin-refresh, .button),
   .lumo-dialog .button {
@@ -890,10 +822,6 @@ body {
   }
   .admin-main .card {
     border-radius: 12px;
-  }
-  .table-toolbar,
-  .recommendation-bar {
-    gap: 12px;
   }
   .admin-main .row-actions {
     flex-wrap: wrap;
@@ -920,8 +848,15 @@ body {
       flex-wrap: wrap;
       gap: 12px;
       align-items: center;
-      border-top: 1px solid var(--border);
-      padding: 16px 0;
+      border-top: 0;
+      padding: 10px 12px;
+    }
+    .table-actions {
+      text-align: start;
+      white-space: normal;
+    }
+    .table-actions :is(.row-actions, .recommendation-actions) {
+      justify-content: flex-start;
     }
     .admin-main & td {
       width: auto;

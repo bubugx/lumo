@@ -1,5 +1,18 @@
+import {
+  Button,
+  Empty,
+  Select,
+  Slider,
+  Table,
+  TableHeader,
+  TableBody,
+  TableFooter,
+  TableRow,
+  TableHead,
+  TableCell,
+  TableContainer,
+} from "@lumo/web-shared/primitives";
 import { useWebsiteLanguage, getWebsiteLocale } from "@lumo/web-shared/language";
-import { Button, Empty, Select, Slider } from "@lumo/web-shared/primitives";
 import { useMemo, useState } from "react";
 import {
   ArrowUpRight,
@@ -248,9 +261,19 @@ export default function Analytics({
   return (
     <div className="analytics-content" aria-busy={busy}>
       <div className="analytics-filters">
-        <div className="segmented" role="group" aria-label={t("统计时间范围", "Reporting period")}>
+        <div
+          className="web-tabs-list segmented"
+          role="group"
+          aria-label={t("统计时间范围", "Reporting period")}
+        >
           {[7, 30, 90].map((n) => (
-            <Button key={n} disabled={busy} aria-pressed={days === n} onClick={() => setDays(n)}>
+            <Button
+              className="web-tabs-trigger"
+              key={n}
+              disabled={busy}
+              aria-pressed={days === n}
+              onClick={() => setDays(n)}
+            >
               {t(`近 ${n} 天`, `Last ${n} days`)}
             </Button>
           ))}
@@ -349,24 +372,24 @@ export default function Analytics({
           )}
           <details className="daily-data">
             <summary>{t("查看每日数值", "View daily figures")}</summary>
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>{t("日期（UTC）", "Date (UTC)")}</th>
-                    <th>{metrics[metric]}</th>
-                  </tr>
-                </thead>
-                <tbody>
+            <TableContainer className="table-scroll">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t("日期（UTC）", "Date (UTC)")}</TableHead>
+                    <TableHead>{metrics[metric]}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {dailyPages.items.map((row) => (
-                    <tr key={row.day}>
-                      <td>{row.day}</td>
-                      <td>{number(row.value)}</td>
-                    </tr>
+                    <TableRow key={row.day}>
+                      <TableCell>{row.day}</TableCell>
+                      <TableCell>{number(row.value)}</TableCell>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </TableBody>
+              </Table>
+            </TableContainer>
             <AdminPagination
               {...dailyPages.pagination}
               label={t("每日概览分页", "Daily statistics pages")}
@@ -404,47 +427,49 @@ export default function Analytics({
         </header>
         {reportedVersions.length || unreportedVersions ? (
           <>
-            <div className="table-scroll">
-              <table className="client-version-table" aria-labelledby="client-version-title">
-                <thead>
-                  <tr>
-                    <th scope="col">{t("版本", "Version")}</th>
-                    <th scope="col">{t("活跃设备估计", "Est. active devices")}</th>
-                    <th scope="col">{t("占活跃设备比例", "Share of active devices")}</th>
-                  </tr>
-                </thead>
-                <tbody>
+            <TableContainer className="table-scroll">
+              <Table className="client-version-table" aria-labelledby="client-version-title">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead scope="col">{t("版本", "Version")}</TableHead>
+                    <TableHead scope="col">{t("活跃设备估计", "Est. active devices")}</TableHead>
+                    <TableHead scope="col">
+                      {t("占活跃设备比例", "Share of active devices")}
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {versionPages.items.map(({ version, activeInstallations }) => {
                     const percent = (activeInstallations / stats.activeInstallations) * 100;
                     return (
-                      <tr key={version}>
-                        <th scope="row">{version}</th>
-                        <td>{number(activeInstallations)}</td>
-                        <td>
+                      <TableRow key={version}>
+                        <TableHead scope="row">{version}</TableHead>
+                        <TableCell>{number(activeInstallations)}</TableCell>
+                        <TableCell>
                           <div className="client-version-share">
                             <span className="client-version-track" aria-hidden="true">
                               <span style={{ width: `${percent}%` }} />
                             </span>
                             <span>{percent.toFixed(1)}%</span>
                           </div>
-                        </td>
-                      </tr>
+                        </TableCell>
+                      </TableRow>
                     );
                   })}
-                </tbody>
+                </TableBody>
                 {!!unreportedVersions && (
-                  <tfoot>
-                    <tr>
-                      <th scope="row">{t("未归入版本", "Unknown version")}</th>
-                      <td>{number(unreportedVersions)}</td>
-                      <td>
+                  <TableFooter>
+                    <TableRow>
+                      <TableHead scope="row">{t("未归入版本", "Unknown version")}</TableHead>
+                      <TableCell>{number(unreportedVersions)}</TableCell>
+                      <TableCell>
                         {((unreportedVersions / stats.activeInstallations) * 100).toFixed(1)}%
-                      </td>
-                    </tr>
-                  </tfoot>
+                      </TableCell>
+                    </TableRow>
+                  </TableFooter>
                 )}
-              </table>
-            </div>
+              </Table>
+            </TableContainer>
             {reportedVersions.length > DEFAULT_PAGE_SIZE && (
               <AdminPagination
                 {...versionPages.pagination}
@@ -502,22 +527,22 @@ export default function Analytics({
               </div>
               <details className="daily-data">
                 <summary>{t("查看功能数值与统计口径", "View counts and methodology")}</summary>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>{t("功能", "Feature")}</th>
-                      <th>{t("使用次数", "Count")}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>{t("功能", "Feature")}</TableHead>
+                      <TableHead>{t("使用次数", "Count")}</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
                     {featureData.map((row) => (
-                      <tr key={row.key}>
-                        <td>{row.name}</td>
-                        <td>{number(row.value)}</td>
-                      </tr>
+                      <TableRow key={row.key}>
+                        <TableCell>{row.name}</TableCell>
+                        <TableCell>{number(row.value)}</TableCell>
+                      </TableRow>
                     ))}
-                  </tbody>
-                </table>
+                  </TableBody>
+                </Table>
                 <p className="chart-note">
                   {t(
                     "任务按已接收请求计数，队列实际执行时不重复计数；团队补充引导不计入新任务。插件按打开计数，知识库按每次检索计数。",
@@ -559,38 +584,38 @@ export default function Analytics({
           </p>
           <details className="daily-data">
             <summary>{t("查看平台明细", "View platform details")}</summary>
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>{t("平台", "Platform")}</th>
-                    <th>{t("活跃安装日", "Device-days")}</th>
-                    <th>{t("启动次数", "Launches")}</th>
-                    <th>{t("任务完成", "Completed tasks")}</th>
-                    <th>{t("任务失败", "Failed tasks")}</th>
-                  </tr>
-                </thead>
-                <tbody>
+            <TableContainer className="table-scroll">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t("平台", "Platform")}</TableHead>
+                    <TableHead>{t("活跃安装日", "Device-days")}</TableHead>
+                    <TableHead>{t("启动次数", "Launches")}</TableHead>
+                    <TableHead>{t("任务完成", "Completed tasks")}</TableHead>
+                    <TableHead>{t("任务失败", "Failed tasks")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {platformData.map((item) => (
-                    <tr key={item.id}>
-                      <td>{item.name}</td>
+                    <TableRow key={item.id}>
+                      <TableCell>{item.name}</TableCell>
                       {["active_installations", "launch", "task_completed", "task_failed"].map(
                         (key) => (
-                          <td key={key}>
+                          <TableCell key={key}>
                             {number(
                               sum(
                                 stats.platforms.filter((row) => row.platform === item.id),
                                 key,
                               ),
                             )}
-                          </td>
+                          </TableCell>
                         ),
                       )}
-                    </tr>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </TableBody>
+              </Table>
+            </TableContainer>
           </details>
         </section>
       </div>
@@ -604,31 +629,33 @@ export default function Analytics({
           />
         </header>
         {agentView === "table" ? (
-          <div
+          <TableContainer
             className="table-scroll"
             tabIndex={0}
             role="region"
             aria-label={t("Agent 使用明细", "Agent usage details")}
           >
-            <table aria-label={t("Agent 使用明细", "Agent usage details")}>
-              <thead>
-                <tr>
-                  <th>Agent</th>
-                  <th>{t("执行次数", "Runs")}</th>
-                  <th>{t("执行占比", "Share of runs")}</th>
-                </tr>
-              </thead>
-              <tbody>
+            <Table aria-label={t("Agent 使用明细", "Agent usage details")}>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Agent</TableHead>
+                  <TableHead>{t("执行次数", "Runs")}</TableHead>
+                  <TableHead>{t("执行占比", "Share of runs")}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {agentPages.items.map((row) => (
-                  <tr key={row.id}>
-                    <td>{row.name}</td>
-                    <td>{number(row.value)}</td>
-                    <td>{agentTotal ? `${((row.value / agentTotal) * 100).toFixed(1)}%` : "—"}</td>
-                  </tr>
+                  <TableRow key={row.id}>
+                    <TableCell>{row.name}</TableCell>
+                    <TableCell>{number(row.value)}</TableCell>
+                    <TableCell>
+                      {agentTotal ? `${((row.value / agentTotal) * 100).toFixed(1)}%` : "—"}
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </TableBody>
+            </Table>
+          </TableContainer>
         ) : agentTotal ? (
           <Donut
             label={t("各 Agent 执行次数分布", "Runs by agent")}

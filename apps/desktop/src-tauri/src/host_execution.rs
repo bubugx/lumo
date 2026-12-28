@@ -504,8 +504,20 @@ impl HostStore {
         if value.cleared || value.spec.execution.status == "complete" {
             return Ok((value, vec![], false));
         }
+        let time = now();
         if value.spec.execution.status != "active" {
-            return Err("持续任务当前没有执行，请先恢复任务。".into());
+            if restart
+                && value.spec.execution.kind == "goal"
+                && matches!(value.spec.execution.status.as_str(), "paused" | "blocked")
+            {
+                value.spec.execution.status = "active".into();
+                value.spec.execution.resumed_at = Some(time);
+                value.spec.execution.next_run = None;
+                value.spec.execution.detail = None;
+                value.spec.execution.origin = Some("user".into());
+            } else {
+                return Err("持续任务当前没有执行，请先恢复任务。".into());
+            }
         }
         if value.guidance.len() >= 100 {
             return Err("本次目标的补充消息已达上限，请结束目标后新建。".into());
@@ -517,7 +529,6 @@ impl HostStore {
             value.spec.execution.next_run = None;
         }
         let mut events = write(&tx, &value, None)?;
-        let time = now();
         let data = json!({"message":user});
         tx.execute("INSERT INTO host_events(command_id,session_id,kind,data,at) VALUES(?1,?2,'execution.guidance',?3,?4)",params![id,session,data.to_string(),time as i64]).map_err(database)?;
         events.push(StoredEvent {
@@ -1441,6 +1452,64 @@ mod tests {
         assert!(!accepted);
         assert!(events.is_empty());
         assert_eq!(finished.view()["lifecycle"], "complete");
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn guidance_resumes_a_blocked_goal_without_replacing_its_execution_id() {
+        let (root, store) = store();
+        let (value, _) = store.execution_submit(spec()).unwrap();
+        let revision = value.revision;
+        let blocked = advance(
+            value,
+            result(
+                "succeeded",
+                "阻塞原因：缺少环境信息\n<lumo-goal>blocked</lumo-goal>",
+            ),
+        );
+        store.execution_update(revision, blocked, None).unwrap();
+
+        let user = json!({
+            "id":"clarification",
+            "role":"user",
+            "blocks":[{"type":"text","text":"补充环境信息"}]
+        });
+        let (resumed, events, accepted) = store
+            .execution_guide("goal", "s", user.clone(), true)
+            .unwrap();
+
+        assert!(accepted);
+        assert_eq!(resumed.spec.execution.id, "goal");
+        assert_eq!(resumed.spec.execution.status, "active");
+        assert!(resumed.spec.execution.resumed_at.is_some());
+        assert!(resumed.spec.execution.detail.is_none());
+        assert!(!resumed.restart_requested);
+        assert_eq!(resumed.guidance, vec![user]);
+        assert_eq!(events.last().unwrap().kind, "execution.guidance");
+
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn guidance_can_steer_an_active_loop_without_resuming_a_paused_loop() {
+        let (root, store) = store();
+        let mut spec = spec();
+        spec.execution.kind = "loop".into();
+        spec.execution.interval_ms = Some(10000);
+        store.execution_submit(spec).unwrap();
+        let user = json!({"id":"u","role":"user","blocks":[{"type":"text","text":"更新循环任务要求"}]});
+        let (active, _, accepted) = store.execution_guide("goal", "s", user, true).unwrap();
+        assert!(accepted);
+        assert_eq!(active.guidance.len(), 1);
+
+        store.execution_control("pause", "goal", "s", "pause").unwrap();
+        let other = json!({"id":"other","role":"user","blocks":[{"type":"text","text":"普通会话消息"}]});
+        assert!(store.execution_guide("goal", "s", other, true).is_err());
+        let paused = store.execution_get("goal").unwrap().unwrap();
+        assert_eq!(paused.spec.execution.status, "paused");
+        assert_eq!(paused.guidance.len(), 1);
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -58,6 +58,89 @@ export async function verifyHistoryViewport(page, output) {
   });
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => window.__qa?.hub.getState().ready);
+  await page.evaluate(() => {
+    const hub = window.__qa.hub;
+    const base = hub.getState().sessions[0];
+    const id = "cold-scroll";
+    const messages = Array.from({ length: 80 }, (_, index) => ({
+      id: id + "-" + index,
+      role: "assistant",
+      name: "Codex",
+      time: index + 1,
+      status: "completed",
+      blocks: [{ id: "answer", type: "text", text: "**Cold history " + index + "**" }],
+    }));
+    hub.setState({ activeSession: id, page: "workbench", sessions: [{ ...base, id, messages }] });
+  });
+  await page.waitForSelector("#message-cold-scroll-79");
+  const coldJump = await page.evaluate(async () => {
+    const viewport = document.querySelector(".conversation-scroll");
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    viewport.scrollTop = 0;
+    // A scrollbar or programmatic jump delivers scroll without wheel or touch.
+    viewport.dispatchEvent(new Event("scroll"));
+    const body = viewport.querySelector("#message-cold-scroll-0 .markdown");
+    return { text: body?.textContent.trim(), formatted: !!body?.querySelector("strong") };
+  });
+  assert.equal(coldJump.text, "**Cold history 0**", "the jump paints readable raw Markdown");
+  assert.equal(
+    coldJump.formatted,
+    false,
+    "the synchronous window commit must not parse a cold row",
+  );
+  await page.evaluate(() => window.__releaseMarkdown());
+  await page.waitForSelector("#message-cold-scroll-0 .markdown strong");
+  checks.push({ name: "scrollbar jump paints cold history before asynchronous formatting" });
+
+  await page.evaluate(() => {
+    const hub = window.__qa.hub;
+    const base = hub.getState().sessions[0];
+    const id = "collapsed-history";
+    const records = Array.from({ length: 450 }, (_, index) => ({
+      id: "operation-" + index,
+      type: "tool",
+      status: "completed",
+      text: '{"type":"commandExecution","command":"test","status":"completed"}',
+    }));
+    const messages = Array.from({ length: 120 }, (_, index) => ({
+      id: id + "-" + index,
+      role: "assistant",
+      name: "Codex",
+      time: index + 1,
+      status: "completed",
+      blocks: [...records, { id: "reply", type: "text", text: "History record " + index }],
+    }));
+    hub.setState({ activeSession: id, sessions: [{ ...base, id, messages }] });
+  });
+  await page.waitForSelector("#message-collapsed-history-119");
+  const collapsedJump = await page.evaluate(async () => {
+    const viewport = document.querySelector(".conversation-scroll");
+    const paint = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    await paint();
+    await paint();
+    viewport.scrollTop = (viewport.scrollHeight - viewport.clientHeight) * 0.55;
+    await paint();
+    await paint();
+    const viewportBox = viewport.getBoundingClientRect();
+    const spacers = [...viewport.querySelectorAll(".message-history > div[aria-hidden=true]")];
+    return {
+      ...window.__viewportSnapshot(),
+      spacer: Math.max(
+        0,
+        ...spacers.map((element) => {
+          const bounds = element.getBoundingClientRect();
+          return (
+            Math.min(bounds.bottom, viewportBox.bottom) - Math.max(bounds.top, viewportBox.top)
+          );
+        }),
+      ),
+    };
+  });
+  assert(collapsedJump.visible.length >= 3, "collapsed traces must fill the viewport after a jump");
+  assert(collapsedJump.spacer <= 30, "a large history spacer must not remain in the viewport");
+  assert(collapsedJump.mounted < 60, "dense traces must not mount the full speculative window");
+  checks.push({ name: "collapsed tool traces cover a distant scroll jump with bounded mounting" });
+
   for (const immediate of [false, true]) {
     await page.evaluate((immediate) => {
       const hub = window.__qa.hub;
@@ -109,7 +192,9 @@ export async function verifyHistoryViewport(page, output) {
         !!document.getElementById("message-" + window.__qa.hub.getState().activeSession + "-23"),
     );
     await page.evaluate(() => {
-      document.querySelector(".conversation-scroll").scrollTop = 0;
+      const viewport = document.querySelector(".conversation-scroll");
+      viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+      viewport.scrollTop = 0;
     });
     await page.waitForFunction(() => !!document.querySelector(".messages > .message[id$='-0']"));
     await page.waitForFunction(() => window.__pendingMarkdown.length > 0);

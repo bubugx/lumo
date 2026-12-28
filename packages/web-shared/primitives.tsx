@@ -139,6 +139,16 @@ export {
 export { Select } from "./select";
 export { Checkbox, Slider, Textarea, Empty, ErrorState, MessageFeedback } from "./controls";
 export {
+  Table,
+  TableContainer,
+  TableHeader,
+  TableBody,
+  TableFooter,
+  TableRow,
+  TableHead,
+  TableCell,
+} from "./table";
+export {
   Root as DropdownMenu,
   Trigger as DropdownMenuTrigger,
   Content as DropdownMenuContent,

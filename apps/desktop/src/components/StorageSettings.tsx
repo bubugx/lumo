@@ -212,9 +212,11 @@ type Report = {
   removedFiles: number;
   reclaimedBytes: number;
   walReclaimedBytes: number;
+  bytesAfter?: number;
   inUse?: number;
   errors: string[];
 };
+type CleanupResult = string | { message?: string; refresh?: boolean } | undefined;
 
 function size(bytes: number) {
   const power = bytes ? Math.min(4, Math.floor(Math.log(bytes) / Math.log(1024))) : 0;
@@ -319,17 +321,51 @@ export default function StorageSettings() {
     };
   }, []);
 
-  function cleanup(title: string, description: string, action: () => Promise<string | undefined>) {
+  function cleanup(title: string, description: string, action: () => Promise<CleanupResult>) {
     void run(async () => {
       if (!(await confirmAction(description, { title, confirmText: title })) || !mounted.current)
         return;
+      let shouldRefresh = true;
       try {
         const result = await action();
-        if (result) message(result, "success");
+        if (typeof result === "string") {
+          if (result) message(result, "success");
+        } else if (result) {
+          if (result.message) message(result.message, "success");
+          shouldRefresh = result.refresh !== false;
+        }
       } finally {
-        void refresh();
+        if (shouldRefresh) void refresh(includeBackups);
       }
     });
+  }
+
+  function applyDirectoryReport(target: keyof typeof directoryActions, report: Report) {
+    // Execution traces and Agent cache contribute to per-session history. A
+    // group-only update would leave those details stale, so those targets use
+    // the authoritative full scan below.
+    if (
+      target === "traces" ||
+      target === "agentCache" ||
+      (data?.payloadAudit && (target === "backups" || target === "storageBackups")) ||
+      report.bytesAfter === undefined
+    )
+      return false;
+    const current = data;
+    const group = current?.groups.find((entry) => entry.cleanup === target);
+    if (!current || !group) return false;
+    setData({
+      ...current,
+      groups: current.groups
+        .map((entry) =>
+          entry.cleanup === target && entry.path === group.path
+            ? { ...entry, bytes: report.bytesAfter as number }
+            : entry,
+        )
+        .filter((entry) => entry.bytes > 0),
+      scannedAt: Date.now(),
+    });
+    return true;
   }
 
   function compactDatabase() {
@@ -340,10 +376,12 @@ export default function StorageSettings() {
         "Recovers the free SQLite page and write log space. Please organize it when the task is free.",
       ),
       async () => {
-        const report = await call<{ reclaimedBytes: number; walPending: boolean }>(
-          "compact_storage_database",
-        );
-        return (
+        const report = await call<{
+          reclaimedBytes: number;
+          walPending: boolean;
+          bytesAfter?: number;
+        }>("compact_storage_database");
+        const messageText =
           translate("数据库已整理，回收 ", "Databases are processed and recovered ") +
           size(report.reclaimedBytes) +
           (report.walPending
@@ -351,8 +389,28 @@ export default function StorageSettings() {
                 "。写入日志当前仍在使用，可稍后重试。",
                 ". The writing log is currently in use and can be re-tested at a later stage.",
               )
-            : "。")
-        );
+            : "。");
+        const group = data?.groups.find((entry) => entry.path.endsWith("host-runtime"));
+        if (!report.walPending && report.bytesAfter !== undefined && group) {
+          setData((current) =>
+            current
+              ? {
+                  ...current,
+                  groups: current.groups.map((entry) =>
+                    entry.path === group.path
+                      ? { ...entry, bytes: report.bytesAfter as number }
+                      : entry,
+                  ),
+                  database: current.database
+                    ? { ...current.database, unusedBytes: 0, walBytes: 0 }
+                    : current.database,
+                  scannedAt: Date.now(),
+                }
+              : current,
+          );
+          return { message: messageText, refresh: false };
+        }
+        return messageText;
       },
     );
   }
@@ -365,11 +423,31 @@ export default function StorageSettings() {
         "Clear WebKit web disk cache, retaining login status and website data. The next time you open a webpage, it will be re-downloaded.",
       ),
       async () => {
-        await call("clear_storage_web_cache");
-        return translate(
+        const bytesAfter = await call<number | null>("clear_storage_web_cache");
+        const group = data?.groups.find((entry) => entry.kind === "webCache");
+        const messageText = translate(
           "WebKit 已完成网页磁盘缓存清理。",
           "WebKit has completed the web disk cache cleanup.",
         );
+        if (bytesAfter !== null && bytesAfter !== undefined && group) {
+          setData((current) =>
+            current
+              ? {
+                  ...current,
+                  groups: current.groups
+                    .map((entry) =>
+                      entry.kind === group.kind && entry.path === group.path
+                        ? { ...entry, bytes: bytesAfter }
+                        : entry,
+                    )
+                    .filter((entry) => entry.bytes > 0),
+                  scannedAt: Date.now(),
+                }
+              : current,
+          );
+          return { message: messageText, refresh: false };
+        }
+        return messageText;
       },
     );
   }
@@ -387,6 +465,7 @@ export default function StorageSettings() {
       const kept = result.inUse
         ? translate("仍在使用的文件已保留。", "Documents still in use have been retained.")
         : "";
+      const locallyUpdated = result.errors.length === 0 && applyDirectoryReport(target, result);
       if (!result.removedFiles) {
         if (kept || !result.errors.length)
           message(
@@ -394,15 +473,19 @@ export default function StorageSettings() {
               translate("当前没有可清理的文件。", "There are no currently clean-up documents."),
             kept ? "warning" : "info",
           );
-        return;
+        return { refresh: !locallyUpdated };
       }
-      return translate(
+      const messageText = translate(
         "已清理 {0} 个文件，回收约 {1}。{2}",
         "{0} files have been cleaned up, and about {1} has been recycled. {2}",
         result.removedFiles,
         size(result.reclaimedBytes),
         kept,
       );
+      return {
+        message: messageText,
+        refresh: !locallyUpdated,
+      };
     });
   }
 

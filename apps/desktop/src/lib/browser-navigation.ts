@@ -31,6 +31,7 @@ export function openWorkspaceBrowser(
       sessionId,
       browserId: tabId || existing?.browserId,
       url,
+      ...(existing?.url !== url ? { faviconUrls: undefined } : {}),
       title: new URL(url).host,
     },
     existing?.id || empty?.id,

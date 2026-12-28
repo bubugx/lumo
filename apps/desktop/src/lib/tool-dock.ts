@@ -36,6 +36,7 @@ export interface ToolTab {
   files?: FileTab[];
   activeFileId?: string;
   url?: string;
+  faviconUrls?: string[];
   browserId?: string;
   revision?: number;
   shell?: boolean;
