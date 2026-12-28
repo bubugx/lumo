@@ -1352,11 +1352,18 @@ function Mobile({ locale }: { locale: Locale }) {
     (teamStatus === "active" || teamStatus === "paused" || teamStatus === "waiting") &&
     !!state.snapshot.capabilities?.includes("host_team");
   const modeName =
-    current?.kind === "lumo"
+    current?.kind === "lumo" || (nativeConversation && nativeMode === "assistant")
       ? localize("Lumo 管家", "Lumo Assistant")
       : selectedMode === "team"
         ? localize("角色协作", "Team")
         : localize("单 Agent", "Single Agent");
+  const assistantWorkActive =
+    nativeMode === "assistant" &&
+    !!nativeHistory?.work.some((work) =>
+      ["pending", "queued", "accepted", "running", "thinking", "approval", "stopping"].includes(
+        work.status,
+      ),
+    );
   const modeLock = current?.archivedAt
     ? localize("恢复会话后可切换模式", "Restore the conversation to change its mode")
     : current?.teamRun?.interaction
@@ -2579,7 +2586,7 @@ function Mobile({ locale }: { locale: Locale }) {
                         : lumo.activity?.description ||
                           localize("随时交办，持续跟进", "Assign and follow up")
                       : connected && current
-                        ? `${workspaceName} · ${modeName} · ${savingStoppedRun ? localize("保存记录中", "Saving activity") : statusLabel(current.status)}`
+                        ? `${workspaceName} · ${modeName} · ${savingStoppedRun ? localize("保存记录中", "Saving activity") : assistantWorkActive && current.status === "completed" ? localize("子任务执行中", "Delegated work in progress") : statusLabel(current.status)}`
                         : connectionLabel}
                   </Text>
                 </View>
@@ -4704,7 +4711,9 @@ function Mobile({ locale }: { locale: Locale }) {
                             accessibilityRole="button"
                             accessibilityLabel={item.label}
                             disabled={
-                              agentSettingsDisabled || (item.id === "workspace" && !!current)
+                              agentSettingsDisabled ||
+                              (item.id === "workspace" && !!current) ||
+                              (item.id === "agent" && background && nativeMode !== "single")
                             }
                             style={styles.sheetOption}
                             onPress={() => {

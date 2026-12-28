@@ -358,8 +358,30 @@ export function BackgroundTaskReply({
   return (
     <View style={d.task}>
       <View style={d.row}>
-        <Text style={d.label}>{localize("后台执行", "Run in background")}</Text>
-        <Text style={d.badge}>{statusLabels[task.status] || task.status}</Text>
+        <Text style={d.label}>
+          {task.conversation?.mode === "assistant"
+            ? localize("后台管家", "Background Assistant")
+            : task.conversation?.mode === "team"
+              ? localize("后台角色协作", "Background team")
+              : localize("后台执行", "Run in background")}
+        </Text>
+        <Text style={d.badge}>
+          {task.conversation?.mode === "assistant" &&
+          task.status === "completed" &&
+          work?.some((item) =>
+            [
+              "pending",
+              "queued",
+              "accepted",
+              "running",
+              "thinking",
+              "approval",
+              "stopping",
+            ].includes(item.status),
+          )
+            ? localize("已派发", "Delegated")
+            : statusLabels[task.status] || task.status}
+        </Text>
       </View>
       {showResult && !!task.result?.text && (
         <>
