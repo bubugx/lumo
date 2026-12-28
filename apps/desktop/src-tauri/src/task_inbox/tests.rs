@@ -1873,7 +1873,7 @@ fn deferred_approvals_preserve_the_first_decision_and_roll_back_stale_requests()
     );
 }
 
-#[cfg(windows)]
+#[cfg(all(feature = "desktop", windows))]
 #[test]
 fn desktop_only_zcode_is_an_automatic_role_candidate() {
     // The child gets isolated Windows installation roots without changing other tests' environment.
@@ -1938,7 +1938,7 @@ fn desktop_only_zcode_is_an_automatic_role_candidate() {
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 #[test]
-fn macos_desktop_zcode_can_be_selected_without_a_cli() {
+fn desktop_only_zcode_is_an_automatic_role_candidate() {
     use std::{os::unix::fs::PermissionsExt, path::PathBuf};
 
     // Use a separate home so the check never launches the developer's ZCode.
@@ -1949,7 +1949,7 @@ fn macos_desktop_zcode_can_be_selected_without_a_cli() {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "task_inbox::tests::macos_desktop_zcode_can_be_selected_without_a_cli",
+                "task_inbox::tests::desktop_only_zcode_is_an_automatic_role_candidate",
                 "--nocapture",
             ])
             .env(FIXTURE_HOME, scratch.path())

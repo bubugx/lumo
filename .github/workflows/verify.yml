@@ -98,6 +98,9 @@ jobs:
         run: cargo check --locked --lib
       - name: Verify host preparation
         run: node scripts/verify-native.mjs host_preparation::tests
+      - name: Verify desktop-only ZCode automatic role discovery
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --locked --lib task_inbox::tests::desktop_only_zcode_is_an_automatic_role_candidate -- --exact
       - name: Verify task persistence
         run: node scripts/verify-native.mjs task_inbox::tests
       - name: Verify concierge plugin delivery and wake authorization
