@@ -1,6 +1,6 @@
 // Deterministic protocol peer: actual child process, no account/model API.
 import { createInterface } from "node:readline";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 if (process.argv.includes("--version")) {
   console.log("recovery-fixture 1.0");
   process.exit(0);
@@ -42,6 +42,18 @@ for await (const line of createInterface({ input: process.stdin })) {
             model: preparation?.model,
           }
         : undefined;
+      if (prompt.includes("QA_UPLOAD_CHECK") || prompt.includes("QA_FILE_CHECK")) {
+        const expected = prompt.includes("QA_UPLOAD_CHECK") ? "upload-qa.txt" : "notes.md";
+        const path = prompt
+          .split("\n")
+          .find((line) => line.startsWith("- " + expected + " ["))
+          ?.split("]: ")
+          .at(-1);
+        if (path) composer.attachmentText = readFileSync(path, "utf8");
+      }
+      if (prompt.includes("QA_HISTORY_CHECK"))
+        composer.historyReference =
+          prompt.includes("引用的会话片段") && prompt.includes("> /inspect ARGUMENT");
       appendFileSync(process.env.LUMO_QA_RUN_LOG, JSON.stringify({ halted, composer }) + "\n");
       reply({ turn: { id: "recovery-turn" } });
       notify("turn/started", { turn: { id: "recovery-turn" } });
@@ -67,7 +79,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       notify("item/agentMessage/delta", {
         itemId: "answer",
-        delta: halted ? "RECOVERY_PENDING" : "RECOVERY_COMPLETE",
+        delta: halted
+          ? "RECOVERY_PENDING"
+          : prompt.includes("QA_GOAL")
+            ? "QA_GOAL_COMPLETE\n<lumo-goal>complete</lumo-goal>"
+            : "RECOVERY_COMPLETE",
       });
       notify("thread/tokenUsage/updated", {
         threadId: "recovery-thread",

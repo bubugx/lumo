@@ -1,6 +1,9 @@
 //! Trusted paired phones submit durable work without a renderer. Remote
 //! arguments select saved configuration; they never supply executable paths.
 mod composer;
+mod conversation;
+mod team;
+mod uploads;
 
 use crate::{
     host_queue,
@@ -18,17 +21,33 @@ pub fn initialize(store: &HostStore) -> Result<(), String> {
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| error.to_string())?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS remote_tasks(id TEXT PRIMARY KEY,room TEXT NOT NULL,fingerprint TEXT NOT NULL,session_id TEXT NOT NULL,message_id TEXT NOT NULL,run_id TEXT NOT NULL,text TEXT NOT NULL,created INTEGER NOT NULL,result TEXT,project TEXT); CREATE INDEX IF NOT EXISTS remote_tasks_room ON remote_tasks(room,created);").map_err(|error| error.to_string())?;
-    let has_project: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('remote_tasks') WHERE name='project')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    if !has_project {
-        tx.execute("ALTER TABLE remote_tasks ADD COLUMN project TEXT", [])
+    for (column, statement) in [
+        (
+            "project",
+            "ALTER TABLE remote_tasks ADD COLUMN project TEXT",
+        ),
+        (
+            "conversation",
+            "ALTER TABLE remote_tasks ADD COLUMN conversation TEXT",
+        ),
+    ] {
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('remote_tasks') WHERE name=?1)",
+                [column],
+                |row| row.get(0),
+            )
             .map_err(|error| error.to_string())?;
+        if !exists {
+            tx.execute(statement, [])
+                .map_err(|error| error.to_string())?;
+        }
     }
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS remote_tasks_session ON remote_tasks(room,session_id,created)",
+        [],
+    )
+    .map_err(|error| error.to_string())?;
     tx.commit().map_err(|error| error.to_string())
 }
 
@@ -52,6 +71,70 @@ fn optional_id<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String
         })
         .transpose()
 }
+// Match the desktop's prefix and suffix commands and interval limits.
+fn execution_command(text: &str) -> Result<Option<(&'static str, &str, Option<u64>)>, String> {
+    static SUFFIX: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let text = text.trim();
+    let (command, body) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let prefix = command.to_ascii_lowercase();
+    let suffix = SUFFIX.get_or_init(||regex::Regex::new(r"(?is)^(.*?[^a-z0-9_/.:-])/(goal|loop)(?:\s+(\d+(?:\.\d+)?(?:s|m|h|秒|分钟|小时)))?$").unwrap()).captures(text);
+    let (kind, mut objective, suffix_interval) = match prefix.as_str() {
+        "/goal" => ("goal", body.trim(), None),
+        "/loop" => ("loop", body.trim(), None),
+        _ => match suffix.as_ref() {
+            Some(captures) => (
+                if captures[2].eq_ignore_ascii_case("goal") {
+                    "goal"
+                } else {
+                    "loop"
+                },
+                captures.get(1).unwrap().as_str().trim(),
+                captures.get(3).map(|item| item.as_str()),
+            ),
+            None => return Ok(None),
+        },
+    };
+    let mut interval = None;
+    if kind == "loop" {
+        interval = Some(300000);
+        let prefix_interval = objective.split_once(char::is_whitespace);
+        let duration = suffix_interval.or_else(|| prefix_interval.map(|(duration, _)| duration));
+        if let Some(duration) = duration {
+            for (unit, factor) in [
+                ("分钟", 60000.),
+                ("小时", 3600000.),
+                ("秒", 1000.),
+                ("m", 60000.),
+                ("h", 3600000.),
+                ("s", 1000.),
+            ] {
+                let lower = duration.to_ascii_lowercase();
+                if let Some(amount) = lower
+                    .strip_suffix(unit)
+                    .filter(|value| {
+                        !value.is_empty() && value.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    })
+                    .and_then(|value| value.parse::<f64>().ok())
+                {
+                    let ms = amount * factor;
+                    if !(10000.0..=86400000.0).contains(&ms) {
+                        return Err("循环间隔需在 10 秒至 24 小时之间".into());
+                    }
+                    interval = Some(ms as u64);
+                    if suffix_interval.is_none() {
+                        objective = prefix_interval.unwrap().1.trim();
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if objective.is_empty() {
+        return Err("请输入持续任务目标内容".into());
+    }
+    Ok(Some((kind, objective, interval)))
+}
+
 pub(crate) fn submit(
     store: &HostStore,
     file: &std::path::Path,
@@ -64,122 +147,212 @@ pub(crate) fn submit(
     if text.trim().is_empty() || text.len() > 80000 || text.contains('\0') {
         return Err("任务内容为空或超过长度限制".into());
     }
-    let agent = str_arg(&args, "agentId")?;
-    let project = str_arg(&args, "workspaceId")?;
-    if args.get("mode").is_some_and(|mode| mode != "single") {
-        return Err("后台任务入口目前只支持单 Agent 会话".into());
-    }
-    let profile_id = optional_id(&args, "profileId")?;
-    let native_model = optional_id(&args, "nativeModel")?;
-    if profile_id.is_some() && native_model.is_some() {
-        return Err("请选择自定义模型配置或原生模型其中一项".into());
-    }
     let key = host_store::fingerprint(&json!({"room":room,"request":request}));
     let hash = host_store::fingerprint(&args);
-    let snapshot = crate::host_snapshot::load(file, store)?;
+    let mut snapshot = crate::host_snapshot::load(file, store)?;
     crate::host_snapshot::valid_workspace(&snapshot)?;
     let mut db = store.connection()?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
-    let old: Option<(String, String, String, Option<String>)> = tx
+    let old: Option<(String, String, String, Option<String>, Option<String>)> = tx
         .query_row(
-            "SELECT fingerprint,session_id,run_id,project FROM remote_tasks WHERE id=?1",
+            "SELECT fingerprint,session_id,run_id,project,conversation FROM remote_tasks WHERE id=?1",
             [&key],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    if let Some((old, session, run, project)) = old {
+    if let Some((old, session, run, project, conversation)) = old {
         if old != hash {
             return Err("此请求已用于其他任务，请勿重复提交".into());
         }
         return Ok((
-            json!({"id":key,"sessionId":session,"runId":run,"accepted":true,"replayed":true,"project":project_data(project)}),
+            json!({"id":key,"sessionId":session,"runId":run,"accepted":true,"replayed":true,"project":project_data(project),"conversation":project_data(conversation)}),
             vec![],
         ));
     }
-    let workspace = composer::workspace(&snapshot, project)?;
-    let cwd = composer::workspace_directory(workspace)?;
-    let project_info = json!({"id":project,"name":workspace["name"].as_str().unwrap_or_default().chars().take(120).collect::<String>()});
-    let session = format!("remote-session-{key}");
-    let run = format!("remote-run-{key}");
-    let message = format!("remote.message.{key}");
-    let time = host_store::now();
-    let mut base = json!({"id":session,"workspaceId":project,"name":text.chars().take(60).collect::<String>(),"renamed":true,"agentId":agent,"profileId":profile_id.unwrap_or_default(),"mode":"single","roleIds":[],"permissionMode":"ask","contextIds":[],"status":"idle","messages":[],"nativeIds":{},"created":time});
-    if let Some(model) = native_model {
-        base["nativeModel"] = json!(model);
-    }
-    let mut user = json!({"id":message,"role":"user","name":"你","time":time,"blocks":[{"id":format!("remote.body.{key}"),"type":"text","text":text}],"contextIds":[],"mentionIds":[]});
-    let addressed =
-        composer::prepare_message(&snapshot, workspace, &cwd, agent, &args, text, &mut user)?;
-    if addressed && (profile_id.is_some() || native_model.is_some()) {
+    let selection = conversation::select(&tx, &snapshot, room, &key, &args, text)?;
+    let conversation::Selection {
+        session,
+        run,
+        message,
+        time,
+        mut base,
+        mut logical,
+        mode,
+        project_info,
+        mut user,
+        cwd,
+        existing,
+    } = selection;
+    let project_id = base["workspaceId"].as_str().ok_or("项目不可用")?;
+    composer::refresh_resources(&mut snapshot, project_id)?;
+    let workspace = composer::workspace(&snapshot, project_id)?;
+    let agent = base["agentId"].as_str().ok_or("缺少 Agent")?.to_owned();
+    let profile_id = base["profileId"].as_str().unwrap_or_default().to_owned();
+    let mut effective_args = args.clone();
+    effective_args["mode"] = json!(mode);
+    let target = crate::data_paths::attachment_root(file, Some(&session))?;
+    let addressed = composer::prepare_message(
+        &snapshot,
+        workspace,
+        &cwd,
+        &agent,
+        &effective_args,
+        text,
+        &mut user,
+        &target,
+        &logical,
+    )?;
+    uploads::import(file, room, &args, &mut user, &target)?;
+    if addressed
+        && mode != "team"
+        && (!args["profileId"].is_null() || !args["nativeModel"].is_null())
+    {
         return Err("指定角色时使用该角色的模型配置".into());
     }
-    let mut logical = base.clone();
-    logical["messages"] = json!([user.clone()]);
-    let configuration = crate::host_preparation::execution_configuration(&snapshot);
-    let plan = crate::host_preparation::prepare(crate::types::SingleTurnPreparation {
-        configuration,
-        session: logical,
-        agent_id: agent.into(),
-        profile_id: profile_id.unwrap_or_default().into(),
-        cwd: cwd.to_string_lossy().into(),
-        run_id: run.clone(),
-        assistant_id: format!("remote.assistant.{key}"),
-        time,
-        retry: false,
-        queued: true,
-    })?;
-    let created = host_sessions::commit_creation(
-        &tx,
-        &format!("remote.create.{key}"),
-        &session,
-        "remote.session.create",
-        &snapshot,
-        &host_sessions::Mutation {
-            changes: vec![],
-            create: vec![base],
-            invalidate_native: vec![],
-            archive: Default::default(),
-            relocate: Default::default(),
-        },
-    )?;
-    let spec = PreparedTurn {
-        request: plan.request,
-        assistant: plan.assistant,
-        resume_prompt: plan.resume_prompt,
-        context_runs: plan.context_runs,
-        predecessor: None,
-        allow_failure: false,
-        immediate: false,
-        require_confirmation: false,
-        replay: false,
+    if mode == "assistant" {
+        if addressed {
+            return Err("管家模式使用已保存的角色目录派发任务，请在正文中描述分工".into());
+        }
+        user["mentionIds"]
+            .as_array_mut()
+            .ok_or("引用格式无效")?
+            .push(json!("lumo:guide"));
+    }
+    logical["messages"]
+        .as_array_mut()
+        .ok_or("会话历史格式无效")?
+        .push(user.clone());
+    let execution = execution_command(text)?;
+    if execution.is_some() && (mode != "single" || addressed) {
+        return Err("持续任务使用单 Agent 模式，请新建单 Agent 会话".into());
+    }
+    let mut metadata = json!({"mode":mode,"agentId":agent,"profileId":profile_id,"nativeModel":base["nativeModel"],"providerInstanceId":base["providerInstanceId"],"reasoningEffort":base["reasoningEffort"]});
+    if let Some((kind, _, _)) = execution {
+        metadata["executionKind"] = json!(kind);
+    }
+    let created = if existing {
+        if mode == "assistant" || mode == "team" || execution.is_some() {
+            host_sessions::commit_lumo_message(&tx, &session, &snapshot, user.clone())?.event
+        } else {
+            None
+        }
+    } else {
+        if mode == "team" || mode == "assistant" || execution.is_some() {
+            base["messages"] = json!([user.clone()]);
+        }
+        host_sessions::commit_creation(
+            &tx,
+            &format!("remote.create.{key}"),
+            &session,
+            "remote.session.create",
+            &snapshot,
+            &host_sessions::Mutation {
+                changes: vec![],
+                create: vec![base.clone()],
+                invalidate_native: vec![],
+                archive: Default::default(),
+                relocate: Default::default(),
+            },
+        )?
+        .event
     };
-    let (_, mut events) = host_queue::mutate_on(
-        &tx,
-        &format!("remote.submit.{key}"),
-        &session,
-        host_queue::Mutation::Schedule {
-            message: user,
-            spec,
-        },
-    )?;
-    if let Some(e) = created.event {
+    let mut events = if mode == "team" {
+        let spec = team::prepare(&snapshot, &logical, &user, &run, &cwd)?;
+        crate::host_team::submit_on(&tx, spec)?.1
+    } else {
+        let configuration = crate::host_preparation::execution_configuration(&snapshot);
+        let plan = crate::host_preparation::prepare_with_history(
+            crate::types::SingleTurnPreparation {
+                configuration,
+                session: logical,
+                agent_id: agent.into(),
+                profile_id: profile_id.into(),
+                cwd: cwd.to_string_lossy().into(),
+                run_id: run.clone(),
+                assistant_id: format!("remote.assistant.{key}"),
+                time,
+                retry: false,
+                queued: true,
+            },
+            file.parent(),
+        )?;
+        if let Some((kind, objective, interval_ms)) = execution {
+            let mut request = plan.request;
+            request.logical_turn = None;
+            request.run_id = format!("{run}-turn");
+            let mut assistant = plan.assistant;
+            assistant["runId"] = json!(request.run_id);
+            assistant["executionId"] = json!(run);
+            let spec = crate::host_execution::Spec {
+                execution: crate::host_execution::Execution {
+                    id: run.clone(),
+                    kind: kind.into(),
+                    objective: objective.into(),
+                    status: "active".into(),
+                    created_at: time,
+                    elapsed_ms: 0,
+                    iterations: 0,
+                    resumed_at: Some(time),
+                    interval_ms,
+                    next_run: None,
+                    token_budget: None,
+                    tokens_used: None,
+                    native: false,
+                    origin: Some("user".into()),
+                    detail: None,
+                    host_managed: true,
+                },
+                request,
+                message: assistant,
+            };
+            HostStore::execution_submit_on(&tx, spec)?.1
+        } else {
+            let spec = PreparedTurn {
+                request: plan.request,
+                assistant: plan.assistant,
+                resume_prompt: plan.resume_prompt,
+                context_runs: plan.context_runs,
+                predecessor: None,
+                allow_failure: existing,
+                immediate: false,
+                require_confirmation: false,
+                replay: false,
+            };
+            host_queue::mutate_on(
+                &tx,
+                &format!("remote.submit.{key}"),
+                &session,
+                host_queue::Mutation::Schedule {
+                    message: user,
+                    spec,
+                },
+            )?
+            .1
+        }
+    };
+    if let Some(e) = created {
         events.insert(0, e);
     }
-    tx.execute("INSERT INTO remote_tasks(id,room,fingerprint,session_id,message_id,run_id,text,created,project) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![key,room,hash,session,message,run,text,time as i64,project_info.to_string()]).map_err(|e|e.to_string())?;
+    tx.execute("INSERT INTO remote_tasks(id,room,fingerprint,session_id,message_id,run_id,text,created,project,conversation) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![key,room,hash,session,message,run,text,time as i64,project_info.to_string(),metadata.to_string()]).map_err(|e|e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok((
-        json!({"id":key,"sessionId":session,"runId":run,"accepted":true,"replayed":false,"project":project_info}),
+        json!({"id":key,"sessionId":session,"runId":run,"accepted":true,"replayed":false,"project":project_info,"conversation":metadata}),
         events,
     ))
 }
+#[cfg(test)]
 pub(crate) fn list(store: &HostStore, room: &str) -> Result<Value, String> {
+    list_filtered(store, room, None)
+}
+
+fn list_filtered(store: &HostStore, room: &str, run_id: Option<&str>) -> Result<Value, String> {
     let db = store.connection()?;
-    let mut q=db.prepare("SELECT t.id,t.session_id,t.run_id,t.text,t.created,COALESCE(q.status,'unavailable'),t.result,t.project FROM remote_tasks t LEFT JOIN host_queue q ON q.message_id=t.message_id WHERE t.room=?1 ORDER BY t.created DESC LIMIT 30").map_err(|e|e.to_string())?;
+    let mut q=db.prepare("SELECT t.id,t.session_id,COALESCE(j.run_id,json_extract(j.document,'$.request.runId'),t.run_id),t.text,t.created,COALESCE(q.status,'unavailable'),CASE WHEN j.message_id IS NULL THEN t.result ELSE j.outcome END,t.project,t.conversation FROM remote_tasks t LEFT JOIN host_queue q ON q.message_id=t.message_id LEFT JOIN host_queue_jobs j ON j.message_id=t.message_id WHERE t.room=?1 AND (?2 IS NULL OR t.run_id=?2 OR j.run_id=?2 OR json_extract(j.document,'$.request.runId')=?2) ORDER BY t.created DESC,t.rowid DESC LIMIT 30").map_err(|e|e.to_string())?;
     let rows = q
-        .query_map([room], |r| {
+        .query_map(params![room, run_id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -189,6 +362,7 @@ pub(crate) fn list(store: &HostStore, room: &str) -> Result<Value, String> {
                 r.get::<_, String>(5)?,
                 r.get::<_, Option<String>>(6)?,
                 r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
             ))
         })
         .map_err(|e| e.to_string())?
@@ -198,9 +372,85 @@ pub(crate) fn list(store: &HostStore, room: &str) -> Result<Value, String> {
     // The relay accepts 1 MiB frames. Keep plaintext well below that after
     // JSON escaping, encryption and base64, including histories with long output.
     let mut remaining = 300_000usize;
-    for (id, session, run, text, created, status, cached, project) in rows {
-        let mut result = if let Some(cached) = cached {
-            serde_json::from_str::<Value>(&cached).unwrap_or(Value::Null)
+    for (id, session, run, text, created, mut status, cached, project, metadata) in rows {
+        let metadata = project_data(metadata);
+        let mut team_view = Value::Null;
+        let mut execution_view = Value::Null;
+        let mut result = if metadata["mode"] == "team" {
+            let value = crate::host_team::get(store, &run)?;
+            status = match value.spec.team.status.as_str() {
+                "active" => "running",
+                "complete" => "completed",
+                "waiting" => "waiting",
+                "paused" => "paused",
+                _ => "error",
+            }
+            .into();
+            let view = value.view();
+            let tasks: Vec<_> = value
+                .spec
+                .team
+                .tasks
+                .iter()
+                .take(if run_id.is_some() { 100 } else { 30 })
+                .map(|task| {
+                    json!({"id":task.id,"title":wire_text(&task.title,1000,&mut remaining).0,
+                    "roleId":task.role_id,"phase":task.phase,"status":task.status})
+                })
+                .collect();
+            let detail = value
+                .spec
+                .team
+                .detail
+                .as_deref()
+                .map(|detail| wire_text(detail, 2000, &mut remaining).0);
+            let interaction = &view["teamRun"]["governance"]["interaction"];
+            let interaction = if serde_json::to_vec(interaction)
+                .map(|bytes| bytes.len())
+                .unwrap_or(usize::MAX)
+                <= 16000
+            {
+                interaction.clone()
+            } else {
+                json!({"id":interaction["id"],"kind":interaction["kind"],"question":"确认内容过长，请在电脑端查看","options":[],"truncated":true})
+            };
+            team_view = json!({"id":run,"status":value.spec.team.status,"detail":detail,"tasks":tasks,
+                "taskCount":value.spec.team.tasks.len(),"interaction":interaction});
+            if status == "completed" || status == "error" {
+                let body = value
+                    .outcomes
+                    .iter()
+                    .rev()
+                    .find(|outcome| outcome.succeeded)
+                    .map(|outcome| crate::host_team::visible(&outcome.text))
+                    .unwrap_or_default();
+                json!({"text":body,"status":if status=="completed"{"succeeded"}else{"failed"}})
+            } else {
+                Value::Null
+            }
+        } else if metadata["executionKind"].is_string() {
+            let value = store.execution_get(&run)?.ok_or("持续任务已移除")?;
+            status = if value.cleared {
+                "cancelled"
+            } else {
+                match value.spec.execution.status.as_str() {
+                    "active" => "running",
+                    "complete" => "completed",
+                    "paused" => "paused",
+                    "blocked" => "waiting",
+                    _ => "error",
+                }
+            }
+            .into();
+            execution_view = json!({"id":run,"kind":value.spec.execution.kind,"status":status,
+                "iterations":value.spec.execution.iterations,"nextRun":value.spec.execution.next_run,
+                "detail":value.spec.execution.detail});
+            json!({"text":value.prior_text,"status":if status=="completed"{"succeeded"}else{status.as_str()}})
+        } else if let Some(cached) = cached {
+            {
+                let value = serde_json::from_str::<Value>(&cached).unwrap_or(Value::Null);
+                json!({"text":value["text"],"status":value["status"]})
+            }
         } else if let Some(result) = store.execution_result(&run)? {
             let result = json!({"text":result.text.chars().take(64000).collect::<String>(),"status":result.status});
             db.execute(
@@ -218,7 +468,7 @@ pub(crate) fn list(store: &HostStore, room: &str) -> Result<Value, String> {
             result["text"] = json!(body);
             result["truncated"] = json!(truncated);
         }
-        tasks.push(json!({"id":id,"sessionId":session,"runId":run,"text":text,"createdAt":created,"status":status,"result":result,"approvals":[],"project":project_data(project)}));
+        tasks.push(json!({"id":id,"sessionId":session,"runId":run,"text":text,"createdAt":created,"status":status,"result":result,"approvals":[],"project":project_data(project),"conversation":metadata,"team":team_view,"execution":execution_view}));
     }
     Ok(json!({"tasks":tasks}))
 }
@@ -242,8 +492,54 @@ fn approval_data(record: &Value) -> Value {
         .or(input["toolCall"]["title"].as_str())
         .or(record["request"]["tool_name"].as_str())
         .unwrap_or("这项操作需要你确认");
+    if serde_json::to_vec(&input)
+        .map(|bytes| bytes.len())
+        .unwrap_or(usize::MAX)
+        > 24000
+    {
+        return json!({"title":"审批内容过长，请在电脑端查看","input":{},"truncated":true});
+    }
     json!({"title":title,"input":input,"question":input["questions"].is_array()})
 }
+fn assistant_work(store: &HostStore, session: &str) -> Result<Value, String> {
+    let page = crate::task_inbox::concierge::task_page(store, session, 0, 100)?;
+    let items:Vec<_>=page["items"].as_array().into_iter().flatten().map(|work|json!({"id":work["id"],"title":work["title"],"status":work["status"],"stage":work["stage"],"runId":work["runId"],"teamId":work["teamId"]})).collect();
+    Ok(json!({"items":items,"total":page["total"]}))
+}
+
+fn managed_runs(store: &HostStore, task: &Value) -> Result<Vec<String>, String> {
+    let mut runs = vec![str_arg(task, "runId")?.to_owned()];
+    let team_runs = |id: &str| -> Result<Vec<String>, String> {
+        Ok(crate::host_team::get(store, id)?
+            .active
+            .into_iter()
+            .map(|attempt| attempt.run_id)
+            .collect())
+    };
+    if task["conversation"]["executionKind"].is_string() {
+        if let Some(run) = store
+            .execution_get(&runs[0])?
+            .and_then(|value| value.run_id)
+        {
+            runs.push(run);
+        }
+    }
+    if task["conversation"]["mode"] == "team" {
+        runs.extend(team_runs(&runs[0])?);
+    }
+    if task["conversation"]["mode"] == "assistant" {
+        let work = assistant_work(store, str_arg(task, "sessionId")?)?;
+        for item in work["items"].as_array().into_iter().flatten() {
+            if let Some(id) = item["teamId"].as_str() {
+                runs.extend(team_runs(id)?);
+            } else if let Some(id) = item["runId"].as_str() {
+                runs.push(id.into());
+            }
+        }
+    }
+    Ok(runs)
+}
+
 pub async fn dispatch(
     app: &AppHandle,
     room: &str,
@@ -251,6 +547,21 @@ pub async fn dispatch(
     args: Value,
 ) -> Result<Value, String> {
     match method {
+        "native_upload_begin"
+        | "native_upload_chunk"
+        | "native_upload_finish"
+        | "native_upload_remove" => {
+            let owner = app.clone();
+            let room = room.to_owned();
+            let method = method.to_owned();
+            tauri::async_runtime::spawn_blocking(move || {
+                let hub = owner.state::<Hub>();
+                let _lock = hub.save_lock.blocking_lock();
+                uploads::dispatch(&hub.file, &room, &method, &args)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
         "native_run" => {
             let owner = app.clone();
             let room = room.to_owned();
@@ -262,18 +573,34 @@ pub async fn dispatch(
             .await
             .map_err(|e| e.to_string())??;
             crate::host_execution::publish(app, events);
-            crate::host_queue_runtime::start(
-                app.clone(),
-                value["sessionId"].as_str().unwrap().into(),
-            );
+            if value["conversation"]["mode"] == "team" {
+                crate::host_team_runtime::start(
+                    app.clone(),
+                    value["runId"].as_str().unwrap().into(),
+                );
+            } else if value["conversation"]["executionKind"].is_string() {
+                crate::host_execution::start(app.clone(), value["runId"].as_str().unwrap().into());
+            } else {
+                crate::host_queue_runtime::start(
+                    app.clone(),
+                    value["sessionId"].as_str().unwrap().into(),
+                );
+            }
             Ok(value)
         }
-        "native_tasks" => {
+        "native_tasks" | "native_run_status" => {
+            let filter = if method == "native_run_status" {
+                Some(str_arg(&args, "runId")?.to_owned())
+            } else {
+                None
+            };
             let store = app.state::<Hub>().host.clone();
             let room = room.to_owned();
-            let mut value = tauri::async_runtime::spawn_blocking(move || list(&store, &room))
-                .await
-                .map_err(|e| e.to_string())??;
+            let mut value = tauri::async_runtime::spawn_blocking(move || {
+                list_filtered(&store, &room, filter.as_deref())
+            })
+            .await
+            .map_err(|e| e.to_string())??;
             let runs = app
                 .state::<Hub>()
                 .runs
@@ -282,24 +609,45 @@ pub async fn dispatch(
                 .values()
                 .cloned()
                 .collect::<Vec<_>>();
+            if runs.is_empty() {
+                return Ok(value);
+            }
+            let mut approval_budget = 90_000usize;
             for task in value["tasks"].as_array_mut().unwrap() {
-                if let Some(run) = runs.iter().find(|r| task["runId"] == r.request.run_id) {
-                    task["approvals"] = json!(run
-                        .approvals
-                        .lock()
+                let mut approvals = Vec::new();
+                let store = app.state::<Hub>().host.clone();
+                let descriptor = task.clone();
+                let authorized_runs =
+                    tauri::async_runtime::spawn_blocking(move || managed_runs(&store, &descriptor))
                         .await
-                        .iter()
-                        .map(|(id, data)| json!({"id":id,"data":approval_data(data)}))
-                        .collect::<Vec<_>>());
-                    task["status"] = json!(if task["approvals"]
-                        .as_array()
-                        .is_some_and(|a| !a.is_empty())
-                    {
-                        "approval"
-                    } else {
-                        "running"
-                    });
+                        .map_err(|e| e.to_string())??;
+                for run in runs
+                    .iter()
+                    .filter(|run| authorized_runs.contains(&run.request.run_id))
+                {
+                    for (id, data) in run.approvals.lock().await.iter() {
+                        let mut data = approval_data(data);
+                        let size = serde_json::to_vec(&data)
+                            .map(|bytes| bytes.len())
+                            .unwrap_or(usize::MAX);
+                        if size > approval_budget {
+                            data = json!({"title":"审批详情超出当前列表容量，请在电脑端查看","input":{},"truncated":true});
+                        } else {
+                            approval_budget -= size;
+                        }
+                        approvals.push(json!({"id":id,"runId":run.request.run_id,"data":data}));
+                        if approvals.len() >= 20 {
+                            break;
+                        }
+                    }
+                    if approvals.len() >= 20 {
+                        break;
+                    }
                 }
+                if !approvals.is_empty() {
+                    task["status"] = json!("approval");
+                }
+                task["approvals"] = json!(approvals);
             }
             Ok(value)
         }
@@ -319,20 +667,125 @@ pub async fn dispatch(
                         .map(|v| json!({"id":v["id"],"name":v["name"]}))
                         .collect::<Vec<_>>()
                 };
-                Ok(json!({"agents":select("agents"),"workspaces":select("workspaces"),"profiles":select("profiles"),"composerCatalog":true}))
+                Ok(json!({"agents":select("agents"),"workspaces":select("workspaces"),"profiles":select("profiles"),"roles":composer::roles(&s).map(|role|json!({"id":role["id"],"name":role["name"]})).take(100).collect::<Vec<_>>(),"assistantAgentId":s["lumoSettings"]["agentId"],"providerInstances":s["providerInstances"].as_array().into_iter().flatten().take(100).map(|item|json!({"id":item["id"],"agentId":item["agentId"],"name":item["name"]})).collect::<Vec<_>>(),"composerCatalog":true,"conversations":true,"attachments":true}))
             })
             .await
             .map_err(|e| e.to_string())?
         }
-        "native_composer" => {
+        "native_session_read" | "native_assistant_work" => {
             let owner = app.clone();
+            let room = room.to_owned();
+            let method = method.to_owned();
             tauri::async_runtime::spawn_blocking(move || {
                 let hub = owner.state::<Hub>();
-                let snapshot = {
+                let _lock = hub.save_lock.blocking_lock();
+                if method == "native_session_read" {
+                    conversation::read(&hub.host, &hub.file, &room, &args)
+                } else {
+                    let id = str_arg(&args, "sessionId")?;
+                    conversation::owned(&hub.host.connection()?, &room, id)?;
+                    assistant_work(&hub.host, id)
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        "native_models" => {
+            let state = app.state::<Hub>();
+            let owner = app.clone();
+            let params = args.clone();
+            let (snapshot, mut agent, cwd) = tauri::async_runtime::spawn_blocking(move || {
+                let hub = owner.state::<Hub>();
+                let _lock = hub.save_lock.blocking_lock();
+                let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
+                let id = str_arg(&params, "agentId")?;
+                let saved = composer::agent(&snapshot, id)?;
+                let agent: crate::types::Agent =
+                    serde_json::from_value(saved.clone()).map_err(|_| "Agent 配置无效")?;
+                let cwd = optional_id(&params, "workspaceId")?
+                    .map(|id| {
+                        composer::workspace(&snapshot, id).and_then(composer::workspace_directory)
+                    })
+                    .transpose()?
+                    .map(|path| path.to_string_lossy().into_owned());
+                Ok::<_, String>((snapshot, agent, cwd))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            agent.instance_id = optional_id(&args, "providerInstanceId")?.map(str::to_owned);
+            if let Some(instance) = &agent.instance_id {
+                if !snapshot["providerInstances"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|value| value["id"] == *instance && value["agentId"] == agent.id)
+                {
+                    return Err("账号实例不可用".into());
+                }
+            }
+            let protocol = agent.protocol.clone();
+            let native = crate::discover_agent_models(
+                state,
+                agent,
+                cwd,
+                optional_id(&args, "reasoningModel")?.map(str::to_owned),
+            )
+            .await;
+            let (models,error)=match native {
+                Ok(models)=>(models.into_iter().take(250).map(|model|json!({"id":model["id"],"name":model["name"],"isDefault":model["isDefault"],"supportedReasoningEfforts":model["supportedReasoningEfforts"],"defaultReasoningEffort":model["defaultReasoningEffort"]})).collect::<Vec<_>>(),None),
+                Err(_)=>(vec![],Some("无法读取 Agent 模型目录，可选择已保存的模型")),
+            };
+            let profiles: Vec<_> = if crate::engine::provider_capabilities(&protocol)
+                .map(|c| c.custom_models)
+                .unwrap_or(false)
+            {
+                snapshot["profiles"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(100)
+                    .map(|value| json!({"id":value["id"],"name":value["name"]}))
+                    .collect()
+            } else {
+                vec![]
+            };
+            let efforts: Vec<_> = if protocol == "codex" {
+                ["low", "medium", "high", "xhigh"]
+                    .iter()
+                    .map(|value| json!({"reasoningEffort":value}))
+                    .collect()
+            } else {
+                vec![]
+            };
+            Ok(
+                json!({"native":models,"profiles":profiles,"reasoningEfforts":efforts,"error":error}),
+            )
+        }
+        "native_composer" => {
+            let owner = app.clone();
+            let room = room.to_owned();
+            tauri::async_runtime::spawn_blocking(move || {
+                let hub = owner.state::<Hub>();
+                let mut snapshot = {
                     let _lock = hub.save_lock.blocking_lock();
                     crate::host_snapshot::load(&hub.file, &hub.host)?
                 };
-                composer::catalog(&snapshot, &args)
+                composer::refresh_resources(&mut snapshot, str_arg(&args, "workspaceId")?)?;
+                let mut catalog = composer::catalog(&snapshot, &args)?;
+                if let Some(session_id) = optional_id(&args, "sessionId")? {
+                    let _lock = hub.save_lock.blocking_lock();
+                    let history = conversation::read(&hub.host, &hub.file, &room, &json!({"sessionId":session_id,"limit":30}))?;
+                    if history["workspaceId"] != args["workspaceId"] {return Err("会话不属于当前项目".into());}
+                    let mentions = catalog["mentions"].as_array_mut().unwrap();
+                    for message in history["messages"].as_array().into_iter().flatten().rev() {
+                        if !matches!(message["role"].as_str(),Some("user"|"assistant")) {continue;}
+                        let text = message["text"].as_str().unwrap_or_default();
+                        if text.trim().is_empty() {continue;}
+                        mentions.push(json!({"id":format!("message:{}",message["id"].as_str().unwrap_or_default()),
+                          "name":text.chars().take(70).collect::<String>(),"kind":"message","description":message["name"]}));
+                    }
+                }
+                Ok(catalog)
             })
             .await
             .map_err(|e| e.to_string())?
@@ -375,45 +828,165 @@ pub async fn dispatch(
                 Ok(json!({"id":project["id"],"name":project["name"]}))
             }
         }
-        "native_stop" | "native_approval" => {
+        "native_stop" | "native_approval" | "native_resume" | "native_team_control" => {
             let id = str_arg(&args, "id")?.to_owned();
-            let key = room.to_owned();
+            let room_key = room.to_owned();
             let store = app.state::<Hub>().host.clone();
-            let (session, run) = tauri::async_runtime::spawn_blocking(move || {
-                store
-                    .connection()?
-                    .query_row(
-                        "SELECT session_id,run_id FROM remote_tasks WHERE id=?1 AND room=?2",
-                        params![id, key],
-                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                    )
-                    .map_err(|_| String::from("任务不属于这台配对设备"))
-            })
-            .await
-            .map_err(|e| e.to_string())??;
-            if method == "native_stop" {
-                crate::host_queue_runtime::host_queue_control(
-                    app.clone(),
-                    app.state::<Hub>(),
-                    format!("remote.stop.{}", uuid::Uuid::new_v4()),
-                    session,
-                    "pause".into(),
-                    None,
-                    None,
-                )
-                .await?;
-                let _ = crate::stop_agent(app.clone(), run).await;
-            } else {
+            let (session,run,metadata,message,revision)=tauri::async_runtime::spawn_blocking(move||{
+                store.connection()?.query_row("SELECT t.session_id,COALESCE(j.run_id,json_extract(j.document,'$.request.runId'),t.run_id),t.conversation,t.message_id,q.revision FROM remote_tasks t LEFT JOIN host_queue q ON q.message_id=t.message_id LEFT JOIN host_queue_jobs j ON j.message_id=t.message_id WHERE t.id=?1 AND t.room=?2",params![id,room_key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,String>(3)?,r.get::<_,Option<i64>>(4)?))).map_err(|_|"任务不属于这台配对设备".to_owned())
+            }).await.map_err(|e|e.to_string())??;
+            let metadata = project_data(metadata);
+            if method == "native_approval" {
+                let task = json!({"sessionId":session,"runId":run,"conversation":metadata});
+                let target = optional_id(&args, "runId")?.unwrap_or(&run);
+                let store = app.state::<Hub>().host.clone();
+                let authorized =
+                    tauri::async_runtime::spawn_blocking(move || managed_runs(&store, &task))
+                        .await
+                        .map_err(|e| e.to_string())??;
+                if !authorized.iter().any(|id| id == target) {
+                    return Err("审批不属于此任务".into());
+                }
                 crate::respond_approval(
                     app.clone(),
                     app.state::<Hub>(),
-                    run,
+                    target.into(),
                     str_arg(&args, "approvalId")?.into(),
                     args["allow"].as_bool().ok_or("审批结果无效")?,
                     args["answer"].as_str().map(str::to_owned),
                     None,
                 )
                 .await?;
+            } else if metadata["executionKind"].is_string() {
+                let action = match method {
+                    "native_stop" => "pause",
+                    "native_resume" => "resume",
+                    _ => str_arg(&args, "action")?,
+                };
+                let command = format!(
+                    "remote.execution.{}",
+                    host_store::fingerprint(&json!([room, uuid::Uuid::new_v4()]))
+                );
+                if action == "guide" {
+                    let text = str_arg(&args, "text")?;
+                    if text.len() > 80000 {
+                        return Err("补充内容过长".into());
+                    }
+                    let user = json!({"id":format!("{command}-user"),"role":"user","name":"你","time":host_store::now(),"blocks":[{"id":format!("{command}-body"),"type":"text","text":text}]});
+                    return Ok(crate::host_execution::host_execution_guide(
+                        app.clone(),
+                        app.state::<Hub>(),
+                        run,
+                        session,
+                        user,
+                    )
+                    .await?
+                    .unwrap_or(json!({"ok":true})));
+                }
+                if !matches!(action, "pause" | "resume" | "clear") {
+                    return Err("不支持的持续任务操作".into());
+                }
+                return crate::host_execution::host_execution_control(
+                    app.clone(),
+                    app.state::<Hub>(),
+                    command,
+                    run,
+                    session,
+                    action.into(),
+                )
+                .await;
+            } else if metadata["mode"] == "team" {
+                let action = match method {
+                    "native_stop" => "pause",
+                    "native_resume" => "resume",
+                    _ => str_arg(&args, "action")?,
+                };
+                let command = optional_id(&args, "requestId")?
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                let command = format!(
+                    "remote.team.{}",
+                    host_store::fingerprint(&json!([room, command]))
+                );
+                if action == "respond" {
+                    let response = crate::host_team::governance::Response {
+                        interaction_id: str_arg(&args, "interactionId")?.into(),
+                        answer: args["answer"].as_str().unwrap_or_default().into(),
+                        approve: args["allow"] == true,
+                        member: None,
+                    };
+                    crate::host_team_runtime::host_team_respond(
+                        app.clone(),
+                        app.state::<Hub>(),
+                        command,
+                        run,
+                        session,
+                        response,
+                    )
+                    .await?;
+                    return Ok(json!({"ok":true}));
+                }
+                if !matches!(action, "pause" | "resume" | "guide") {
+                    return Err("不支持的团队控制操作".into());
+                }
+                let user = if action == "guide" {
+                    let text = str_arg(&args, "text")?;
+                    if text.len() > 80000 {
+                        return Err("补充内容过长".into());
+                    }
+                    Some(
+                        json!({"id":format!("{command}-user"),"role":"user","name":"你","time":args["time"].as_u64().unwrap_or(0),"blocks":[{"id":format!("{command}-body"),"type":"text","text":text}]}),
+                    )
+                } else {
+                    None
+                };
+                crate::host_team_runtime::host_team_control(
+                    app.clone(),
+                    app.state::<Hub>(),
+                    command,
+                    run,
+                    session,
+                    action.into(),
+                    user,
+                )
+                .await?;
+                return Ok(json!({"ok":true}));
+            } else {
+                if method == "native_team_control" {
+                    return Err("当前任务不是团队".into());
+                }
+                let action = if method == "native_resume" {
+                    "resume"
+                } else {
+                    "pause"
+                };
+                let command = optional_id(&args, "requestId")?
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                let command = format!(
+                    "remote.queue.{}",
+                    host_store::fingerprint(&json!([room, command]))
+                );
+                let selected_revision = if action == "resume" {
+                    args["revision"]
+                        .as_u64()
+                        .or(revision.map(|value| value as u64))
+                } else {
+                    None
+                };
+                crate::host_queue_runtime::host_queue_control(
+                    app.clone(),
+                    app.state::<Hub>(),
+                    command,
+                    session,
+                    action.into(),
+                    (action == "resume").then_some(message),
+                    selected_revision,
+                )
+                .await?;
+                if method == "native_stop" {
+                    let _ = crate::stop_agent(app.clone(), run).await;
+                }
             }
             Ok(json!({"ok":true}))
         }

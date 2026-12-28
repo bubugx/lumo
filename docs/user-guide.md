@@ -113,7 +113,32 @@ lumo host stop
 
 `lumo host composer --workspace PROJECT_ID --agent AGENT_ID` 列出该项目的自定义命令和可引用项。提交任务时可直接输入 `/命令 参数`，重复使用 `--resource` 引用已保存的规则、Skill、知识库或 MCP，也可用 `--role` 指定一个已保存的角色，并沿用该角色的执行器和模型配置。
 
-手机端在「后台执行」选择项目和 Agent 后，输入 `/` 选择项目命令，输入 `@` 引用已保存的资源或单个角色。手机端可以处理由该配对提交的后台任务审批。管家会话、团队协作、文件上传及完整会话历史仍通过桌面会话操作。
+Host 会重新扫描项目和共享资源目录，并保留已保存资源的启停状态。CLI 可用 `--resource file:README.md` 引用项目文件，或用 `--resource directory:docs` 引用目录。手机端通过 `@` 选择这些引用，文件会按桌面附件的方式复制到会话资料目录。已有后台会话还可以通过 `@` 引用原会话中的历史消息。手机可使用附件按钮上传本地文件或图片，分块上传支持重试。
+
+### 多轮终端会话与持续任务 <!-- conversations -->
+
+```sh
+lumo chat --project /srv/repos/app --agent codex
+lumo host tasks --json
+lumo chat --session SESSION_ID
+lumo run --session SESSION_ID --model MODEL_ID "继续验收"
+lumo host history SESSION_ID
+```
+
+`chat` 是逐行交互式终端会话。输入 `/help` 查看命令，`/new` 新建会话，`/open SESSION_ID` 恢复会话，`/model` 查看模型列表，`/model MODEL_ID` 切换原生模型，`/model default` 恢复默认，`/profile PROFILE_ID` 选用自定义模型，`/account` 和 `/effort` 可调整账号与思考深度。用 `/refs` 查看引用和项目命令，`/use 引用ID` 为下一条消息添加引用。任务等待审批时，先用 `/status` 查看具体审批 ID，再用 `/approve APPROVAL_ID yes` 或 `no` 回应。
+
+`/goal 目标` 创建单 Agent 持续目标，`/loop 5m 任务` 创建定时循环（10 秒至 24 小时）。循环提交后立即返回回执。用 `lumo host task-status RUN_ID` 查询状态，用 `lumo host cancel TASK_ID` 暂停、`lumo host resume TASK_ID` 继续，`lumo host end TASK_ID` 结束持续任务。在 `chat` 中可用 `/cancel`、`/resume`、`/end`。
+
+### 管家和角色协作 <!-- execution-modes -->
+
+```sh
+lumo run --project /srv/repos/app --mode assistant "整理待办并派发项目任务"
+lumo run --project /srv/repos/app --mode team "安排开发和独立复核"
+lumo host work SESSION_ID
+lumo host guide TASK_ID "补充验收要求"
+```
+
+管家和团队使用执行端已保存的模型、Agent 与角色配置。手机在任务模式菜单选择「后台管家」或「后台角色协作」，提交后可继续原会话，查看管家派发、团队阶段及待确认事项。普通后台会话可切换 Agent、模型和账号。任务审批限定在提交该任务的配对设备，CLI 提交的任务通过本机终端审批。
 
 ### 在 Linux 服务器上常驻 <!-- systemd -->
 
@@ -134,7 +159,7 @@ journalctl --user -u lumo-headless-host.service -f
 
 配对后，在执行电脑退出桌面端，启动 Headless Host。Host 会从同一份配置恢复已授权的连接，客户端通过配置的 Lumo 中继接入。手机端可在新建会话中选「后台执行」，选择执行电脑上的项目和 Agent，随后查看结果和处理审批。桌面控制端可看到已添加设备和连接状态，完整桌面会话、桌面协作界面及远程屏幕依赖执行端桌面应用或图形环境。
 
-此前从未配对的服务器需要先通过桌面端完成授权。CLI 暂无配对码生成、模型切换或交互式 TUI 命令。
+此前从未配对的服务器需要先通过桌面端完成授权。交互式 CLI 当前采用逐行终端界面。跨会话引用、任意文本选区引用、MCP 首次安装与 OAuth、完整桌面工作台及跨设备任务协作仍需相应客户端入口。
 
 - [手机和电脑配对](https://lumo.org.cn/docs/guide/mobile)
 - [多电脑协作](https://lumo.org.cn/docs/guide/multi-computer)

@@ -324,9 +324,13 @@ function Choice({
 export function BackgroundTaskReply({
   task,
   deviceId,
+  work,
+  showResult = true,
   onUpdate,
 }: {
   task: NativeRemoteTask;
+  work?: import("@lumo/protocol/remote-types").BackgroundWork[];
+  showResult?: boolean;
   deviceId: string;
   onUpdate: () => void;
 }) {
@@ -334,6 +338,8 @@ export function BackgroundTaskReply({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
+  const [guidance, setGuidance] = useState("");
+  const [teamAnswer, setTeamAnswer] = useState("");
   async function action(method: string, args: Record<string, unknown> = {}) {
     setBusy(true);
     setError("");
@@ -355,7 +361,7 @@ export function BackgroundTaskReply({
         <Text style={d.label}>{localize("后台执行", "Run in background")}</Text>
         <Text style={d.badge}>{statusLabels[task.status] || task.status}</Text>
       </View>
-      {!!task.result?.text && (
+      {showResult && !!task.result?.text && (
         <>
           <Text selectable numberOfLines={expanded ? undefined : 3} style={d.body}>
             {task.result.text}
@@ -386,18 +392,138 @@ export function BackgroundTaskReply({
       )}
       {task.approvals.map((approval) => (
         <Approval
-          key={approval.id}
+          key={approval.runId + ":" + approval.id}
           approval={approval}
           busy={busy}
           onDecision={(allow, answer) =>
             void action("native_approval", {
               approvalId: approval.id,
+              runId: approval.runId,
               allow,
               answer,
             })
           }
         />
       ))}
+      {task.team?.tasks.map((step) => (
+        <View key={step.id} style={d.row}>
+          <Text style={[d.body, { flex: 1 }]}>{step.title}</Text>
+          <Text style={d.caption}>{statusLabels[step.status] || step.status}</Text>
+        </View>
+      ))}
+      {!!task.team?.detail && <Text style={d.caption}>{task.team.detail}</Text>}
+      {!!work?.length &&
+        work.map((item) => (
+          <View key={item.id} style={d.row}>
+            <Text style={[d.body, { flex: 1 }]}>{item.title}</Text>
+            <Text style={d.caption}>{statusLabels[item.status] || item.status}</Text>
+          </View>
+        ))}
+      {task.team?.interaction && (
+        <View style={d.approval}>
+          <Text style={d.body}>{task.team.interaction.question}</Text>
+          {task.team.interaction.options?.map((option) => (
+            <Choice
+              key={option}
+              label={option}
+              selected={teamAnswer === option}
+              onPress={() => setTeamAnswer(option)}
+            />
+          ))}
+          <ThemedTextInput
+            accessibilityLabel={localize("团队确认回复", "Team response")}
+            value={teamAnswer}
+            onChangeText={setTeamAnswer}
+            style={d.input}
+          />
+          <View style={{ flexDirection: "row", gap: 10 }}>
+            <Action
+              compact
+              title={localize("拒绝", "Decline")}
+              secondary
+              disabled={busy}
+              onPress={() =>
+                void action("native_team_control", {
+                  action: "respond",
+                  interactionId: task.team!.interaction!.id,
+                  allow: false,
+                  answer: teamAnswer,
+                })
+              }
+            />
+            <Action
+              compact
+              title={localize("确认", "Confirm")}
+              disabled={
+                busy ||
+                task.team.interaction.kind === "create_role" ||
+                task.team.interaction.truncated
+              }
+              onPress={() =>
+                void action("native_team_control", {
+                  action: "respond",
+                  interactionId: task.team!.interaction!.id,
+                  allow: true,
+                  answer: teamAnswer,
+                })
+              }
+            />
+          </View>
+        </View>
+      )}
+      {task.execution && (
+        <Text style={d.caption}>
+          {task.execution.kind === "goal"
+            ? localize("持续目标", "Goal")
+            : localize("循环任务", "Loop")}{" "}
+          · {localize("已执行", "Iterations")} {task.execution.iterations}
+          {task.execution.detail ? " · " + task.execution.detail : ""}
+        </Text>
+      )}
+      {(task.team || task.execution) &&
+        ["running", "paused", "waiting", "approval", "error"].includes(task.status) && (
+          <View style={{ gap: 8 }}>
+            <ThemedTextInput
+              accessibilityLabel={localize("补充团队要求", "Additional team guidance")}
+              value={guidance}
+              onChangeText={setGuidance}
+              style={d.input}
+            />
+            <Action
+              compact
+              title={localize("发送补充", "Send guidance")}
+              secondary
+              disabled={busy || !guidance.trim()}
+              onPress={() =>
+                void action("native_team_control", {
+                  action: "guide",
+                  text: guidance,
+                  time: Date.now(),
+                })
+              }
+            />
+          </View>
+        )}
+      {(task.team || task.execution
+        ? ["paused", "error", ...(task.execution ? ["waiting"] : [])].includes(task.status)
+        : ["cancelled", "interrupted", "error"].includes(task.status)) && (
+        <Action
+          compact
+          title={localize("继续任务", "Resume task")}
+          disabled={busy}
+          onPress={() => void action("native_resume")}
+        />
+      )}
+      {task.execution &&
+        ["running", "paused", "waiting", "approval", "error"].includes(task.status) && (
+          <Action
+            compact
+            secondary
+            title={localize("结束持续任务", "End goal or loop")}
+            disabled={busy}
+            onPress={() => void action("native_team_control", { action: "clear" })}
+          />
+        )}
       {["queued", "running", "approval"].includes(task.status) && (
         <Action
           compact
@@ -482,6 +608,7 @@ function Approval({
           }
           disabled={
             busy ||
+            approval.data.truncated === true ||
             questions.some((q, i) => !answers[q.id || q.question || q.header || String(i)]?.trim())
           }
           onPress={() => onDecision(true, questions.length ? JSON.stringify(answers) : undefined)}

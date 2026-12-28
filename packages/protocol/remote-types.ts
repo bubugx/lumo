@@ -20,16 +20,49 @@ export type RemoteAvailability = {
   nativeTasks: boolean;
   checkedAt: number;
 };
+export type BackgroundMode = "single" | "assistant" | "team";
+export type BackgroundConversation = {
+  mode: BackgroundMode;
+  executionKind?: "goal" | "loop";
+  agentId: string;
+  profileId?: string | null;
+  nativeModel?: string | null;
+  providerInstanceId?: string | null;
+  reasoningEffort?: string | null;
+};
+export type BackgroundWork = { id: string; title: string; status: string; stage?: string };
 export type NativeRemoteTask = {
   id: string;
   sessionId: string;
   runId: string;
   project?: { id: string; name: string } | null;
+  conversation?: BackgroundConversation | null;
+  execution?: {
+    id: string;
+    kind: "goal" | "loop";
+    status: string;
+    iterations: number;
+    nextRun?: number | null;
+    detail?: string | null;
+  } | null;
+  team?: {
+    id: string;
+    status: string;
+    detail?: string;
+    tasks: { id: string; title: string; roleId: string; phase: string; status: string }[];
+    interaction?: {
+      id: string;
+      kind: string;
+      question: string;
+      options?: string[];
+      truncated?: boolean;
+    } | null;
+  } | null;
   text: string;
   createdAt: number;
   status: string;
   result: { text: string; status: string; truncated?: boolean } | null;
-  approvals: { id: string; data: Record<string, unknown> }[];
+  approvals: { id: string; runId?: string; data: Record<string, unknown> }[];
 };
 export type MobileAttachment = {
   id: string;

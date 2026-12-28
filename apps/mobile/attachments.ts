@@ -9,6 +9,7 @@ export async function pickAttachments(
   existing: MobileAttachment[],
   onFile: (file: MobileAttachment) => void,
   progress: (value: string) => void,
+  background = false,
 ) {
   const deviceId = connection.state.activeDeviceId;
   if (!deviceId) throw Error(localize("请先选择电脑", "Choose a computer first"));
@@ -56,7 +57,7 @@ export async function pickAttachments(
         check();
       });
     }
-    return connection.requestToDevice<T>(deviceId, method, args);
+    return connection.requestToDevice<T>(deviceId, background ? "native_" + method : method, args);
   };
   const selection = await DocumentPicker.getDocumentAsync({
     multiple: true,

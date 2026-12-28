@@ -228,7 +228,15 @@ impl HostStore {
         rows.map(|raw| serde_json::from_str(&raw.map_err(database)?).map_err(database))
             .collect()
     }
-    pub fn execution_submit(&self, mut spec: Spec) -> Result<(Workflow, Vec<StoredEvent>), String> {
+    pub fn execution_submit(&self, spec: Spec) -> Result<(Workflow, Vec<StoredEvent>), String> {
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database)?;
+        let result = Self::execution_submit_on(&tx, spec)?;
+        tx.commit().map_err(database)?;
+        Ok(result)
+    }
+
+    pub(crate) fn execution_submit_on(tx: &rusqlite::Transaction<'_>, mut spec: Spec) -> Result<(Workflow, Vec<StoredEvent>), String> {
         crate::engine::validate_request(&spec.request)?;
         let task = &mut spec.execution;
         if task.id.is_empty()
@@ -257,11 +265,7 @@ impl HostStore {
         let id = task_id(&spec).to_owned();
         let session = spec.request.session_id.clone();
         let hash = fingerprint(&payload);
-        let mut db = self.connection()?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(database)?;
-        crate::host_store::ensure_dispatch_open(&tx, &session)?;
+        crate::host_store::ensure_dispatch_open(tx, &session)?;
         if let Some((old_hash, kind)) = tx
             .query_row(
                 "SELECT fingerprint,kind FROM host_commands WHERE command_id=?1",
@@ -314,8 +318,7 @@ impl HostStore {
             restart_requested: false,
             baseline: None,
         };
-        let events = write(&tx, &workflow, None)?;
-        tx.commit().map_err(database)?;
+        let events = write(tx, &workflow, None)?;
         Ok((workflow, events))
     }
     pub fn execution_update(
@@ -580,11 +583,15 @@ impl HostStore {
     /// Queue dispatch already owns a transaction. Read the receipt and output
     /// from that snapshot instead of repeatedly opening independent readers.
     pub(crate) fn execution_result_in(db: &rusqlite::Connection, run: &str) -> Result<Option<TurnResult>, String> {
+        Self::execution_observation_in(db, run, false)
+    }
+
+    pub(crate) fn execution_observation_in(db: &rusqlite::Connection, run: &str, include_active: bool) -> Result<Option<TurnResult>, String> {
         let status: Option<String> = db.query_row("SELECT status FROM host_commands WHERE command_id=?1", [run], |r| r.get(0)).optional().map_err(database)?;
         let Some(status) = status else {
             return Ok(None);
         };
-        if ["accepted", "running"].contains(&status.as_str()) {
+        if !include_active && ["accepted", "running"].contains(&status.as_str()) {
             return Ok(None);
         }
         let mut query=db.prepare("SELECT kind,data FROM host_events WHERE command_id=?1 AND kind IN ('agent.text','agent.session','agent.goal','agent.done') ORDER BY sequence").map_err(database)?;

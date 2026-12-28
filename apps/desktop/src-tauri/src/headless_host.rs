@@ -120,7 +120,8 @@ async fn dispatch(app: &AppHandle, method: &str, params: Value) -> Result<Value,
                     "remote_tasks_v1",
                     "event_replay_v1",
                     "background_runs_v1",
-                    "native_composer_v1"
+                    "native_composer_v1",
+                    "native_conversations_v1"
                 ]
             }))
         }
@@ -136,6 +137,7 @@ async fn dispatch(app: &AppHandle, method: &str, params: Value) -> Result<Value,
         "host.catalog" => {
             remote_tasks::dispatch(app, "local-host", "native_catalog", json!({})).await
         }
+        "host.models" => remote_tasks::dispatch(app, "local-host", "native_models", params).await,
         "host.composer" => {
             remote_tasks::dispatch(app, "local-host", "native_composer", params).await
         }
@@ -154,16 +156,26 @@ async fn dispatch(app: &AppHandle, method: &str, params: Value) -> Result<Value,
         }
         "task.list" => remote_tasks::dispatch(app, "local-host", "native_tasks", json!({})).await,
         "run.status" => {
-            let run_id = params["runId"].as_str().ok_or("缺少 runId")?;
             let tasks =
-                remote_tasks::dispatch(app, "local-host", "native_tasks", json!({})).await?;
+                remote_tasks::dispatch(app, "local-host", "native_run_status", params).await?;
             Ok(tasks["tasks"]
                 .as_array()
-                .into_iter()
-                .flatten()
-                .find(|task| task["runId"] == run_id)
+                .and_then(|tasks| tasks.first())
                 .cloned()
                 .unwrap_or(Value::Null))
+        }
+        "session.read" => {
+            remote_tasks::dispatch(app, "local-host", "native_session_read", params).await
+        }
+        "assistant.work" => {
+            remote_tasks::dispatch(app, "local-host", "native_assistant_work", params).await
+        }
+        "run.approval" => {
+            remote_tasks::dispatch(app, "local-host", "native_approval", params).await
+        }
+        "run.resume" => remote_tasks::dispatch(app, "local-host", "native_resume", params).await,
+        "team.control" => {
+            remote_tasks::dispatch(app, "local-host", "native_team_control", params).await
         }
         "event.replay" => {
             let cursor = params["cursor"].as_u64().unwrap_or(0);

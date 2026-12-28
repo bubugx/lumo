@@ -89,8 +89,18 @@ async function stop() {
 try {
   await mkdir(join(root, "credentials"), { recursive: true, mode: 0o700 });
   await mkdir(project);
+  await writeFile(join(project, "notes.md"), "HEADLESS_TEAM_NOTE\n");
   await mkdir(join(project, ".agents/commands"), { recursive: true });
   await writeFile(join(project, ".agents/commands/inspect.md"), "QA_COMMAND_EXPANDED $ARGUMENTS");
+  await mkdir(join(project, ".lumo/skills/qa"), { recursive: true });
+  await mkdir(join(project, ".lumo/mcp"), { recursive: true });
+  await writeFile(join(project, ".lumo/skills/qa/SKILL.md"), "QA_SKILL_EXPLICIT");
+  await writeFile(
+    join(project, ".lumo/mcp/qa.json"),
+    JSON.stringify({
+      mcpServers: { qa_composer: { command: process.execPath, args: [] } },
+    }),
+  );
   await writeFile(
     join(root, "workspace.json"),
     JSON.stringify({
@@ -107,7 +117,18 @@ try {
           hasKey: true,
         },
       ],
+      lumoSettings: { agentId: "assistant-fixture", confirmDispatch: false },
       roles: [
+        ...[
+          ["role0", "产品负责人"],
+          ["role1", "执行成员"],
+          ["role3", "独立复核"],
+        ].map(([id, name]) => ({
+          id,
+          name,
+          identity: "Team verification",
+          agentId: "team-fixture",
+        })),
         { id: "qa-role", name: "QA reviewer", agentId: "fixture", identity: "QA_ROLE_IDENTITY" },
       ],
       resources: [
@@ -149,6 +170,21 @@ try {
           command: process.execPath,
           args: [join(repository, "apps/desktop/tests/fixtures/remote-availability-peer.mjs")],
           env: { LUMO_QA_RUN_LOG: launches, LUMO_QA_COMPOSER: "1" },
+        },
+        {
+          id: "team-fixture",
+          name: "Team",
+          protocol: "codex",
+          command: process.execPath,
+          args: [join(repository, "apps/desktop/tests/fixtures/team-peer.mjs")],
+          env: { LUMO_QA_TEAM_LOG: join(temporary, "team.jsonl"), LUMO_QA_TEAM_PROJECT: project },
+        },
+        {
+          id: "assistant-fixture",
+          name: "Assistant",
+          protocol: "acp",
+          command: process.execPath,
+          args: [join(repository, "apps/desktop/tests/fixtures/acp-lumo-peer.mjs")],
         },
         ...(realCodex
           ? [{ id: "qa-codex", name: "Codex QA", protocol: "codex", command: realCodex, args: [] }]
@@ -266,12 +302,21 @@ try {
   checks.push("Task survives SIGTERM and restart with a single Agent launch");
   const scope = { workspaceId: created.id, agentId: "fixture" };
   const catalog = await phone.request("native_composer", scope);
-  assert.deepEqual(catalog.commands, [
-    { id: "command:inspect", name: "inspect", description: "项目自定义命令" },
-  ]);
   assert.deepEqual(
-    catalog.mentions.map(({ id }) => id),
-    ["qa-role", "resource:qa-skill", "resource:qa-mcp"],
+    catalog.commands.map((command) => command.name),
+    ["inspect", "goal", "loop"],
+  );
+  assert.deepEqual(
+    catalog.mentions.map(({ id }) => id).sort(),
+    [
+      "role0",
+      "role1",
+      "role3",
+      "qa-role",
+      "resource:qa-skill",
+      "resource:qa-mcp",
+      "file:notes.md",
+    ].sort(),
   );
   assert.doesNotMatch(JSON.stringify(catalog), /QA_COMMAND_EXPANDED|QA_SKILL_EXPLICIT|mcpServers/);
   await assert.rejects(
@@ -288,9 +333,9 @@ try {
       ...scope,
       requestId: randomUUID(),
       text: "Verify",
-      mode: "team",
+      mode: "unknown",
     }),
-    /只支持单 Agent/,
+    /执行模式无效/,
   );
   checks.push(
     "Background composer exposes only in-scope metadata and rejects unsupported mode and foreign references",
@@ -331,6 +376,79 @@ try {
     "--json",
   ]);
   assert.deepEqual(JSON.parse(listed.stdout), catalog);
+  await mkdir(join(project, ".lumo/skills/fresh"), { recursive: true });
+  await writeFile(
+    join(project, ".lumo/skills/fresh/SKILL.md"),
+    "---\nname: fresh-test\ndescription: QA\n---\nFRESH",
+  );
+  const refreshed = await phone.request("native_composer", scope);
+  assert.ok(refreshed.mentions.some((item) => item.name === "fresh-test"));
+  await rm(join(project, ".lumo/skills/fresh"), { recursive: true });
+  assert.ok(
+    !(await phone.request("native_composer", scope)).mentions.some(
+      (item) => item.name === "fresh-test",
+    ),
+  );
+  await assert.rejects(
+    phone.request("native_run", {
+      ...scope,
+      requestId: randomUUID(),
+      text: "Read outside",
+      mentionIds: ["file:../host/workspace.json"],
+    }),
+    /不属于当前项目/,
+  );
+  const reference = await phone.request("native_run", {
+    ...scope,
+    requestId: randomUUID(),
+    text: "QA_FILE_CHECK",
+    mentionIds: ["file:notes.md"],
+  });
+  await waitFor("project file reference", async () => {
+    const { tasks } = await phone.request("native_tasks");
+    return tasks.some((item) => item.id === reference.id && item.result?.status === "succeeded");
+  });
+  assert.equal((await trace()).attachmentText, "HEADLESS_TEAM_NOTE\n");
+  checks.push(
+    "Host refreshes disk resources, removes deleted entries and admits only in-project file references",
+  );
+  const uploadId = randomUUID();
+  const fileData = Buffer.from("NATIVE_UPLOAD_TEST");
+  const chunk = { uploadId, offset: 0, data: fileData.toString("base64") };
+  await phone.request("native_upload_begin", {
+    uploadId,
+    name: "upload-qa.txt",
+    size: fileData.length,
+  });
+  await assert.rejects(secondPhone.request("native_upload_finish", { uploadId }), /不存在/);
+  assert.equal((await phone.request("native_upload_chunk", chunk)).received, fileData.length);
+  assert.equal((await phone.request("native_upload_chunk", chunk)).received, fileData.length);
+  const attachment = await phone.request("native_upload_finish", { uploadId });
+  assert.equal(attachment.name, "upload-qa.txt");
+  const uploaded = await phone.request("native_run", {
+    ...scope,
+    requestId: randomUUID(),
+    text: "QA_UPLOAD_CHECK",
+    uploadIds: [uploadId],
+  });
+  await phone.request("native_upload_remove", { uploadId });
+  await waitFor("uploaded attachment execution", async () => {
+    const task = (await phone.request("native_run_status", { runId: uploaded.runId })).tasks[0];
+    return task?.status === "completed";
+  });
+  assert.equal((await trace()).attachmentText, "NATIVE_UPLOAD_TEST");
+  const uploadedHistory = await phone.request("native_session_read", {
+    sessionId: uploaded.sessionId,
+  });
+  assert.ok(
+    uploadedHistory.messages.some((message) =>
+      message.attachments?.some((file) => file.name === "upload-qa.txt"),
+    ),
+  );
+  checks.push(
+    "Room-scoped resumable upload is copied into the executing conversation and retained after staging removal",
+  );
+
   const execution = await cli([
     "run",
     "--project",
@@ -387,6 +505,205 @@ try {
   assert.equal((await trace()).model, "qa-saved-model");
   checks.push(
     "CLI resolves a saved model profile without publishing its endpoint or credentials in the catalog",
+  );
+  const followup = JSON.parse(
+    (
+      await cli([
+        "run",
+        "--session",
+        JSON.parse(execution.stdout).sessionId,
+        "--json",
+        "Follow up on the earlier command",
+      ])
+    ).stdout,
+  );
+  assert.equal(followup.result.status, "succeeded");
+  const history = JSON.parse((await cli(["host", "history", followup.sessionId, "--json"])).stdout);
+  assert.ok(
+    history.messages.some((m) => m.role === "user" && m.text.includes("/inspect ARGUMENT")),
+  );
+  assert.ok(history.messages.some((m) => m.role === "user" && m.text.includes("Follow up")));
+  assert.equal(history.messages.filter((m) => m.role === "assistant").length, 2);
+  const page = JSON.parse(
+    (await cli(["host", "history", followup.sessionId, "--limit", "2", "--json"])).stdout,
+  );
+  const older = JSON.parse(
+    (
+      await cli([
+        "host",
+        "history",
+        followup.sessionId,
+        "--before",
+        String(page.before),
+        "--limit",
+        "2",
+        "--json",
+      ])
+    ).stdout,
+  );
+  assert.deepEqual(
+    [...older.messages, ...page.messages].map((m) => m.id),
+    history.messages.map((m) => m.id),
+  );
+  await assert.rejects(
+    secondPhone.request("native_session_read", { sessionId: submission.sessionId }),
+    /不属于/,
+  );
+  checks.push("Multi-turn CLI history retains both completed turns and room ownership is enforced");
+  const remoteContinuation = await phone.request("native_run", {
+    sessionId: submission.sessionId,
+    requestId: randomUUID(),
+    text: "Continue the earlier task",
+  });
+  const status = () => phone.request("native_run_status", { runId: remoteContinuation.runId });
+  await waitFor(
+    "remote continuation",
+    async () => (await status()).tasks[0]?.status === "completed",
+  );
+  const remoteHistory = await phone.request("native_session_read", {
+    sessionId: submission.sessionId,
+  });
+  assert.equal(remoteHistory.messages.filter((m) => m.role === "assistant").length, 2);
+  checks.push("Paired phone can resume the same durable session and read previous results");
+  const historyCatalog = await phone.request("native_composer", {
+    ...scope,
+    sessionId: submission.sessionId,
+  });
+  const historyReference = historyCatalog.mentions.find(
+    (item) => item.kind === "message" && item.name.startsWith("/inspect ARGUMENT"),
+  );
+  assert.ok(historyReference);
+  await assert.rejects(
+    secondPhone.request("native_composer", { ...scope, sessionId: submission.sessionId }),
+    /不属于/,
+  );
+  const quoted = await phone.request("native_run", {
+    sessionId: submission.sessionId,
+    requestId: randomUUID(),
+    text: "QA_HISTORY_CHECK",
+    mentionIds: [historyReference.id],
+  });
+  await waitFor(
+    "quoted message execution",
+    async () =>
+      (await phone.request("native_run_status", { runId: quoted.runId })).tasks[0]?.status ===
+      "completed",
+  );
+  assert.equal((await trace()).historyReference, true);
+  checks.push(
+    "History references are resolved from the owned conversation and included as quoted context",
+  );
+  const teamTask = await phone.request("native_run", {
+    ...scope,
+    requestId: randomUUID(),
+    mode: "team",
+    text: "CASE:simpletext inspect notes.md",
+  });
+  const teamResult = await waitFor(
+    "native team completion",
+    async () => {
+      const value = (await phone.request("native_run_status", { runId: teamTask.runId })).tasks[0];
+      if (value?.status === "error" || value?.status === "waiting" || value?.status === "paused")
+        throw Error(JSON.stringify(value));
+      return value?.status === "completed" && value;
+    },
+    90000,
+  );
+  assert.match(teamResult.result.text, /HEADLESS_TEAM_NOTE/);
+  const teamHistory = await phone.request("native_session_read", { sessionId: teamTask.sessionId });
+  assert.ok(
+    teamHistory.messages.some(
+      (message) => message.role === "assistant" && message.text.includes("HEADLESS_TEAM_NOTE"),
+    ),
+  );
+  assert.ok(
+    teamResult.team.tasks.some((task) => task.phase === "plan" && task.status === "completed"),
+  );
+  assert.ok(
+    teamResult.team.tasks.some((task) => task.phase === "review" && task.status === "completed"),
+  );
+  checks.push(
+    "Native team coordinator plans work, independent reviewer validates it and delivers the actual project result",
+  );
+  const assistant = await phone.request("native_run", {
+    ...scope,
+    requestId: randomUUID(),
+    mode: "assistant",
+    text: "HEADLESS_ASSISTANT_QA",
+  });
+  await waitFor(
+    "assistant delegated work",
+    async () => {
+      const work = await phone.request("native_assistant_work", { sessionId: assistant.sessionId });
+      const parent = (await phone.request("native_run_status", { runId: assistant.runId }))
+        .tasks[0];
+      if (parent?.status === "error" || parent?.status === "failed")
+        throw Error(JSON.stringify({ parent, work }));
+      if (parent?.status === "approval") {
+        for (const approval of parent.approvals) {
+          await phone.request("native_approval", {
+            id: assistant.id,
+            runId: approval.runId,
+            approvalId: approval.id,
+            allow: true,
+          });
+        }
+      }
+      return work.items.some(
+        (item) => item.title === "Headless child QA" && item.status === "succeeded",
+      );
+    },
+    90000,
+  );
+  checks.push(
+    "Native assistant dispatches a real child execution and exposes its owned durable work receipt",
+  );
+  const goal = JSON.parse(
+    (await cli(["run", "--project", project, "--agent", "fixture", "--json", "QA_GOAL /goal"]))
+      .stdout,
+  );
+  assert.equal(goal.status, "completed", JSON.stringify(goal));
+  assert.match(goal.result.text, /QA_GOAL_COMPLETE/);
+  const goalHistory = JSON.parse((await cli(["host", "history", goal.sessionId, "--json"])).stdout);
+  assert.ok(
+    goalHistory.messages.some(
+      (message) => message.role === "assistant" && message.text.includes("QA_GOAL_COMPLETE"),
+    ),
+  );
+  const loop = JSON.parse(
+    (await cli(["run", "--project", project, "--agent", "fixture", "--json", "/loop 10s QA_LOOP"]))
+      .stdout,
+  );
+  assert.equal(loop.conversation.executionKind, "loop");
+  await waitFor("first loop turn", async () => {
+    const status = JSON.parse((await cli(["host", "task-status", loop.runId, "--json"])).stdout);
+    return status.execution?.iterations >= 1;
+  });
+  await cli(["host", "cancel", loop.id, "--json"]);
+  assert.equal(
+    JSON.parse((await cli(["host", "task-status", loop.runId, "--json"])).stdout).status,
+    "paused",
+  );
+  await cli(["host", "resume", loop.id, "--json"]);
+  await cli(["host", "end", loop.id, "--json"]);
+  assert.equal(
+    JSON.parse((await cli(["host", "task-status", loop.runId, "--json"])).stdout).status,
+    "cancelled",
+  );
+  checks.push("Native /goal completes and /loop supports durable pause, resume and end");
+  const chat = spawn(binary, ["chat", "--session", followup.sessionId], {
+    env: { ...process.env, LUMO_HOST_DATA_ROOT: root },
+  });
+  let chatText = "";
+  chat.stdout.on("data", (chunk) => (chatText += chunk));
+  chat.stderr.on("data", (chunk) => (chatText += chunk));
+  chat.stdin.end("/model default\nTerminal conversation follow-up\n/history\n/exit\n");
+  assert.deepEqual(await once(chat, "exit"), [0, null], chatText);
+  assert.match(chatText, /RECOVERY_COMPLETE/);
+  assert.match(chatText, /Terminal conversation follow-up/);
+  assert.equal((await trace()).model, undefined);
+  checks.push(
+    "Interactive CLI restores a session, resets model selection, sends another turn and displays history",
   );
   if (realCodex) {
     const real = await phone.request("native_run", {

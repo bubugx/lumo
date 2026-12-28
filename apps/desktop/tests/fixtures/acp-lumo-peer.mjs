@@ -145,6 +145,28 @@ async function run(params) {
       assert.match(state.objective, /外部插件事件/);
       await call("lumo_goal", { action: "complete", revision: state.revision });
       output = "PLUGIN_PUSH_NATIVE_OK";
+    } else if (prompt.includes("HEADLESS_ASSISTANT_QA")) {
+      const state = await read("lumo_state");
+      const projects = await read("lumo_projects");
+      const workspace = projects.items.find((item) => item.name === "Relay test project");
+      assert.ok(workspace);
+      const work = await read("lumo_task");
+      if (!work.items.length) {
+        await call("lumo_dispatch", {
+          kind: "session",
+          requestId: "headless-qa",
+          title: "Headless child QA",
+          instruction: "Inspect the sample project",
+          roleId: "qa-role",
+          workspaceIds: [workspace.id],
+        });
+        output = "HEADLESS_ASSISTANT_DISPATCHED";
+      } else {
+        const entry = await read("lumo_task", { id: work.items[0].id });
+        assert.equal(entry.status, "succeeded");
+        await call("lumo_goal", { action: "complete", revision: state.revision });
+        output = "HEADLESS_ASSISTANT_COMPLETE";
+      }
     } else if (current.startsWith("PERSONAL_TOOLS_QA ")) {
       output = await verifyPersonalTools({
         tool,

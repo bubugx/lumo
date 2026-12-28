@@ -29,6 +29,11 @@ const COMMAND_GROUPS: &[CommandGroup] = &[
         run: crate::headless_cli::run_task,
     },
     CommandGroup {
+        name: "chat",
+        configure: crate::headless_cli::chat_command,
+        run: crate::headless_cli::chat,
+    },
+    CommandGroup {
         name: "skill",
         configure: crate::skills::cli::command,
         run: crate::skills::cli::run,

@@ -113,7 +113,32 @@ Use the desktop app to set up an agent first. The CLI's `--agent` selects the ex
 
 Run `lumo host composer --workspace PROJECT_ID --agent AGENT_ID` to list project commands and references. Submit `/command arguments` to run a project command, repeat `--resource` to reference saved rules, skills, knowledge, or MCP configurations, or pass `--role` to use a saved role with its own executor and model.
 
-On a phone, select a project and agent in **Background** mode. Type `/` to choose a project command or `@` to reference saved resources or one role. A paired phone can respond to approvals for background tasks submitted from that pairing. Use desktop conversations for Assistant conversations, team collaboration, file uploads, and full conversation history.
+The Host rescans project and shared resources, retaining saved enablement settings. Use `--resource file:README.md` to reference a project file or `--resource directory:docs` to reference a directory. On a phone, type `@` to select references. Files are copied into conversation storage using the desktop attachment preparation process. In an existing background conversation, use `@` to reference earlier messages. The phone attachment button supports local files and images with retryable chunk uploads.
+
+### Multi-turn terminal conversations and recurring tasks <!-- conversations -->
+
+```sh
+lumo chat --project /srv/repos/app --agent codex
+lumo host tasks --json
+lumo chat --session SESSION_ID
+lumo run --session SESSION_ID --model MODEL_ID "Continue verification"
+lumo host history SESSION_ID
+```
+
+`chat` is an interactive line-oriented terminal conversation. Enter `/help` for commands, `/new` for a new conversation, `/open SESSION_ID` to restore a conversation, `/model` to list models, `/model MODEL_ID` to select a native model, `/model default` to reset it, and `/profile PROFILE_ID` to select a custom model. Use `/account` and `/effort` to change account and reasoning depth. Use `/refs` to list references and commands, then add a reference to the next message with `/use REFERENCE_ID`. When an approval is pending, use `/status` to find its ID and `/approve APPROVAL_ID yes` or `no` to respond.
+
+`/goal OBJECTIVE` starts a persistent single-Agent goal. `/loop 5m TASK` schedules repeated execution (10 seconds to 24 hours) and returns a receipt immediately. Inspect the run using `lumo host task-status RUN_ID`, pause with `lumo host cancel TASK_ID`, resume with `lumo host resume TASK_ID`, and end with `lumo host end TASK_ID`. In chat, use `/cancel`, `/resume`, and `/end`.
+
+### Assistant and role collaboration <!-- execution-modes -->
+
+```sh
+lumo run --project /srv/repos/app --mode assistant "Organize tasks and delegate the project work"
+lumo run --project /srv/repos/app --mode team "Coordinate implementation and independent review"
+lumo host work SESSION_ID
+lumo host guide TASK_ID "Add acceptance requirements"
+```
+
+Assistant and team execution use saved agents, models, and roles on the executing Host. On a phone, choose **Background Assistant** or **Background team** in the mode menu. Return to the same conversation to view delegated work, team stages, and pending approvals. Ordinary background conversations support agent, model, and account selection. A paired phone can respond to approvals for tasks submitted from that pairing. Local CLI tasks use local CLI approval commands.
 
 ### Keep the Host running on Linux <!-- systemd -->
 
@@ -134,7 +159,7 @@ Before the first connection, open **Settings → Devices & collaboration** on th
 
 After pairing, quit the desktop app on the executing computer and start the Host. It restores authorized connections from the same configuration, and clients connect through the configured Lumo relay. On a phone, choose **Run in background** in a new conversation, select a project and agent from the executing computer, and check the result or respond to approvals. A desktop controller can see saved devices and their connection status. The full remote workbench and desktop collaboration views require the desktop app on the executing computer, and remote screen control requires a graphical session.
 
-Use the desktop app for initial pairing. The CLI currently offers command-based use with no pairing generator, model switch, or interactive TUI.
+Use the desktop app for initial pairing. Interactive CLI uses a line-oriented terminal interface. Cross-conversation and arbitrary text-selection references, initial MCP installation and OAuth, the full desktop workbench, and cross-device delegation still require their corresponding client entry points.
 
 - [Pair a phone with a computer](https://lumo.org.cn/docs/guide/mobile)
 - [Work across computers](https://lumo.org.cn/docs/guide/multi-computer)
