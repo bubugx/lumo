@@ -24,7 +24,7 @@ jobs:
   macos:
     name: build (${{ matrix.platform }}, recovery)
     environment: macos-release
-    runs-on: macos-15-intel
+    runs-on: ${{ vars.LUMO_MACOS_INTEL_RUNNER || 'macos-15-intel' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false

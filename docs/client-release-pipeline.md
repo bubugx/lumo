@@ -81,7 +81,7 @@ Linux x86-64 和 ARM64 各发布一个桌面版 AppImage，以及 Server 的 `.d
 | `LUMO_PUBLIC_ORIGIN` | 客户端内嵌服务与官网的 HTTPS origin |
 | `LUMO_UPDATER_PUBLIC_KEY` | 已分发客户端使用的 Tauri / Minisign 公钥，继续沿用现有密钥 |
 | `LUMO_MACOS_ARM64_RUNNER` | 可选；留空使用 `LUMO_MACOS_INTEL_RUNNER`，两者都为空时使用 `macos-26-intel` 交叉构建。只有确认本仓库可获得原生 ARM runner 后，才设置为 `macos-26` 等已验证标签 |
-| `LUMO_MACOS_INTEL_RUNNER` | 统一选择 Intel 原生验证、Intel 构建及默认 ARM 交叉构建主机；未设置为 `macos-26-intel`，本仓库已验证备用 `macos-15-intel` |
+| `LUMO_MACOS_INTEL_RUNNER` | 统一选择 Intel 原生验证、Intel 构建、默认 ARM 交叉构建以及 Apple 签名与恢复作业的 runner；未设置为 `macos-26-intel`，本仓库已验证备用 `macos-15-intel` |
 
 配置以下 Actions Secrets：
 

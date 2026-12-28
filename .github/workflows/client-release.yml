@@ -416,7 +416,7 @@ jobs:
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'push' && github.ref == format('refs/tags/{0}', needs.plan.outputs.tag)))
     environment: macos-release
-    runs-on: macos-15-intel
+    runs-on: ${{ vars.LUMO_MACOS_INTEL_RUNNER || 'macos-15-intel' }}
     timeout-minutes: 45
     permissions:
       contents: read
