@@ -10,6 +10,7 @@ const brandedAgents = new Set([
   "gemini",
   "hermes",
   "kimi",
+  "kimi-code",
   "kiro",
   "omp",
   "openclaude",

@@ -19,6 +19,8 @@ use tokio::{
     time::{timeout, Duration},
 };
 
+#[path = "engine_cline.rs"]
+mod cline;
 #[path = "provider_context.rs"]
 pub(crate) mod context;
 #[path = "providers/mod.rs"]
@@ -113,6 +115,8 @@ pub struct Process {
     finalizer: Mutex<Option<tokio::task::JoinHandle<()>>>,
     driver_started: AtomicBool,
     acp_prompt_started: AtomicBool,
+    acp_output_received: AtomicBool,
+    acp_cancel_sent: AtomicBool,
     acp_prompt_warning: std::sync::Mutex<Option<String>>,
     driver_done: watch::Sender<bool>,
     lease_returned: watch::Sender<bool>,
@@ -172,8 +176,31 @@ impl Process {
     async fn stop_probe(&self) {
         let mut exited = self.connection.exited.subscribe();
         let _ = self.cancel.send(true);
+        self.cancel_acp_prompt().await;
         self.connection.close();
         let _ = exited.wait_for(|exited| *exited).await;
+    }
+    async fn cancel_acp_prompt(&self) {
+        if self.request.agent.protocol != "acp"
+            || !self.acp_prompt_started.load(Ordering::Acquire)
+            || *self.driver_done.borrow()
+        {
+            return;
+        }
+        if !self.acp_cancel_sent.swap(true, Ordering::AcqRel) {
+            let session = self.thread.lock().await.clone();
+            // The ACP process can be a viewer of a shared desktop daemon.
+            // Killing that viewer does not cancel work owned by the daemon.
+            let _ = timeout(
+                Duration::from_secs(1),
+                self.write(json!({
+                    "jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}
+                })),
+            )
+            .await;
+        }
+        let mut driver = self.driver_done.subscribe();
+        let _ = timeout(Duration::from_secs(3), driver.wait_for(|done| *done)).await;
     }
     async fn authorize_dispatch(&self) -> Result<(), String> {
         if *self.done.borrow() || *self.cancel.borrow() {
@@ -335,7 +362,7 @@ impl Process {
         #[cfg(test)]
         let started = std::time::Instant::now();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
         if let Err(error) = self
             .write(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
@@ -348,8 +375,15 @@ impl Process {
         let receive = async {
             tokio::select! {
                 biased;
-                result = rx => result.map_err(|_| "Agent 连接已关闭".to_string())?,
-                _ = cancellation.wait_for(|cancelled| *cancelled) => Err("任务已停止，协议请求已取消".to_string()),
+                result = &mut rx => result.map_err(|_| "Agent 连接已关闭".to_string())?,
+                _ = async { let _ = cancellation.wait_for(|cancelled| *cancelled).await; } => {
+                    if self.request.agent.protocol == "acp" && method == "session/prompt" {
+                        // Keep the prompt response routable while the supervisor
+                        // sends session/cancel and waits for the owner to settle.
+                        let _ = timeout(Duration::from_secs(4), &mut rx).await;
+                    }
+                    Err("任务已停止，协议请求已取消".to_string())
+                },
             }
         };
         let result = if let Some(s) = seconds {
@@ -563,6 +597,20 @@ impl Process {
     }
 }
 pub async fn discover_models(
+    agent: Agent,
+    cwd: String,
+    path: String,
+    state_root: Option<String>,
+    reasoning_model: Option<String>,
+) -> Result<Vec<Value>, String> {
+    if let Some(catalog) =
+        crate::desktop_agents::cline::catalog(&agent, Some(std::path::Path::new(&cwd)))?
+    {
+        return cline::discover(agent, cwd, path, state_root, reasoning_model, catalog).await;
+    }
+    discover_models_single(agent, cwd, path, state_root, reasoning_model).await
+}
+async fn discover_models_single(
     mut agent: Agent,
     cwd: String,
     path: String,
@@ -1070,6 +1118,7 @@ async fn launch_context_mode(
         key.clone()
     };
     let mut cmd = Command::new(&req.agent.command);
+    let native_bridge = crate::desktop_agents::is_bridge(&req.agent);
     crate::cli_process::hide_console(&mut cmd);
     adapter.configure_prefix(&mut cmd, &req)?;
     cmd.args(&req.agent.args)
@@ -1111,6 +1160,11 @@ async fn launch_context_mode(
         // continue to be attached to the actual thread through MCP.
         cmd.args(["-c", "web_search=\"disabled\""]);
     }
+    let mut native_secrets = crate::desktop_agents::configure(&mut cmd, &req.agent, req.native_model.as_deref())?;
+    let cline_mcp = crate::desktop_agents::cline_mcp::configure(&mut cmd, &req)?;
+    if let Some(settings) = &cline_mcp {
+        native_secrets.extend(settings.secrets.iter().cloned());
+    }
     if let Some(profile) = &req.profile {
         let secret = process_key.clone().unwrap_or_default();
         let excluded = req
@@ -1147,6 +1201,7 @@ async fn launch_context_mode(
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>();
+    secrets.extend(native_secrets);
     if let Some(token) = process_key {
         if !secrets.contains(&token) {
             secrets.push(token)
@@ -1256,8 +1311,12 @@ async fn launch_context_mode(
                 let _ = timeout(Duration::from_secs(5), kill.status()).await;
             }
         }
+        if native_bridge && exit.is_none() {
+            let _ = timeout(Duration::from_millis(4500), child.wait()).await;
+        }
         let _ = child.kill().await;
         let _ = child.wait().await;
+        drop(cline_mcp);
         drop(scratch);
         drop(generation);
         link.exited.send_replace(true);
@@ -1373,6 +1432,8 @@ fn make_process(
         finalizer: Mutex::new(None),
         driver_started: AtomicBool::new(false),
         acp_prompt_started: AtomicBool::new(false),
+        acp_output_received: AtomicBool::new(false),
+        acp_cancel_sent: AtomicBool::new(false),
         acp_prompt_warning: Default::default(),
         driver_done: watch::channel(false).0,
         lease_returned: watch::channel(false).0,
@@ -1425,6 +1486,10 @@ fn supervise_turn(p: Arc<Process>, pool_key: Option<(String, String)>) {
             }
             p.connection.exited.send_replace(true);
         }
+        let cancelled = *cancel.borrow();
+        if cancelled {
+            p.cancel_acp_prompt().await;
+        }
         if !*p.done.borrow() {
             p.finish(json!({"status":"cancelled"}));
         }
@@ -1445,7 +1510,13 @@ fn supervise_turn(p: Arc<Process>, pool_key: Option<(String, String)>) {
         if reusable {
             let thread = p.thread.lock().await.clone();
             let (identity, slot) = pool_key.unwrap();
-            crate::provider_connections::release(p.connection.clone(), identity, slot, thread, p.request.action.as_deref() == Some("textDraft"));
+            crate::provider_connections::release(
+                p.connection.clone(),
+                identity,
+                slot,
+                thread,
+                p.request.action.as_deref() == Some("textDraft"),
+            );
         } else {
             p.connection.close();
         }

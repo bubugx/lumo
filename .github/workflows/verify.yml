@@ -104,6 +104,24 @@ jobs:
         run: node scripts/verify-native.mjs plugin_push
       - name: Verify Git operations
         run: node scripts/verify-native.mjs 'plugin_git::'
+      - name: Verify desktop Agent runtime selection
+        run: node scripts/verify-native.mjs desktop_agents
+      - name: Verify ACP session cancellation and history
+        run: node scripts/verify-native.mjs engine::tests::acp_history
+      - name: Verify Cline MCP lifecycle
+        run: node scripts/verify-native.mjs engine::tests::cline_mcp
+      - name: Verify Kimi Code ACP resources
+        run: node scripts/verify-native.mjs engine::tests::kimi_code
+      - name: Verify Kimi chat ACP sessions
+        run: node scripts/verify-native.mjs engine::tests::kimi_chat
+      - name: Verify Pi Roam MCP lifecycle
+        run: node scripts/verify-native.mjs engine::tests::pi_roam_mcp
+      - name: Verify native account login plans
+        run: node scripts/verify-native.mjs provider_accounts::tests
+      - name: Verify Agent installer catalog
+        run: node scripts/verify-native.mjs cli_catalog::tests
+      - name: Verify native Agent history sources
+        run: node scripts/verify-native.mjs agent_history::tests
       - name: Verify Agent installation lifecycle
         run: node scripts/verify-native.mjs 'cli_install::'
       - name: Verify Agent installation performance budgets

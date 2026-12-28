@@ -254,7 +254,25 @@ pub(super) async fn apply(p: &Process, session: &str, state: &mut Value) -> Resu
         return Err("思考深度标识无效。".into());
     }
     let is_cursor = crate::cursor_models::is_cursor(&request.agent);
+    if agent == "cline"
+        && request
+            .native_model
+            .as_deref()
+            .is_some_and(|model| crate::desktop_agents::cline::split_model(model).is_none())
+        && crate::desktop_agents::cline::catalog(
+            &request.agent,
+            Some(std::path::Path::new(&request.cwd)),
+        )?
+        .is_some()
+    {
+        return Err("Cline 已配置多个供应商，请刷新模型列表并重新选择带供应商名称的模型。".into());
+    }
     let explicit = request.native_model.as_deref().map(|model| {
+        let model = if agent == "cline" {
+            crate::desktop_agents::cline::split_model(model).map_or(model, |(_, model)| model)
+        } else {
+            model
+        };
         if is_cursor && model == "auto" {
             "default"
         } else {

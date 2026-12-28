@@ -16,6 +16,7 @@ pub(crate) fn append_user_cli_paths(paths: &mut Vec<PathBuf>, home: &std::path::
         ".local/share/mise/shims",
         ".bun/bin",
         ".local/share/pnpm",
+        ".kimi-code/bin",
     ] {
         let candidate = home.join(folder);
         if !paths.contains(&candidate) {
@@ -144,6 +145,23 @@ pub(crate) async fn prepare_agent_launch(agent: &mut Agent, base: &str) -> Resul
             agent.command = command;
         } else {
             crate::zcode_desktop::prepare(agent)?;
+        }
+        return Ok(search);
+    }
+    if crate::desktop_agents::default_agent(agent) {
+        let local = std::env::join_paths(local_agent_path(base))
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if let Some(command) = resolve_command(&agent.command, &local) {
+            crate::desktop_agents::resolved(agent, command)?;
+            return Ok(local);
+        }
+        let search = refreshed_agent_path(base).await;
+        if let Some(command) = resolve_command(&agent.command, &search) {
+            crate::desktop_agents::resolved(agent, command)?;
+        } else {
+            crate::desktop_agents::prepare(agent)?;
         }
         return Ok(search);
     }

@@ -47,19 +47,56 @@ fn harness_checks_both_supported_node_lines() {
     assert!(!version_at_least("v22.9.0", "22.19"));
 }
 
-#[cfg(windows)]
-async fn windows_node_plan(agent: &str, path: &str) -> Plan {
+async fn node_plan(agent: &str, path: &str) -> Plan {
     let mut review = plan();
     review.agent_id = agent.into();
     let catalog = Catalog::bundled().unwrap();
     let (_, method) = catalog
-        .select(agent, "managed-npm", "windows", std::env::consts::ARCH)
+        .select(agent, "managed-npm", system(), std::env::consts::ARCH)
         .unwrap();
     prepare(method.node.as_deref(), path, &mut review)
         .await
         .unwrap();
     assert!(review.blockers.is_empty());
     review
+}
+
+#[tokio::test]
+async fn kimi_code_uses_private_node_below_the_official_npm_minimum() {
+    let temp = crate::data_paths::scratch(&format!("kimi-node-{}", uuid::Uuid::new_v4())).unwrap();
+    let root = temp.path();
+    let path = root.to_str().unwrap();
+    for (version, reuse) in [
+        ("22.19.0", false),
+        ("24.14.9", false),
+        ("24.15.0-rc.1", false),
+        ("24.15.0", true),
+        ("24.24.0", true),
+    ] {
+        if cfg!(windows) {
+            write_executable(&root.join("node.cmd"), &format!("@echo v{version}\r\n")).unwrap();
+            let versions = json!({"npm":"11.0.0", "node":version});
+            write_executable(&root.join("npm.cmd"), &format!("@echo {versions}\r\n")).unwrap();
+        } else {
+            write_executable(&root.join("node"), &format!("#!/bin/sh\necho v{version}\n")).unwrap();
+            write_executable(&root.join("npm"), "#!/bin/sh\necho 11.0.0\n").unwrap();
+        }
+        let review = node_plan("kimi-code", path).await;
+        if reuse {
+            assert!(review.node_runtime.is_none(), "{version}");
+            for name in ["node", "npm"] {
+                assert_eq!(
+                    review.dependencies[name],
+                    crate::resolve_command(name, path).unwrap()
+                );
+            }
+        } else {
+            assert!(review.dependencies.is_empty(), "{version}");
+            let runtime = review.node_runtime.expect("private Node and npm");
+            assert!(node_matches(&runtime.version, "24.15.0"));
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]
@@ -83,25 +120,19 @@ async fn windows_checks_both_path_node_and_the_node_used_by_npm_cmd() {
     ).unwrap();
     let path = std::env::join_paths([&first, &full]).unwrap();
     let path = path.to_str().unwrap();
-    let review = windows_node_plan("dsh", path).await;
+    let review = node_plan("dsh", path).await;
     assert!(review.node_runtime.is_some());
     assert!(review.dependencies.is_empty());
-    assert!(windows_node_plan("openclaude", path)
-        .await
-        .node_runtime
-        .is_none());
+    assert!(node_plan("openclaude", path).await.node_runtime.is_none());
 
     node(&full, "22.22.1");
-    assert!(windows_node_plan("openclaude", path)
-        .await
-        .node_runtime
-        .is_some());
-    assert!(windows_node_plan("pi", path).await.node_runtime.is_none());
+    assert!(node_plan("openclaude", path).await.node_runtime.is_some());
+    assert!(node_plan("pi", path).await.node_runtime.is_none());
 
     node(&full, "24.24.0");
     for agent in ["dsh", "openclaude", "pi", "codex"] {
         for search in [full.to_str().unwrap(), path] {
-            let review = windows_node_plan(agent, search).await;
+            let review = node_plan(agent, search).await;
             assert!(review.node_runtime.is_none(), "{agent}");
             for name in ["node", "npm"] {
                 assert_eq!(
@@ -112,12 +143,12 @@ async fn windows_checks_both_path_node_and_the_node_used_by_npm_cmd() {
         }
     }
     node(&first, "25.1.0");
-    assert!(windows_node_plan("dsh", path).await.node_runtime.is_some());
+    assert!(node_plan("dsh", path).await.node_runtime.is_some());
     for invalid in ["24.22.1-rc.0", "24.24.bad", "24.24"] {
         for (front, npm) in [(invalid, "24.24.0"), ("24.24.0", invalid)] {
             node(&first, front);
             node(&full, npm);
-            let review = windows_node_plan("openclaude", path).await;
+            let review = node_plan("openclaude", path).await;
             assert!(review.node_runtime.is_some(), "PATH {front}, npm {npm}");
             assert!(review.dependencies.is_empty());
         }
@@ -132,7 +163,7 @@ async fn windows_falls_back_when_npm_cannot_confirm_its_runtime() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("node.cmd"), "@echo v24.24.0\r\n").unwrap();
     let path = root.to_str().unwrap();
-    assert!(windows_node_plan("dsh", path).await.node_runtime.is_some());
+    assert!(node_plan("dsh", path).await.node_runtime.is_some());
     for (output, code) in [
         ("11.0.0", 0),
         (r#"{"npm":"11.0.0","dependencies":{"node":"24.24.0"}}"#, 0),
@@ -145,7 +176,7 @@ async fn windows_falls_back_when_npm_cannot_confirm_its_runtime() {
             "@echo off\r\nif \"%~1\"==\"--version\" (echo 11.0.0& exit /b 0)\r\necho {output}\r\nexit /b {code}\r\n"
         )).unwrap();
         for agent in ["dsh", "openclaude"] {
-            let review = windows_node_plan(agent, path).await;
+            let review = node_plan(agent, path).await;
             assert!(review.node_runtime.is_some(), "{agent}: {output}");
             assert!(review.dependencies.is_empty());
         }

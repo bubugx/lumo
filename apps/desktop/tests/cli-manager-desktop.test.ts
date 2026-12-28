@@ -2,13 +2,18 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import catalog from "../src-tauri/resources/cli-installers.json";
 import { CliManager } from "../src/components/CliManager";
 import { setLanguagePreference } from "../src/lib/i18n";
 import type { Detection } from "../src/lib/types";
 
 const { hub, call } = vi.hoisted(() => ({
   hub: {
-    agents: [{ id: "opencode", name: "OpenCode" }],
+    agents: [
+      { id: "opencode", name: "OpenCode" },
+      { id: "kimi", name: "Kimi" },
+      { id: "kimi-code", name: "Kimi Code" },
+    ],
     detections: [] as Detection[],
   },
   call: vi.fn(),
@@ -22,6 +27,9 @@ vi.mock("../src/lib/store", () => ({
 vi.mock("../src/lib/bridge", async (original) => ({
   ...(await original<typeof import("../src/lib/bridge")>()),
   call,
+}));
+vi.mock("../src/components/ProviderAccounts", () => ({
+  ProviderAccounts: ({ agent }: { agent: { id: string } }) => `Login: ${agent.id}`,
 }));
 
 const method = {
@@ -51,12 +59,79 @@ async function openManager(detection: Detection, discovered = false) {
     if (command === "installation_tasks") return [];
     throw new Error(command);
   });
+  return renderManager(id);
+}
+
+async function renderManager(initialAgent: string) {
   const root = createRoot(document.createElement("div"));
   await act(async () => {
-    root.render(createElement(CliManager, { initialAgent: id, onClose: vi.fn() }));
+    root.render(createElement(CliManager, { initialAgent, onClose: vi.fn() }));
   });
   return root;
 }
+
+it.each([
+  { initialAgent: "kimi-code", installed: false },
+  { initialAgent: "kimi-code", installed: true },
+  { initialAgent: "kimi", installed: true },
+])("shows one Kimi Code installer after upgrade: %o", async ({ initialAgent, installed }) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  await setLanguagePreference("zh-CN");
+  hub.detections = [
+    { id: "kimi", installed: true, desktopBundle: true, readiness: "ready" },
+    { id: "kimi-code", installed, readiness: "login_required" },
+  ];
+  const legacy = { agentId: "kimi", methodId: "managed-npm", managed: true, version: "2.10.0" };
+  call.mockImplementation(async (command, args) => {
+    if (command === "cli_install_catalog")
+      return { system: "macos", architecture: "aarch64", catalog };
+    if (command === "cli_install_inventory")
+      return { installations: installed ? [legacy] : [], discovered: [] };
+    if (command === "installation_tasks") return [];
+    if (command === "cli_install_plan")
+      return { ...args, packages: {}, dependencies: {}, blockers: [], notice: "" };
+    throw new Error(command);
+  });
+  const root = await renderManager(initialAgent);
+  const rows = () => document.querySelectorAll(".cli-installer-list button");
+  const click = async (text: string) => {
+    const button = [...document.querySelectorAll("button")].find((b) => b.textContent === text);
+    expect(button, text).toBeDefined();
+    await act(async () => button!.click());
+  };
+  try {
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain("Kimi Code");
+    expect(rows()[0].querySelector("small")?.textContent).toBe(installed ? "2.10.0" : "可安装");
+    expect(document.querySelector(".cli-install-detail h3")?.textContent).toBe("Kimi Code");
+    if (installed) {
+      expect(document.querySelector(".cli-install-current")?.textContent).toContain("2.10.0");
+      await click("检查更新计划");
+      expect(call).toHaveBeenCalledWith(
+        "cli_install_plan",
+        expect.objectContaining({ agentId: "kimi", methodId: "managed-npm", action: "update" }),
+      );
+      await click("登录账号");
+      expect(document.body.textContent).toContain("Login: kimi-code");
+    } else {
+      await click("检查安装计划");
+      expect(call).toHaveBeenCalledWith(
+        "cli_install_plan",
+        expect.objectContaining({
+          agentId: "kimi",
+          methodId: "official-installer",
+          action: "install",
+        }),
+      );
+    }
+    await click(installed ? "可安装" : "已安装");
+    expect(rows()).toHaveLength(0);
+  } finally {
+    await act(async () => root.unmount());
+    await setLanguagePreference("system");
+    vi.unstubAllGlobals();
+  }
+});
 
 it.each(["zh-CN", "en"] as const)(
   "distinguishes a desktop agent from an optional CLI (%s)",

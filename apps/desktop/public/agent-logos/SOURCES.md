@@ -7,3 +7,5 @@
 - [oh-my-pi icon](https://github.com/can1357/oh-my-pi/blob/4428cb0c569f19507cea63d0390d4e2ba7706771/site/public/favicon-192x192.png) from the project site assets.
 - [Pi icon](https://pi.dev/favicon.svg) from the project site.
 - Cline, CodeBuddy, Cursor, DeepSeek Harness, Gemini CLI, Hermes Agent, Kimi, Kiro, OpenClaude, OpenCode, Qwen Code and ZCode use the published brand artwork distributed in [Orca's Agent icons](https://github.com/stablyai/orca/tree/b9b1e81e65dab4e72fba77459de5e025c84c7164/src/shared/agent-icons).
+
+- Kimi Code uses the official Kimi Code Desktop application icon from the [Kimi Code download](https://code.kimi.com/kimi-code/desktop/download/KimiCode-mac-arm64.dmg).

@@ -58,12 +58,21 @@ impl ProviderAdapter for Acp {
             if init["protocolVersion"] != 1 {
                 return Err("ACP 版本不兼容".into());
             }
-            let mcp = crate::mcp::normalize(
-                &r.mcp_servers,
-                "acp",
-                Some(&init["agentCapabilities"]["mcpCapabilities"]),
-                |message| p.emit("notice", json!({"message":message})),
-            );
+            let mcp = if crate::desktop_agents::cline_mcp::uses_settings(r) {
+                vec![]
+            } else {
+                let capabilities = if r.agent.id == "kimi-code" {
+                    json!({"http":true,"sse":true})
+                } else {
+                    init["agentCapabilities"]["mcpCapabilities"].clone()
+                };
+                crate::mcp::normalize(
+                    &r.mcp_servers,
+                    "acp",
+                    Some(&capabilities),
+                    |message| p.emit("notice", json!({"message":message})),
+                )
+            };
             let mut params = json!({"cwd":r.cwd,"mcpServers":mcp});
             let result = if let Some(id) = &p.reused_thread {
                 json!({"sessionId":id})
@@ -119,8 +128,17 @@ impl ProviderAdapter for Acp {
             let stop_reason = result["stopReason"].as_str();
             let diagnostic = product.acp_prompt_error(stop_reason, warning.as_deref());
             let outcome = match (stop_reason, diagnostic) {
+                _ if *p.cancel.borrow() => json!({"status":"cancelled"}),
                 (Some("cancelled"), _) => json!({"status":"cancelled"}),
                 (_, Some(error)) => json!({"status":"error","error":error}),
+                (Some("end_turn"), None)
+                    if r.agent.id == "cline" && !p.acp_output_received.load(Ordering::Acquire) =>
+                {
+                    json!({
+                        "status":"error",
+                        "error":"Cline 未返回正文或工具调用。请在 Cline 中确认所选模型可用，检查模型额度与运行日志，然后刷新模型列表后重试。"
+                    })
+                }
                 (Some("end_turn"), None) => json!({"status":"completed","error":null}),
                 _ => json!({"status":"error","error":result}),
             };
@@ -195,7 +213,10 @@ impl ProviderAdapter for Acp {
                         "agent_thought_chunk" => {
                             p.emit("thought", json!({"text":u["content"]["text"]}))
                         }
-                        "tool_call" | "tool_call_update" => p.emit("tool", u.clone()),
+                        "tool_call" | "tool_call_update" => {
+                            p.acp_output_received.store(true, Ordering::Release);
+                            p.emit("tool", u.clone());
+                        }
                         "usage_update" => {
                             if let Some(usage) =
                                 crate::agent_usage::acp_context(u, &p.request.run_id)
@@ -217,6 +238,9 @@ impl ProviderAdapter for Acp {
 }
 
 fn emit_message_chunk(p: &Process, update: &Value, text: &str) {
+    if !text.trim().is_empty() {
+        p.acp_output_received.store(true, Ordering::Release);
+    }
     let product = crate::agent_products::adapter(&p.request.agent);
     let (previous, current) = product.acp_message(
         update,
@@ -279,6 +303,11 @@ async fn acp_session(
     params: Value,
 ) -> Result<Value, String> {
     match p.rpc(method, params.clone()).await {
+        Err(error) if p.request.agent.id == "hermes"
+            && serde_json::from_str::<Value>(&error).ok()
+                .is_some_and(|value| value["data"]["details"] == "session_busy") => {
+            Err("Hermes 上一轮任务仍在后台运行，当前会话暂时无法接续。请在 Hermes 中确认任务已停止后重试，或新建会话。".into())
+        }
         Err(error)
             if serde_json::from_str::<Value>(&error)
                 .ok()

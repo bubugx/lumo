@@ -93,6 +93,26 @@ fn every_bundled_agent_has_native_history_discovery_and_no_installation_requirem
 }
 
 #[test]
+fn kimi_code_history_honors_its_native_share_without_installation_or_source_changes() {
+    let tmp = Sandbox::new();
+    let raw = "{\"role\":\"user\",\"content\":\"question\"}\n{\"role\":\"assistant\",\"content\":\"answer\"}\n";
+    let source = tmp.file("Code profile/sessions/native.jsonl", raw);
+    let share = tmp.0.join("Code profile");
+    let mut code = agent("kimi-code", "acp");
+    code.env.insert("KIMI_SHARE_DIR".into(), share.to_string_lossy().into_owned());
+    assert_eq!(files::roots(&code, &tmp.0), [share.join("sessions")]);
+    let (items, warnings) = files::discover_from_home(&code, None, &tmp.0).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(items.len(), 1);
+    assert_eq!(dunce::canonicalize(&items[0].source).unwrap(), dunce::canonicalize(&source).unwrap());
+    assert_eq!(parsed(&code, &source).messages.len(), 2);
+    assert_eq!(fs::read_to_string(&source).unwrap(), raw);
+    let mut legacy = code.clone();
+    legacy.id = "kimi".into();
+    assert_eq!(files::roots(&legacy, &tmp.0), files::roots(&code, &tmp.0));
+}
+
+#[test]
 fn qwen_history_uses_only_the_selected_home_unless_a_directory_is_chosen() {
     let tmp = Sandbox::new();
     let raw = r#"{"type":"user","message":{"role":"user","parts":[{"text":"question"}]}}"#;

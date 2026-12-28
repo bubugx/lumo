@@ -79,20 +79,45 @@ async fn verify_with_deadline(
     context: Option<&Context>,
     deadline: Duration,
 ) -> Result<String, String> {
-    let _generation = super::generations::use_program(program)?;
     let mut command = Command::new(program);
-    crate::cli_process::hide_console(&mut command);
-    command
-        .env("PATH", path)
-        .envs(environment)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    command.env("PATH", path).envs(environment);
     if matches!(kind, Probe::AcpSubcommand) {
         command.arg("acp");
     } else if matches!(kind, Probe::AcpFlag) {
         command.arg("--acp");
     }
+    run(command, kind, context, deadline).await
+}
+
+/// Check the actual launch arguments, including ACP flags and bundled entry points.
+/// An initialize request does not create a session or access a model.
+pub(crate) async fn verify_acp(agent: &crate::types::Agent, path: &str) -> Result<String, String> {
+    let mut command = Command::new(&agent.command);
+    command.args(&agent.args).env("PATH", path).envs(&agent.env);
+    run(command, &Probe::Acp, None, Duration::from_secs(20)).await
+}
+
+async fn run(
+    mut command: Command,
+    kind: &Probe,
+    context: Option<&Context>,
+    deadline: Duration,
+) -> Result<String, String> {
+    let native_bridge = command
+        .as_std()
+        .get_args()
+        .any(|arg| arg == "--lumo-kimi" || arg == "--lumo-pi-roam");
+    let program = command
+        .as_std()
+        .get_program()
+        .to_str()
+        .ok_or("CLI 入口编码无效")?;
+    let _generation = super::generations::use_program(program)?;
+    crate::cli_process::hide_console(&mut command);
+    command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     match kind {
         Probe::Version => {
             command.arg("--version").stdin(Stdio::null());
@@ -190,6 +215,15 @@ async fn verify_with_deadline(
     // process (and any inherited subprocesses) running after activation.
     // Child::id becomes None after wait has reaped the process. Never signal
     // the captured spawn PID after that point: the OS may already reuse it.
+    #[cfg(unix)]
+    if native_bridge {
+        if let Some(pid) = child.id() {
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGTERM);
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(4500), child.wait()).await;
+        }
+    }
     if let Some(pid) = child.id() {
         #[cfg(unix)]
         unsafe {

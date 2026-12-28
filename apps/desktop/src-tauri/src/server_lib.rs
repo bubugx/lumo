@@ -36,6 +36,7 @@ mod server;
 pub use server::run;
 mod a2a;
 mod agent_launch_path;
+mod desktop_agents;
 mod agent_products;
 mod agent_storage;
 mod agent_usage;

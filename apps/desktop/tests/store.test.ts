@@ -39,10 +39,36 @@ import {
   setSessionMode,
   setSessionPermission,
   restoreHostSnapshot,
+  refreshAgentDetections,
 } from "../src/lib/store";
+import {
+  cachedModels,
+  discoverModels,
+  invalidateModelCatalogs,
+  modelCacheKey,
+} from "../src/lib/agent-models";
 import { permissionPreference } from "../src/lib/permission-preferences";
 import { emit, listen } from "@tauri-apps/api/event";
 const seed = useHub.getState();
+it("refreshes native provider model catalogs after re-detecting external Agent configuration", async () => {
+  invalidateModelCatalogs();
+  const agent = seed.agents.find((agent) => agent.id === "cline")!;
+  expect(agent).toBeDefined();
+  useHub.setState({ agents: [agent] });
+  let changed = false;
+  mock.call.mockImplementation(async (command) => {
+    if (command === "detect_agents") return [{ id: "cline", installed: true }];
+    if (command === "discover_agent_models")
+      return [{ id: changed ? "cline/deepseek/model" : "gemini-model", name: "fixture" }];
+    return null;
+  });
+  await discoverModels(agent);
+  expect(cachedModels(modelCacheKey(agent))?.[0].id).toBe("gemini-model");
+  changed = true;
+  await refreshAgentDetections();
+  expect(cachedModels(modelCacheKey(agent))).toBeUndefined();
+  expect((await discoverModels(agent))[0].id).toBe("cline/deepseek/model");
+});
 function emptyReplay(cursor: unknown) {
   return { events: [], nextCursor: cursor, snapshotRequired: false, hasMore: false };
 }

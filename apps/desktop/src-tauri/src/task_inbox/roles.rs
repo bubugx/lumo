@@ -60,6 +60,12 @@ fn launchable_agent(agent: &Value, path: &str) -> bool {
     {
         return true;
     }
+    if serde_json::from_value::<crate::types::Agent>(agent.clone())
+        .ok()
+        .is_some_and(|agent| crate::desktop_agents::locate(&agent).ok().flatten().is_some())
+    {
+        return true;
+    }
     #[cfg(all(feature = "desktop", any(windows, target_os = "macos")))]
     if agent["id"] == "zcode" {
         return serde_json::from_value::<crate::types::Agent>(agent.clone())

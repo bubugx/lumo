@@ -124,7 +124,7 @@ impl Auth {
                 "首次使用可选择认证方式，也可通过「打开登录菜单」重新配置。",
             )
             .with_menu("/auth"),
-            ("kimi" | "pi" | "omp", "acp") => Self::setup(
+            ("kimi" | "kimi-code" | "pi" | "omp", "acp") => Self::setup(
                 &[],
                 "可通过「打开登录菜单」选择认证方式。",
             )
@@ -333,4 +333,15 @@ mod tests {
         assert!(plan.remove_env.contains(&"CLAUDE_CODE_OAUTH_TOKEN".into()));
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn kimi_code_can_open_native_login_without_being_treated_as_an_unknown_agent() {
+        let root = crate::data_paths::scratch(&format!("kimi-code-login-{}", uuid::Uuid::new_v4())).unwrap();
+        let agent: Agent = serde_json::from_value(json!({"id":"kimi-code","name":"Kimi Code","command":"kimi","args":["acp"],"protocol":"acp"})).unwrap();
+        let auth = Auth::for_agent(&agent).expect("Kimi Code must expose its native login flow");
+        assert_eq!(auth.options()["menu"], "/login");
+        let (_, plan) = login_plan(root.path(), &agent, "/path with spaces/kimi".into(), false).unwrap();
+        assert_eq!(plan.program, "/path with spaces/kimi");
+        assert!(plan.args.is_empty(), "the native TUI owns its /login menu");
+    }
+
 }

@@ -1,6 +1,6 @@
 //! Idle CLI leases. Only a completed turn in the same logical conversation can
 //! be borrowed. Active connections are never entries in this pool.
-use crate::{engine::Connection, types::RunRequest};
+use crate::{cli_catalog::installer_id, engine::Connection, types::RunRequest};
 use serde_json::json;
 use std::collections::HashMap;
 use std::{
@@ -72,7 +72,7 @@ fn account_key(agent_id: &str, instance_id: Option<&str>) -> String {
     crate::host_store::fingerprint(&json!([agent_id, instance_id]))
 }
 fn agent_key(agent_id: &str) -> String {
-    crate::host_store::fingerprint(&json!(["cli-installation", agent_id]))
+    crate::host_store::fingerprint(&json!(["cli-installation", installer_id(agent_id)]))
 }
 pub(crate) fn generation(agent_id: &str, instance_id: Option<&str>) -> u64 {
     let generations = generations().lock().unwrap();
@@ -212,7 +212,7 @@ pub(crate) fn invalidate_agent(agent_id: &str) {
     *epoch = epoch.wrapping_add(1);
     drop(generations);
     entries.retain(|entry| {
-        let keep = entry.connection.agent_id != agent_id;
+        let keep = installer_id(&entry.connection.agent_id) != installer_id(agent_id);
         if !keep {
             retire(entry);
         }
@@ -230,6 +230,11 @@ pub(crate) fn close_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kimi_code_shares_installation_updates_but_keeps_its_account() {
+        assert_eq!(agent_key("kimi-code"), agent_key("kimi"));
+        assert_ne!(account_key("kimi-code", None), account_key("kimi", None));
+    }
     #[test]
     fn cli_update_invalidates_all_accounts_without_invalidating_another_agent() {
         let id = format!("installation-{}", uuid::Uuid::new_v4());

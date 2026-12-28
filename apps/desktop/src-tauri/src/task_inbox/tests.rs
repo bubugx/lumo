@@ -1,4 +1,7 @@
 use super::*;
+#[cfg(target_os = "macos")]
+#[path = "hermes_role_tests.rs"]
+mod hermes_role_tests;
 #[path = "admission_tests.rs"]
 mod admission_tests;
 #[path = "session_link_tests.rs"]

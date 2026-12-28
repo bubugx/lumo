@@ -21,6 +21,7 @@ import { taskGuidance } from "./task-guidance";
 import { createResourceScanner, mergeScannedResources } from "./resource-scan";
 import { startupPhase } from "./startup";
 import { createAgentDetector, currentAgentDetections } from "./agent-detection";
+import { invalidateModelCatalogs } from "./agent-models";
 import { readNavigation, rememberNavigation, restoreNavigation } from "./navigation-preference";
 import { teamTargets } from "./team-targets";
 import { asksForTeamwork } from "./team-governance";
@@ -79,7 +80,10 @@ const scanResourceRoot = createResourceScanner((cwd) =>
 const agentDetector = createAgentDetector({
   agents: () => useHub.getState().agents,
   probe: (agents) => call<Detection[]>("detect_agents", { agents }),
-  publish: (detections) => useHub.setState({ detections, detectionFailed: false }),
+  publish: (detections) => {
+    invalidateModelCatalogs();
+    useHub.setState({ detections, detectionFailed: false });
+  },
   onFailure: () => useHub.setState({ detectionFailed: true }),
   setDetecting: (detecting) => useHub.setState({ detecting }),
 });
@@ -113,7 +117,28 @@ const stateSave = createScheduledSave(
 let stopHostStream: (() => Promise<void>) | undefined;
 let syncHostStream: (() => Promise<void>) | undefined;
 let saveAfterRecovery = false;
+let hubDisposed = false;
+let previousHubShutdown: Promise<void> | undefined;
+let hubShutdown: Promise<void> | undefined;
+function assertActiveHub() {
+  if (hubDisposed) throw new Error("工作空间已重新载入，请重试");
+}
+/** Retire renderer-owned work without stopping native Agent executions. */
+export function disposeHub(): Promise<void> {
+  if (hubShutdown) return hubShutdown;
+  hubDisposed = true;
+  pendingReplays.clear();
+  for (const lease of queueLeases.values()) clearInterval(lease.timer);
+  queueLeases.clear();
+  hubShutdown = Promise.allSettled([
+    previousHubShutdown,
+    stateSave.dispose(),
+    stopHostStream?.(),
+  ]).then(() => {});
+  return hubShutdown;
+}
 export async function syncHostEvents(): Promise<void> {
+  assertActiveHub();
   if (!syncHostStream) throw new Error("本机执行记录尚未连接，请稍后重试");
   await syncHostStream();
 }
@@ -409,6 +434,7 @@ export const useHub = create<Hub>((set, get) => ({
   pluginSurface: "",
   reportedCommands: {},
   update(data, { replayableOutput = false } = {}) {
+    if (hubDisposed) return;
     if (data.agents && !data.detections) {
       data = {
         ...data,
@@ -487,6 +513,7 @@ export const useHub = create<Hub>((set, get) => ({
     stateSave.schedule(applyingReplayableOutput || replayableOutput);
   },
   notify(text) {
+    if (hubDisposed) return;
     set({ notice: text });
   },
   async save() {
@@ -502,10 +529,13 @@ export const useHub = create<Hub>((set, get) => ({
     }
   },
   async init() {
+    await previousHubShutdown;
+    assertActiveHub();
     const initStarted = performance.now();
     set({ ready: false });
     saveAfterRecovery = false;
     await stopHostStream?.();
+    assertActiveHub();
     const loadStarted = performance.now();
     let saved: Snapshot | null;
     const preferred = readNavigation();
@@ -514,14 +544,17 @@ export const useHub = create<Hub>((set, get) => ({
       preferredSession: preferred?.activeSession,
       preferredWorkspace: preferred?.activeWorkspace,
     });
+    assertActiveHub();
     startupPhase("load_state", loadStarted);
     const hydrateStarted = performance.now();
     if (saved && saved.version !== 1) throw new Error("工作空间格式无法识别。");
     if (saved?.version === 1) saved = migrateRoleCatalog(saved);
     // Versions before durable projection had no cursor. Keep their existing
     // transcript and usage intact instead of replaying already-applied deltas.
-    if (desktop && saved && saved.hostEventCursor === undefined)
+    if (desktop && saved && saved.hostEventCursor === undefined) {
       saved.hostEventCursor = await call<number>("host_event_head");
+      assertActiveHub();
+    }
     if (saved?.version === 1)
       set({
         ...initial,
@@ -680,34 +713,52 @@ export const useHub = create<Hub>((set, get) => ({
         error: (error) => get().notify(errorText(error)),
       });
       const listeners: (() => void)[] = [];
-      const disconnect = async () => {
-        stream.stop();
-        await Promise.allSettled(listeners.map(async (off) => off()));
+      let disconnected = false;
+      const retain = (...subscriptions: (() => void)[]) => {
+        // Native listen() can finish after this module has been replaced.
+        if (disconnected || hubDisposed) {
+          for (const unsubscribe of subscriptions) unsubscribe();
+          throw new Error("工作空间已重新载入，请重试");
+        }
+        listeners.push(...subscriptions);
       };
+      const disconnect = async () => {
+        disconnected = true;
+        stream.stop();
+        await Promise.allSettled(listeners.splice(0).map(async (off) => off()));
+      };
+      const stop = async () => {
+        if (stopHostStream === stop) {
+          syncHostStream = undefined;
+          stopHostStream = undefined;
+        }
+        await disconnect();
+      };
+      // Register cleanup before the first asynchronous listener registration.
+      stopHostStream = stop;
       try {
-        listeners.push(
+        retain(
           await listen<{ root: string }>(
             "resources-changed",
             (event) => void get().scan(event.payload.root),
           ),
         );
-        listeners.push(
-          await listen<HostDelivery>("host-event", (event) => stream.receive(event.payload)),
-        );
-        listeners.push(
+        retain(await listen<HostDelivery>("host-event", (event) => stream.receive(event.payload)));
+        retain(
           await listen<StoredHostEvent>("host-record", (event) =>
             stream.receiveRecord(event.payload),
           ),
         );
-        listeners.push(
+        retain(
           await listen<AgentEvent>("host-stream-failure", (event) => handleEvent(event.payload)),
         );
-        listeners.push(
+        retain(
           await listen("lumo:workflows-changed", () =>
             window.dispatchEvent(new Event("lumo:workflows-changed")),
           ),
         );
         await stream.replay();
+        assertActiveHub();
         const queueSnapshot = await call<QueueSnapshot>("host_queue_snapshot");
         await stream.replay();
         if (queueSnapshot) get().update({ sessions: hydrateQueue(get().sessions, queueSnapshot) });
@@ -772,8 +823,8 @@ export const useHub = create<Hub>((set, get) => ({
               },
             });
         }
-        listeners.push(await listen("pet-ready", () => publishPet()));
-        listeners.push(
+        retain(await listen("pet-ready", () => publishPet()));
+        retain(
           useHub.subscribe((state, previous) => {
             if (
               (state.petEnabled || previous.petEnabled) &&
@@ -788,12 +839,12 @@ export const useHub = create<Hub>((set, get) => ({
             if (get().petEnabled && state.page.items !== previous.page.items) publishPet();
           }),
         );
-        listeners.push(
+        retain(
           await listen<boolean>("pet-visibility-changed", (event) => {
             get().update({ petEnabled: event.payload });
           }),
         );
-        listeners.push(
+        retain(
           await listen<string>("pet-open-session", (e) => {
             if (!get().ready) return;
             const t = get().sessions.find((t) => t.id === e.payload);
@@ -808,15 +859,10 @@ export const useHub = create<Hub>((set, get) => ({
         );
         runtime.recoverWorkflows();
       } catch (error) {
-        await disconnect();
+        await stop();
         throw error;
       }
       syncHostStream = stream.replay;
-      stopHostStream = async () => {
-        syncHostStream = undefined;
-        stopHostStream = undefined;
-        await disconnect();
-      };
       const needsFastReplay = (sessions: Session[]) =>
         sessions.some(
           (session) =>
@@ -826,7 +872,7 @@ export const useHub = create<Hub>((set, get) => ({
       // Live delivery handles regular output. Keep a short recovery window for
       // a missing final event while a task is active, and back off at rest.
       stream.startPolling(() => (busy ? 1500 : 60000));
-      listeners.push(
+      retain(
         useHub.subscribe((state, previous) => {
           if (state.sessions === previous.sessions) return;
           const next = needsFastReplay(state.sessions);
@@ -841,12 +887,13 @@ export const useHub = create<Hub>((set, get) => ({
         };
         window.addEventListener("focus", onVisible);
         document.addEventListener("visibilitychange", onVisible);
-        listeners.push(() => {
+        retain(() => {
           window.removeEventListener("focus", onVisible);
           document.removeEventListener("visibilitychange", onVisible);
         });
       }
     }
+    assertActiveHub();
     startupPhase("host_recovery", recoveryStarted);
     set({ ready: true, detecting: true });
     if (saveAfterRecovery) stateSave.schedule(false);
@@ -946,6 +993,7 @@ export const useHub = create<Hub>((set, get) => ({
     }
   },
   async send(text, suppliedAttachments, options = {}) {
+    assertActiveHub();
     let s = get();
     let attachments = suppliedAttachments ?? [];
     const rawText = text;
@@ -2746,3 +2794,13 @@ export const useHub = create<Hub>((set, get) => ({
     }
   },
 }));
+
+if (import.meta.hot) {
+  // Re-evaluation can happen before React refresh releases the previous
+  // importers. Keep one writer and drain its last IPC before loading again.
+  previousHubShutdown = import.meta.hot.data.disposeHub?.();
+  import.meta.hot.data.disposeHub = disposeHub;
+  import.meta.hot.dispose(() => {
+    void disposeHub();
+  });
+}

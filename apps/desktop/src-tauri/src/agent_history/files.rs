@@ -97,7 +97,7 @@ pub(super) fn roots(agent: &Agent, home: &Path) -> Vec<PathBuf> {
             vec![p.join("state.db"), p.join("sessions"), p.join("profiles")]
         }
         "cline" => vec![root(".cline/data/tasks"), root(".cline/tasks")],
-        "kimi" => vec![configured(agent, "KIMI_SHARE_DIR", root(".kimi")).join("sessions")],
+        "kimi" | "kimi-code" => vec![configured(agent, "KIMI_SHARE_DIR", root(".kimi")).join("sessions")],
         _ if agent.protocol == "codex" => {
             vec![configured(agent, "CODEX_HOME", root(".codex")).join("sessions")]
         }

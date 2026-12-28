@@ -68,15 +68,10 @@ impl Target {
         {
             return Err("安装目标标识无效".into());
         }
-        Ok(format!(
-            "{}:{}",
-            if self.kind == TargetKind::Cli {
-                "cli"
-            } else {
-                "plugin"
-            },
-            self.id
-        ))
+        Ok(match self.kind {
+            TargetKind::Cli => format!("cli:{}", crate::cli_catalog::installer_id(&self.id)),
+            TargetKind::Plugin => format!("plugin:{}", self.id),
+        })
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

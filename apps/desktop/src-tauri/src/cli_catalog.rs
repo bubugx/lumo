@@ -4,6 +4,15 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
+/// Keep the original CLI directory, receipts and installation locks when a
+/// runtime gets a distinct Agent ID. Account and session IDs stay independent.
+pub(crate) fn installer_id(agent_id: &str) -> &str {
+    match agent_id {
+        "kimi-code" => "kimi",
+        id => id,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Catalog {
@@ -256,6 +265,7 @@ impl Catalog {
         for agent in &self.agents {
             if !token(&agent.id)
                 || agent.id.contains('/')
+                || installer_id(&agent.id) != agent.id
                 || !ids.insert(&agent.id)
                 || !https(&agent.documentation)
                 || agent.bins.is_empty()
@@ -450,6 +460,7 @@ impl Catalog {
         system: &str,
         arch: &str,
     ) -> Result<(&AgentInstaller, &Method), String> {
+        let agent = installer_id(agent);
         let a = self
             .agents
             .iter()
@@ -534,6 +545,34 @@ mod tests {
             c.agents.iter().find(|a| a.id == "zcode").unwrap().methods[0].kind,
             Kind::SourceBuild
         );
+    }
+    #[test]
+    fn kimi_code_has_one_installer_for_both_agent_ids() {
+        let catalog = Catalog::bundled().unwrap();
+        let mut entries = catalog
+            .agents
+            .iter()
+            .filter(|a| a.name == "Kimi Code" || a.bins.iter().any(|bin| bin == "kimi"));
+        let kimi = entries.next().unwrap();
+        assert!(entries.next().is_none());
+        assert_eq!(kimi.id, "kimi");
+        assert_eq!(kimi.name, "Kimi Code");
+        assert_eq!(kimi.bins, ["kimi"]);
+        for id in ["kimi", "kimi-code"] {
+            for method in ["managed-npm", "official-installer", "homebrew"] {
+                let (agent, selected) = catalog.select(id, method, "macos", "aarch64").unwrap();
+                assert_eq!(agent.id, kimi.id);
+                if method == "managed-npm" {
+                    assert_eq!(selected.packages, ["@moonshot-ai/kimi-code"]);
+                    assert_eq!(selected.node.as_deref(), Some("24.15.0"));
+                }
+            }
+        }
+        let mut duplicate = kimi.clone();
+        duplicate.id = "kimi-code".into();
+        let mut invalid = catalog;
+        invalid.agents.push(duplicate);
+        assert!(invalid.validate().is_err());
     }
     #[test]
     fn deveco_installs_the_stable_vendor_package_with_an_acp_probe() {

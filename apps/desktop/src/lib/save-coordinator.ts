@@ -4,21 +4,23 @@ export function createSaveCoordinator(write: () => Promise<void>, currentState?:
   let requested = 0,
     completed = 0,
     running = false;
-  let inFlight: { revision: number; state: object; result: Promise<void> } | undefined;
+  let disposed = false;
+  const disposedError = new Error("工作空间已重新载入，请重试");
+  let inFlight: { revision: number; state?: object; result: Promise<void> } | undefined;
   const waiters: {
     revision: number;
     resolve: () => void;
     reject: (error: unknown) => void;
   }[] = [];
   async function pump() {
-    if (running) return;
+    if (disposed || running) return;
     running = true;
     try {
-      while (completed < requested) {
+      while (!disposed && completed < requested) {
         const revision = requested;
         const state = currentState?.();
         const result = write();
-        if (state) inFlight = { revision, state, result };
+        inFlight = { revision, state, result };
         await result;
         inFlight = undefined;
         completed = revision;
@@ -36,19 +38,34 @@ export function createSaveCoordinator(write: () => Promise<void>, currentState?:
       running = false;
     }
   }
-  return () => {
+  function enqueue() {
+    if (disposed) return Promise.reject(disposedError);
     // Share only a write that already captured this exact immutable state.
     // A later queued edit or a completed save requires a fresh native check.
-    if (inFlight && inFlight.revision === requested && inFlight.state === currentState?.())
-      return inFlight.result;
-    const revision = ++requested;
+    const shared =
+      inFlight?.state && inFlight.revision === requested && inFlight.state === currentState?.();
+    const revision = shared ? requested : ++requested;
     const result = new Promise<void>((resolve, reject) =>
       waiters.push({ revision, resolve, reject }),
     );
     // Edits in the same event turn share one captured snapshot and disk write.
     queueMicrotask(() => void pump());
     return result;
-  };
+  }
+  return Object.assign(enqueue, {
+    dispose(): Promise<void> {
+      disposed = true;
+      for (const waiter of waiters.splice(0)) waiter.reject(disposedError);
+      // Native IPC cannot be cancelled. Its replacement must wait until the
+      // last old write has settled before reading or publishing a new state.
+      return (
+        inFlight?.result.then(
+          () => {},
+          () => {},
+        ) ?? Promise.resolve()
+      );
+    },
+  });
 }
 
 export function createScheduledSave(
@@ -57,19 +74,27 @@ export function createScheduledSave(
   currentState?: () => object,
 ) {
   const enqueue = createSaveCoordinator(write, currentState);
+  let disposed = false;
   let editTimer: ReturnType<typeof setTimeout> | undefined;
   let outputTimer: ReturnType<typeof setTimeout> | undefined;
 
-  function flush() {
+  function clearTimers() {
     clearTimeout(editTimer);
     clearTimeout(outputTimer);
     editTimer = outputTimer = undefined;
+  }
+  function flush() {
+    clearTimers();
     return enqueue();
   }
 
-  const autoSave = () => void flush().catch(onError);
+  const autoSave = () =>
+    void flush().catch((error) => {
+      if (!disposed) onError(error);
+    });
   return {
     schedule(replayableOutput: boolean) {
+      if (disposed) return;
       if (replayableOutput) {
         // The host can replay this output after a reload. Keep a fixed deadline
         // so a continuous stream can share a snapshot without delaying it forever.
@@ -80,5 +105,10 @@ export function createScheduledSave(
       }
     },
     flush,
+    dispose() {
+      disposed = true;
+      clearTimers();
+      return enqueue.dispose();
+    },
   };
 }

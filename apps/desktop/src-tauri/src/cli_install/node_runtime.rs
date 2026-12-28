@@ -63,9 +63,8 @@ fn resolve(minimum: Option<&str>, os: &str, arch: &str) -> Result<archive::Resol
     })
 }
 
-// Both Node executables must report a full stable version, even when the
-// catalog only specifies a major or minor minimum.
-fn windows_node_matches(actual: &str, required: &str) -> bool {
+// A prerelease of the minimum version does not satisfy npm's engines.node.
+fn node_matches(actual: &str, required: &str) -> bool {
     let actual = actual.strip_prefix('v').unwrap_or(actual);
     semver::Version::parse(actual).is_ok_and(|version| version.pre.is_empty())
         && version_at_least(actual, required)
@@ -96,7 +95,7 @@ async fn windows_npm(required: &str, path: &str) -> Option<String> {
     }
     let versions: Versions = serde_json::from_slice(&output.stdout).ok()?;
     semver::Version::parse(&versions.npm).ok()?;
-    windows_node_matches(&versions.node, required).then_some(npm)
+    node_matches(&versions.node, required).then_some(npm)
 }
 
 pub(super) async fn prepare(
@@ -113,13 +112,12 @@ pub(super) async fn prepare(
         .is_some_and(|r| r.packages.contains_key("lumoNodeVersion"));
     let blocker_count = plan.blockers.len();
     if !was_private {
+        dependency_with_version_check("node", minimum, path, plan, node_matches).await;
         if let Some(required) = minimum.filter(|_| cfg!(windows) && plan.system == "windows") {
-            dependency_with_version_check("node", minimum, path, plan, windows_node_matches).await;
             if let Some(npm) = windows_npm(required, path).await {
                 plan.dependencies.insert("npm".into(), npm);
             }
         } else {
-            dependency("node", minimum, path, plan).await;
             dependency("npm", None, path, plan).await;
         }
         if plan.blockers.len() == blocker_count && plan.dependencies.contains_key("npm") {

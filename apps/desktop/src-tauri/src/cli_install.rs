@@ -14,7 +14,7 @@ use runner::{run, run_with_environment, run_with_statuses};
 mod vendor;
 mod winget;
 use crate::{
-    cli_catalog::{Catalog, Kind},
+    cli_catalog::{installer_id, Catalog, Kind},
     host_store::fingerprint,
     installations::{Begin, Context, Phase, Target, TargetKind},
     storage,
@@ -91,6 +91,7 @@ fn agent_root(root: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(root.join("cli").join(id))
 }
 pub fn installed(root: &Path, id: &str) -> Result<Option<Installed>, String> {
+    let id = installer_id(id);
     let file = agent_root(root, id)?.join("current.json");
     if !file.exists() {
         return Ok(None);
@@ -191,13 +192,16 @@ async fn activate_directory(stage: &Path, active: &Path) -> Result<(), String> {
     // Windows virus scanners and a just-exited native CLI can retain a short
     // sharing lock. Retry only those OS errors, with a fixed upper bound; the
     // authoritative current.json is untouched until this move has succeeded.
-    for attempt in 0..8u32 {
+    // Allow about 4.8 seconds: real Node/npm shutdown locks can outlive the
+    // previous 1.6-second window on Windows runners and user machines.
+    const ATTEMPTS: u32 = 16;
+    for attempt in 0..ATTEMPTS {
         match tokio::fs::rename(stage, active).await {
             Ok(()) => return Ok(()),
             Err(error) => {
                 if cfg!(windows)
                     && matches!(error.raw_os_error(), Some(5 | 32 | 33))
-                    && attempt < 7
+                    && attempt + 1 < ATTEMPTS
                     && !active.exists()
                 {
                     tokio::time::sleep(Duration::from_millis(25 * (1 << attempt.min(4)))).await;
@@ -282,10 +286,10 @@ async fn prepare(
     }
     let catalog = Catalog::bundled()?;
     let (agent, m) = catalog.select(id, method, os, arch)?;
-    let previous = installed(root, id)?;
+    let previous = installed(root, &agent.id)?;
     let managed = m.managed_bin_directory_for(os).is_some();
     let mut plan = Plan {
-        agent_id: id.into(),
+        agent_id: agent.id.clone(),
         method_id: method.into(),
         action: action.into(),
         system: os.into(),
@@ -462,7 +466,6 @@ async fn prepare(
         }
     }
     plan.digest = fingerprint(&serde_json::to_value(&plan).map_err(|e| e.to_string())?);
-    let _ = agent;
     Ok(plan)
 }
 fn can_remove(record: &Installed) -> bool {
@@ -1122,7 +1125,7 @@ pub async fn cli_install_inventory(
                 .or_else(|| {
                     configured
                         .iter()
-                        .filter(|a| a.id == agent.id)
+                        .filter(|a| installer_id(&a.id) == agent.id)
                         .find_map(|a| crate::resolve_command(&a.command, &path))
                 })
             {
@@ -1167,6 +1170,7 @@ pub async fn cli_install_execute(
     expected_digest: String,
 ) -> Result<Value, String> {
     let root = state.file.parent().ok_or("应用目录不存在")?.to_owned();
+    let agent_id = installer_id(&agent_id).to_owned();
     // Idempotent replay is checked before fetching fresh, mutable metadata.
     let request =
         json!({"agent":agent_id,"method":method_id,"action":action,"review":expected_digest});
@@ -1197,7 +1201,11 @@ pub async fn cli_install_execute(
         if plan.digest!=expected_digest{return Err("安装计划或依赖已变化，请重新检查并确认安装。".into());}
         {
             let _lifecycle=state.lifecycle.lock().await;
-            if state.runs.lock().await.values().any(|run| run.request.agent.id==agent_id && !*run.done.borrow()) && (action=="remove" || !plan.managed){return Err("此 Agent 仍有任务执行中，请结束后再更新或卸载。".into());}
+            if (action == "remove" || !plan.managed) && state.runs.lock().await.values().any(|run| {
+                installer_id(&run.request.agent.id) == agent_id && !*run.done.borrow()
+            }) {
+                return Err("此 Agent 仍有任务执行中，请结束后再更新或卸载。".into());
+            }
             if !plan.managed { crate::provider_connections::invalidate_agent(&agent_id); }
         }
         let result=execute(&root,&state.path,&plan,&context).await;
@@ -1212,6 +1220,55 @@ pub async fn cli_install_execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn kimi_code_reuses_the_existing_kimi_generation_and_installation_lock() {
+        let temp =
+            crate::data_paths::scratch(&format!("kimi-cli-{}", uuid::Uuid::new_v4())).unwrap();
+        let root = temp.path();
+        let generation = uuid::Uuid::new_v4().to_string();
+        let directory = root.join("cli/kimi");
+        let bin = directory
+            .join("releases")
+            .join(&generation)
+            .join("node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let record = json!({
+            "agentId":"kimi", "methodId":"managed-npm", "generation":generation,
+            "managed":true, "version":"2.10.0", "bins":["kimi"], "entry":null,
+            "packages":{"@moonshot-ai/kimi-code":"2.10.0"}, "installedAt":1
+        });
+        storage::save(&directory.join("current.json"), &record).unwrap();
+        let old = installed(root, "kimi").unwrap().unwrap();
+        assert_eq!(installed(root, "kimi-code").unwrap().as_ref(), Some(&old));
+        let paths = managed_path(root, "");
+        assert_eq!(std::env::split_paths(&paths).next(), Some(bin));
+        let plan = prepare(
+            root,
+            "",
+            "kimi-code",
+            "managed-npm",
+            "remove",
+            system(),
+            std::env::consts::ARCH,
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan.agent_id, "kimi");
+        assert_eq!(plan.previous, Some(old));
+        assert!(!root.join("cli/kimi-code").exists());
+
+        let tasks = crate::installations::Installations::open(&root.join("tasks")).unwrap();
+        let _login = tasks.use_cli("kimi-code").unwrap();
+        let target = Target {
+            kind: TargetKind::Cli,
+            id: plan.agent_id,
+        };
+        assert!(tasks
+            .begin(&uuid::Uuid::new_v4().to_string(), target, &json!({}))
+            .is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn activation_waits_for_a_transient_windows_directory_lock() {
@@ -1227,7 +1284,7 @@ mod tests {
             .open(stage.join("cli.exe"))
             .unwrap();
         let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_secs(2));
             drop(file);
         });
         activate_directory(&stage, &active).await.unwrap();
@@ -1237,6 +1294,23 @@ mod tests {
             b"verified-content"
         );
         assert!(!stage.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    async fn activation_preserves_an_existing_generation_and_the_staged_files() {
+        let root = std::env::temp_dir().join(format!("lumo-activate-existing-{}", uuid::Uuid::new_v4()));
+        let stage = root.join("stage");
+        let active = root.join("active");
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::create_dir_all(&active).unwrap();
+        std::fs::write(stage.join("content"), b"new-generation").unwrap();
+        std::fs::write(active.join("content"), b"old-generation").unwrap();
+
+        let error = activate_directory(&stage, &active).await.unwrap_err();
+
+        assert!(error.contains("已保留旧版本"));
+        assert_eq!(std::fs::read(stage.join("content")).unwrap(), b"new-generation");
+        assert_eq!(std::fs::read(active.join("content")).unwrap(), b"old-generation");
         std::fs::remove_dir_all(root).unwrap();
     }
     #[cfg(unix)]

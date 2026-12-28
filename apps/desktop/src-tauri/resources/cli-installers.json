@@ -542,7 +542,7 @@
           "systems": ["macos", "windows", "linux"],
           "architectures": ["aarch64", "x86_64"],
           "packages": ["@moonshot-ai/kimi-code"],
-          "node": "22.19"
+          "node": "24.15.0"
         },
         {
           "id": "official-installer",
