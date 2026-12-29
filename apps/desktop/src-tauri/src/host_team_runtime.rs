@@ -270,15 +270,8 @@ async fn launch_member(
             // directory references captured before isolation was prepared.
             // Rebase project-local paths to this execution's actual copy;
             // resources outside the project keep their explicit authorization.
-            launch.request.instructions = rebase_project_instructions(
-                &launch.request.instructions,
-                &original,
-                &launch.request.cwd,
-            );
+            rebase_project_resources(&mut launch.request, &original);
             launch.request.prompt=rebase_project_references(&launch.request.prompt,&original,&launch.request.cwd);
-            launch.request.project_file = launch.request.project_file.map(|path| {
-                rebase_project_file(&path, &original, &launch.request.cwd).unwrap_or(path)
-            });
             launch.request.prompt = launch.request.prompt.replace(
                 &format!("以 {original} 解析相对路径"),
                 &format!("以 {} 解析相对路径", launch.request.cwd),
@@ -399,18 +392,67 @@ fn rebase_project_references(text:&str,source:&str,target:&str)->String {
     result.push_str(&text[offset..]);result
 }
 
+fn rebase_project_resources(request: &mut crate::types::RunRequest, source: &str) {
+    request.instructions = rebase_project_instructions(&request.instructions, source, &request.cwd);
+    if let Some(file) = &mut request.project_file {
+        if let Some(mapped) = rebase_project_file(file, source, &request.cwd) {
+            *file = mapped;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_relative<'a>(path: &'a std::path::Path, root: &std::path::Path) -> Option<&'a std::path::Path> {
+    use std::path::{Component::Prefix, Prefix::*};
+    let mut parts = path.components();
+    let mut roots = root.components();
+    let (Some(Prefix(a)), Some(Prefix(b))) = (parts.next(), roots.next()) else {
+        return path.strip_prefix(root).ok();
+    };
+    match (a.kind(), b.kind()) {
+        (Disk(a) | VerbatimDisk(a), Disk(b) | VerbatimDisk(b)) if a.eq_ignore_ascii_case(&b) => {}
+        (UNC(a, s) | VerbatimUNC(a, s), UNC(b, t) | VerbatimUNC(b, t))
+            if a.eq_ignore_ascii_case(b) && s.eq_ignore_ascii_case(t) => {}
+        _ => return None,
+    }
+    let mut case_differs = false;
+    for expected in roots {
+        let actual = parts.next()?;
+        if actual != expected {
+            if !actual.as_os_str().eq_ignore_ascii_case(expected.as_os_str()) {
+                return None;
+            }
+            case_differs = true;
+        }
+    }
+    // Only verify the root. The requested file itself may not exist yet.
+    if case_differs {
+        let parent = path.ancestors().nth(parts.clone().count())?;
+        if parent.canonicalize().ok()? != root.canonicalize().ok()? {
+            return None;
+        }
+    }
+    Some(parts.as_path())
+}
+
 fn rebase_project_file(path: &str, source: &str, target: &str) -> Option<String> {
     #[cfg(windows)]
     {
         use std::path::{Component, Path};
-        let relative = Path::new(path).strip_prefix(source).ok()?;
+        let (path, source, target) = (Path::new(path), Path::new(source), Path::new(target));
+        let relative = windows_relative(path, source)?;
+        if windows_relative(target, source).is_some_and(|p| !p.as_os_str().is_empty())
+            && windows_relative(path, target).is_some()
+        {
+            return None;
+        }
         if relative.as_os_str().is_empty() {
-            return Some(target.to_owned());
+            return Some(target.to_string_lossy().into_owned());
         }
         if !relative.components().all(|c| matches!(c, Component::Normal(_))) {
             return None;
         }
-        Some(Path::new(target).join(relative).to_string_lossy().into_owned())
+        Some(target.join(relative).to_string_lossy().into_owned())
     }
     #[cfg(not(windows))]
     {
@@ -520,6 +562,65 @@ mod collaboration_path_tests {
         );
         assert!(super::rebase_project_file(r"D:\项目 A\..\other", source, target).is_none());
         assert!(super::rebase_project_file(r"D:\项目 A-old\docs", source, target).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unc_aliases_respect_share_boundaries_and_nested_workcopies() {
+        let plain = r"\\server\share\project";
+        let verbatim = r"\\?\UNC\server\share\project";
+        let copy = r"\\server\share\project\copy";
+        for (source, alias) in [(plain, verbatim), (verbatim, plain)] {
+            let mapped = super::rebase_project_file(&format!(r"{alias}\new.txt"), source, copy);
+            assert_eq!(mapped.as_deref(), Some(r"\\server\share\project\copy\new.txt"));
+            assert!(super::rebase_project_file(&mapped.unwrap(), source, copy).is_none());
+            assert!(super::rebase_project_file(r"\\server\share-old\project\new.txt", source, copy).is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn picker_paths_and_project_file_follow_the_final_workcopy() {
+        use serde_json::json;
+        use std::fs;
+        let temp = std::env::temp_dir().join(format!("lumo-rebase-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&temp).unwrap();
+        let temp = dunce::canonicalize(&temp).unwrap();
+        let source = temp.join("Project A");
+        let target = temp.join("copy");
+        let neighbor = temp.join("Project A-old");
+        fs::create_dir_all(source.join("资料")).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(&neighbor).unwrap();
+        fs::write(source.join("a.txt"), b"data").unwrap();
+        // inspect_attachment_path returns std::fs::canonicalize, including the verbatim prefix.
+        let selected = fs::canonicalize(source.join("资料")).unwrap();
+        let file = fs::canonicalize(source.join("a.txt")).unwrap();
+        let external = fs::canonicalize(neighbor).unwrap();
+        let instructions = |dir, file| format!(
+            "## 项目范围\n- 当前会话以文件 {} 为起点。\n- 用户引用的项目目录：{}、{}。",
+            json!(file), json!(dir), json!(external)
+        );
+        let mut request: crate::types::RunRequest = serde_json::from_value(json!({
+            "runId": "r", "sessionId": "s", "cwd": target, "prompt": "",
+            "agent": {"id": "a", "name": "A", "command": "a", "args": [], "protocol": "acp"},
+            "instructions": instructions(selected, file.clone()), "projectFile": file
+        })).unwrap();
+        super::rebase_project_resources(&mut request, source.to_str().unwrap());
+        assert_eq!(request.instructions, instructions(target.join("资料"), target.join("a.txt")));
+        assert_eq!(request.project_file.as_deref(), target.join("a.txt").to_str());
+
+        let alternate = temp.join("project a");
+        let future = alternate.join("out").join("new.txt");
+        let mapped = super::rebase_project_file(
+            future.to_str().unwrap(), source.to_str().unwrap(), target.to_str().unwrap(),
+        );
+        if fs::canonicalize(&alternate).ok() == fs::canonicalize(&source).ok() {
+            assert_eq!(mapped.as_deref(), target.join("out").join("new.txt").to_str());
+        } else {
+            assert!(mapped.is_none());
+        }
+        fs::remove_dir_all(temp).unwrap();
     }
 }
 async fn capture(
