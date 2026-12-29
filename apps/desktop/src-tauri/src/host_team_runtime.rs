@@ -763,6 +763,24 @@ pub async fn host_team_control(
     team_control(app, command_id, id, session_id, action, user).await
 }
 
+#[cfg(test)]
+mod control_tests;
+
+fn apply_team_control(
+    db: &HostStore,
+    command_id: &str,
+    id: &str,
+    session_id: &str,
+    action: &str,
+    user: Option<Value>,
+) -> Result<(Workflow, Vec<crate::host_store::StoredEvent>, bool), String> {
+    let (value, events) = host_team::control(db, command_id, id, session_id, action, user)?;
+    // A fresh control writes team.state. A replay returns the CURRENT workflow
+    // without events, potentially including runs started after a later resume.
+    let stop_members = !events.is_empty() && matches!(action, "pause" | "clear");
+    Ok((value, events, stop_members))
+}
+
 pub async fn team_control(
     app: Host,
     command_id: String,
@@ -772,9 +790,8 @@ pub async fn team_control(
     user: Option<Value>,
 ) -> Result<Value, String> {
     let db = app.store();
-    let stop_members = ["pause", "clear"].contains(&action.as_str());
-    let (value, events) = tokio::task::spawn_blocking(move || {
-        host_team::control(&db, &command_id, &id, &session_id, &action, user)
+    let (value, events, stop_members) = tokio::task::spawn_blocking(move || {
+        apply_team_control(&db, &command_id, &id, &session_id, &action, user)
     })
     .await
     .map_err(database)??;
