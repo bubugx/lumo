@@ -18,8 +18,9 @@ jobs:
     timeout-minutes: 15
     env:
       DEPLOY_HOST: ${{ secrets.LUMO_DEPLOY_HOST }}
-      VITE_LUMO_API: ${{ vars.LUMO_PUBLIC_ORIGIN }}
-      VITE_LUMO_ADMIN_URL: ${{ format('{0}/admin/', vars.LUMO_PUBLIC_ORIGIN) }}
+      LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+      VITE_LUMO_API: same-origin
+      VITE_LUMO_ADMIN_URL: /admin/
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           dist=apps/web/dist
-          expected_index=$(curl -fsS --max-time 30 "$VITE_LUMO_API/" | sha256sum | cut -d' ' -f1)
+          expected_index=$(curl -fsS --max-time 30 "$LUMO_PUBLIC_ORIGIN/" | sha256sum | cut -d' ' -f1)
           new_index=$(sha256sum "$dist/index.html" | cut -d' ' -f1)
           [[ "$expected_index" =~ ^[a-f0-9]{64}$ && "$new_index" =~ ^[a-f0-9]{64}$ ]]
           (cd "$dist" && find assets -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
@@ -92,8 +93,8 @@ jobs:
           install -m 644 index.html "$live/index.html.part"
           mv -T "$live/index.html.part" "$live/index.html"
           SSH
-          live_index=$(curl -fsS --max-time 30 "$VITE_LUMO_API/download" | sha256sum | cut -d' ' -f1)
+          live_index=$(curl -fsS --max-time 30 "$LUMO_PUBLIC_ORIGIN/download" | sha256sum | cut -d' ' -f1)
           test "$live_index" = "$new_index"
-          curl -fsS --max-time 20 "$VITE_LUMO_API/health" >/dev/null
+          curl -fsS --max-time 20 "$LUMO_PUBLIC_ORIGIN/health" >/dev/null
       - if: always()
         run: rm -f "$HOME/.ssh/id_ed25519"
