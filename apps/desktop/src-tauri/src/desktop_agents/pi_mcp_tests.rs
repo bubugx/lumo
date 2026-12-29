@@ -133,3 +133,57 @@ async fn wrapper_runs_the_official_js_entry_with_spaced_paths_and_preserves_argu
     drop(lease);
     assert!(!directory.exists());
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_pi_mcp_resolves_both_managed_layouts_and_their_node_runtime() {
+    let root = crate::data_paths::scratch(&format!("pi-managed-{}", uuid::Uuid::new_v4())).unwrap();
+    let release = root.path().join("隔离 安装");
+    let package = release.join("node_modules/@earendil-works/pi-coding-agent");
+    fs::create_dir_all(package.join("dist")).unwrap();
+    fs::write(package.join("package.json"), r#"{"name":"@earendil-works/pi-coding-agent","bin":{"pi":"dist/cli.js"}}"#).unwrap();
+    let entry = package.join("dist/cli.js");
+    fs::write(&entry, "").unwrap();
+    let system = release.join("system");
+    fs::create_dir(&system).unwrap();
+    fs::write(system.join("node.exe"), "").unwrap();
+    for private in [false, true] {
+        let bin = release.join(if private { ".lumo-bin" } else { "node_modules/.bin" });
+        fs::create_dir_all(&bin).unwrap();
+        let pi = bin.join("pi.cmd");
+        fs::write(&pi, "").unwrap();
+        fs::write(bin.join("pi-acp.cmd"), "").unwrap();
+        let search = std::env::join_paths([&bin, &system]).unwrap();
+        let search = search.to_str().unwrap();
+        let node = if private {
+            // A missing private runtime must not silently pick the system one.
+            assert!(node_for(&pi, search).is_none());
+            let runtime = release.join(".lumo-node");
+            fs::create_dir(&runtime).unwrap();
+            fs::write(runtime.join("node.exe"), "").unwrap();
+            runtime.join("node.exe")
+        } else {
+            system.join("node.exe")
+        };
+        let mut request: RunRequest = serde_json::from_value(json!({
+            "runId":"pi-managed", "sessionId":"pi-managed", "cwd":root.path(), "prompt":"test",
+            "agent":{"id":"pi","name":"Pi","protocol":"acp","command":crate::resolve_command("pi-acp",search).unwrap(),
+                "args":[],"env":{"PI_ACP_PI_COMMAND":"pi.cmd"}},
+            "mcpServers":[{"name":"probe","command":"node","args":[]}]
+        })).unwrap();
+        assert!(uses_settings(&request));
+        request.agent.command = bin.join("pi-acp.CMD").to_string_lossy().into_owned();
+        let mut cmd = Command::new(&request.agent.command);
+        let lease = configure(&mut cmd, &request, search).unwrap().unwrap();
+        let runtime = cmd.as_std().get_envs().find(|(k, _)| *k == "LUMO_PI_MCP_NODE").unwrap().1.unwrap();
+        assert_eq!(dunce::canonicalize(runtime).unwrap(), dunce::canonicalize(node).unwrap());
+        let source = fs::read_to_string(lease.directory.join("pi-launch.mjs")).unwrap();
+        assert!(source.contains(&serde_json::to_string(&dunce::canonicalize(&entry).unwrap()).unwrap()));
+        assert!(fs::read(lease.directory.join("pi.cmd")).unwrap().is_ascii());
+        request.agent.args.push("--custom".into());
+        assert!(!uses_settings(&request));
+        request.agent.args.clear();
+        request.agent.command = "other-pi-acp.CMD".into();
+        assert!(!uses_settings(&request));
+    }
+}

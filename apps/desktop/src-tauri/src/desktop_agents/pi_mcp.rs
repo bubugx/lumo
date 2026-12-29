@@ -28,7 +28,12 @@ pub(crate) fn supported(agent: &Agent) -> bool {
         && Path::new(&agent.command)
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| matches!(name, "pi-acp" | "pi-acp.cmd" | "pi-acp.exe"))
+            .is_some_and(|name| {
+                // The Windows resolver appends the extension as spelled in PATHEXT.
+                ["pi-acp", "pi-acp.cmd", "pi-acp.exe"].iter().any(|expected| {
+                    name == *expected || (cfg!(windows) && name.eq_ignore_ascii_case(expected))
+                })
+            })
 }
 pub(crate) fn uses_settings(req: &RunRequest) -> bool {
     supported(&req.agent) && !req.mcp_servers.is_empty()
@@ -41,6 +46,16 @@ fn installation_for(command: &str) -> Option<(PathBuf, PathBuf)> {
         parent.join("node_modules/@earendil-works/pi-coding-agent"),
         parent.parent()?.join("lib/node_modules/@earendil-works/pi-coding-agent"),
     ]);
+    // Unlike Unix symlinks, Windows npm shims canonicalize to the wrapper
+    // itself. Resolve only the package in the corresponding installation.
+    #[cfg(windows)]
+    let candidates = candidates.chain(if parent.ends_with("node_modules/.bin") {
+        Some(parent.parent()?.join("@earendil-works/pi-coding-agent"))
+    } else if parent.ends_with(".lumo-bin") {
+        Some(parent.parent()?.join("node_modules/@earendil-works/pi-coding-agent"))
+    } else {
+        None
+    });
     for root in candidates {
         let Some(metadata) = fs::read(root.join("package.json")).ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else { continue; };
@@ -52,6 +67,18 @@ fn installation_for(command: &str) -> Option<(PathBuf, PathBuf)> {
         if entry.is_file() && entry.starts_with(&root) { return Some((root, entry)); }
     }
     None
+}
+
+fn node_for(pi: &Path, search: &str) -> Option<String> {
+    let bin = pi.parent()?;
+    // This lookup runs before the managed shim can prepend its private Node
+    // to PATH. Do not silently switch to an incompatible system installation.
+    #[cfg(windows)]
+    if bin.ends_with(".lumo-bin") {
+        return crate::executable_candidate(&bin.parent()?.join(".lumo-node/node.exe"));
+    }
+    crate::executable_candidate(&bin.join(if cfg!(windows) { "node.exe" } else { "node" }))
+        .or_else(|| crate::resolve_command("node", search))
 }
 
 fn private_write(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
@@ -95,17 +122,7 @@ pub(crate) fn configure(
         .ok_or("Pi (ACP) 使用 MCP 需要安装 Pi CLI，请检查 pi 与 PI_ACP_PI_COMMAND。")?;
     let (package, entry) = installation_for(&pi)
         .ok_or("此 Pi CLI 安装方式尚未验证会话级 MCP，请使用官方 npm 安装的 Pi。")?;
-    let node = Path::new(&pi)
-        .parent()
-        .and_then(|parent| {
-            crate::executable_candidate(&parent.join(if cfg!(windows) {
-                "node.exe"
-            } else {
-                "node"
-            }))
-        })
-        .or_else(|| crate::resolve_command("node", search))
-        .ok_or("Pi MCP 需要 Node.js。")?;
+    let node = node_for(Path::new(&pi), search).ok_or("Pi MCP 需要 Node.js。")?;
     let parent = crate::data_paths::scratch_root();
     fs::create_dir_all(&parent).map_err(|_| "无法创建 Pi MCP 临时目录。")?;
     let directory = parent.join(format!("pi-mcp-{}", uuid::Uuid::new_v4()));
@@ -144,9 +161,12 @@ pub(crate) fn configure(
         {
             return Err("Pi MCP 启动路径包含不支持的字符。".into());
         }
+        // pi-acp launches .cmd via cross-spawn. Keep batch text ASCII even
+        // when the Windows account or the installation path is non-ASCII.
+        cmd.env("LUMO_PI_MCP_NODE", &node);
         private_write(
             &file,
-            format!("@echo off\r\n\"{node}\" \"{}\" %*\r\n", launcher.display()).as_bytes(),
+            b"@echo off\r\nsetlocal DisableDelayedExpansion\r\n\"%LUMO_PI_MCP_NODE%\" \"%~dp0pi-launch.mjs\" %*\r\n",
             false,
         )?;
         file

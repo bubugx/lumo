@@ -75,6 +75,8 @@ try {
   assert.match(stdout, /List recent conversations/);
   assert.match(stdout, /No saved conversations/);
   assert.doesNotMatch(stdout, /lumo \(single\) > /);
+  const withBom = await cli(["chat", "--project", root], "\uFEFF/help\r\n/exit\r\n");
+  assert.match(withBom.stdout, /List recent conversations/);
   assert.deepEqual((await json("host", "sessions")).sessions, []);
   const status = await json("host", "status");
   assert.equal(status.pid, start.pid);
