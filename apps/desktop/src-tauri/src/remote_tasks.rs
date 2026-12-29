@@ -1094,6 +1094,17 @@ pub(crate) async fn dispatch(
 mod tests {
     use super::*;
     #[test]
+    fn codex_file_approval_matches_the_mobile_card_fixture() {
+        // The mobile component test consumes this same response without rebuilding its description.
+        let card: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/codex-mobile-approval.json"
+        ))
+        .unwrap();
+        let record = json!({"method":"item/fileChange/requestApproval","params":card["input"]});
+        assert_eq!(approval_data(&record), card);
+    }
+
+    #[test]
     fn codex_file_approval_mobile_description_preserves_scope_reason_and_fallbacks() {
         for (params, expected) in [
             (json!({"fileChangePreview":"+ docs/test","grantRoot":"docs","reason":"Review"}), "+ docs/test\nReview\ndocs"),
