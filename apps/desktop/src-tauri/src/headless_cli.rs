@@ -898,6 +898,17 @@ fn chat_host(root: &Path) -> Result<Endpoint, String> {
     start_host(root)
 }
 
+fn redirected_chat_lines(reader: impl io::BufRead) -> impl Iterator<Item = io::Result<String>> {
+    reader.lines().enumerate().map(|(index, line)| {
+        let mut line = line?;
+        // A UTF-8 signature from a redirected script must not turn /exit into a prompt.
+        if index == 0 && line.starts_with('\u{feff}') {
+            line.remove(0);
+        }
+        Ok(line)
+    })
+}
+
 fn chat_session(endpoint: Endpoint, args: Option<&ArgMatches>) -> Result<Output, String> {
     use rustyline::{error::ReadlineError, DefaultEditor};
     let option = |name| {
@@ -951,7 +962,7 @@ fn chat_session(endpoint: Endpoint, args: Option<&ArgMatches>) -> Result<Output,
     if let Some(session) = option("session") {
         chat.open(session)?;
     }
-    let stdin = io::stdin();
+    let mut input = (!interactive).then(|| redirected_chat_lines(io::stdin().lock()));
     let mut editor = interactive
         .then(DefaultEditor::new)
         .transpose()
@@ -971,15 +982,10 @@ fn chat_session(endpoint: Endpoint, args: Option<&ArgMatches>) -> Result<Output,
                 Err(error) => return Err(error.to_string()),
             }
         } else {
-            let mut line = String::new();
-            if stdin
-                .read_line(&mut line)
-                .map_err(|error| error.to_string())?
-                == 0
-            {
+            let Some(line) = input.as_mut().and_then(Iterator::next) else {
                 break;
-            }
-            line
+            };
+            line.map_err(|error| error.to_string())?
         };
         let line = line.trim();
         if line.is_empty() {
@@ -1377,6 +1383,38 @@ async fn wait_for_task(endpoint: &Endpoint, run_id: &Value) -> Result<Value, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redirected_chat_recognizes_commands_after_a_utf8_bom() {
+        for command in ["/exit", "/quit", "/help"] {
+            for prefix in ["", "\u{feff}"] {
+                let input = format!("{prefix}{command}\r\n/exit\n");
+                let mut lines = redirected_chat_lines(input.as_bytes());
+                assert_eq!(lines.next().unwrap().unwrap(), command);
+                assert_eq!(lines.next().unwrap().unwrap(), "/exit");
+                assert!(lines.next().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn redirected_chat_only_strips_one_bom_at_the_start_of_the_stream() {
+        let input = "\u{feff}\u{feff}正文\u{feff} A\n\u{feff}/help\n";
+        let lines = redirected_chat_lines(input.as_bytes())
+            .collect::<io::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(lines, ["\u{feff}正文\u{feff} A", "\u{feff}/help"]);
+        for input in ["\n\u{feff}/exit", " \u{feff}/exit"] {
+            let lines = redirected_chat_lines(input.as_bytes())
+                .collect::<io::Result<Vec<_>>>()
+                .unwrap();
+            assert_eq!(lines, input.lines().collect::<Vec<_>>());
+        }
+        assert!(redirected_chat_lines(&b"\xff\xfe"[..])
+            .next()
+            .unwrap()
+            .is_err());
+    }
 
     #[test]
     fn json_input_allows_one_leading_utf8_bom_only() {
