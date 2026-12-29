@@ -1295,7 +1295,10 @@ fn start_background_host(
     };
 
     let application: Vec<_> = executable.as_os_str().encode_wide().chain([0]).collect();
-    let mut command_line: Vec<_> = "lumo --headless-host".encode_utf16().chain([0]).collect();
+    let mut command_line: Vec<_> = "lumo --headless-host --detach-cwd"
+        .encode_utf16()
+        .chain([0])
+        .collect();
     let startup = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
