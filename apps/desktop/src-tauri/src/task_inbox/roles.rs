@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(all(test, windows))]
+mod bundle_tests;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Choice {
@@ -62,7 +65,7 @@ fn launchable_agent(agent: &Value, path: &str) -> bool {
     }
     if serde_json::from_value::<crate::types::Agent>(agent.clone())
         .ok()
-        .is_some_and(|agent| crate::desktop_agents::locate(&agent).ok().flatten().is_some())
+        .is_some_and(|agent| crate::desktop_agents::automatic_candidate(&agent))
     {
         return true;
     }

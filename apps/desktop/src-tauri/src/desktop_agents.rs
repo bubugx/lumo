@@ -151,6 +151,55 @@ pub(crate) fn locate(agent: &Agent) -> Result<Option<String>, String> {
     locate_in(agent, &candidates(agent))
 }
 
+// Automatic role selection must not start one ACP process per candidate.
+// Retain only the latest desktop probe per built-in, never its environment.
+#[derive(PartialEq)]
+struct BundleEntry {
+    id: String,
+    path: String,
+    modified: std::time::SystemTime,
+    size: u64,
+}
+
+impl BundleEntry {
+    fn for_probe(agent: &Agent, path: &str) -> Option<Self> {
+        if !matches!(agent.id.as_str(), "cline" | "hermes") || !agent.env.is_empty() {
+            return None;
+        }
+        let file = std::fs::metadata(path).ok()?;
+        Some(Self {
+            id: agent.id.clone(),
+            path: path.to_owned(),
+            modified: file.modified().ok()?,
+            size: file.len(),
+        })
+    }
+}
+
+struct BundleProbe {
+    entry: BundleEntry,
+    started: std::time::Instant,
+    failed: bool,
+}
+
+static PROBES: std::sync::Mutex<Vec<BundleProbe>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn automatic_candidate(agent: &Agent) -> bool {
+    let Ok(Some(path)) = locate(agent) else {
+        return false;
+    };
+    let Some(entry) = BundleEntry::for_probe(agent, &path) else {
+        return true;
+    };
+    !PROBES.lock().is_ok_and(|probes| {
+        probes.iter().any(|probe| {
+            probe.failed
+                && probe.entry == entry
+                && probe.started.elapsed() < std::time::Duration::from_secs(60)
+        })
+    })
+}
+
 fn apply(agent: &mut Agent, command: String) -> Result<(), String> {
     if agent.id == "pi-roam" { return pi_roam::apply(agent, &command); }
     if agent.id == "hermes" {
@@ -208,7 +257,22 @@ pub(crate) async fn detect(agent: &Agent, path: &str) -> Value {
     if let Err(error) = apply(&mut launch, command.clone()) {
         return failed(error);
     }
-    match crate::cli_install::probe::verify_acp(&launch, path).await {
+    let entry = BundleEntry::for_probe(agent, &command);
+    let started = std::time::Instant::now();
+    let result = crate::cli_install::probe::verify_acp(&launch, path).await;
+    if let (Some(entry), Ok(mut probes)) = (entry, PROBES.lock()) {
+        // A late response cannot overwrite a newer manual recheck. A timeout
+        // alone doesn't prove the installed entry is broken.
+        if !probes.iter().any(|p| p.entry.id == entry.id && p.started > started) {
+            probes.retain(|p| p.entry.id != entry.id);
+            probes.push(BundleProbe {
+                entry,
+                started,
+                failed: matches!(&result, Err(reason) if reason != crate::cli_install::probe::TIMEOUT_ERROR),
+            });
+        }
+    }
+    match result {
         Ok(version) => json!({
             "id":agent.id,"installed":true,"desktopBundle":true,"path":command,
             "version":format!("{} 桌面版 · 内置 Agent {version}",agent.name),
