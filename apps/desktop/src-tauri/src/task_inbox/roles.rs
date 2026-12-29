@@ -1,6 +1,6 @@
 use super::*;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod bundle_tests;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -45,6 +45,16 @@ pub(super) fn usable(snapshot: &Value, role: &Value, automatic: bool) -> bool {
 fn launchable_agent(agent: &Value, path: &str) -> bool {
     if agent["protocol"] == "a2a" {
         return true;
+    }
+    // The default Kimi chat connection requires the desktop runtime.
+    // A standalone `kimi` command belongs to Kimi Code.
+    if agent["id"] == "kimi" {
+        let Ok(kimi) = serde_json::from_value::<crate::types::Agent>(agent.clone()) else {
+            return false;
+        };
+        if crate::desktop_agents::default_agent(&kimi) {
+            return crate::desktop_agents::automatic_candidate(&kimi);
+        }
     }
     #[cfg(all(feature = "desktop", windows))]
     if agent["id"] == "opencode" || agent["id"] == "qwen" {

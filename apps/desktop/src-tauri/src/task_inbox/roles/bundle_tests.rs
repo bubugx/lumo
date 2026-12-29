@@ -1,5 +1,39 @@
 use super::*;
 
+#[test]
+fn standalone_kimi_only_enables_code_and_custom_commands() {
+    let temp =
+        crate::data_paths::scratch(&format!("kimi-role-{}", uuid::Uuid::new_v4())).unwrap();
+    let path = temp.path().to_str().unwrap();
+    let cli = temp.path().join(if cfg!(windows) { "kimi.cmd" } else { "kimi" });
+    std::fs::write(&cli, "").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut snapshot = json!({
+        "agents":[
+            {"id":"kimi","name":"Kimi","protocol":"acp","command":"kimi","args":["acp"]},
+            {"id":"kimi-code","name":"Kimi Code","protocol":"acp","command":"kimi","args":["acp"]}
+        ],
+        "roles":[
+            {"id":"chat","name":"Chat","agentId":"kimi"},
+            {"id":"code","name":"Code","agentId":"kimi-code"}
+        ]
+    });
+    // A real Kimi.app may also be installed on the test machine.
+    let chat = serde_json::from_value(snapshot["agents"][0].clone()).unwrap();
+    let has_desktop = crate::desktop_agents::locate(&chat).ok().flatten().is_some();
+    let roles = automatic_candidates(&snapshot, path);
+    assert_eq!(roles.iter().any(|role| role["id"] == "chat"), has_desktop);
+    assert!(roles.iter().any(|role| role["id"] == "code"));
+
+    snapshot["agents"][0]["args"] = json!(["acp", "--custom"]);
+    assert_eq!(automatic_candidates(&snapshot, path).len(), 2);
+}
+
+#[cfg(windows)]
 #[tokio::test]
 async fn failed_cline_desktop_probe_only_excludes_the_same_bundle() {
     const FIXTURE: &str = "LUMO_TEST_CLINE_BUNDLE_ROLE";
