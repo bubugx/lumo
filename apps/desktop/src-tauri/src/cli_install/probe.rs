@@ -138,7 +138,7 @@ async fn start_install_probe<T>(
     mut spawn: impl FnMut() -> std::io::Result<T>,
     mut cancel: Context,
     timeout: Duration,
-) -> Result<(T, Duration), String> {
+) -> Result<(T, tokio::time::Instant), String> {
     use tokio::time::{sleep, sleep_until, Instant};
 
     let end = Instant::now() + timeout;
@@ -151,7 +151,7 @@ async fn start_install_probe<T>(
             return Err(TIMEOUT_ERROR.into());
         }
         let error = match spawn() {
-            Ok(child) => return Ok((child, end.saturating_duration_since(Instant::now()))),
+            Ok(child) => return Ok((child, end)),
             Err(error) => error,
         };
         let Some(delay) = delays
@@ -201,7 +201,7 @@ mod install_start_tests {
         };
         let budget = Duration::from_secs(5);
         let mut attempts = 0;
-        let (value, left) = start_install_probe(
+        let (value, end) = start_install_probe(
             || {
                 attempts += 1;
                 if attempts == 1 {
@@ -216,7 +216,7 @@ mod install_start_tests {
         .await
         .unwrap();
         assert_eq!((value, attempts), (42, 2));
-        assert!(left < budget);
+        assert!(end.saturating_duration_since(tokio::time::Instant::now()) < budget);
 
         for (kind, expected) in [
             (ErrorKind::PermissionDenied, 1),
@@ -236,20 +236,23 @@ mod install_start_tests {
             assert_eq!(result.unwrap_err(), launch_error(kind.into()));
             assert_eq!(attempts, expected);
         }
-        let mut attempts = 0;
-        let mut busy = || {
-            attempts += 1;
+        let attempts = std::cell::Cell::new(0);
+        let busy = || {
+            attempts.set(attempts.get() + 1);
             Err::<(), _>(ErrorKind::ExecutableFileBusy.into())
         };
-        let result =
-            start_install_probe(&mut busy, lease.context(), Duration::from_millis(2)).await;
+        let result = start_install_probe(busy, lease.context(), Duration::from_millis(2)).await;
         assert_eq!(result.unwrap_err(), TIMEOUT_ERROR);
+        // A preempted task may already be out of time before the first attempt.
+        assert!(attempts.get() <= 1);
+
+        attempts.set(0);
         let (result, _) = tokio::join!(biased;
-            start_install_probe(&mut busy, lease.context(), budget),
+            start_install_probe(busy, lease.context(), budget),
             async { manager.cancel(&id).unwrap(); }
         );
         assert_eq!(result.unwrap_err(), CANCEL_ERROR);
-        assert_eq!(attempts, 2);
+        assert_eq!(attempts.get(), 1);
     }
 
     #[cfg(target_os = "linux")]
@@ -328,7 +331,10 @@ async fn run(
     #[cfg(target_os = "linux")]
     let (mut child, deadline) = match context {
         Some(context) => start_install_probe(|| command.spawn(), context.clone(), deadline).await?,
-        None => (command.spawn().map_err(launch_error)?, deadline),
+        None => (
+            command.spawn().map_err(launch_error)?,
+            tokio::time::Instant::now() + deadline,
+        ),
     };
     #[cfg(not(target_os = "linux"))]
     let mut child = command.spawn().map_err(launch_error)?;
@@ -407,9 +413,13 @@ async fn run(
             }
         }
     };
+    #[cfg(target_os = "linux")]
+    let timeout = tokio::time::sleep_until(deadline);
+    #[cfg(not(target_os = "linux"))]
+    let timeout = tokio::time::sleep(deadline);
     let result = tokio::select! { biased;
         _ = async { match &mut cancel { Some(context) => context.wait_cancelled().await, None => std::future::pending().await } } => Err(CANCEL_ERROR.into()),
-        _ = tokio::time::sleep(deadline) => Err(TIMEOUT_ERROR.into()),
+        _ = timeout => Err(TIMEOUT_ERROR.into()),
         value = action => value,
     };
     // ACP initialize is sufficient; never create a session or leave the probe
