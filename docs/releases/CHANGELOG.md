@@ -1,5 +1,12 @@
 # 客户端发布记录
 
+## 0.4.1-beta
+
+- 直接在终端运行 `lumo` 即可进入当前项目的交互会话，并按需启动后台 Host。
+- `lumo connect` 可连接已运行的 Host，支持恢复已有会话。会话内提供命令帮助和输入历史。
+- 保留脚本使用的 JSON 输出。使用 `lumo connect --status` 检查连接，用 `lumo host start`、`status` 和 `stop` 管理后台进程。
+- 更新 macOS、Windows、Linux 的 CLI 安装说明，官网标明包含 Headless CLI 的下载渠道和对应架构。
+
 ## 0.3.7
 
 - 改进长会话的历史窗口、滚动定位和 Markdown 渲染缓存，完善桌面与移动端的远程会话同步。

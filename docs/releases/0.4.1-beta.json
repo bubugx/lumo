@@ -1,0 +1,4 @@
+{
+  "version": "0.4.1-beta",
+  "notes": "- 直接在终端运行 `lumo` 即可进入当前项目的交互会话，并按需启动后台 Host。\n- `lumo connect` 可连接已运行的 Host，支持恢复已有会话。会话内提供命令帮助和输入历史。\n- 保留脚本使用的 JSON 输出。使用 `lumo connect --status` 检查连接，用 `lumo host start`、`status` 和 `stop` 管理后台进程。\n- 更新 macOS、Windows、Linux 的 CLI 安装说明，官网标明包含 Headless CLI 的下载渠道和对应架构。"
+}
