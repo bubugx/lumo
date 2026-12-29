@@ -15,6 +15,10 @@ on:
         description: Commit identified by the release tag
         required: true
         type: string
+      rebuild_windows:
+        description: Rebuild and verify Windows when the original run has no installer artifact
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -83,9 +87,92 @@ jobs:
 
   windows:
     name: build (windows-x64, recovery)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.rebuild_windows && 'windows-2025' || 'ubuntu-24.04' }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: inputs.rebuild_windows
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: inputs.rebuild_windows
+        with:
+          node-version: "22"
+      - name: Verify the Windows rebuild source
+        if: inputs.rebuild_windows
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          LUMO_RELEASE_SHA: ${{ inputs.sha }}
+        run: |
+          node --experimental-strip-types --input-type=module <<'JS'
+          import { planRelease } from "./scripts/plan-client-release.mjs";
+          import { githubClient } from "./scripts/lib/release-github.mjs";
+
+          const env = process.env;
+          if (env.GITHUB_REF !== "refs/heads/main") throw Error("Rebuild from verified main");
+          const plan = await planRelease({
+            eventName: "workflow_dispatch",
+            event: { inputs: { ref: env.RELEASE_TAG, mode: "draft" } },
+            repository: env.GITHUB_REPOSITORY,
+            workflowSha: env.GITHUB_SHA,
+            workflowRef: env.GITHUB_REF,
+            api: githubClient(env.GITHUB_REPOSITORY),
+          });
+          if (!plan.build || !plan.release_branch || plan.sha !== env.LUMO_RELEASE_SHA)
+            throw Error("The requested SHA must match the unpublished verified release tag");
+          JS
+      - name: Prepare Rust
+        if: inputs.rebuild_windows
+        shell: bash
+        run: |
+          mv .cargo/config.toml .cargo/config.local-toml
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        if: inputs.rebuild_windows
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+          key: release-x86_64-pc-windows-msvc
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        if: inputs.rebuild_windows
+      - run: pnpm install --frozen-lockfile
+        if: inputs.rebuild_windows
+      - name: Rebuild the Windows installer at the release tag
+        if: inputs.rebuild_windows
+        env:
+          CARGO_INCREMENTAL: "0"
+          NODE_OPTIONS: --max-old-space-size=8192
+          LUMO_RELEASE_SHA: ${{ inputs.sha }}
+          LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+          LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
+          LUMO_CLIENT_OUTPUT: ${{ github.workspace }}/work/client-output
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm run client:build windows-x64
+      - uses: actions/setup-python@v5
+        if: inputs.rebuild_windows
+        with:
+          python-version: "3.12"
+      - name: Verify the Windows installer and interactive console command
+        if: inputs.rebuild_windows
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem work/client-output/Lumo-*-windows-x64-*.exe)
+          if ($installers.Count -ne 1) { throw 'Expected one staged Windows installer' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'Lumo CLI Smoke'
+          $installer = Start-Process $installers[0].FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Lumo installer exited $($installer.ExitCode)" }
+          $env:Path = "$env:pythonLocation;" + [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path
+          $command = (Get-Command lumo.exe -CommandType Application).Source
+          if ($command -ne (Join-Path $installDir 'cli\lumo.exe')) { throw "Unexpected lumo.exe at $command" }
+          python -m pip install --only-binary=:all: pywinpty==2.0.15
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the Windows terminal test dependency' }
+          node scripts/verify-installed-cli.mjs $command
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: "!inputs.rebuild_windows"
         with:
           name: client-windows-x64
           path: work/client-output

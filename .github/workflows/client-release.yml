@@ -380,7 +380,7 @@ jobs:
           $installDir = Join-Path $env:RUNNER_TEMP 'Lumo CLI Smoke'
           $installer = Start-Process $installers[0].FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
           if ($installer.ExitCode -ne 0) { throw "Lumo installer exited $($installer.ExitCode)" }
-          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path
+          $env:Path = "$env:pythonLocation;" + [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path
           $command = (Get-Command lumo.exe -CommandType Application).Source
           if ($command -ne (Join-Path $installDir 'cli\lumo.exe')) { throw "Unexpected lumo.exe at $command" }
           python -m pip install --only-binary=:all: pywinpty==2.0.15
