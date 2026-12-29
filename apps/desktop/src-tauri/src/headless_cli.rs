@@ -393,6 +393,12 @@ pub(crate) fn run_command(group: Command) -> Command {
                 .help("Wait for the task to finish or need input")
                 .value_parser(value_parser!(bool)),
         )
+        .arg(
+            Arg::new("fail-on-error")
+                .long("fail-on-error")
+                .action(ArgAction::SetTrue)
+                .help("Exit nonzero for failed, interrupted or cancelled tasks when following a run"),
+        )
         .arg(Arg::new("prompt").required(true))
 }
 

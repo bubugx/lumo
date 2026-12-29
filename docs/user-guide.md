@@ -132,6 +132,8 @@ lumo host stop
 
 ![终端实测的 Headless Host 启动、状态与停止命令](assets/user-guide/headless-cli.png)
 
+脚本可用 `lumo run --fail-on-error --project . --json "检查当前改动"`。等待任务时，失败、中断或取消会返回退出码 1，任务记录仍写入标准输出。等待审批、等待输入和暂停仍需检查 `status`。省略该选项时沿用原有退出码。使用 `--follow false` 或提交循环任务时，退出码只反映提交结果。
+
 `host status --json` 和 `connect --json` 返回版本、进程 ID、工作台准备状态和窗口可见性。`lumo serve` 在当前终端运行服务，已有实例时显示状态。`run` 会登记尚未加入的本机项目目录，默认等待任务进入完成、失败或待审批等状态，再返回任务记录。读取 `status` 和 `result` 判断结果。加 `--follow false --json` 可立即取得包含 `sessionId`、`runId` 的提交回执。
 
 先在执行机器安装或配置 Agent。独立 Server 可运行 `lumo host agent discover`，查找同一系统账户的 PATH 中已安装的 Codex 和 Claude Code。CLI 的 `--agent` 选择执行器，省略时使用 Host 返回的首个 Agent。模型默认沿用执行器配置，可用 `--model` 指定原生模型 ID，或用 `--profile` 选择已保存的自定义模型。`lumo host catalog` 列出项目、Agent 和自定义模型配置的 ID。

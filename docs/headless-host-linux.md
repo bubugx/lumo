@@ -69,6 +69,11 @@ lumo host sessions
 lumo chat --session SESSION_ID
 ```
 
+For scripts, add `--fail-on-error` to `lumo run` to exit with code 1 when a
+followed task fails, is interrupted, or is cancelled. The task record remains
+available on stdout with `--json`. Check `status` for pauses and pending
+approvals. Loop tasks and `--follow false` return a submission receipt.
+
 In a session, type `/help` for commands and `/exit` to return to the shell.
 Starting with `0.4.1-beta`, run `lumo` from a project
 directory to start the Host and enter a session. Run `lumo connect` for an
