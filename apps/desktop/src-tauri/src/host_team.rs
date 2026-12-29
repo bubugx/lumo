@@ -792,7 +792,9 @@ fn dispatch_with_pressure(store: &HostStore, id: &str, memory_pressure: bool) ->
             return Ok(None);
         }
         if e.kind == "loop" && e.next_run.is_some() {
-            value.spec.team.tasks.clear();
+            // The previous iteration settled before the timer was armed.
+            // A user can still address a member while waiting for this tick.
+            value.spec.team.tasks.retain(|task| task.status == "pending");
             value.outcomes.clear();
             value.progress = Default::default();
             value.rework_rounds = 0;
@@ -2679,6 +2681,44 @@ mod tests {
         let head = f.store.head().unwrap();
         recover(&f.store).unwrap();
         assert_eq!(f.store.head().unwrap(), head);
+    }
+    #[test]
+    fn loop_keeps_the_latest_member_assignment_until_the_next_tick() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.execution = Some(serde_json::from_value(json!({
+            "id":"execution","kind":"loop","objective":"loop check","status":"active",
+            "createdAt":1,"elapsedMs":0,"iterations":1,"intervalMs":60000,"nextRun":now()+60000
+        })).unwrap());
+        let mut previous = task("previous", "role1", "read", &[], &[]);
+        previous.status = "completed".into();
+        s.team.tasks.push(previous);
+        submit(&f.store, s).unwrap();
+        for role in ["role1", "role2"] {
+            let message = json!({
+                "id":format!("user-{role}"),"role":"user","mentionIds":[role],
+                "blocks":[{"type":"text","text":"请直接总结结果"}]
+            });
+            control(&f.store, role, "team", "session", "guide", Some(message)).unwrap();
+            assert!(dispatch(&f.store, "team").unwrap().is_none());
+        }
+        // Advance the stored deadline without depending on wall-clock sleeps.
+        let mut db = f.store.connection().unwrap();
+        let tx = db.transaction().unwrap();
+        let mut value = read(&tx, "team").unwrap();
+        value.spec.execution.as_mut().unwrap().next_run = Some(0);
+        save(&tx, &mut value, None).unwrap();
+        tx.commit().unwrap();
+        let next = launch(&f);
+        let current = get(&f.store, "team").unwrap();
+        assert_eq!(current.spec.team.tasks.len(), 1);
+        assert_eq!(current.spec.team.tasks[0].role_id, "role2");
+        assert_eq!(current.spec.team.tasks[0].id, next.attempt.task_id);
+        assert!(dispatch(&f.store, "team").unwrap().is_none());
+        finish_launch(&f, &next, result("complete", vec![]));
+        let clock = get(&f.store, "team").unwrap().spec.execution.unwrap();
+        assert_eq!(clock.iterations, 2);
+        assert!(clock.next_run.unwrap() > now());
     }
     #[test]
     fn native_loop_clock_and_goal_completion_belong_to_host() {
