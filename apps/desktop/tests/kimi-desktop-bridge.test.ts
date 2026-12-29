@@ -3,12 +3,32 @@ import * as fs from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   Frames,
   KimiBridge,
   writeAcp,
 } from "../src-tauri/src/desktop_agents/scripts/kimi-bridge.mjs";
+
+// The macOS bridge uses symlinks. Exercise its lifecycle on Windows without
+// requiring administrator rights or enabling Developer Mode for the test suite.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const native = await importOriginal<typeof import("node:fs/promises")>();
+  if (process.platform !== "win32") return native;
+  return {
+    ...native,
+    async symlink(target: string, link: string) {
+      const directory = (await native.stat(target)).isDirectory();
+      try {
+        await native.symlink(target, link, directory ? "dir" : "file");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+        if (directory) await native.symlink(target, link, "junction");
+        else await native.link(target, link);
+      }
+    },
+  };
+});
 
 type Packet = { id?: string | number; method?: string; params?: Record<string, any>; result?: any };
 const frame = (packet: Packet) => {
@@ -192,7 +212,11 @@ it("uses the native app model catalog, isolates credentials and preserves state 
   expect(overlay.agents.defaults.approvalMode).toBe("manual");
   expect(overlay.agents.entries.main.workDir).toBe(f.root);
   const configLink = native.share + "/kernel-home/config.toml";
-  expect((await fs.lstat(configLink)).isSymbolicLink()).toBe(true);
+  const config = await fs.lstat(configLink);
+  if (process.platform === "win32" && !config.isSymbolicLink()) {
+    expect(config.nlink).toBe(2);
+    expect(config.ino).toBe((await fs.stat(path.join(temporary, "kernel-config.toml"))).ino);
+  } else expect(config.isSymbolicLink()).toBe(true);
   await fs.writeFile(configLink, "fixture-private-key");
   await fs.writeFile(native.share + "/kernel-home/history.json", '"native history"');
   f.onSend(() => f.complete("first"));
