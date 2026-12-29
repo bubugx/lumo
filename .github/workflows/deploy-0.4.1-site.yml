@@ -50,7 +50,21 @@ jobs:
           LUMO_DEPLOY_ADMIN: ${{ secrets.LUMO_DEPLOY_ADMIN }}
           LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
           LUMO_RELEASE: site-0.4.1-2d91a6128f72
-        run: pnpm run deploy --validation auto
+        run: |
+          node --input-type=module <<'NODE'
+          import { spawnSync } from 'node:child_process';
+          import { isIPv4 } from 'node:net';
+          const tlsIP = process.env.LUMO_DEPLOY_HOST?.split('@').at(-1);
+          const tlsDomain = new URL(process.env.LUMO_PUBLIC_ORIGIN).hostname;
+          if (!isIPv4(tlsIP) || !/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(tlsDomain))
+            throw Error('Expected a deployment IP and public TLS domain');
+          const result = spawnSync('pnpm', ['run', 'deploy', '--validation', 'auto'], {
+            env: { ...process.env, LUMO_TLS_IP: tlsIP, LUMO_TLS_DOMAIN: tlsDomain },
+            stdio: 'inherit',
+          });
+          if (result.error) throw result.error;
+          process.exitCode = result.status ?? 1;
+          NODE
       - name: Verify public HTML, guide assets, and API routes
         env:
           LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
