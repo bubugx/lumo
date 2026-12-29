@@ -8,9 +8,15 @@ import type { GuideChapter } from "./guide-content";
 import { ProductShot, type ShotName } from "./ProductShot";
 import { useWebsiteLanguage } from "./language";
 import headlessCLI from "../../../docs/assets/user-guide/headless-cli.png";
+import teamTaskSettings from "../../../docs/assets/user-guide/team-task-settings.webp";
+import teamTaskCreate from "../../../docs/assets/user-guide/team-task-create.webp";
+import teamTaskAssign from "../../../docs/assets/user-guide/team-task-assign.webp";
+import teamTaskAccept from "../../../docs/assets/user-guide/team-task-accept.webp";
+import teamTaskExecute from "../../../docs/assets/user-guide/team-task-execute.webp";
+import teamTaskReview from "../../../docs/assets/user-guide/team-task-review.webp";
 
-// Only show paired screenshots from the actual clients. The manuals also contain
-// standalone light captures and development fixtures which aren't website assets.
+// Product shots follow the website language and theme. The manual also uses
+// selected desktop captures to illustrate individual controls as documented.
 const captures = {
   "first-start": ["Lumo 首次启动的连接与导入选项", "Connection and import options on first launch"],
   settings: ["通用设置中的界面语言和外观", "Display language and appearance in General settings"],
@@ -56,6 +62,15 @@ const captures = {
   ],
 } satisfies Partial<Record<ShotName, [string, string]>>;
 
+const guideCaptures = new Map<string, readonly [url: string, width: number, height: number]>([
+  ["team-task-settings.webp", [teamTaskSettings, 1170, 224]],
+  ["team-task-create.webp", [teamTaskCreate, 1004, 774]],
+  ["team-task-assign.webp", [teamTaskAssign, 910, 470]],
+  ["team-task-accept.webp", [teamTaskAccept, 1140, 735]],
+  ["team-task-execute.webp", [teamTaskExecute, 1140, 1226]],
+  ["team-task-review.webp", [teamTaskReview, 910, 520]],
+]);
+
 function isCapture(name: string): name is keyof typeof captures {
   return Object.hasOwn(captures, name);
 }
@@ -66,10 +81,9 @@ function imageLines(source: string, forClipboard = false) {
     (_, alt, path: string) => {
       if (path.endsWith("/headless-cli.png"))
         return forClipboard ? "" : `![${alt}](headless-cli.png)`;
-      const id = path
-        .split("/")
-        .pop()
-        .replace(/(?:-(?:en|zh-CN)-light)?\.webp$/, "");
+      const filename = path.split("/").pop() ?? "";
+      if (guideCaptures.has(filename)) return forClipboard ? "" : `![${alt}](${filename})`;
+      const id = filename.replace(/(?:-(?:en|zh-CN)-light)?\.webp$/, "");
       const capture = id === "team-console" ? "handoffs" : id;
       return !forClipboard && isCapture(capture) ? `![](${capture})` : "";
     },
@@ -175,13 +189,30 @@ export const GuideMarkdown = memo(function GuideMarkdown({ chapter }: { chapter:
             <a href={href}>{children}</a>
           ),
         img: ({ src, alt }) => {
+          if (typeof src !== "string") return null;
           if (src === "headless-cli.png")
             return (
               <span className="product-shot">
                 <img src={headlessCLI} alt={alt ?? ""} loading="lazy" />
               </span>
             );
-          if (typeof src !== "string" || !isCapture(src)) return null;
+          const guideCapture = guideCaptures.get(src);
+          if (guideCapture) {
+            const [url, width, height] = guideCapture;
+            return (
+              <a className="product-shot" href={url} target="_blank" rel="noreferrer">
+                <img
+                  src={url}
+                  alt={alt ?? ""}
+                  width={width}
+                  height={height}
+                  loading="lazy"
+                  decoding="async"
+                />
+              </a>
+            );
+          }
+          if (!isCapture(src)) return null;
           if (src === "device-pairing")
             return (
               <span className="guide-pairing">

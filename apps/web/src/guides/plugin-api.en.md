@@ -669,6 +669,8 @@ Respond to `collaboration.changed` with coalesced refreshes. Pause playback or r
 
 Role agents can load the separate `team_context` MCP module to search and read shared records, with at most eight hits or 6,000 Unicode characters per page. It returns `revision`, `fingerprint`, and `nextOffset`. A workflow revision can change with status updates. Use the fingerprint to detect content changes. Available records include objective, roles, brief, history, requirements, tasks, artifacts, outcomes, and guidance. The host uses the current execution’s session and team and rejects reads with ended execution credentials.
 
+The host’s `team_collaboration` tool module handles assignments between teammates. With team collaboration enabled, Lumo Assistant and agents running a bound team task can use the module within their respective access scopes. A panel’s `session.read` permission provides access to a conversation snapshot. See [Team task management and assignment (Beta)](https://lumo.org.cn/docs/guide/team-tasks).
+
 ## Shared document editing (client 0.1.30+)
 
 Requirements and Knowledge Space share `@lumo/document-editor`. React embeds `useDocumentEditor` and `DocumentEditor`. DOM plugins can call `mountDocumentEditor`. Persist complete rich-text JSON. Markdown works for old imports and compatible exports. Use stable role IDs for comment tags in `RoleInput`.

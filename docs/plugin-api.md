@@ -773,6 +773,8 @@ messages 包含当前运行的公开文字输出、角色和 @ 身份、任务�
 角色执行中的共享召回通过 `team_context` MCP 模块提供，不属于可视化面板 API。先 search/load，再用 tools_read 调用 `team_context_search({query?,taskId?,roleId?,offset?,limit?})` 或 `team_context_read({id,offset?,limit?})`。搜索每页最多 8 条，读取每页最多 6000 个 Unicode 字符，返回 revision、fingerprint 和 nextOffset。revisionScope=workflow 表明 revision 是工作流修订号，状态更新也会令其变化；记录内容是否变化以 fingerprint 为准。记录包含 objective、roles、brief、history、requirements、tasks、artifacts、outcome:N、guidance:N。roles 提供可用员工的用户配置职责，仍不公开执行器配置或凭据。宿主从当前活跃执行标识确定会话与团队，模型不能选择其他会话；任务结束后原执行凭据不能继续读取。
 
 
+成员间的团队任务分派由宿主工具网关的 `team_collaboration` 模块处理。开启团队协作后，管家和已绑定团队任务的执行 Agent 按各自的权限范围调用。面板的 `session.read` 权限仅用于读取会话投影。详见[团队任务的工具入口](https://github.com/bubugx/lumo/blob/main/docs/task-inbox.md#管家与任务-agent-的工具入口)。
+
 ## 共享文档编辑（客户端 0.1.30 起）
 
 需求空间与知识空间共享 @lumo/document-editor。React 使用 useDocumentEditor/DocumentEditor；DOM 插件使用 mountDocumentEditor。保存完整富文本 JSON，Markdown 只作旧数据导入和兼容导出，不能无损保存双栏等模块。RoleInput 以稳定角色标识持久化评论标签。
