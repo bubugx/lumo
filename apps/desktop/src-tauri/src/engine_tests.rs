@@ -1,6 +1,8 @@
 use super::*;
 use crate::model_selection::codex_default_model;
 use tokio::sync::mpsc;
+#[path = "engine_tests/pi_mcp.rs"]
+mod pi_mcp;
 #[path = "engine_tests/cline_mcp.rs"]
 mod cline_mcp;
 #[path = "engine_tests/desktop_agents.rs"]

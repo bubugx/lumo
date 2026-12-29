@@ -1123,7 +1123,7 @@ async fn launch_context_mode(
     adapter.configure_prefix(&mut cmd, &req)?;
     cmd.args(&req.agent.args)
         .current_dir(&req.cwd)
-        .env("PATH", path)
+        .env("PATH", &path)
         .envs(&req.agent.env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1186,6 +1186,7 @@ async fn launch_context_mode(
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
     let generation = crate::cli_install::generations::use_program(&req.agent.command)?;
+    let pi_mcp = crate::desktop_agents::pi_mcp::configure(&mut cmd, &req, &path)?;
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("无法启动 {}：{e}", req.agent.name))?;
@@ -1318,6 +1319,7 @@ async fn launch_context_mode(
         let _ = child.wait().await;
         drop(cline_mcp);
         drop(scratch);
+        drop(pi_mcp);
         drop(generation);
         link.exited.send_replace(true);
         // The reader also closes the connection at EOF. Both select branches

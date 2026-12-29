@@ -58,7 +58,9 @@ impl ProviderAdapter for Acp {
             if init["protocolVersion"] != 1 {
                 return Err("ACP 版本不兼容".into());
             }
-            let mcp = if crate::desktop_agents::cline_mcp::uses_settings(r) {
+            let mcp = if crate::desktop_agents::cline_mcp::uses_settings(r)
+                || crate::desktop_agents::pi_mcp::uses_settings(r)
+            {
                 vec![]
             } else {
                 let capabilities = if r.agent.id == "kimi-code" {

@@ -4,6 +4,7 @@ use crate::types::Agent;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+pub(crate) mod pi_mcp;
 pub(crate) mod cline;
 pub(crate) mod cline_mcp;
 pub(crate) use cline::configure;
