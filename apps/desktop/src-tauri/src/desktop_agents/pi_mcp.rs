@@ -145,7 +145,15 @@ pub(crate) fn configure(
     let extension = lease.directory.join("extension.mjs");
     private_write(&extension, EXTENSION.as_bytes(), false)?;
     let launcher = lease.directory.join("pi-launch.mjs");
-    let source = format!("import {{spawn}} from 'node:child_process';\nconst args=process.argv.slice(2);\nif(args.includes('--mode'))args.push('--extension',{});\nconst child=spawn({},[{},...args],{{stdio:'inherit',env:process.env}});\nfor(const signal of ['SIGTERM','SIGINT','SIGHUP'])process.on(signal,()=>child.kill(signal));\nchild.on('error',()=>process.exit(1));\nchild.on('exit',(code)=>process.exit(code??1));\n",serde_json::to_string(&extension).unwrap(),serde_json::to_string(&node).unwrap(),serde_json::to_string(&entry).unwrap());
+    // Node 22 can fail its second realpath pass on a Windows extended-length
+    // path (EISDIR on the drive). The main file was already canonicalized
+    // and checked against the package above. Keep dependency resolution intact.
+    let main_option = if cfg!(windows) && entry.to_string_lossy().starts_with(r"\\?\") {
+        "'--preserve-symlinks-main',"
+    } else {
+        ""
+    };
+    let source = format!("import {{spawn}} from 'node:child_process';\nconst args=process.argv.slice(2);\nif(args.includes('--mode'))args.push('--extension',{});\nconst child=spawn({},[{main_option}{},...args],{{stdio:'inherit',env:process.env}});\nfor(const signal of ['SIGTERM','SIGINT','SIGHUP'])process.on(signal,()=>child.kill(signal));\nchild.on('error',()=>process.exit(1));\nchild.on('exit',(code)=>process.exit(code??1));\n",serde_json::to_string(&extension).unwrap(),serde_json::to_string(&node).unwrap(),serde_json::to_string(&entry).unwrap());
     private_write(&launcher, source.as_bytes(), false)?;
     #[cfg(unix)]
     let wrapper = {

@@ -121,6 +121,24 @@ fn long_pi_entry_keeps_package_boundary_checks() {
         installation_for(shim.to_str().unwrap())
     };
     assert_eq!(resolve(&bin), Some((dunce::canonicalize(&package).unwrap(), dunce::canonicalize(&entry).unwrap())));
+    // Actually run the generated launcher. A successful path check alone
+    // does not prove Node can load the main module on Windows.
+    let search = std::env::var("PATH").unwrap();
+    let node = crate::resolve_command("node", &search).unwrap();
+    fs::write(entry.parent().unwrap().join("fixture.mjs"), "export const value = 'pi-ok';").unwrap();
+    fs::write(&entry, "import('./fixture.mjs').then(m => process.stdout.write(m.value))").unwrap();
+    let request: RunRequest = serde_json::from_value(json!({
+        "runId":"pi-path", "sessionId":"pi-path", "cwd":tmp.path(), "prompt":"test",
+        "agent":{"id":"pi","name":"Pi","protocol":"acp","command":"pi-acp","args":[],"env":{"PI_ACP_PI_COMMAND":shim}},
+        "mcpServers":[{"name":"probe","command":"node","args":[]}]
+    })).unwrap();
+    let mut command = Command::new("unused");
+    let lease = configure(&mut command, &request, &search).unwrap().unwrap();
+    let mut launch = std::process::Command::new(node);
+    crate::cli_process::hide_console_std(&mut launch);
+    let output = launch.arg(lease.directory.join("pi-launch.mjs")).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"pi-ok");
     assert!(resolve("../../../pi.cmd").is_none());
 }
 
