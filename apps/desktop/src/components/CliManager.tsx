@@ -7,7 +7,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { Check, Download, ExternalLink, Loader2, MoreHorizontal, Search, X } from "lucide-react";
 
 import { call, errorText, uid } from "../lib/bridge";
-import { useHub } from "../lib/store";
+import { invalidateAgentDetections, useHub } from "../lib/store";
 import { Menu, Select } from "./Select";
 import { InstallationProgress } from "./InstallationProgress";
 import { DevecoSetup } from "./DevecoSetup";
@@ -301,12 +301,13 @@ export function CliManager({
       });
       if (result.phase === "cancelled") return;
       if (result.phase !== "succeeded") throw new Error(result.detail);
+      invalidateAgentDetections();
+      void useHub.getState().detect();
       if (mounted.current) {
         setPlan(undefined);
         await refresh();
         setView(plan.action === "remove" ? "available" : "installed");
       }
-      void useHub.getState().detect();
     } catch (e) {
       if (mounted.current) setError(errorText(e));
       // Admission can reject before a durable task is created (for example an
@@ -719,6 +720,7 @@ export function CliManager({
                                         .catch((e) => {
                                           if (mounted.current) setError(errorText(e));
                                         });
+                                      invalidateAgentDetections();
                                       void useHub.getState().detect();
                                     }
                                   }}

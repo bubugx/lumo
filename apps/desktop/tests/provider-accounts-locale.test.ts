@@ -6,7 +6,7 @@ import { ProviderAccounts } from "../src/components/ProviderAccounts";
 import { setLanguagePreference, useLocale } from "../src/lib/i18n";
 import type { Agent } from "../src/lib/types";
 
-const native = vi.hoisted(() => ({ call: vi.fn(), exitSuccess: true }));
+const native = vi.hoisted(() => ({ call: vi.fn(), invalidate: vi.fn(), exitSuccess: true }));
 vi.mock("../src/lib/bridge", () => ({
   desktop: false,
   call: native.call,
@@ -16,6 +16,7 @@ vi.mock("../src/lib/bridge", () => ({
 vi.mock("../src/lib/store", () => {
   const state = { detections: [] };
   return {
+    invalidateAgentDetections: native.invalidate,
     useHub: Object.assign((select: (s: typeof state) => unknown) => select(state), {
       getState: () => state,
       setState: vi.fn(),
@@ -41,6 +42,7 @@ function Settings({ current = agent }: { current?: Agent }) {
 afterEach(async () => {
   vi.unstubAllGlobals();
   native.call.mockReset();
+  native.invalidate.mockReset();
   await setLanguagePreference("system");
 });
 
@@ -128,6 +130,7 @@ test.each([true, false])(
       await act(() => setLanguagePreference("zh-CN"));
       expect(container.textContent).toBe(original);
       expect(native.call).toHaveBeenCalledTimes(3);
+      expect(native.invalidate).toHaveBeenCalledOnce();
     } finally {
       await act(async () => root.unmount());
     }
