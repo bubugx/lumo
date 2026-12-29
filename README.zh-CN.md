@@ -9,9 +9,9 @@
   </a>
 </h1>
 
-[![Release](https://img.shields.io/github/v/release/bubugx/lumo?label=release&color=296aaf)](https://github.com/bubugx/lumo/releases)
+[![Stable release](https://img.shields.io/github/v/release/bubugx/lumo?label=stable&color=296aaf)](https://github.com/bubugx/lumo/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-33765a)](LICENSE)
-[![Desktop](https://img.shields.io/badge/desktop-macOS%20%C2%B7%20Windows-444)](https://lumo.org.cn/download)
+[![Desktop](https://img.shields.io/badge/desktop-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-444)](https://lumo.org.cn/download)
 [![GitHub stars](https://img.shields.io/github/stars/bubugx/lumo?style=flat)](https://github.com/bubugx/lumo/stargazers)
 
 ### 把想法，交给你和你的 AI 团队。
@@ -62,7 +62,7 @@
 
 ### 1. 安装并连接 Agent
 
-官网下载页按发布状态列出 macOS、Windows 和 Linux 安装包。服务器和终端使用方式见 Headless CLI 指南。移动端提供 Android 预览版和可添加到主屏幕的 iPhone / iPad 网页版。macOS 如遇系统拦截，可在「系统设置 → 隐私与安全性」中确认打开。[官网下载](https://lumo.org.cn/download) · [Headless CLI 指南](https://lumo.org.cn/docs/guide/headless) · [移动网页版](https://lumo.org.cn/mobile/)
+官网下载页提供 macOS（Apple 芯片和 Intel）、Windows（x64）和 Linux（x86-64 和 ARM64）安装包。Headless CLI 从 `0.4.0-beta` 开始提供。移动端提供 Android 预览版和可添加到主屏幕的 iPhone / iPad 网页版。macOS 如遇系统拦截，可在「系统设置 → 隐私与安全性」中确认打开。[官网下载](https://lumo.org.cn/download) · [Beta 下载](https://lumo.org.cn/download?channel=beta) · [移动网页版](https://lumo.org.cn/mobile/)
 
 首次打开会检测已有工具与配置。确认要使用的 Agent、账号和模型；缺少工具时可进入安装管理，只有 API Key 时按引导连接兼容的执行器。已有其他 Agent 的配置与积累时，可直接点「从其他 Agent 导入」，预览并选择 MCP、Skills、规则和历史会话。也可以暂时跳过，之后从「设置 → 通用 → 开始设置」继续。内置接入包括 **Codex、Claude Code、Gemini CLI、OpenCode、Cursor、Kimi、Qwen Code、Kiro CLI、Pi** 等；A2A 服务可从「其他连接方式」接入。[连接与配置说明](docs/user-guide.md#安装与连接-agent)
 
@@ -81,6 +81,26 @@
 在会话中处理提问和审批，并在右侧检查文件、变更及工具结果。示例完成后点「打开成果」查看真实文件；进度会保存，重载页面不会自动重发。完整功能介绍可从「设置 → 通用 → 了解功能」打开。
 
 需要代为安排工作时，再打开侧栏「Lumo 管家」，或在普通单人会话中输入 `@lumo` 并从候选项选中。管家把项目实现安排到独立任务，并在「已安排的工作」里显示进度和待处理事项。后续可以点名原任务继续补充要求。[图文使用指南](docs/user-guide.md#使用-lumo-管家)
+
+### 从终端使用 Headless Host
+
+| 平台 | 如何找到 `lumo` |
+| --- | --- |
+| macOS | 将 Lumo 移到「应用程序」，打开一次后再新开终端。若终端调用的是其他安装版本，用 `type -a lumo` 核对，或直接运行 `/Applications/Lumo.app/Contents/MacOS/lumo`。 |
+| Windows | 运行安装器后新开 PowerShell 或命令提示符。用 `where.exe lumo` 查看注册的命令路径。 |
+| Linux | 桌面 AppImage 可直接运行子命令，例如 `./FILE.AppImage host --help`，也可放进 PATH 并命名为 `lumo`。无图形环境时，安装 Linux Server 的 DEB 或解压 `.tar.gz`。 |
+
+在项目目录确认安装版本、启动后台 Host 并进入会话。
+
+```sh
+lumo --version
+lumo host --help
+lumo host start
+lumo connect --json
+lumo chat --project .
+```
+
+`0.4.0-beta` 的 `lumo connect` 用于检查已启动的 Host，使用 `lumo chat` 进入会话。从 `0.4.1-beta` 开始，可直接输入 `lumo` 进入交互，或用 `lumo connect --session SESSION_ID` 接续已有会话。会话内输入 `/help` 查看交互命令，需要关闭后台 Host 时运行 `lumo host stop`。[Headless CLI 指南](docs/user-guide.md#headless-host-与命令行) · [Linux Server 指南](docs/headless-host-linux.md)
 
 <details>
 <summary>从源码运行</summary>
@@ -188,7 +208,7 @@ Agent 账号与模型费用遵循所选供应商。调用模型或外部工具�
 
 ## 文档与开发
 
-[使用指南](docs/user-guide.md) · [角色目录](docs/role-catalog.md) · [本机开发](docs/local-development.md) · [项目迁移](docs/project-transfer.md) · [私有部署](docs/self-hosting.md) · [发布与管理](docs/publisher-and-admin.md) · [服务器维护](docs/server-operations.md)
+[使用指南](docs/user-guide.md) · [Linux Server](docs/headless-host-linux.md) · [角色目录](docs/role-catalog.md) · [本机开发](docs/local-development.md) · [项目迁移](docs/project-transfer.md) · [私有部署](docs/self-hosting.md) · [发布与管理](docs/publisher-and-admin.md) · [服务器维护](docs/server-operations.md)
 
 <details>
 <summary>致谢与设计参考</summary>

@@ -287,6 +287,49 @@ async function checkLinuxDownloads(page, english) {
   await page.getByText("lumo serve", { exact: true }).waitFor();
 }
 
+async function checkHeadlessDownload(page) {
+  const stable = artifacts
+    .filter(({ platform }) => platform.startsWith("mac-"))
+    .map((item) => ({
+      ...item,
+      version: "0.3.7",
+      preview: false,
+    }));
+  const beta = artifacts.map((item) => ({
+    ...item,
+    version: "0.4.0-beta",
+    downloadUrl: `https://github.com/bubugx/lumo/releases/download/v0.4.0-beta/${item.url.split("/").pop()}`,
+  }));
+  const stableRoute = (route) => route.fulfill({ json: { artifacts: stable } });
+  const previewRoute = (route) => route.fulfill({ json: { artifacts: beta } });
+  await page.route("**/downloads/latest.json", stableRoute);
+  await page.route("**/downloads/preview.json", previewRoute);
+  try {
+    for (const platform of ["mac-arm64", "mac-x64", "windows-x64", "linux-arm64", "linux-x64"]) {
+      await page.goto(`${origin}/download?platform=${platform}`);
+      const entry = page.getByRole("link", { name: "Get v0.4.0-beta with the Headless CLI" });
+      await entry.click();
+      const appImage = platform.startsWith("linux");
+      assert.equal(new URL(page.url()).searchParams.get("platform"), platform);
+      assert.equal(new URL(page.url()).searchParams.get("channel"), "beta");
+      const artifact = beta.find(
+        (item) => item.platform === (appImage ? `${platform}-appimage` : platform),
+      );
+      await page.getByText("Includes the Headless CLI with host and connect commands.").waitFor();
+      assert.equal(
+        await page.locator("main a.download-action").getAttribute("href"),
+        artifact.downloadUrl,
+      );
+    }
+    await page.goto(`${origin}/download?platform=android&channel=beta`);
+    await page.locator("main a.download-action").waitFor();
+    assert.equal(await page.getByText("Includes the Headless CLI", { exact: false }).count(), 0);
+  } finally {
+    await page.unroute("**/downloads/latest.json", stableRoute);
+    await page.unroute("**/downloads/preview.json", previewRoute);
+  }
+}
+
 try {
   const { session, page } = await context("fr-FR");
   for (const item of pages) {
@@ -391,6 +434,7 @@ try {
   await page.getByRole("button", { name: "Android" }).click();
   await page.getByRole("link", { name: "Download for Android" }).waitFor();
   await checkLinuxDownloads(page, true);
+  await checkHeadlessDownload(page);
   await chooseWebsiteLanguage(page, "Website language", "简体中文");
   await waitForLanguage(page, "zh-CN");
   await checkLinuxDownloads(page, false);

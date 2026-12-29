@@ -27,3 +27,4 @@ fi
 unset DISPLAY WAYLAND_DISPLAY
 export LUMO_HEADLESS_BINARY="$binary"
 node "$script_dir/verify-headless-host.mjs" "${@:3}"
+node "$script_dir/verify-installed-cli.mjs" "$binary"

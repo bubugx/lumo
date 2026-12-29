@@ -70,8 +70,10 @@ Lumo 对同一个数据目录只启动一个实例。你可以打开桌面窗口
 
 ### 安装 CLI <!-- install-cli -->
 
-- **macOS** 将 Lumo 安装到「应用程序」，打开一次以注册 `~/.local/bin/lumo`，然后重新打开终端。也可直接运行 `/Applications/Lumo.app/Contents/MacOS/lumo`。
-- **Windows** 安装器会自动为当前用户注册 `lumo`。安装完成后，从开始菜单重新打开 PowerShell 或命令提示符，再运行 `lumo --help`。也可直接运行安装目录中的 `cli\lumo.exe`。
+Headless CLI 从 `0.4.0-beta` 开始随桌面包提供。先运行 `lumo --version` 和 `lumo --help` 确认安装版本及 `host`、`connect` 命令。[下载 Headless CLI 预览版](https://lumo.org.cn/download?channel=beta)
+
+- **macOS** 将 Lumo 安装到「应用程序」，打开一次以注册 `~/.local/bin/lumo`，然后重新打开终端。用 `type -a lumo` 确认 PATH 中先找到哪个版本，也可直接运行 `/Applications/Lumo.app/Contents/MacOS/lumo`。
+- **Windows** 安装器会自动为当前用户注册 `lumo`。安装完成后，从开始菜单重新打开 PowerShell 或命令提示符，用 `where.exe lumo` 确认入口。也可直接运行安装目录中的 `cli\lumo.exe`。
 - **Linux** 运行 `uname -m` 查看架构，`x86_64` 选 x86-64，`aarch64` 选 ARM64。在图形桌面上使用 AppImage，无桌面环境使用独立 Server。两者均以 Ubuntu 24.04 为兼容基线，Server 需要 glibc 2.39 或更新版本。[Linux 下载页](https://lumo.org.cn/download?platform=linux-x64) · [Linux Server 指南](headless-host-linux.md)
 
 在 Linux 图形会话中，用下载的文件名替换 `FILE.AppImage`。省略参数会打开桌面。在本章后续命令中，可用 AppImage 文件路径代替 `lumo`。
@@ -81,11 +83,19 @@ chmod +x ./FILE.AppImage
 ./FILE.AppImage
 # 在另一个终端连接桌面实例
 ./FILE.AppImage --help
-./FILE.AppImage connect --json
+./FILE.AppImage connect
 ./FILE.AppImage host status --json
 ```
 
 如果系统缺少 FUSE，可以用 `APPIMAGE_EXTRACT_AND_RUN=1 ./FILE.AppImage` 解包启动。运行 CLI 子命令时也可以使用同一前缀。
+
+若希望在 PATH 中使用便携桌面包的 CLI，可将 AppImage 安装为 `lumo`。如果同一账户也安装了独立 Server，请先用 `command -v lumo` 核对所用入口。
+
+```sh
+install -D -m 755 ./FILE.AppImage ~/.local/bin/lumo
+export PATH="$HOME/.local/bin:$PATH"
+lumo --help
+```
 
 独立 Server 的 `.deb` 包包含 systemd 用户服务，可在 Ubuntu 24.04 或兼容系统上用 `apt` 安装。以下示例均使用实际下载的文件名。
 
@@ -106,12 +116,15 @@ lumo --version
 
 ### 启动、提交任务与查看状态 <!-- commands -->
 
-`lumo host start` 在后台启动 Lumo，并立即把终端交还给你。如果 Lumo 已经运行，`lumo`、`lumo host start` 和其他本机命令会连接已有实例。桌面版再次打开时会显示该实例的窗口。Linux 独立 Server 通过终端或已配对的桌面、手机客户端操作。
+`0.4.0-beta` 使用 `lumo connect` 检查连接，用 `lumo chat --project .` 进入会话。以下示例中的无参数交互、`connect --session` 和 `connect --status` 从 `0.4.1-beta` 开始支持。
+
+`lumo` 在当前目录进入终端会话，按需启动后台 Host。`lumo connect` 进入已运行的本机 Host。会话内输入 `/help` 查看命令，`/sessions` 查看可恢复的会话，`/exit` 退出终端交互。Host 会继续运行。只启动后台服务时，使用 `lumo host start`。Linux 独立 Server 也可通过已配对的桌面、手机客户端操作。
 
 ```sh
 lumo host start
-lumo connect --json          # 连接已启动的本机实例
-lumo host status --json       # 查看 PID 和窗口状态
+lumo connect                # 打开终端会话，输入 /exit 返回命令行
+lumo connect --status       # 检查连接并退出
+lumo host status --json     # 查看 PID 和窗口状态
 lumo run --help
 lumo run --project /srv/repos/app --agent codex --json "总结项目 README"
 lumo host stop
@@ -119,7 +132,7 @@ lumo host stop
 
 ![终端实测的 Headless Host 启动、状态与停止命令](assets/user-guide/headless-cli.png)
 
-`host status --json` 返回版本、进程 ID、工作台准备状态和窗口可见性。`lumo serve` 在当前终端运行服务，已有实例时直接连接。`run` 会登记尚未加入的本机项目目录，默认等待任务进入完成、失败或待审批等状态，再返回任务记录。读取 `status` 和 `result` 判断结果。加 `--follow false --json` 可立即取得包含 `sessionId`、`runId` 的提交回执。
+`host status --json` 和 `connect --json` 返回版本、进程 ID、工作台准备状态和窗口可见性。`lumo serve` 在当前终端运行服务，已有实例时显示状态。`run` 会登记尚未加入的本机项目目录，默认等待任务进入完成、失败或待审批等状态，再返回任务记录。读取 `status` 和 `result` 判断结果。加 `--follow false --json` 可立即取得包含 `sessionId`、`runId` 的提交回执。
 
 先在执行机器安装或配置 Agent。独立 Server 可运行 `lumo host agent discover`，查找同一系统账户的 PATH 中已安装的 Codex 和 Claude Code。CLI 的 `--agent` 选择执行器，省略时使用 Host 返回的首个 Agent。模型默认沿用执行器配置，可用 `--model` 指定原生模型 ID，或用 `--profile` 选择已保存的自定义模型。`lumo host catalog` 列出项目、Agent 和自定义模型配置的 ID。
 

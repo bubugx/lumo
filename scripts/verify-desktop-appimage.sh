@@ -19,6 +19,8 @@ trap cleanup EXIT
 
 export LUMO_HOST_DATA_ROOT="$temporary/profile"
 export LUMO_SMOKE_APPIMAGE="$appimage"
+install -m 755 "$appimage" "$temporary/lumo"
+node "$script_dir/verify-installed-cli.mjs" "$temporary/lumo"
 : > "$temporary/status.log"
 # Exercise the same no-argument launch as a user running the AppImage from a shell.
 script -qec 'exec "$LUMO_SMOKE_APPIMAGE"' /dev/null > "$temporary/app.log" 2>&1 &

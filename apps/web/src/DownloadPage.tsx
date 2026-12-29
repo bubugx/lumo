@@ -16,6 +16,11 @@ const localPreview =
 const mobileOrigin = localPreview ? "https://lumo.org.cn" : location.origin;
 const iosPath = localPreview ? mobileOrigin + "/mobile/" : "/mobile/";
 
+function hasHeadlessCli(version: string): boolean {
+  const match = /^(\d+)\.(\d+)\.\d+(?:-|$)/.exec(version);
+  return Boolean(match && (Number(match[1]) > 0 || Number(match[2]) >= 4));
+}
+
 export default function DownloadPage({ mobileOnly = false }) {
   const { locale, t } = useWebsiteLanguage();
   const motion = useMotion();
@@ -103,6 +108,18 @@ export default function DownloadPage({ mobileOnly = false }) {
     ? linuxPackage?.artifact
     : available?.find((item) => item.platform === selected);
   const mobile = ["ios", "android"].includes(platform.id);
+  const includesCli = !mobile && artifact && hasHeadlessCli(artifact.version);
+  const previewCli =
+    !mobile &&
+    !preview &&
+    !includesCli &&
+    previewRelease?.find(
+      (item) =>
+        hasHeadlessCli(item.version) &&
+        (linux ? item.platform === `${selected}-appimage` : item.platform === selected),
+    );
+  const previewParams = new URLSearchParams({ platform: selected, channel: "beta" });
+  if (linux) previewParams.set("package", "appimage");
   const previousMobile = useRef(mobile);
   useLayoutEffect(() => {
     const changed = previousMobile.current !== mobile;
@@ -309,6 +326,15 @@ export default function DownloadPage({ mobileOnly = false }) {
                   }).format(artifact.bytes / 1048576)}{" "}
                   MB · {linuxPackage?.label ?? artifact.url.split(".").pop().toUpperCase()}
                 </div>
+                {includesCli && (
+                  <p className="download-compatibility">
+                    {t(
+                      "内置 Headless CLI，可用 host 和 connect 命令。",
+                      "Includes the Headless CLI with host and connect commands.",
+                    )}{" "}
+                    <Link to="/docs/guide/headless">{t("查看使用指南", "CLI guide")}</Link>
+                  </p>
+                )}
               </>
             ) : (
               <div className="download-unavailable" role="status">
@@ -324,6 +350,25 @@ export default function DownloadPage({ mobileOnly = false }) {
                         "This version isn’t available to download yet.",
                       )}
               </div>
+            )}
+            {previewCli && (
+              <p className="download-compatibility">
+                {artifact
+                  ? t(
+                      `v${artifact.version} 早于 Headless CLI 的引入版本。`,
+                      `v${artifact.version} predates the Headless CLI.`,
+                    )
+                  : t(
+                      "此平台的 Headless CLI 随 Beta 提供。",
+                      "The Headless CLI for this platform is available in Beta.",
+                    )}{" "}
+                <Link to={{ search: `?${previewParams}` }}>
+                  {t(
+                    `查看含 Headless CLI 的 v${previewCli.version}`,
+                    `Get v${previewCli.version} with the Headless CLI`,
+                  )}
+                </Link>
+              </p>
             )}
             <p className="download-requirement">
               {t(variant.requirement[0], variant.requirement[1])}

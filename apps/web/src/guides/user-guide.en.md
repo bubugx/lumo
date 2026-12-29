@@ -70,8 +70,10 @@ Lumo runs one instance for each data directory. Open its desktop window or keep 
 
 ### Install the CLI <!-- install-cli -->
 
-- **macOS** Install Lumo in Applications and open it once to register `~/.local/bin/lumo`. Reopen your terminal, or run `/Applications/Lumo.app/Contents/MacOS/lumo` directly.
-- **Windows** The installer registers `lumo` for your Windows user account. Open a new PowerShell or Command Prompt from the Start menu and run `lumo --help`. You can also run `cli\lumo.exe` from the Lumo installation directory.
+The desktop packages include the Headless CLI starting with `0.4.0-beta`. Run `lumo --version` and `lumo --help` to check your version and find `host` and `connect`. [Download the Headless CLI preview](https://lumo.org.cn/download?channel=beta)
+
+- **macOS** Install Lumo in Applications and open it once to register `~/.local/bin/lumo`. Reopen your terminal and use `type -a lumo` to check which entry comes first on PATH. You can also run `/Applications/Lumo.app/Contents/MacOS/lumo` directly.
+- **Windows** The installer registers `lumo` for your Windows user account. Open a new PowerShell or Command Prompt from the Start menu and run `where.exe lumo` to check the command path. You can also run `cli\lumo.exe` from the Lumo installation directory.
 - **Linux** Run `uname -m` to identify the architecture. Select x86-64 for `x86_64` or ARM64 for `aarch64`. Use the AppImage in a graphical desktop session or install Lumo Server on a machine without a desktop. Both use Ubuntu 24.04 as the compatibility baseline. The Server requires glibc 2.39 or later. [Download Lumo for Linux](https://lumo.org.cn/download?platform=linux-x64)
 
 In a Linux desktop session, replace `FILE.AppImage` with the downloaded filename. Running it without arguments opens the desktop window. Use the AppImage path in place of `lumo` in the terminal examples in this chapter.
@@ -81,11 +83,19 @@ chmod +x ./FILE.AppImage
 ./FILE.AppImage
 # Connect to the desktop instance from a second terminal
 ./FILE.AppImage --help
-./FILE.AppImage connect --json
+./FILE.AppImage connect
 ./FILE.AppImage host status --json
 ```
 
 If FUSE is unavailable, run `APPIMAGE_EXTRACT_AND_RUN=1 ./FILE.AppImage`. The same prefix works for CLI subcommands.
+
+To put the portable desktop CLI on your PATH, install the AppImage under the name `lumo`. If you also installed the standalone Server, use `command -v lumo` to check which entry point the shell uses.
+
+```sh
+install -D -m 755 ./FILE.AppImage ~/.local/bin/lumo
+export PATH="$HOME/.local/bin:$PATH"
+lumo --help
+```
 
 On Ubuntu 24.04 or a compatible system, install the standalone Server DEB with `apt`. It includes a systemd user service. Use the actual downloaded filename in these examples.
 
@@ -106,12 +116,15 @@ lumo --version
 
 ### Start the Host and run a task <!-- commands -->
 
-`lumo host start` starts Lumo in the background and returns control to your terminal. If Lumo is running, `lumo`, `lumo host start`, and other local commands connect to the existing instance. Reopening the desktop edition reveals its window. Connect to the Linux standalone Server from the terminal or a paired device.
+`0.4.0-beta` uses `lumo connect` to check the connection and `lumo chat --project .` to open a conversation. The no-argument session, `connect --session`, and `connect --status` below are available starting with `0.4.1-beta`.
+
+`lumo` opens an interactive session in the current directory and starts the background Host if needed. `lumo connect` opens a session on the running local Host. Inside the session, type `/help` for commands, `/sessions` to find a saved conversation, or `/exit` to return to your shell. The Host keeps running. Use `lumo host start` to start the background service on its own. You can also reach a Linux standalone Server from a paired device.
 
 ```sh
 lumo host start
-lumo connect --json          # Connect to the running local instance
-lumo host status --json       # Read the PID and window state
+lumo connect                # Open a session and type /exit to return
+lumo connect --status       # Check the connection and exit
+lumo host status --json     # Read the PID and window state
 lumo run --help
 lumo run --project /srv/repos/app --agent codex --json "Summarize the project README"
 lumo host stop
@@ -119,7 +132,7 @@ lumo host stop
 
 ![Recorded terminal output for starting, checking, and stopping Headless Host](../../../../docs/assets/user-guide/headless-cli.png)
 
-`host status --json` reports the version, process ID, workbench readiness, and window visibility. Use `lumo serve` to keep the process in the current terminal. If an instance is running, the command connects to it. `run` registers the local project directory if necessary. It normally waits until the task reaches an outcome such as completed, failed, or awaiting approval, then returns the task record. Read `status` and `result` to determine the outcome. With `--follow false --json`, the submission immediately returns a receipt with `sessionId` and `runId`.
+`host status --json` and `connect --json` report the version, process ID, workbench readiness, and window visibility. Use `lumo serve` to keep the process in the current terminal. If an instance is running, the command shows its status. `run` registers the local project directory if necessary. It normally waits until the task reaches an outcome such as completed, failed, or awaiting approval, then returns the task record. Read `status` and `result` to determine the outcome. With `--follow false --json`, the submission immediately returns a receipt with `sessionId` and `runId`.
 
 Install or configure an Agent on the execution machine. On a standalone Server, run `lumo host agent discover` to find Codex and Claude Code on the execution user's PATH. The CLI's `--agent` selects the executor. If omitted, the CLI uses the first Agent returned by the Host. It uses the executor's configured model by default. Pass `--model` to select a native model by ID or `--profile` to select a saved custom model. Run `lumo host catalog` to list project, Agent, and profile IDs.
 

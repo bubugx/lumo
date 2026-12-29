@@ -366,6 +366,10 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: node scripts/verify-installed-cli.mjs "$PWD/apps/desktop/src-tauri/target/$TARGET/release/bundle/macos/Lumo.app/Contents/MacOS/lumo"
+      - uses: actions/setup-python@v5
+        if: matrix.platform == 'windows-x64' && steps.compile.outcome == 'success'
+        with:
+          python-version: "3.12"
       - name: Verify the Windows installer and registered console command
         if: matrix.platform == 'windows-x64' && steps.compile.outcome == 'success'
         timeout-minutes: 5
@@ -379,6 +383,8 @@ jobs:
           $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path
           $command = (Get-Command lumo.exe -CommandType Application).Source
           if ($command -ne (Join-Path $installDir 'cli\lumo.exe')) { throw "Unexpected lumo.exe at $command" }
+          python -m pip install --only-binary=:all: pywinpty==2.0.15
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the Windows terminal test dependency' }
           node scripts/verify-installed-cli.mjs $command
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name != 'schedule' && startsWith(matrix.platform, 'mac-') && needs.plan.outputs.mode != 'check'

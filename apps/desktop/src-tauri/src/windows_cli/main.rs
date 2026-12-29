@@ -29,7 +29,7 @@ fn run() -> std::io::Result<i32> {
 
     // A console executable makes both CMD and PowerShell wait for the GUI binary.
     if args.is_empty() {
-        args.extend(["host".into(), "start".into()]);
+        args.push("--cli".into());
     }
     let application = cli_dir.parent().ok_or(io::ErrorKind::NotFound)?;
     let status = Command::new(application.join("lumo.exe"))

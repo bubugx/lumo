@@ -8,10 +8,11 @@ connects to the running Host. The default profile lives at `~/.lumo`.
 
 ## Download and install
 
-Open the [Lumo Server download page](https://lumo.org.cn/download?platform=linux-x64&package=deb).
 Run `uname -m` on the execution machine. Choose **x86-64** for `x86_64`
 or **ARM64** for `aarch64`. Both architectures are available in two formats
-and require glibc 2.39 or later. Run `getconf GNU_LIBC_VERSION` to check.
+starting with `0.4.0-beta` and require glibc 2.39 or later. Run
+`getconf GNU_LIBC_VERSION` to check.
+[x86-64 download](https://lumo.org.cn/download?channel=beta&platform=linux-x64&package=deb) · [ARM64 download](https://lumo.org.cn/download?channel=beta&platform=linux-arm64&package=deb)
 
 | Format | When to use it |
 | --- | --- |
@@ -61,11 +62,19 @@ Use a separate controller machine or a distinct profile for the desktop client.
 lumo serve
 # From another terminal
 lumo connect --json
+lumo chat --project .
 lumo host catalog
 lumo run --project /path/to/project "Review the current changes"
 lumo host sessions
 lumo chat --session SESSION_ID
 ```
+
+In a session, type `/help` for commands and `/exit` to return to the shell.
+Starting with `0.4.1-beta`, run `lumo` from a project
+directory to start the Host and enter a session. Run `lumo connect` for an
+interactive connection to an existing Host or `lumo connect --status` to check
+it and exit. On `0.4.0-beta`, `lumo connect` performs the status check and
+`lumo chat --project .` opens the session.
 
 Use `lumo host start` to detach from the terminal and `lumo host stop` to
 request a graceful shutdown. `lumo host status --json` reports the PID and

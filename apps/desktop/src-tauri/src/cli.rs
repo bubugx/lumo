@@ -74,10 +74,12 @@ const STDIO_COMMANDS: &[(&str, StdioHandler)] = &[
 
 fn command() -> Command {
     Command::new("lumo")
-        .about("Lumo command-line tools")
+        .about("Run agent conversations and manage the local Lumo Host")
         .version(env!("CARGO_PKG_VERSION"))
         .subcommand_required(true)
-        .after_help("Run 'lumo <command> --help' for command-specific options and usage.")
+        .after_help(
+            "Examples:\n  lumo                         Open an interactive session in this directory\n  lumo host start              Start the Host in the background\n  lumo connect                 Open a session on the running Host\n  lumo host status --json      Check the Host from a script\n\nRun 'lumo help <command>' for command-specific options.",
+        )
         .arg(
             Arg::new("json")
                 .long("json")
@@ -103,8 +105,10 @@ impl Output {
         if json {
             serde_json::to_writer(&mut output, &self.data).map_err(|error| error.to_string())?;
             writeln!(output).map_err(|error| error.to_string())
-        } else {
+        } else if !self.text.is_empty() {
             writeln!(output, "{}", self.text).map_err(|error| error.to_string())
+        } else {
+            Ok(())
         }
     }
 }
@@ -120,18 +124,21 @@ pub(crate) fn block_on<T>(future: impl Future<Output = Result<T, String>>) -> Re
 enum Launch {
     Desktop,
     Command,
-    Attach,
+    Interactive,
     Stdio(StdioHandler),
 }
 
 fn launch(args: &[OsString], from_terminal: impl FnOnce() -> bool) -> Launch {
     let Some(first) = args.first() else {
         return if from_terminal() {
-            Launch::Attach
+            Launch::Interactive
         } else {
             Launch::Desktop
         };
     };
+    if args.len() == 1 && first == "--cli" {
+        return Launch::Interactive;
+    }
     if first == "--background"
         || cfg!(target_os = "macos") && first.to_string_lossy().starts_with("-psn_")
     {
@@ -147,8 +154,10 @@ fn invoked_from_terminal(program: Option<&OsStr>) -> bool {
     // A Linux AppImage opens the desktop when launched without a command,
     // including when it is started from a terminal.
     #[cfg(all(feature = "desktop", target_os = "linux"))]
-    if std::env::var_os("APPIMAGE").is_some() && std::env::var_os("APPDIR").is_some() {
-        return false;
+    if let Some(image) = std::env::var_os("APPIMAGE") {
+        if std::env::var_os("APPDIR").is_some() {
+            return Path::new(&image).file_name() == Some(OsStr::new("lumo"));
+        }
     }
 
     // A shell invocation through PATH or the installed symlink can have
@@ -177,23 +186,17 @@ fn invoked_from_terminal(program: Option<&OsStr>) -> bool {
 pub fn run() -> Option<ExitCode> {
     let mut process_args = std::env::args_os();
     let program = process_args.next();
-    let mut args: Vec<_> = process_args.collect();
+    let args: Vec<_> = process_args.collect();
     match launch(&args, || invoked_from_terminal(program.as_deref())) {
         #[cfg(feature = "desktop")]
         Launch::Desktop => None,
-        #[cfg(not(feature = "desktop"))]
-        Launch::Desktop => Some(match crate::headless_cli::attach().and_then(|output| output.write(false)) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => failure(&error),
-        }),
-        Launch::Attach => {
+        Launch::Interactive | Launch::Desktop => {
             attach_console();
-            Some(
-                match crate::headless_cli::attach().and_then(|output| output.write(false)) {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) => failure(&error),
-                },
-            )
+            Some(if interactive_terminal() {
+                exit(crate::headless_cli::chat_from_terminal(), false)
+            } else {
+                dispatch(vec!["--help".into()])
+            })
         }
         Launch::Stdio(handler) => {
             let parsed = args
@@ -211,34 +214,41 @@ pub fn run() -> Option<ExitCode> {
         }
         Launch::Command => {
             attach_console();
-            if args.is_empty() {
-                args.push("--help".into());
-            }
-            let matches = match command().no_binary_name(true).try_get_matches_from(args) {
-                Ok(matches) => matches,
-                Err(error) => {
-                    let code = error.exit_code();
-                    let _ = error.print();
-                    return Some(ExitCode::from(code as u8));
-                }
-            };
-            let (name, args) = matches.subcommand().expect("a command is required");
-            let group = COMMAND_GROUPS
-                .iter()
-                .find(|group| group.name == name)
-                .expect("the command was registered");
-            let result =
-                (group.run)(args).and_then(|output| output.write(matches.get_flag("json")));
-            Some(match result {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => failure(&error),
-            })
+            Some(dispatch(args))
         }
     }
 }
 
+pub(crate) fn interactive_terminal() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+fn dispatch(args: Vec<OsString>) -> ExitCode {
+    let matches = match command().no_binary_name(true).try_get_matches_from(args) {
+        Ok(matches) => matches,
+        Err(error) => {
+            let code = error.exit_code();
+            let _ = error.print();
+            return ExitCode::from(code as u8);
+        }
+    };
+    let (name, args) = matches.subcommand().expect("a command is required");
+    let group = COMMAND_GROUPS
+        .iter()
+        .find(|group| group.name == name)
+        .expect("the command was registered");
+    exit((group.run)(args), matches.get_flag("json"))
+}
+
+fn exit(result: Result<Output, String>, json: bool) -> ExitCode {
+    match result.and_then(|output| output.write(json)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => failure(&error),
+    }
+}
+
 fn failure(error: &str) -> ExitCode {
-    eprintln!("{error}");
+    eprintln!("lumo: {error}");
     ExitCode::FAILURE
 }
 
@@ -319,7 +329,11 @@ mod tests {
     #[test]
     fn desktop_and_stdio_keep_their_existing_launch_paths() {
         assert!(matches!(launch(&[], || false), Launch::Desktop));
-        assert!(matches!(launch(&[], || true), Launch::Attach));
+        assert!(matches!(launch(&[], || true), Launch::Interactive));
+        assert!(matches!(
+            launch(&["--cli".into()], || false),
+            Launch::Interactive
+        ));
         let terminal = || panic!("explicit arguments select the launch mode");
         assert!(matches!(
             launch(&["--background".into()], terminal),

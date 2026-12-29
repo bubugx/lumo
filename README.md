@@ -9,9 +9,9 @@
   </a>
 </h1>
 
-[![Release](https://img.shields.io/github/v/release/bubugx/lumo?label=release&color=296aaf)](https://github.com/bubugx/lumo/releases)
+[![Stable release](https://img.shields.io/github/v/release/bubugx/lumo?label=stable&color=296aaf)](https://github.com/bubugx/lumo/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-33765a)](LICENSE)
-[![Desktop](https://img.shields.io/badge/desktop-macOS%20%C2%B7%20Windows-444)](https://lumo.org.cn/download)
+[![Desktop](https://img.shields.io/badge/desktop-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-444)](https://lumo.org.cn/download)
 [![GitHub stars](https://img.shields.io/github/stars/bubugx/lumo?style=flat)](https://github.com/bubugx/lumo/stargazers)
 
 ### A local-first workspace for coding agents
@@ -59,10 +59,10 @@ Sources: [Orca README](https://github.com/stablyai/orca#features) · [Orca docs]
 
 ## 🚀 Get started
 
-1. The download page lists installers for macOS, Windows, and Linux as they
-   become available. For a server or terminal setup, use the Headless CLI guide.
+1. Download Lumo for macOS (Apple silicon or Intel), Windows (x64), or
+   Linux (x86-64 or ARM64). Headless CLI support starts with `0.4.0-beta`.
    Android is available as a preview, and iPhone and iPad can use the mobile web app.
-   [Downloads](https://lumo.org.cn/download) · [Headless CLI guide](https://lumo.org.cn/docs/guide/headless) · [Mobile web app](https://lumo.org.cn/mobile/)
+   [Downloads](https://lumo.org.cn/download) · [Beta downloads](https://lumo.org.cn/download?channel=beta) · [Mobile web app](https://lumo.org.cn/mobile/)
 2. On first launch, detect and choose your Agent, account, and model. Open the
    installation manager if needed, or connect a compatible executor with your API
    key. Use **从其他 Agent 导入** to preview and migrate MCP servers, Skills,
@@ -81,6 +81,32 @@ Sources: [Orca README](https://github.com/stablyai/orca#features) · [Orca docs]
 > Review this project's main user flows. Suggest improvements in priority
 > order and define acceptance criteria. Complete the analysis first and wait
 > for my confirmation before editing files.
+
+### Headless Host from the terminal
+
+| Platform | Where to find `lumo` |
+| --- | --- |
+| macOS | Move Lumo to Applications, open it once, then open a new terminal. If another install takes precedence, check `type -a lumo` or run `/Applications/Lumo.app/Contents/MacOS/lumo` directly. |
+| Windows | Run the installer, then open a new PowerShell or Command Prompt. Use `where.exe lumo` to locate the registered command. |
+| Linux | Run the desktop AppImage with a subcommand, such as `./FILE.AppImage host --help`, or install it as `lumo` on your PATH. For a machine without a desktop, install Lumo Server as a DEB or unpack its `.tar.gz`. |
+
+From your project directory, check the installation, start the background
+Host, and open a conversation.
+
+```sh
+lumo --version
+lumo host --help
+lumo host start
+lumo connect --json
+lumo chat --project .
+```
+
+In `0.4.0-beta`, `lumo connect` checks the running Host and `lumo chat`
+opens the conversation. Starting with `0.4.1-beta`, type `lumo` to
+start an interactive session or `lumo connect --session SESSION_ID`
+to reconnect to a saved session. Type `/help` inside the session and use
+`lumo host stop` to shut down the background Host.
+[CLI guide](https://lumo.org.cn/docs/guide/headless) · [Linux Server guide](docs/headless-host-linux.md)
 
 <details>
 <summary>Run from source</summary>
@@ -221,7 +247,7 @@ your computer. [Data storage](docs/data-storage.md)
 ## 📚 Documentation and license
 
 [User guide](docs/user-guide.md) · [Local development](docs/local-development.md) ·
-[Self-hosting](docs/self-hosting.md) · [Architecture](docs/platform-architecture.md)
+[Linux Server](docs/headless-host-linux.md) · [Self-hosting](docs/self-hosting.md) · [Architecture](docs/platform-architecture.md)
 
 Lumo's own code is licensed under [Apache-2.0](LICENSE). Bundled third-party
 components and separately licensed plugins retain their own terms.

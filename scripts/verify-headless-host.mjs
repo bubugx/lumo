@@ -307,7 +307,7 @@ try {
       assert.equal(status.privateDisplay, !description.standalone);
       if (description.standalone) assert.equal(status.standalone, true);
       assert.deepEqual((await read(["host", "catalog", "--json"])).workspaces, []);
-      assert.ok((await local([])).stdout.includes(`PID ${detached.pid}`));
+      assert.match((await local([])).stdout, /Usage: lumo/);
       const restarts = await Promise.all([
         read(["host", "start", "--json"]),
         read(["host", "start", "--foreground", "--json"]),

@@ -6,6 +6,7 @@ use crate::{
 use clap::{value_parser, Arg, ArgAction, ArgMatches, Command};
 use serde_json::{json, Value};
 use std::{
+    io::{self, IsTerminal},
     path::{Path, PathBuf},
     process::{Command as ProcessCommand, ExitStatus, Stdio},
     time::Duration,
@@ -20,6 +21,7 @@ pub(crate) fn command(group: Command) -> Command {
                 .arg(
                     Arg::new("foreground")
                         .long("foreground")
+                        .help("Run the Host in this terminal")
                         .action(ArgAction::SetTrue),
                 ),
         )
@@ -197,19 +199,25 @@ pub(crate) fn run(args: &ArgMatches) -> Result<Output, String> {
     match args.subcommand() {
         Some(("start", args)) => {
             if args.get_flag("foreground") {
-                return foreground_status(&root);
+                return serve_host(&root, args.get_flag("json"), false);
             }
             let endpoint = ensure_host(&root)?;
-            Ok(output(endpoint.public_info(), "已连接本机 Lumo 实例"))
+            Ok(output(
+                endpoint.public_info(),
+                &format!(
+                    "Lumo Host is running (PID {}).\nRun 'lumo connect' to open a session.",
+                    endpoint.pid
+                ),
+            ))
         }
-        Some(("status", _)) => {
-            let endpoint = Endpoint::read(&root)?;
-            let status = cli::block_on(rpc(&endpoint, "host.describe", json!({})))?;
-            Ok(output(status, "Lumo Host 正常运行"))
-        }
+        Some(("status", _)) => describe_connection(running_host(&root)?),
         Some(("stop", _)) => {
-            let result = cli::block_on(rpc(&Endpoint::read(&root)?, "host.shutdown", json!({})))?;
-            Ok(output(result, "Lumo Host 已请求停止"))
+            let endpoint = running_host(&root)?;
+            let result = cli::block_on(rpc(&endpoint, "host.shutdown", json!({})))?;
+            Ok(output(
+                result,
+                &format!("Stopping Lumo Host (PID {}).", endpoint.pid),
+            ))
         }
         Some(("catalog", _)) => {
             let result = cli::block_on(rpc(&Endpoint::read(&root)?, "host.catalog", json!({})))?;
@@ -382,6 +390,7 @@ pub(crate) fn run_command(group: Command) -> Command {
             Arg::new("follow")
                 .long("follow")
                 .default_value("true")
+                .help("Wait for the task to finish or need input")
                 .value_parser(value_parser!(bool)),
         )
         .arg(Arg::new("prompt").required(true))
@@ -464,7 +473,15 @@ pub(crate) fn run_task(args: &ArgMatches) -> Result<Output, String> {
     if accepted["conversation"]["executionKind"] == "loop"
         || !args.get_one::<bool>("follow").copied().unwrap_or(true)
     {
-        return Ok(output(accepted, "任务已提交"));
+        let text = format!(
+            "Task submitted\n  Run       {}\n  Session   {}",
+            accepted["runId"].as_str().unwrap_or("unknown"),
+            accepted["sessionId"].as_str().unwrap_or("unknown"),
+        );
+        return Ok(output(accepted, &text));
+    }
+    if !args.get_flag("json") && std::io::stderr().is_terminal() {
+        eprintln!("Waiting for agent response…");
     }
     let task = cli::block_on(wait_for_task(&endpoint, &accepted["runId"]))?;
     let summary = match task["status"].as_str() {
@@ -483,33 +500,69 @@ pub(crate) fn run_task(args: &ArgMatches) -> Result<Output, String> {
 }
 
 pub(crate) fn chat_command(group: Command) -> Command {
+    conversation_options(group.about("Open a conversation, starting the Host if needed"))
+        .after_help("The current directory is used for a new conversation. Type /help inside chat.")
+}
+
+fn conversation_options(group: Command) -> Command {
     group
-        .about("Interactive terminal conversations with the Lumo Host")
         .arg(
             Arg::new("project")
                 .long("project")
+                .value_name("DIRECTORY")
                 .value_parser(value_parser!(PathBuf))
-                .required_unless_present("session"),
+                .help("Use this project directory for a new conversation"),
         )
-        .arg(Arg::new("session").long("session"))
-        .arg(Arg::new("agent").long("agent"))
+        .arg(
+            Arg::new("session")
+                .long("session")
+                .value_name("SESSION_ID")
+                .help("Resume a saved conversation"),
+        )
+        .arg(
+            Arg::new("agent")
+                .long("agent")
+                .value_name("AGENT_ID")
+                .help("Select an execution agent"),
+        )
         .arg(
             Arg::new("mode")
                 .long("mode")
-                .value_parser(["single", "assistant", "team"]),
+                .value_parser(["single", "assistant", "team"])
+                .help("Choose the execution mode for a new conversation"),
         )
 }
 
-const CHAT_HELP: &str = "/help  /new  /open SESSION_ID  /history  /tasks  /status  /work
-/model [MODEL_ID|default]  /profile PROFILE_ID  /agent AGENT_ID
-/account INSTANCE_ID|default  /effort EFFORT|default  /mode single|assistant|team
-/refs [QUERY]  /use REFERENCE_ID  /clear  /approve APPROVAL_ID yes|no [ANSWER]
-/resume  /cancel  /end  /guide TEXT  /respond INTERACTION_ID yes|no [ANSWER]  /exit
-Other input is sent as a message, including project /commands.";
+const CHAT_HELP: &str = "Conversation
+  /sessions                           List recent conversations
+  /open SESSION_ID                    Resume a saved conversation
+  /new                                Start a new conversation
+  /history                            Show recent messages
+  /exit, /quit                        Leave the terminal session
+
+Agent and project
+  /agent [AGENT_ID]                   List or select agents
+  /model [MODEL_ID|default]            List or select models
+  /profile PROFILE_ID                 Select a saved model profile
+  /account INSTANCE_ID|default         Select an agent account
+  /effort EFFORT|default               Set reasoning effort
+  /mode single|assistant|team          Set the next conversation's mode
+  /refs [QUERY]                       Find references and project commands
+  /use REFERENCE_ID, /clear            Add or clear references for the next message
+
+Tasks
+  /tasks, /status, /work              List tasks, inspect this run, or show delegated work
+  /approve APPROVAL_ID yes|no [ANSWER]   Respond to an agent approval
+  /respond INTERACTION_ID yes|no [ANSWER]  Respond to a team interaction
+  /resume, /cancel, /end              Control the current task
+  /guide TEXT                         Guide a running team
+
+Other input is sent to the agent, including project slash commands.";
 
 struct Chat {
     endpoint: Endpoint,
     config: Value,
+    project: Option<PathBuf>,
     session: Option<String>,
     task: Value,
     references: Vec<String>,
@@ -525,6 +578,38 @@ impl Chat {
         );
         Ok(())
     }
+    fn prepare_project(&mut self) -> Result<(), String> {
+        if self.config["workspaceId"].is_null() {
+            if let Some(path) = &self.project {
+                self.config["workspaceId"] = resolve_project(&self.endpoint, path)?["id"].clone();
+            }
+        }
+        Ok(())
+    }
+    fn print_history(history: &Value) {
+        for message in history["messages"].as_array().into_iter().flatten() {
+            let speaker = match message["role"].as_str() {
+                Some("user") => "You",
+                Some("assistant") => "Agent",
+                _ => continue,
+            };
+            let blocks = message["blocks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|block| block["type"] == "text")
+                .filter_map(|block| block["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let text = message["text"]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .unwrap_or(&blocks);
+            if !text.is_empty() {
+                println!("{speaker}: {text}");
+            }
+        }
+    }
     fn open(&mut self, session: &str) -> Result<(), String> {
         let history = self.call("session.read", json!({"sessionId":session}))?;
         let mut config = history["conversation"].clone();
@@ -536,17 +621,20 @@ impl Chat {
         }
         config.as_object_mut().unwrap().remove("executionKind");
         config["workspaceId"] = history["workspaceId"].clone();
-        self.config = config;
-        self.session = Some(session.to_owned());
-        self.task = self.call("task.list", json!({}))?["tasks"]
+        let task = self.call("task.list", json!({}))?["tasks"]
             .as_array()
             .into_iter()
             .flatten()
             .find(|task| task["sessionId"] == session)
             .cloned()
             .unwrap_or(Value::Null);
+        self.config = config;
+        self.session = Some(session.to_owned());
+        self.task = task;
         self.references.clear();
-        Self::print(&history)
+        println!("Session: {session}");
+        Self::print_history(&history);
+        Ok(())
     }
     fn show_task(&mut self, wait: bool) -> Result<(), String> {
         if self.task["runId"].is_null() {
@@ -557,12 +645,18 @@ impl Chat {
         } else {
             self.call("run.status", json!({"runId":self.task["runId"]}))?
         };
+        if let Some(text) = self.task["result"]["text"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+        {
+            println!("Agent:\n{text}");
+        }
         println!(
-            "[{}] {}",
-            self.task["status"].as_str().unwrap_or("unknown"),
-            self.task["result"]["text"].as_str().unwrap_or("")
+            "Task: {}",
+            self.task["status"].as_str().unwrap_or("unknown")
         );
         if self.task["status"] == "approval" {
+            println!("Use /approve APPROVAL_ID yes or no.");
             Self::print(&self.task["approvals"])?;
         }
         if self.task["team"].is_object() {
@@ -580,27 +674,60 @@ impl Chat {
                 self.session = None;
                 self.task = Value::Null;
                 self.references.clear();
+                println!("New conversation. Send a message to begin.");
+            }
+            "/sessions" => {
+                let result = self.call("session.list", json!({}))?;
+                let sessions = result["sessions"]
+                    .as_array()
+                    .ok_or("Session list unavailable")?;
+                if sessions.is_empty() {
+                    println!("No saved conversations.");
+                } else {
+                    println!("Session ID                             Title");
+                    for session in sessions {
+                        println!(
+                            "{:<38} {}",
+                            session["id"].as_str().unwrap_or(""),
+                            session["name"].as_str().unwrap_or("Untitled")
+                        );
+                    }
+                    println!("Use /open SESSION_ID to resume.");
+                }
             }
             "/open" if !argument.is_empty() => self.open(argument)?,
-            "/history" | "/work" => {
+            "/history" => {
                 let session = self.session.as_deref().ok_or("No current conversation")?;
-                Self::print(&self.call(
-                    if command == "/history" {
-                        "session.read"
-                    } else {
-                        "assistant.work"
-                    },
-                    json!({"sessionId":session}),
-                )?)?;
+                Self::print_history(&self.call("session.read", json!({"sessionId":session}))?);
+            }
+            "/work" => {
+                let session = self.session.as_deref().ok_or("No current conversation")?;
+                Self::print(&self.call("assistant.work", json!({"sessionId":session}))?)?;
             }
             "/tasks" => Self::print(&self.call("task.list", json!({}))?)?,
             "/status" => self.show_task(false)?,
             "/refs" => {
+                self.prepare_project()?;
                 let mut payload = json!({"workspaceId":self.config["workspaceId"],"agentId":self.config["agentId"],"fileQuery":argument});
                 if let Some(session) = &self.session {
                     payload["sessionId"] = json!(session);
                 }
                 Self::print(&self.call("host.composer", payload)?)?;
+            }
+            "/agent" if argument.is_empty() => {
+                let catalog = self.call("host.catalog", json!({}))?;
+                let agents = catalog["agents"]
+                    .as_array()
+                    .ok_or("Agent list unavailable")?;
+                if agents.is_empty() {
+                    println!("No agents configured. Configure an agent in Lumo or run 'lumo host agent discover' on a standalone Server.");
+                } else {
+                    for agent in agents {
+                        if let Some(id) = agent["id"].as_str() {
+                            println!("  {id}  {}", agent["name"].as_str().unwrap_or(""));
+                        }
+                    }
+                }
             }
             "/model" if argument.is_empty() => {
                 let mut payload = json!({"workspaceId":self.config["workspaceId"],"agentId":self.config["agentId"]});
@@ -703,7 +830,19 @@ impl Chat {
                     command == "/resume" && self.task["conversation"]["executionKind"] != "loop",
                 )?;
             }
+            "/open" | "/profile" | "/account" | "/effort" | "/use" => {
+                return Err(format!(
+                    "{command} needs an argument. Type /help for usage."
+                ));
+            }
             _ => {
+                if self.session.is_none()
+                    && self.config["mode"] == "single"
+                    && self.config["agentId"].is_null()
+                {
+                    return Err("No agent configured. Type /agent for setup instructions.".into());
+                }
+                self.prepare_project()?;
                 let mut payload = self.config.clone();
                 if payload["mode"] != "single" {
                     for key in [
@@ -726,47 +865,122 @@ impl Chat {
                 self.references.clear();
                 self.task = receipt;
                 println!("Session: {}", self.session.as_deref().unwrap_or(""));
-                self.show_task(self.task["conversation"]["executionKind"] != "loop")?;
+                let wait = self.task["conversation"]["executionKind"] != "loop";
+                if wait && cli::interactive_terminal() {
+                    println!("Waiting for agent response…");
+                }
+                self.show_task(wait)?;
             }
         }
         Ok(true)
     }
 }
 pub(crate) fn chat(args: &ArgMatches) -> Result<Output, String> {
-    use std::io::{self, BufRead, Write};
     if args.get_flag("json") {
         return Err("Use lumo run --json for machine-readable output".into());
     }
     let root = configured_root(&crate::user_home::directory()?, "studio.lumo.desktop");
-    let endpoint = ensure_host(&root)?;
+    chat_session(chat_host(&root)?, Some(args))
+}
+
+pub(crate) fn chat_from_terminal() -> Result<Output, String> {
+    let root = configured_root(&crate::user_home::directory()?, "studio.lumo.desktop");
+    chat_session(chat_host(&root)?, None)
+}
+
+fn chat_host(root: &Path) -> Result<Endpoint, String> {
+    if let Some(endpoint) = live_endpoint(root) {
+        return Ok(endpoint);
+    }
+    if cli::interactive_terminal() {
+        eprintln!("Starting Lumo Host…");
+    }
+    start_host(root)
+}
+
+fn chat_session(endpoint: Endpoint, args: Option<&ArgMatches>) -> Result<Output, String> {
+    use rustyline::{error::ReadlineError, DefaultEditor};
+    let option = |name| {
+        args.and_then(|args| args.get_one::<String>(name))
+            .map(String::as_str)
+    };
+    let project = args.and_then(|args| args.get_one::<PathBuf>("project"));
+    let project = if option("session").is_none() || project.is_some() {
+        let path = match project {
+            Some(path) => path.clone(),
+            None => std::env::current_dir()
+                .map_err(|error| format!("Cannot read current directory: {error}"))?,
+        };
+        Some(project_directory(&path)?)
+    } else {
+        None
+    };
     let catalog = cli::block_on(rpc(&endpoint, "host.catalog", json!({})))?;
     if catalog["conversations"] != true {
-        return Err("Update and restart Lumo Host to use chat".into());
+        return Err(
+            "This Host does not support conversations. Update Lumo and restart the Host.".into(),
+        );
     }
     let mut chat = Chat {
         endpoint,
-        config: json!({"mode":args.get_one::<String>("mode").map(String::as_str).unwrap_or("single"),
-        "agentId":args.get_one::<String>("agent").map(|s|json!(s)).unwrap_or_else(||catalog["agents"][0]["id"].clone())}),
+        config: json!({"mode":option("mode").unwrap_or("single"),
+        "agentId":option("agent").map(|id| json!(id)).unwrap_or_else(||catalog["agents"][0]["id"].clone())}),
+        project,
         session: None,
         task: Value::Null,
         references: vec![],
     };
-    if let Some(project) = args.get_one::<PathBuf>("project") {
-        chat.config["workspaceId"] = resolve_project(&chat.endpoint, project)?["id"].clone();
+    let interactive = cli::interactive_terminal();
+    if interactive {
+        println!(
+            "Lumo {}  |  Local Host (PID {})",
+            env!("CARGO_PKG_VERSION"),
+            chat.endpoint.pid
+        );
+        if option("session").is_none() {
+            if let Some(project) = &chat.project {
+                println!("Project   {}", project.display());
+            }
+            println!(
+                "Agent     {}",
+                chat.config["agentId"].as_str().unwrap_or("None configured")
+            );
+        }
+        println!("Type a message, /help for commands, or /exit to leave.\n");
     }
-    println!("Lumo Chat · /help for commands");
-    if let Some(session) = args.get_one::<String>("session") {
+    if let Some(session) = option("session") {
         chat.open(session)?;
     }
     let stdin = io::stdin();
-    let mut input = stdin.lock();
+    let mut editor = interactive
+        .then(DefaultEditor::new)
+        .transpose()
+        .map_err(|error| error.to_string())?;
     loop {
-        print!("{} > ", chat.config["mode"].as_str().unwrap_or("single"));
-        io::stdout().flush().map_err(|e| e.to_string())?;
-        let mut line = String::new();
-        if input.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-            break;
-        }
+        let line = if let Some(editor) = &mut editor {
+            let mode = chat.config["mode"].as_str().unwrap_or("single");
+            match editor.readline(&format!("lumo ({mode}) > ")) {
+                Ok(line) => {
+                    editor
+                        .add_history_entry(&line)
+                        .map_err(|error| error.to_string())?;
+                    line
+                }
+                Err(ReadlineError::Interrupted) => continue,
+                Err(ReadlineError::Eof) => break,
+                Err(error) => return Err(error.to_string()),
+            }
+        } else {
+            let mut line = String::new();
+            if stdin
+                .read_line(&mut line)
+                .map_err(|error| error.to_string())?
+                == 0
+            {
+                break;
+            }
+            line
+        };
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -774,21 +988,31 @@ pub(crate) fn chat(args: &ArgMatches) -> Result<Output, String> {
         match chat.handle(line) {
             Ok(false) => break,
             Ok(true) => (),
-            Err(error) => eprintln!("{error}"),
+            Err(error) if interactive => eprintln!("lumo: {error}"),
+            Err(error) => return Err(error),
         }
     }
     Ok(output(
         json!({"sessionId":chat.session}),
-        "Conversation saved.",
+        if interactive {
+            "Disconnected. Lumo Host is still running."
+        } else {
+            ""
+        },
     ))
 }
 
-fn resolve_project(endpoint: &Endpoint, path: &Path) -> Result<Value, String> {
+fn project_directory(path: &Path) -> Result<PathBuf, String> {
     let project =
         dunce::canonicalize(path).map_err(|error| format!("无法打开项目目录：{error}"))?;
     if !project.is_dir() {
         return Err("项目路径不是目录".into());
     }
+    Ok(project)
+}
+
+fn resolve_project(endpoint: &Endpoint, path: &Path) -> Result<Value, String> {
+    let project = project_directory(path)?;
     let projects = cli::block_on(rpc(&endpoint, "project.list", json!({})))?;
     let project = if let Some(project) = projects["projects"]
         .as_array()
@@ -870,60 +1094,97 @@ pub(crate) fn activate_existing(root: &Path) -> Result<Value, String> {
     Err("等待本机实例连接超时".into())
 }
 
-pub(crate) fn attach() -> Result<Output, String> {
-    let root = configured_root(&crate::user_home::directory()?, "studio.lumo.desktop");
-    describe_connection(ensure_host(&root)?)
-}
-
 pub(crate) fn connect_command(group: Command) -> Command {
-    group.about("Connect to the running Lumo Host")
+    conversation_options(group.about("Open a conversation on the running Lumo Host"))
+        .arg(Arg::new("status").long("status").action(ArgAction::SetTrue)
+            .conflicts_with_all(["project", "session", "agent", "mode"])
+            .help("Check the connection and exit"))
+        .after_help("With redirected input or output, 'connect' checks the connection. Use 'chat' to read messages from stdin.")
 }
 
-pub(crate) fn connect(_: &ArgMatches) -> Result<Output, String> {
+pub(crate) fn connect(args: &ArgMatches) -> Result<Output, String> {
+    let status = args.get_flag("json") || args.get_flag("status");
+    let interactive = cli::interactive_terminal();
+    if (status || !interactive)
+        && ["project", "session", "agent", "mode"]
+            .iter()
+            .any(|option| args.contains_id(option))
+    {
+        return Err("Conversation options require an interactive connection. Use 'lumo chat' with redirected input.".into());
+    }
     let root = configured_root(&crate::user_home::directory()?, "studio.lumo.desktop");
-    describe_connection(Endpoint::read(&root)?)
+    let endpoint = running_host(&root)?;
+    if status || !interactive {
+        describe_connection(endpoint)
+    } else {
+        chat_session(endpoint, Some(args))
+    }
+}
+
+fn running_host(root: &Path) -> Result<Endpoint, String> {
+    Endpoint::read(root).map_err(|error| {
+        if error == "Lumo 尚未启动" {
+            format!("{error}。运行 'lumo host start' 后重试。")
+        } else {
+            error
+        }
+    })
 }
 
 fn describe_connection(endpoint: Endpoint) -> Result<Output, String> {
     let result = cli::block_on(rpc(&endpoint, "host.describe", json!({})))?;
-    let message = format!(
-        "已连接本机 Lumo（PID {}）。使用 lumo chat --help 查看会话命令。",
-        result["pid"]
+    let mode = if result["standalone"] == true {
+        "Server"
+    } else if result["windowVisible"] == true {
+        "Desktop (window visible)"
+    } else {
+        "Desktop (background)"
+    };
+    let text = format!(
+        "Lumo Host is running\n  PID       {}\n  Version   {}\n  Mode      {}\n  Workbench {}",
+        endpoint.pid,
+        result["hostVersion"].as_str().unwrap_or("unknown"),
+        mode,
+        if result["workbenchReady"] == true {
+            "ready"
+        } else {
+            "starting"
+        },
     );
-    Ok(output(result, &message))
+    Ok(output(result, &text))
 }
 
 pub(crate) fn serve_command(group: Command) -> Command {
     group.about("Run the local Lumo Host in the foreground")
 }
 
-pub(crate) fn serve(_: &ArgMatches) -> Result<Output, String> {
+pub(crate) fn serve(args: &ArgMatches) -> Result<Output, String> {
     let root = configured_root(&crate::user_home::directory()?, "studio.lumo.desktop");
-    if let Some(endpoint) = live_endpoint(&root) {
-        return Ok(output(endpoint.public_info(), "已连接本机 Lumo 实例"));
+    serve_host(&root, args.get_flag("json"), true)
+}
+
+fn serve_host(root: &Path, json: bool, replace_process: bool) -> Result<Output, String> {
+    if let Some(endpoint) = live_endpoint(root) {
+        return Ok(output(
+            endpoint.public_info(),
+            &format!("Lumo Host is already running (PID {}).", endpoint.pid),
+        ));
+    }
+    if !json && io::stderr().is_terminal() {
+        eprintln!(
+            "Starting Lumo Host in the foreground. Run 'lumo connect' from another terminal."
+        );
     }
     let mut command = ProcessCommand::new(host_executable()?);
     command.arg("--headless-host").stdin(Stdio::null());
     #[cfg(unix)]
-    {
+    if replace_process {
         use std::os::unix::process::CommandExt;
         // Keep the foreground service PID so systemd and terminal signals reach it.
-        Err(format!("无法运行 Lumo：{}", command.exec()))
+        return Err(format!("无法运行 Lumo：{}", command.exec()));
     }
     #[cfg(not(unix))]
-    wait_for_foreground(&root, command)
-}
-
-fn foreground_status(root: &Path) -> Result<Output, String> {
-    if let Some(endpoint) = live_endpoint(root) {
-        return Ok(output(endpoint.public_info(), "已连接本机 Lumo 实例"));
-    }
-    let mut command = ProcessCommand::new(host_executable()?);
-    command.arg("--headless-host").stdin(Stdio::null());
-    wait_for_foreground(root, command)
-}
-
-fn wait_for_foreground(root: &Path, mut command: ProcessCommand) -> Result<Output, String> {
+    let _ = replace_process;
     let status = command
         .status()
         .map_err(|error| format!("无法运行 Lumo：{error}"))?;
@@ -934,10 +1195,15 @@ fn wait_for_foreground(root: &Path, mut command: ProcessCommand) -> Result<Outpu
         || {
             output(
                 json!({"stopped":true,"exitCode":status.code()}),
-                "Lumo 已停止",
+                "Lumo Host stopped.",
             )
         },
-        |endpoint| output(endpoint.public_info(), "已连接本机 Lumo 实例"),
+        |endpoint| {
+            output(
+                endpoint.public_info(),
+                &format!("Lumo Host is already running (PID {}).", endpoint.pid),
+            )
+        },
     ))
 }
 
@@ -959,6 +1225,10 @@ fn ensure_host(root: &Path) -> Result<Endpoint, String> {
     if let Some(endpoint) = live_endpoint(root) {
         return Ok(endpoint);
     }
+    start_host(root)
+}
+
+fn start_host(root: &Path) -> Result<Endpoint, String> {
     let executable = host_executable()?;
     let mut try_wait =
         start_background_host(&executable).map_err(|error| format!("无法启动 Lumo：{error}"))?;
