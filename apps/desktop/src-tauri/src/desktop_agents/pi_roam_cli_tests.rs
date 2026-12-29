@@ -38,6 +38,16 @@ fn explicit_roam_entry_names_follow_platform_case_rules_and_preserve_custom_acp(
 fn windows_installer_pairs_the_selected_build_with_its_private_node() {
     let tmp = crate::data_paths::scratch(&format!("roam-win-{}", uuid::Uuid::new_v4())).unwrap();
     let install = tmp.path().join("中文 Pi/install");
+    check_selected_build(&install);
+    // Put a short launcher and the deepest service files on opposite sides
+    // of the Windows long-path boundary in an ordinary temporary directory.
+    let len = install.to_string_lossy().encode_utf16().count();
+    let long = install.join("x".repeat(192usize.saturating_sub(len).max(1)));
+    check_selected_build(&long);
+}
+
+#[cfg(windows)]
+fn check_selected_build(install: &Path) {
     let bin = install.join("bin");
     let launcher = bin.join("pi-roam.cmd");
     std::fs::create_dir_all(&bin).unwrap();

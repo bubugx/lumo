@@ -12,7 +12,9 @@ pub(super) fn installer_runtime(command: &Path) -> Result<Option<(PathBuf, Strin
     {
         return Ok(None);
     }
-    let launcher = dunce::canonicalize(command).map_err(|_| INVALID)?;
+    // Keep the same path representation for the launcher and every file
+    // in its build, even when only the deepest file needs a verbatim prefix.
+    let launcher = std::fs::canonicalize(command).map_err(|_| INVALID)?;
     let bin = launcher.parent().ok_or(INVALID)?;
     if !bin
         .file_name()
@@ -47,12 +49,15 @@ pub(super) fn installer_runtime(command: &Path) -> Result<Option<(PathBuf, Strin
         package.join("dist/src/api/v1/index.js"),
         package.join("dist/src/local-socket.js"),
     ] {
-        if !file.is_file() || dunce::canonicalize(&file).map_err(|_| INVALID)? != file {
+        if !file.is_file() || std::fs::canonicalize(&file).map_err(|_| INVALID)? != file {
             return Err(INVALID.into());
         }
     }
     if !super::valid_package(&package) {
         return Err(INVALID.into());
     }
-    Ok(Some((package, node.to_string_lossy().into_owned())))
+    Ok(Some((
+        dunce::simplified(&package).to_owned(),
+        dunce::simplified(&node).to_string_lossy().into_owned(),
+    )))
 }

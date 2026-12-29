@@ -8,7 +8,7 @@ const BRIDGE: &str = include_str!("scripts/pi-roam-bridge.mjs");
 const MCP: &str = include_str!("scripts/mcp-proxy.mjs");
 
 pub(super) fn locate_in(root: &Path) -> Option<PathBuf> {
-    let root = dunce::canonicalize(root).ok()?;
+    let root = std::fs::canonicalize(root).ok()?;
     for relative in [
         "Contents/MacOS/Pi Roam".to_owned(),
         NODE.to_owned(),
@@ -20,7 +20,7 @@ pub(super) fn locate_in(root: &Path) -> Option<PathBuf> {
         format!("{PACKAGE}/../chord/dist/context/index.js"),
     ] {
         let file = root.join(&relative);
-        if !file.is_file() || !dunce::canonicalize(&file).ok()?.starts_with(&root) {
+        if !file.is_file() || !std::fs::canonicalize(&file).ok()?.starts_with(&root) {
             return None;
         }
     }
@@ -31,7 +31,7 @@ pub(super) fn locate_in(root: &Path) -> Option<PathBuf> {
             return None;
         }
     }
-    Some(root.join(NODE))
+    Some(dunce::simplified(&root).join(NODE))
 }
 
 pub(crate) fn is_bridge(agent: &Agent) -> bool {
@@ -168,6 +168,8 @@ mod tests {
                 std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
+        #[cfg(windows)]
+        let root = dunce::canonicalize(&root).unwrap();
         assert_eq!(locate_in(&root), Some(root.join(NODE)));
         let mut agent: Agent = serde_json::from_value(serde_json::json!({"id":"pi-roam","name":"Pi Roam","command":"pi-roam","args":[],"protocol":"acp"})).unwrap();
         apply(&mut agent, root.join(NODE).to_str().unwrap()).unwrap();
