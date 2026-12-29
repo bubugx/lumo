@@ -78,7 +78,7 @@ fn node_for(pi: &Path, search: &str) -> Option<String> {
         .file_name()
         .is_some_and(|name| name.eq_ignore_ascii_case(".lumo-bin"))
     {
-        return crate::executable_candidate(&bin.parent()?.join(".lumo-node/node.exe"));
+        return crate::executable_candidate(&bin.parent()?.join(".lumo-node").join("node.exe"));
     }
     crate::executable_candidate(&bin.join(if cfg!(windows) { "node.exe" } else { "node" }))
         .or_else(|| crate::resolve_command("node", search))
