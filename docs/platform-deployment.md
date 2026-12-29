@@ -67,7 +67,7 @@ pnpm --filter @lumo/web run build
 
 脚本计算 SHA-256 / 大小，将文件复制到被 Git 忽略的 `apps/web/public/downloads/`，原子更新 `latest.json`。Vite 开发服务直接提供下载，生产构建复制到 `apps/web/dist/downloads/`。自行托管安装包时可运行 `pnpm run client:publish` 一并发布这些文件，`latest.json` 使用 `Cache-Control: no-cache`。下载不要求登录，不依赖插件服务。不要把 SPA 回退页面返回给不存在的 `/downloads/*` 文件，缺失文件应返回 404。
 
-同平台的新版本替换清单条目，其他平台条目保留；带内容摘要的安装包 URL 避免旧缓存覆盖。只登记实际构建并验证的产物，未登记的平台显示「正在准备中」。清单不存在或请求失败时显示错误，不提供虚假的下载按钮。当前提供 macOS ARM64 / x64、Windows x64、Android 开发预览安装包；macOS 尚未完成 Apple 公证。iOS 提供可直接打开及扫码访问的移动 Web，不依赖安装包清单。Linux 和 Windows ARM64 不显示下载选项。正式公证签名并验证后，发布时去掉 `--preview`。
+下载清单只登记实际构建并验证的产物，同平台的新版本替换对应条目。带内容摘要的安装包 URL 避免旧缓存覆盖。未登记的平台显示「正在准备中」，清单请求失败时显示加载错误。公开 macOS ARM64 和 Intel 安装包使用 Apple Developer ID 签名并完成公证。下载页也提供 Windows x64、Android ARM64 开发预览，以及从 `0.4.0-beta` 开始提供的 Linux x86-64 和 ARM64 包。Linux 桌面使用 AppImage，独立 Server 使用 DEB 或 tar.gz。Beta 发布使用 `/downloads/preview.json`，稳定下载使用 `/downloads/latest.json`。iOS 使用网页入口。[客户端发布流水线](client-release-pipeline.md)
 
 初期使用已有服务器的一个 Node 进程、一个 SQLite 文件和现有反向代理即可。官网与后台静态文件可以放在同一服务器或静态托管免费额度中；静态站点需将未知路径回退到 `index.html`。官网、后台与 API 建议部署在同一主域的子域，避免跨站 Cookie 限制。
 
@@ -122,7 +122,7 @@ LUMO_BROWSER_DIRECT=1 pnpm run deploy:verify
 
 账户写接口还要求允许的 Origin 与 `X-Lumo-Client: web`。版本号必须是具体 semver，不能使用 `latest`。插件发布、审核和权限约定见同仓的 [插件文档](plugin-api.md)。
 
-生产入口和 SSH 目标由私密部署配置管理，源码仅保存通用模板；服务支持可信 IP / 域名 TLS 证书。知识空间已真实发布为 `@lumo-app/knowledge-studio@0.1.3`，市场记录指向 npm，桌面端直接从 npm 下载。移动端支持扫描电脑二维码自动连接，并保留电脑确认步骤。客户端下载包含 Windows x64、macOS ARM64 / x64、Android ARM64 预览包；Android 使用开发预览签名。iOS 按当前方案使用移动 Web，可在 Safari 中添加到主屏幕。当前状态及维护操作见 [服务器运维](server-operations.md)。
+生产入口和 SSH 目标由私密部署配置管理，源码仅保存通用模板；服务支持可信 IP / 域名 TLS 证书。知识空间已真实发布为 `@lumo-app/knowledge-studio@0.1.3`，市场记录指向 npm，桌面端直接从 npm 下载。移动端支持扫描电脑二维码自动连接，并保留电脑确认步骤。Android 安装包使用开发预览签名。iOS 按当前方案使用移动 Web，可在 Safari 中添加到主屏幕。当前状态及维护操作见 [服务器运维](server-operations.md)。
 
 
 插件发布控制台、管理员后台、账户行为及统计口径见 [插件发布与管理中心](publisher-and-admin.md)。官网真实图片来源见 [产品截图](product-screenshots.md)。

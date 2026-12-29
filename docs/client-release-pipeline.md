@@ -60,7 +60,7 @@ flowchart TD
 
 Linux x86-64 和 ARM64 各发布一个桌面版 AppImage，以及 Server 的 `.deb` 和 `.tar.gz`。两个架构都在 Ubuntu 24.04 原生 runner 上构建。上传前从 DEB 和 tar.gz 分别提取并比对 CLI 与 systemd 单元，检查动态库依赖，再在没有图形显示的条件下运行 Server 验收。AppImage 在虚拟显示中验证命令行的后台启动、连接和停止，同时验证无参数启动时窗口可见、工作台初始化完成。官网按架构和用途登记下载项，公网验收逐个下载核对字节数和 SHA-256。[Linux Server 指南](headless-host-linux.md)
 
-首次正式发布前，可在已通过 Verify 的 `main` 上手动运行 `Client release`，选择 `mode=check`。检查构建上传两种架构的 Linux 包，正式发布使用相同的构建和验收步骤。Windows 构建会运行安装器，通过注册后的 `lumo.exe` 验证 CLI。macOS 构建在 runner 与包架构相同时运行包内的 CLI。
+首次正式发布前，可在已通过 Verify 的 `main` 上手动运行 `Client release`，选择 `mode=check`。检查构建上传两种架构的 Linux 包，正式发布使用相同的构建和验收步骤。Windows 构建会运行安装器，通过 PATH 中注册的 `lumo.exe` 验证 CLI，并用伪终端检查直接进入会话和连接已有 Host。Linux 会检查独立 Server 和复制到 PATH 的 AppImage 的终端入口。macOS 构建在 runner 与包架构相同时运行包内的 CLI 和终端检查。
 
 ## Beta 预发布
 

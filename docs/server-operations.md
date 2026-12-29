@@ -78,7 +78,7 @@ systemctl list-timers 'lumo-*'
 
 ## 客户端发布
 
-GitHub Actions 的 **Client release** 会构建 macOS Apple Silicon、macOS Intel、Windows x64 和 Android ARM64。iOS 通过官网的移动网页版交付。GitHub Release 附件包括安装包、桌面签名更新包、签名文件、下载清单和版本信息。官网按平台展示下载入口，并跳转到对应的 GitHub 附件。[GitHub Releases](https://github.com/bubugx/lumo/releases)
+GitHub Actions 的 **Client release** 会构建 macOS Apple 芯片、macOS Intel、Windows x64、Android ARM64，以及 Linux x86-64 和 ARM64。Linux 每个架构包括桌面 AppImage、独立 Server DEB 和 tar.gz。iOS 通过移动网页版交付。GitHub Release 附件包括安装包、适用的桌面签名更新包、签名文件、下载清单和版本信息。官网按平台、架构和发布渠道展示对应附件。[GitHub Releases](https://github.com/bubugx/lumo/releases) · [Linux Server 指南](headless-host-linux.md)
 
 ### 配置 Actions
 
