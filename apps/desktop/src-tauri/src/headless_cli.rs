@@ -671,6 +671,14 @@ impl Chat {
             "/exit" | "/quit" => return Ok(false),
             "/help" => println!("{CHAT_HELP}"),
             "/new" => {
+                // /open uses the saved workspace only for that conversation.
+                // A CLI launched with --session may not have needed a cwd yet.
+                if self.project.is_none() {
+                    let cwd = std::env::current_dir()
+                        .map_err(|error| format!("Cannot read current directory: {error}"))?;
+                    self.project = Some(project_directory(&cwd)?);
+                }
+                self.config.as_object_mut().unwrap().remove("workspaceId");
                 self.session = None;
                 self.task = Value::Null;
                 self.references.clear();
@@ -1383,6 +1391,33 @@ async fn wait_for_task(endpoint: &Endpoint, run_id: &Value) -> Result<Value, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_chat_drops_the_opened_workspace_and_uses_the_launch_project() {
+        let cwd = project_directory(&std::env::current_dir().unwrap()).unwrap();
+        for project in [Some(cwd.join("project-a")), None] {
+            let mut chat = Chat {
+                endpoint: Endpoint::new(1),
+                project: project.clone(),
+                config: json!({"mode":"single","workspaceId":"project-b","agentId":"pi"}),
+                session: Some("saved-b".into()),
+                task: json!({"id":"old"}),
+                references: vec!["previous".into()],
+            };
+            for _ in 0..2 {
+                assert!(chat.handle("/new").unwrap());
+                assert!(
+                    chat.session.is_none() && chat.references.is_empty() && chat.task.is_null()
+                );
+                assert!(chat.config["workspaceId"].is_null());
+                assert_eq!(chat.config["agentId"], "pi");
+                assert_eq!(
+                    chat.project.as_ref(),
+                    Some(project.as_ref().unwrap_or(&cwd))
+                );
+            }
+        }
+    }
 
     #[test]
     fn redirected_chat_recognizes_commands_after_a_utf8_bom() {
