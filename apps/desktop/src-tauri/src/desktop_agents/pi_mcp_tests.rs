@@ -109,8 +109,9 @@ fn long_pi_entry_keeps_package_boundary_checks() {
     let tmp = crate::data_paths::scratch(&format!("pi-path-{}", uuid::Uuid::new_v4())).unwrap();
     let shim = tmp.path().join("pi.cmd");
     let package = tmp.path().join("node_modules/@earendil-works/pi-coding-agent");
-    let bin = format!("{}/{}/cli.js", "a".repeat(100), "b".repeat(100));
+    let bin = format!("本地 安装/{}/{}/cli.js", "a".repeat(100), "b".repeat(100));
     let entry = package.join(&bin);
+    assert!(entry.to_string_lossy().encode_utf16().count() > 260);
     fs::create_dir_all(entry.parent().unwrap()).unwrap();
     fs::write(&shim, "npm shim").unwrap();
     fs::write(&entry, "fixture").unwrap();
@@ -126,7 +127,7 @@ fn long_pi_entry_keeps_package_boundary_checks() {
     let search = std::env::var("PATH").unwrap();
     let node = crate::resolve_command("node", &search).unwrap();
     fs::write(entry.parent().unwrap().join("fixture.mjs"), "export const value = 'pi-ok';").unwrap();
-    fs::write(&entry, "import('./fixture.mjs').then(m => process.stdout.write(m.value))").unwrap();
+    fs::write(&entry, "import('./fixture.mjs').then(m => process.stdout.write(m.value + ':' + process.argv[2]))").unwrap();
     let request: RunRequest = serde_json::from_value(json!({
         "runId":"pi-path", "sessionId":"pi-path", "cwd":tmp.path(), "prompt":"test",
         "agent":{"id":"pi","name":"Pi","protocol":"acp","command":"pi-acp","args":[],"env":{"PI_ACP_PI_COMMAND":shim}},
@@ -136,9 +137,9 @@ fn long_pi_entry_keeps_package_boundary_checks() {
     let lease = configure(&mut command, &request, &search).unwrap().unwrap();
     let mut launch = std::process::Command::new(node);
     crate::cli_process::hide_console_std(&mut launch);
-    let output = launch.arg(lease.directory.join("pi-launch.mjs")).output().unwrap();
+    let output = launch.arg(lease.directory.join("pi-launch.mjs")).arg("带空格的 参数").output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout, b"pi-ok");
+    assert_eq!(output.stdout, "pi-ok:带空格的 参数".as_bytes());
     assert!(resolve("../../../pi.cmd").is_none());
 }
 
