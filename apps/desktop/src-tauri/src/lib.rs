@@ -115,6 +115,8 @@ mod network;
 mod notifications;
 mod onboarding;
 mod pet_preferences;
+#[cfg(windows)]
+mod windows_pet;
 mod plugin_api;
 mod composer_references;
 mod plugin_authorization;
@@ -2519,7 +2521,14 @@ fn companion_diagnostic(state: State<Hub>, message: String) -> Result<(), String
     )
     .map_err(|e| e.to_string())
 }
-#[tauri::command]
+// Menu events and foreground restoration must also return to the WebView2 event loop.
+fn request_pet(app: AppHandle) {
+    #[cfg(windows)]
+    tauri::async_runtime::spawn(windows_pet::show_pet(app));
+    #[cfg(not(windows))]
+    let _ = show_pet(app);
+}
+#[cfg_attr(not(windows), tauri::command)]
 fn show_pet(app: AppHandle) -> Result<(), String> {
     if app.state::<headless_host::Presentation>().background() {
         return Ok(());
@@ -2527,8 +2536,9 @@ fn show_pet(app: AppHandle) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("pet") {
         w.show().map_err(|e| e.to_string())?;
     } else {
-        WebviewWindowBuilder::new(&app, "pet", WebviewUrl::App("index.html?pet=1".into()))
+        let _pet = WebviewWindowBuilder::new(&app, "pet", WebviewUrl::App("index.html?pet=1".into()))
             .scroll_bar_style(webview_scroll_bar_style())
+            .visible(!cfg!(windows))
             .title("Lumo · 桌面伙伴")
             .inner_size(254., 260.)
             .min_inner_size(189., 200.)
@@ -2542,6 +2552,12 @@ fn show_pet(app: AppHandle) -> Result<(), String> {
             .skip_taskbar(true)
             .build()
             .map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        {
+            // Tauri inherits the app menu even on a transparent, undecorated window.
+            _pet.remove_menu().map_err(|e| e.to_string())?;
+            _pet.show().map_err(|e| e.to_string())?;
+        }
     }
     persist_pet_visibility(&app, true)
 }
@@ -2551,7 +2567,7 @@ fn persist_pet_visibility(app: &AppHandle, enabled: bool) -> Result<(), String> 
     app.emit_to("main", "pet-visibility-changed", enabled)
         .map_err(|error| error.to_string())
 }
-#[tauri::command]
+#[cfg_attr(not(windows), tauri::command)]
 fn hide_pet(app: AppHandle) -> Result<(), String> {
     persist_pet_visibility(&app, false)?;
     if let Some(window) = app.get_webview_window("pet") {
@@ -2591,7 +2607,7 @@ fn focus_main(app: AppHandle) -> Result<(), String> {
             let mut preference = json!({});
             if pet_preferences::apply(&app.state::<Hub>().file, &mut preference).is_ok()
                 && preference["petEnabled"] == true {
-                let _ = show_pet(app.clone());
+                request_pet(app.clone());
             }
         }
     }
@@ -3276,8 +3292,14 @@ pub fn run() {
             terminal_close,
             load_companion,
             companion_diagnostic,
+            #[cfg(not(windows))]
             show_pet,
+            #[cfg(not(windows))]
             hide_pet,
+            #[cfg(windows)]
+            windows_pet::show_pet,
+            #[cfg(windows)]
+            windows_pet::hide_pet,
             watch_pet_overlay,
             focus_main,
             headless_host::host_workbench_ready,

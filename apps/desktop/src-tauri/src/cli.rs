@@ -263,6 +263,23 @@ fn attach_console() -> bool {
     false
 }
 
+/// Windows holds the current directory open. A detached Host must not pin the
+/// launching project's folder after the CLI exits. Run only in the new child,
+/// before Tauri or any worker threads start.
+#[cfg(windows)]
+pub fn detach_host_directory() -> io::Result<()> {
+    use std::env;
+    // Resolve against the caller's directory before leaving it. The data
+    // directory need not exist yet, so canonicalize would be inappropriate.
+    if let Some(root) = env::var_os("LUMO_HOST_DATA_ROOT") {
+        if Path::new(&root).is_relative() {
+            env::set_var("LUMO_HOST_DATA_ROOT", std::path::absolute(root)?);
+        }
+    }
+    let executable = env::current_exe()?;
+    env::set_current_dir(executable.parent().ok_or(io::ErrorKind::NotFound)?)
+}
+
 pub(crate) fn terminal_path(path: String) -> String {
     let Ok(executable) = std::env::current_exe() else {
         return path;
@@ -288,6 +305,41 @@ pub(crate) fn terminal_path(path: String) -> String {
 mod tests {
     use super::*;
     use clap::error::ErrorKind;
+
+    #[cfg(windows)]
+    #[test]
+    fn detached_host_releases_project_and_preserves_relative_profile() {
+        use std::{env, fs};
+        const CHILD: &str = "LUMO_TEST_DETACHED_HOST_CWD";
+        if env::var_os(CHILD).is_some() {
+            let project = env::current_dir().unwrap();
+            assert_eq!(project.file_name().unwrap(), "项目 A");
+            let expected = project.parent().unwrap().join("用户 数据");
+            assert!(!expected.exists());
+            detach_host_directory().unwrap();
+            assert_eq!(env::var_os("LUMO_HOST_DATA_ROOT").unwrap(), expected);
+            fs::rename(&project, project.with_file_name("项目 B")).unwrap();
+            return;
+        }
+
+        // Changing cwd in the test runner would race other tests.
+        let root = env::temp_dir().join(format!("lumo-detach-{}", uuid::Uuid::new_v4()));
+        let project = root.join("项目 A");
+        fs::create_dir_all(&project).unwrap();
+        let status = std::process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cli::tests::detached_host_releases_project_and_preserves_relative_profile",
+            ])
+            .current_dir(&project)
+            .env(CHILD, "1")
+            .env("LUMO_HOST_DATA_ROOT", r"..\用户 数据")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(root.join("项目 B").is_dir());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn help_and_aliases_follow_the_command_registry() {

@@ -11,7 +11,7 @@ import {
   supportsInstances,
   invalidateInstanceSessions,
 } from "../lib/provider-instances";
-import { useHub } from "../lib/store";
+import { invalidateAgentDetections, useHub } from "../lib/store";
 import type { Agent, Detection } from "../lib/types";
 import { Modal } from "./Modal";
 import { AgentMark } from "./AgentMark";
@@ -315,6 +315,7 @@ export function ProviderAccounts({
         setStatus(result);
         invalidateModelCatalogs();
         if (!selected && result) {
+          invalidateAgentDetections();
           useHub.setState((state) => ({
             detections: state.detections.some((item) => item.id === agent.id)
               ? state.detections.map((item) => {

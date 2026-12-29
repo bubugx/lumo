@@ -7,8 +7,9 @@ import { CliManager } from "../src/components/CliManager";
 import { setLanguagePreference } from "../src/lib/i18n";
 import type { Detection } from "../src/lib/types";
 
-const { hub, call } = vi.hoisted(() => ({
+const { hub, call, invalidate } = vi.hoisted(() => ({
   hub: {
+    detect: vi.fn(),
     agents: [
       { id: "opencode", name: "OpenCode" },
       { id: "kimi", name: "Kimi" },
@@ -17,9 +18,11 @@ const { hub, call } = vi.hoisted(() => ({
     detections: [] as Detection[],
   },
   call: vi.fn(),
+  invalidate: vi.fn(),
 }));
 
 vi.mock("../src/lib/store", () => ({
+  invalidateAgentDetections: invalidate,
   useHub: Object.assign((select: (state: typeof hub) => unknown) => select(hub), {
     getState: () => hub,
   }),
@@ -69,6 +72,31 @@ async function renderManager(initialAgent: string) {
   });
   return root;
 }
+
+it("rechecks the active runtime even if the inventory refresh fails after installation", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = await openManager({ id, installed: false });
+  call.mockImplementation(async (command, args) => {
+    if (command === "cli_install_plan")
+      return { ...args, packages: {}, dependencies: {}, blockers: [], notice: "" };
+    if (command === "cli_install_execute") return { phase: "succeeded" };
+    if (command === "cli_install_inventory") throw Error("inventory unavailable");
+    if (command === "installation_task") return null;
+    throw Error(command);
+  });
+  try {
+    for (const title of ["检查安装计划", "确认安装"]) {
+      const button = [...document.querySelectorAll("button")].find((b) => b.textContent === title);
+      expect(button, title).toBeDefined();
+      await act(async () => button!.click());
+    }
+    expect(hub.detect).toHaveBeenCalledOnce();
+    expect(invalidate).toHaveBeenCalledBefore(hub.detect);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
 
 it.each([
   { initialAgent: "kimi-code", installed: false },

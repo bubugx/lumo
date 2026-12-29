@@ -57,18 +57,31 @@ export function createAgentDetector({
   setDetecting: (detecting: boolean) => void;
 }) {
   let pending: Promise<void> | undefined;
+  let revision = 0;
   const key = (values: Agent[]) => JSON.stringify(values.map(agentDetectionKey).sort());
   return {
+    // Installing a CLI or changing credentials doesn't change the configured command.
+    // A scan already in progress must re-read the host before publishing its results.
+    invalidate() {
+      revision++;
+    },
     refresh(): Promise<void> {
       if (pending) return pending;
-      pending = Promise.resolve()
-        .then(async () => {
+      pending = Promise.resolve().then(async () => {
+        try {
           setDetecting(true);
           for (;;) {
+            const started = revision;
             const configured = agents();
             const fingerprint = key(configured);
-            const results = await probe(configured);
-            if (fingerprint !== key(agents())) continue;
+            let results: Detection[];
+            try {
+              results = await probe(configured);
+            } catch (error) {
+              if (started !== revision) continue;
+              throw error;
+            }
+            if (started !== revision || fingerprint !== key(agents())) continue;
             if (!Array.isArray(results))
               throw Error(
                 t(
@@ -80,15 +93,14 @@ export function createAgentDetector({
             publish(results.filter((result) => ids.has(result.id)));
             return;
           }
-        })
-        .catch((error) => {
+        } catch (error) {
           onFailure?.();
           throw error;
-        })
-        .finally(() => {
+        } finally {
           pending = undefined;
           setDetecting(false);
-        });
+        }
+      });
       return pending;
     },
   };

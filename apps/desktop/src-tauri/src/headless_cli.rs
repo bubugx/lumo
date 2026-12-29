@@ -1047,19 +1047,27 @@ fn resolve_project(endpoint: &Endpoint, path: &Path) -> Result<Value, String> {
 }
 
 fn read_json_input(path: &str) -> Result<Value, String> {
+    if path == "-" {
+        return read_json(std::io::stdin().lock());
+    }
+    read_json(std::fs::File::open(path).map_err(|error| error.to_string())?)
+}
+
+fn read_json(reader: impl std::io::Read) -> Result<Value, String> {
     use std::io::Read;
     const LIMIT: u64 = 128 * 1024;
-    let reader: Box<dyn Read> = if path == "-" {
-        Box::new(std::io::stdin().lock())
-    } else {
-        Box::new(std::fs::File::open(path).map_err(|error| error.to_string())?)
-    };
     let mut bytes = Vec::new();
-    reader.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    reader
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
     if bytes.len() as u64 > LIMIT {
         return Err("配置或事件超过 128 KiB".into());
     }
-    serde_json::from_slice(&bytes).map_err(|error| format!("JSON 格式无效：{error}"))
+    // Windows PowerShell can prefix UTF-8 JSON with a BOM. Count it against
+    // the input limit and accept it only once, at byte zero.
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    serde_json::from_slice(json).map_err(|error| format!("JSON 格式无效：{error}"))
 }
 
 fn output(data: Value, text: &str) -> Output {
@@ -1295,7 +1303,10 @@ fn start_background_host(
     };
 
     let application: Vec<_> = executable.as_os_str().encode_wide().chain([0]).collect();
-    let mut command_line: Vec<_> = "lumo --headless-host".encode_utf16().chain([0]).collect();
+    let mut command_line: Vec<_> = "lumo --headless-host --detach-cwd"
+        .encode_utf16()
+        .chain([0])
+        .collect();
     let startup = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
@@ -1361,4 +1372,33 @@ async fn wait_for_task(endpoint: &Endpoint, run_id: &Value) -> Result<Value, Str
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     Err("等待任务完成超时".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_input_allows_one_leading_utf8_bom_only() {
+        let document = "{\"name\":\"项目\u{feff} A\"}";
+        for prefix in ["", "\u{feff}"] {
+            assert_eq!(
+                read_json(format!("{prefix}{document}").as_bytes()).unwrap(),
+                json!({"name": "项目\u{feff} A"})
+            );
+        }
+        for invalid in ["\u{feff}\u{feff}{}", " \u{feff}{}", "\u{feff}", "\u{feff}{"] {
+            assert!(read_json(invalid.as_bytes()).is_err());
+        }
+        assert!(read_json(&b"\xff\xfe{}"[..]).is_err());
+    }
+
+    #[test]
+    fn json_input_counts_bom_towards_byte_limit() {
+        let mut bytes = "\u{feff}{}".as_bytes().to_vec();
+        bytes.resize(128 * 1024, b' ');
+        assert_eq!(read_json(&bytes[..]).unwrap(), json!({}));
+        bytes.push(b' ');
+        assert!(read_json(&bytes[..]).unwrap_err().contains("128 KiB"));
+    }
 }
