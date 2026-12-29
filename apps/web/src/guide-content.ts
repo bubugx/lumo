@@ -14,6 +14,7 @@ export const guideGroups = [
     chapters: [
       "roles",
       "collaboration",
+      "team-tasks",
       "mobile",
       "remote-work",
       "multi-computer",
@@ -131,6 +132,7 @@ const quickLinks = {
 ## 继续探索 <!-- explore -->
 
 - [跟着场景做](/docs/guide/recipes)，尝试让管家整理会议纪要或按周生成报告。
+- [分派团队任务（Beta）](/docs/guide/team-tasks)，邀请成员、跟进进度并验收交付。
 - [连接手机或平板](/docs/guide/mobile)，离开电脑时也能查看进度、处理审批。
 - [排查常见问题](/docs/guide/troubleshooting)，检查模型、任务或设备连接。`,
   en: `
@@ -145,6 +147,7 @@ const quickLinks = {
 ## Explore further <!-- explore -->
 
 - [Follow a walkthrough](/docs/guide/recipes) to organize meeting notes or schedule weekly reports.
+- [Assign team tasks (Beta)](/docs/guide/team-tasks) to invite teammates, track progress, and review deliveries.
 - [Connect a phone or tablet](/docs/guide/mobile) to review progress and approve requests away from your computer.
 - [Troubleshoot a problem](/docs/guide/troubleshooting) with a model, task, or device.`,
 };

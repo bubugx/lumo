@@ -1,6 +1,6 @@
 # Lumo 官网产品截图
 
-官网、下载页、移动连接和在线指南共用 ProductShot 和实拍资源目录。每个实拍场景提供中文、英文和亮暗主题的原图及缩略图，点击官网图片可打开当前语言和主题的原图。[ProductShot](../apps/web/src/ProductShot.tsx) · [实拍资源目录](../apps/web/public/captures/)
+官网、下载页、移动连接和在线指南的产品展示共用 ProductShot 和实拍资源目录。每个展示场景提供中文、英文和亮暗主题的原图及缩略图，点击官网图片可打开当前语言和主题的原图。[ProductShot](../apps/web/src/ProductShot.tsx) · [实拍资源目录](../apps/web/public/captures/)
 
 ## 本次取景
 
@@ -27,6 +27,10 @@
 
 首页首屏和在线指南使用的原生协作截图（`team-console`、`handoffs`）重新载入 2026 年 12 月 14 日 DeepSeek 实际协作验收的已完成记录。原生取景沿用[原生界面验收脚本](../scripts/verify-collaboration-native-visual-20261214.mjs)的独立实例与窗口截图方法，在两种界面语言中分别切换亮暗色。
 
+### 团队任务指南配图
+
+`team-task-*.webp` 取自团队任务的桌面验收截图，展示团队协作开关、新建与分派、接收前后和交付验收。截图使用隔离环境中的示例任务，按操作区域裁切并转换为 WebP。中英文指南共用简体中文截图，替代文字和操作说明随文档语言切换。图片存放在[指南配图目录](assets/user-guide/)，在线阅读时可点开查看大图。
+
 ### 分享预览
 
 [分享会话指南](https://lumo.org.cn/docs/guide/sharing#publish)中的 `share-preview` 来自 Chrome 中实际运行的桌面分享组件。隔离的 Vite 环境启用桌面专用分享入口，载入同一次销售统计验收的四段原文，进入发布前的格式预览。英文版保留原会话中文。截图没有发布到公开分享服务。
@@ -44,7 +48,7 @@
 1. 用当前工作区构建桌面端、团队执行台插件和移动网页版。使用独立实例、临时浏览器配置和可公开的验收资料。按实际操作打开目标视图，核对没有个人目录、账号、密钥、有效配对码和私人消息。
 2. 分别在简体中文、英语及两种外观下等待字体与内容稳定，再截取整个应用窗口或浏览器视口。保留界面比例、真实文字与状态。禁止重绘控件、拼接会话或反色生成暗色图。
 3. 按 `场景-语言-主题.webp` 命名。语言取 `zh-CN` 或 `en`，主题取 `light` 或 `dark`。使用 Sharp 等比缩放并启用 smartSubsample。为每张实拍输出宽度为 480 像素、WebP 质量为 89 的缩略图，桌面实拍另输出宽度为 960 和 1600 像素、质量为 92 的缩略图。文件名附加宽度，例如 `workbench-en-dark-480.webp`。
-4. 新增场景时同步更新 ProductShot 的名称与尺寸，以及 [指南图片白名单](../apps/web/src/GuideMarkdown.tsx) 中的中英文替代文本。没有配齐外观和语言的历史配图不进入在线指南。
+4. 新增产品展示场景时同步更新 ProductShot 的名称与尺寸，以及 [指南图片配置](../apps/web/src/GuideMarkdown.tsx) 中的中英文替代文本。独立的操作步骤配图记录截图尺寸，在对应语言的 Markdown 中填写替代文字。
 5. 执行 `pnpm --filter @lumo/web build`，再运行 `node scripts/verify-website-loading.mjs`，检查产品展示的原图链接、滚动联动、减少动态效果、主题切换与延迟加载。用同一套配置运行开发服务器后，可用 `node scripts/verify-website-languages.mjs` 验证多语言和窄屏布局。
 
 ## 官网背景与品牌资源

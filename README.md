@@ -35,6 +35,7 @@ Example workspace in the native desktop app.
 | --- | --- |
 | 💻 **Use your own agents** | Connect local CLIs, remote A2A agents, or compatible model endpoints. Pick the agent, account, and model for each conversation. |
 | 📋 **Track work through delivery** | Turn conversations into tasks, attach project files and briefs, and review files and changes in the workbench. |
+| 👥 **Assign tasks to teammates (Beta)** | Invite members, assign work on a shared board, and follow acceptance, progress, and delivery reviews. |
 | 🤝 **Collaborate across roles** | Assign implementation and review to different roles, set dependencies, and inspect the handoffs and deliverables. |
 | 📱 **Continue from another device** | Follow work, answer questions, and handle approvals from a paired phone or computer. |
 | 🧩 **Extend and automate** | Reuse MCP servers, skills, rules, and knowledge. Install plugins and schedule recurring work. |
@@ -159,6 +160,18 @@ clients. [Self-hosting](docs/self-hosting.md)
   `/loop`, or edit reusable workflows with an agent or the workflow canvas.
 
 History import does not replay old tools or restore the original running process.
+
+## 👥 Team task management and assignment (Beta)
+
+Team collaboration is off by default. In the desktop app, turn it on under
+**Settings → General → Collaboration** and open **Team management** to create
+or join a team by invitation code.
+
+Create a team task or assign an existing personal task to a teammate. The
+recipient can accept it in **Tasks**, run it with an agent on their own computer,
+and submit the delivery for the designated reviewer to accept or request changes.
+You can also name a team and teammate when delegating through Lumo Assistant.
+[Team task guide](apps/web/src/guides/user-guide.en.md#team-task-management-and-assignment-beta)
 
 ## 🤝 Roles, handoffs, and review
 

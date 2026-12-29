@@ -9,6 +9,7 @@
 | 客户端配置、会话索引、中央数据库、执行事件、检查点、全局规则与知识索引 | `~/.lumo/` | `data_home.rs`、`client_storage.rs`、`host_store.rs`；非正式实例在 `~/.lumo/instances/<应用标识>/` 隔离 |
 | 插件安装版本、插件私有数据 | `~/.lumo/plugins/<插件 ID>/` | 保留插件隔离边界；`storage.rs`、`plugin_execution.rs`、`document_editor.rs` |
 | 部署服务器、环境/集群、会话目标与远端执行记录 | `~/.lumo/host-runtime/host.sqlite` 的 `deployment_*` 表 | 按插件隔离；连接与环境全局复用，会话绑定单独保存；重启中断任务不自动重放 |
+| 团队协作记录、同步副本与任务绑定 | `~/.lumo/host-runtime/host.sqlite` 的 `team_edge_*`、`team_collaboration_*` 和 `team_context_*` 表 | 团队记录由创建团队的电脑保存，成员电脑保存各自可见的同步副本与本地任务绑定。执行会话和项目文件留在执行电脑。 |
 | SSH 密码、私钥与口令 | `~/.lumo/credentials/` | 复用宿主凭据存储；不进入插件返回值、会话或工具清单；临时私钥认证文件使用系统临时目录并在认证后清理 |
 | Agent 账号隔离与原生状态 | `~/.lumo/agent-state/` | `agent_storage.rs`；原生 CLI 的用户账号目录不擅自移动 |
 | 全局导入附件（头像、没有归属会话的插件导入等） | `~/.lumo/attachments/<附件 ID>/` | 持久化快照，不属于临时缓存 |

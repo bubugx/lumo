@@ -228,6 +228,8 @@ Open **Settings → Agents & teams → Conversation Memory** to review saved pre
 
 Use **Tasks** for work that needs its own status, an assignee, a delivery record, or a dependency on another task.
 
+To hand work to another team member, see [Team task management and assignment (Beta)](https://lumo.org.cn/docs/guide/team-tasks).
+
 ### Create and assign a task <!-- create -->
 
 1. Open **Tasks** from the sidebar and choose **New task**. You can also register work from a chat through its action menu.
@@ -270,6 +272,8 @@ Lumo Assistant can answer questions or check progress. It can also arrange work 
 [![The Lumo Assistant welcome screen with starter prompts and the task composer](../../public/captures/butler-en-light.webp)](../../public/captures/butler-en-light.webp)
 
 *Select a starter prompt to draft a request, then edit it to suit your task.*
+
+After enabling team collaboration and joining a team, you can also [assign a task to a teammate or check its progress](https://lumo.org.cn/docs/guide/team-tasks#assistant) through Lumo Assistant.
 
 ### Continue earlier work <!-- continue -->
 
@@ -352,6 +356,8 @@ In a chat, type `@` and choose a role, or switch to [role mode](https://lumo.org
 
 Use role mode when several responsibilities are involved. A coordinator can divide the job, assign the right roles, manage handoffs, and summarize the delivery.
 
+To invite colleagues and assign work to them directly, use [Team task management and assignment (Beta)](https://lumo.org.cn/docs/guide/team-tasks).
+
 ### Start from a goal <!-- launch -->
 
 1. Make sure the [role directory](https://lumo.org.cn/docs/guide/roles) has roles with working agent connections.
@@ -384,6 +390,66 @@ In the Team console, open **Shared handoffs** to view notes, deliverables, and r
 ![Shared handoff notes and deliveries in the team console](../../public/captures/handoffs-en-light.webp)
 
 *Shared handoffs shows what each role passed along and the files it produced.*
+
+<!-- chapter: team-tasks -->
+## Team task management and assignment (Beta)
+<!-- keywords: team collaboration team management invitation code member inbox task board assignment subtask delivery review changes assistant -->
+
+Assign work to a teammate, track acceptance and execution, and have a designated reviewer check the delivery. This desktop feature is in Beta and is off by default. You can manage personal tasks directly in **Tasks**. Turning team collaboration off pauses syncing and keeps existing team records.
+
+The screenshots show the Chinese desktop interface with example tasks. The steps use the English labels.
+
+### Enable team collaboration and invite members <!-- enable -->
+
+1. In the desktop app, go to **Settings → General → Collaboration** and turn on **Team collaboration**. **Team management** appears in the sidebar.
+2. Create a team in **Team management**. Owners and admins can open **Members**, choose **Invite member**, and share the invitation code.
+3. The invitee also turns on team collaboration, selects **Join team** in **Team management**, and enters the code. For joining and syncing, keep the computer that created the team online with Lumo running.
+
+![The Collaboration section in General settings showing the Team collaboration Beta toggle switched off](../../../../docs/assets/user-guide/team-task-settings.webp)
+
+*In **General** settings, find **Collaboration** and turn on the switch on the right.*
+
+### Create a team task or assign an existing one <!-- assign -->
+
+**Create a team task.** Go to **Team management → Open task board → New team task**, or choose **Team task** in **Tasks → New task**. Enter the task name, goal, scope, and acceptance criteria. Choose an assignee and an optional group.
+
+![The New task dialog with Team task selected and fields for the name, instructions, assignee, and group](../../../../docs/assets/user-guide/team-task-create.webp)
+
+*Choose an assignee, then select **Create and assign**.*
+
+**Assign an existing personal task.** Open the task and choose **Assign to a team**. Expand **Shared content** to check the task name and instructions, then select the assignee. If a run is in progress, wait for it to finish before assigning the task to another member.
+
+![The Assign task dialog with Shared content, Assignee, Group, and Confirm assignment controls](../../../../docs/assets/user-guide/team-task-assign.webp)
+
+*Choose the teammate from **Assignee**, then select **Confirm assignment**.*
+
+Assignments to teammates show as **Awaiting acceptance**. The assigner can reassign the task before it is accepted. In **Team management**, filter by group or use the tree view to follow parent tasks and subtasks.
+
+### Accept, run, and review an assignment <!-- delivery -->
+
+**Accept the assignment.** Open the **Awaiting acceptance** card in **Tasks → Needs my attention**. Check who assigned it and what it requires, then select **Accept assignment**. You can also select **Return task** and give a reason.
+
+![An incoming team task awaiting acceptance, with its requirements and the Accept assignment and Return task buttons](../../../../docs/assets/user-guide/team-task-accept.webp)
+
+**Start work.** When you accept the team task, it moves to **Ready**. If you are in the collaboration details, select **Go to execution**. To run the task with an agent, check the local project, agent, model, and permissions on the assignee’s computer, then start the run.
+
+![An accepted task ready to run, with the project, agent, model, and Confirm and Execute button visible](../../../../docs/assets/user-guide/team-task-execute.webp)
+
+*Check the execution settings on your computer, then use the button in the lower-right corner to start the run.*
+
+**Submit the delivery.** Post progress or discuss open questions in the task details, then add a delivery summary and any shared links. Resolve blocking discussions and complete subtask reviews before submitting.
+
+**Review the delivery.** The designated reviewer checks the current version under **Deliveries and reviews** and selects **Review delivery**. Choose **Accept delivery**, or enter feedback and select **Request changes**. The task retains each delivery version and its review feedback.
+
+![The Review delivery dialog showing the delivery version, summary, feedback field, and actions to request changes or accept](../../../../docs/assets/user-guide/team-task-review.webp)
+
+### Assign or track work with Lumo Assistant <!-- assistant -->
+
+Tell **Lumo Assistant** the team, teammate, goal, and acceptance criteria. For example, “Assign the Help Center review to Lin on the Documentation team. Check every download link and deliver a list of problems.” You can also ask for acceptance and delivery status by task name. A successful assignment waits for the teammate to accept it. Follow the task record for execution progress.
+
+### Check what is shared <!-- privacy -->
+
+Teammates can see a task summary, including its title and stage. Instructions, discussions, detailed progress, and delivery records are visible to its named participants. Task notes and delivery evidence stay private to the source computer by default. Under **Device context access**, the assignee can grant a named participant access to an individual record and revoke that grant.
 
 <!-- chapter: mobile -->
 ## Connect a phone or tablet
