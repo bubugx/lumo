@@ -50,6 +50,21 @@ fn valid_package(root: &Path) -> bool {
 fn package_for(command: &str) -> Option<PathBuf> {
     let command = dunce::canonicalize(command).ok()?;
     let parent = command.parent()?;
+    #[cfg(windows)]
+    {
+        // A local npm shim is a batch file, not a symlink into the package.
+        // Only its own node_modules may supply this installation.
+        let named = |path: &Path, name: &str| {
+            path.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name))
+        };
+        if named(&command, "pi-roam.cmd") && named(parent, ".bin") {
+            let modules = parent.parent()?;
+            if named(modules, "node_modules") {
+                let package = dunce::canonicalize(modules.join("@earendil-works").join("pi-roam")).ok()?;
+                return valid_package(&package).then_some(package);
+            }
+        }
+    }
     command
         .ancestors()
         .skip(1)
