@@ -270,10 +270,14 @@ async fn launch_member(
             // directory references captured before isolation was prepared.
             // Rebase project-local paths to this execution's actual copy;
             // resources outside the project keep their explicit authorization.
-            launch.request.instructions=rebase_project_references(&launch.request.instructions,&original,&launch.request.cwd);
+            launch.request.instructions = rebase_project_instructions(
+                &launch.request.instructions,
+                &original,
+                &launch.request.cwd,
+            );
             launch.request.prompt=rebase_project_references(&launch.request.prompt,&original,&launch.request.cwd);
-            launch.request.project_file=launch.request.project_file.map(|path| {
-                if path==original||path.starts_with(&(original.clone()+"/")) {path.replacen(&original,&launch.request.cwd,1)}else{path}
+            launch.request.project_file = launch.request.project_file.map(|path| {
+                rebase_project_file(&path, &original, &launch.request.cwd).unwrap_or(path)
             });
             launch.request.prompt = launch.request.prompt.replace(
                 &format!("以 {original} 解析相对路径"),
@@ -395,6 +399,85 @@ fn rebase_project_references(text:&str,source:&str,target:&str)->String {
     result.push_str(&text[offset..]);result
 }
 
+fn rebase_project_file(path: &str, source: &str, target: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Path};
+        let relative = Path::new(path).strip_prefix(source).ok()?;
+        if relative.as_os_str().is_empty() {
+            return Some(target.to_owned());
+        }
+        if !relative.components().all(|c| matches!(c, Component::Normal(_))) {
+            return None;
+        }
+        Some(Path::new(target).join(relative).to_string_lossy().into_owned())
+    }
+    #[cfg(not(windows))]
+    {
+        let suffix = path.strip_prefix(source)?;
+        (suffix.is_empty() || suffix.starts_with('/')).then(|| format!("{target}{suffix}"))
+    }
+}
+
+#[cfg(not(windows))]
+use self::rebase_project_references as rebase_project_instructions;
+
+// Both the desktop composer and Host serialize these paths as JSON strings.
+// Interpret only their generated fields, never arbitrary quoted text in a user prompt.
+#[cfg(windows)]
+fn rebase_project_instructions(text: &str, source: &str, target: &str) -> String {
+    if source == target {
+        return text.to_owned();
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut heading = "";
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("## ") || line.trim().is_empty() {
+            heading = line.trim_end();
+        }
+        let paths = match heading {
+            "## 项目范围" => line
+                .strip_prefix("- 用户引用的项目目录：")
+                .or_else(|| line.strip_prefix("- 当前会话以文件 ")),
+            "## 当前任务的工作目录" => line.strip_prefix("- ").and_then(|item| {
+                let (name, _) = item.split_once('"')?;
+                name.ends_with('：').then(|| &item[name.len()..])
+            }),
+            _ => None,
+        };
+        let Some(mut rest) = paths else {
+            if line.contains(source) {
+                output.push_str(&rebase_project_references(line, source, target));
+            } else {
+                output.push_str(line);
+            }
+            continue;
+        };
+        output.push_str(&line[..line.len() - rest.len()]);
+        // Directory names may themselves contain the list separator.
+        while rest.starts_with('"') {
+            let mut strings = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+            let Some(Ok(path)) = strings.next() else {
+                break;
+            };
+            let (original, suffix) = rest.split_at(strings.byte_offset());
+            if let Some(mapped) = rebase_project_file(&path, source, target) {
+                output.push_str(&serde_json::json!(mapped).to_string());
+            } else {
+                output.push_str(original);
+            }
+            rest = suffix;
+            let Some(next) = rest.strip_prefix('、') else {
+                break;
+            };
+            output.push('、');
+            rest = next;
+        }
+        output.push_str(rest);
+    }
+    output
+}
+
 #[cfg(test)]
 mod collaboration_path_tests {
     use super::rebase_project_references;
@@ -407,6 +490,36 @@ mod collaboration_path_tests {
         assert!(actual.contains("/private/workcopy/rules"));
         assert!(actual.contains("/tmp/project-sibling/input"));
         assert!(actual.contains("`/private/workcopy`"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_workcopy_rebases_only_local_paths_in_generated_fields() {
+        use serde_json::json;
+        let source = r"D:\项目 A";
+        let target = r"D:\协作 B";
+        let instructions = |root: &str| {
+            let child = json!(format!(r"{root}\docs、资料"));
+            let file = json!(format!(r"{root}\文件.txt"));
+            let neighbor = json!(r"D:\项目 A-old\docs");
+            let original = json!(source);
+            let directory = json!(root);
+            format!(
+                "## 角色与职责\n保留示例 {original}\n\n\
+                 ## 当前任务的工作目录\n- 项目：主目录：{directory}\n- 依赖：{neighbor}\n\n\
+                 ## 项目范围\n- 当前会话以文件 {file} 为起点。\n\
+                 - 用户引用的项目目录：{child}、{neighbor}、{directory}。按任务需要读取。"
+            )
+        };
+        let actual = super::rebase_project_instructions(&instructions(source), source, target);
+        assert_eq!(actual, instructions(target));
+        assert_eq!(super::rebase_project_instructions(&actual, source, target), actual);
+        assert_eq!(
+            super::rebase_project_file(r"D:\项目 A\文件.txt", source, target).as_deref(),
+            Some(r"D:\协作 B\文件.txt")
+        );
+        assert!(super::rebase_project_file(r"D:\项目 A\..\other", source, target).is_none());
+        assert!(super::rebase_project_file(r"D:\项目 A-old\docs", source, target).is_none());
     }
 }
 async fn capture(
