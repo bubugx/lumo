@@ -77,15 +77,36 @@ pub(crate) fn settings(store: &HostStore) -> Result<Settings, String> {
     settings_on(&store.connection()?)
 }
 
-pub(super) fn apply_role_on(db: &rusqlite::Connection, draft: &mut Draft) -> Result<(), String> {
-    if draft.automation.is_none() {
-        let settings = settings_on(db)?;
+pub(super) fn apply_creation(
+    db: &rusqlite::Connection,
+    draft: &mut Draft,
+    inheritance: DefaultInheritance,
+    omitted_role: bool,
+) -> Result<(), String> {
+    let settings = settings_on(db)?;
+    if matches!(inheritance, DefaultInheritance::SourceFallback) {
+        let changes_agent = settings.agent_id.is_some();
+        let replaces_model = settings.profile_id.is_some() || settings.native_model.is_some();
+        if let Some(agent_id) = settings.agent_id {
+            draft.agent_id = agent_id;
+        }
+        if changes_agent || replaces_model {
+            draft.profile_id.clear();
+            draft.native_model = None;
+        }
+        if changes_agent || replaces_model || settings.reasoning_effort.is_some() {
+            draft.reasoning_effort = None;
+        }
+    } else if draft.agent_id.is_empty() {
+        if let Some(agent_id) = settings.agent_id {
+            draft.agent_id = agent_id;
+        }
+    }
+    if omitted_role || draft.automation.is_none() {
         if let Some(role_mode) = settings.role_mode.filter(|mode| mode != "auto") {
-            draft.automation = Some(automation::Policy {
-                role_mode,
-                role_id: settings.role_id,
-                ..Default::default()
-            });
+            let policy = draft.automation.get_or_insert_with(Default::default);
+            policy.role_mode = role_mode;
+            policy.role_id = settings.role_id;
         }
     }
     Ok(())
@@ -93,12 +114,7 @@ pub(super) fn apply_role_on(db: &rusqlite::Connection, draft: &mut Draft) -> Res
 
 pub(super) fn apply(settings: &Settings, draft: &mut Draft) {
     if draft.permission_mode == "default" {
-        draft.permission_mode = match settings.permission_mode {
-            crate::types::PermissionMode::Ask => "ask",
-            crate::types::PermissionMode::Auto => "auto",
-            crate::types::PermissionMode::Full => "full",
-        }
-        .into();
+        draft.permission_mode = settings.permission_mode.as_str().into();
     }
     if draft.agent_id.is_empty() {
         if let Some(agent_id) = settings.agent_id.as_deref() {
@@ -122,6 +138,33 @@ pub(super) fn apply(settings: &Settings, draft: &mut Draft) {
             draft.reasoning_effort = settings.reasoning_effort.clone();
         }
     }
+}
+
+pub(super) fn session_permission_override(
+    db: &rusqlite::Connection,
+    item: &Item,
+    session: &Value,
+) -> Result<Option<crate::types::PermissionMode>, String> {
+    let Some(mode) = serde_json::from_value(session["permissionMode"].clone()).ok() else {
+        return Ok(None);
+    };
+    if session["inboxId"] != item.id && item.management.workspace.is_none() {
+        return Ok(Some(mode));
+    }
+    if item.management.dispatched_permission.is_some() {
+        return Ok(None);
+    }
+    // Older versions kept the conversation's initial permission in its first
+    // queued run. A different saved session mode was an explicit user change.
+    let initial: Option<String> = db.query_row(
+        "SELECT json_extract(document,'$.request.permissionMode') FROM host_queue_jobs WHERE message_id=?1",
+        [format!("inbox.message.{}", item.id)],
+        |row| row.get(0),
+    ).optional().map_err(error)?.flatten();
+    Ok(initial.filter(|initial| {
+        initial != mode.as_str()
+            && (item.draft.permission_mode == "default" || item.draft.permission_mode == *initial)
+    }).map(|_| mode))
 }
 
 fn valid_text(value: &Option<String>, max: usize) -> bool {
@@ -207,7 +250,7 @@ fn save_on(db: &rusqlite::Connection, mut settings: Settings) -> Result<Settings
     Ok(settings)
 }
 
-fn save_settings(store: &HostStore, settings: Settings) -> Result<Settings, String> {
+pub(super) fn save_settings(store: &HostStore, settings: Settings) -> Result<Settings, String> {
     let db = store.connection()?;
     let tx = write_transaction(&db)?;
     let settings = save_on(&tx, settings)?;

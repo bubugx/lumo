@@ -1,17 +1,123 @@
 use super::*;
 
 #[test]
+fn explicit_roam_entry_names_follow_platform_case_rules_and_preserve_custom_acp() {
+    let root = std::env::temp_dir().join("Pi install/bin");
+    let mut agent: Agent = serde_json::from_value(json!({
+        "id":"pi-roam", "name":"Pi Roam", "protocol":"acp",
+        "command":root.join("pi-roam.cmd"), "args":["--pi", "work"]
+    }))
+    .unwrap();
+    assert!(Path::new(&agent.command).is_absolute());
+    assert!(native_agent(&agent));
+    for name in [
+        "PI-ROAM.CMD",
+        "Pi-Roam.Cmd",
+        "PI-ROAM.EXE",
+        "Pi-Roam.Js",
+        "PI-ROAM",
+    ] {
+        agent.command = root.join(name).to_string_lossy().into_owned();
+        assert_eq!(native_agent(&agent), cfg!(windows), "{name}");
+    }
+    agent.command = root
+        .join("custom-pi-roam.cmd")
+        .to_string_lossy()
+        .into_owned();
+    assert!(!native_agent(&agent));
+    agent.command = root.join("pi-roam.cmd").to_string_lossy().into_owned();
+    agent.args = vec!["acp".into()];
+    assert!(!native_agent(&agent));
+    agent.args.clear();
+    agent.instance_id = Some("custom".into());
+    assert!(!native_agent(&agent));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_installer_pairs_the_selected_build_with_its_private_node() {
+    let tmp = crate::data_paths::scratch(&format!("roam-win-{}", uuid::Uuid::new_v4())).unwrap();
+    let install = tmp.path().join("中文 Pi/install");
+    let bin = install.join("bin");
+    let launcher = bin.join("pi-roam.cmd");
+    std::fs::create_dir_all(&bin).unwrap();
+    let select = |id: &str| {
+        std::fs::write(
+            &launcher,
+            format!("@echo off\r\nset \"build=%~dp0..\\pi-roam\\{id}\"\r\nexit /b 1"),
+        )
+        .unwrap();
+    };
+    let make_build = |id: &str| {
+        let build = install.join("pi-roam").join(id);
+        let package = build.join("node_modules/@earendil-works/pi-roam");
+        let node = build.join("node/bin/node.exe");
+        std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+        std::fs::write(&node, "private").unwrap();
+        std::fs::create_dir_all(package.join("dist/src/api/v1")).unwrap();
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"@earendil-works/pi-roam"}"#,
+        )
+        .unwrap();
+        for file in [
+            "dist/pi-roam.js",
+            "dist/src/local-socket.js",
+            "dist/src/api/v1/index.js",
+        ] {
+            std::fs::write(package.join(file), "fixture").unwrap();
+        }
+        (package, node)
+    };
+    std::fs::write(bin.join("node.exe"), "wrong version").unwrap();
+    let path = bin.to_str().unwrap();
+    select("202612251826");
+    let command = crate::resolve_command("pi-roam", path).unwrap();
+    let old = make_build("202612251826");
+    let new = make_build("202612291213");
+    for (id, (package, node)) in [("202612251826", old), ("202612291213", new)] {
+        select(id);
+        let (resolved, exe) = runtime_for(&command, path).unwrap();
+        let explicit = bin.join("PI-ROAM.CMD");
+        assert_eq!(
+            runtime_for(explicit.to_str().unwrap(), path).unwrap(),
+            (resolved.clone(), exe.clone())
+        );
+        assert_eq!(resolved, dunce::canonicalize(&package).unwrap());
+        assert_eq!(Path::new(&exe), dunce::canonicalize(&node).unwrap());
+        std::fs::remove_file(node).unwrap();
+        assert!(runtime_for(&command, path).is_err());
+    }
+    make_build("202612251826");
+    select(r"..\pi-roam\202612251826");
+    assert!(runtime_for(&command, path).is_err());
+    select("202612251826");
+    std::fs::remove_file(install.join(
+        "pi-roam/202612251826/node_modules/@earendil-works/pi-roam/dist/src/local-socket.js",
+    ))
+    .unwrap();
+    assert!(runtime_for(&command, path).is_err());
+}
+
+#[test]
 fn windows_npm_shim_finds_the_sibling_official_package() {
     let root = crate::data_paths::scratch(&format!("roam-npm-{}", uuid::Uuid::new_v4())).unwrap();
     let command = root.path().join("pi-roam.cmd");
     let package = root.path().join("node_modules/@earendil-works/pi-roam");
     std::fs::create_dir_all(package.join("dist/src/api/v1")).unwrap();
     std::fs::write(&command, "npm shim").unwrap();
-    std::fs::write(package.join("package.json"), r#"{"name":"@earendil-works/pi-roam"}"#).unwrap();
+    std::fs::write(
+        package.join("package.json"),
+        r#"{"name":"@earendil-works/pi-roam"}"#,
+    )
+    .unwrap();
     std::fs::write(package.join("dist/pi-roam.js"), "cli").unwrap();
     assert!(package_for(command.to_str().unwrap()).is_none());
     std::fs::write(package.join("dist/src/api/v1/index.js"), "api").unwrap();
-    assert_eq!(package_for(command.to_str().unwrap()).map(|root|dunce::canonicalize(root).unwrap()), Some(dunce::canonicalize(package).unwrap()));
+    assert_eq!(
+        package_for(command.to_str().unwrap()).map(|root| dunce::canonicalize(root).unwrap()),
+        Some(dunce::canonicalize(package).unwrap())
+    );
 }
 
 #[cfg(unix)]

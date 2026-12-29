@@ -248,9 +248,11 @@ pub(super) fn start_with_defaults(
         retry: false,
         queued: true,
     })?;
+    item.management.dispatched_permission = Some(prepared.request.permission_mode);
     item.management.rules_run = Some(run_id.clone());
     super::automation::instructions(&item, &mut prepared.request);
     let tx = write_transaction(&db)?;
+    crate::team_task_projection::guard_start_on(&tx, id)?;
     let current = get_on(&tx, id)?;
     if current.state == "started" { return Ok((current, vec![])); }
     if current.revision != item.revision || current.control_pending.is_some() {
@@ -410,6 +412,12 @@ fn continue_turn(
         .flatten()
         .find(|s| s["id"] == session_id && !s["archivedAt"].is_number() && item.execution_linked)
         .ok_or("关联会话已移除，请保留任务记录并创建新任务")?;
+    if saved_draft.permission_mode == item.draft.permission_mode {
+        if let Some(mode) = super::defaults::session_permission_override(&db, &item, session)? {
+            saved_draft.permission_mode = mode.as_str().into();
+            draft.permission_mode = saved_draft.permission_mode.clone();
+        }
+    }
     let agent = snapshot["agents"]
         .as_array()
         .into_iter()
@@ -510,6 +518,8 @@ fn continue_turn(
         retry: false,
         queued: true,
     })?;
+    item.management.dispatched_permission = Some(prepared.request.permission_mode);
+    let permission = json!(prepared.request.permission_mode);
     item.management.rules_run = Some(run_id.clone());
     super::automation::instructions(&item, &mut prepared.request);
     let spec = PreparedTurn {
@@ -527,6 +537,7 @@ fn continue_turn(
     if let Some(request) = review {
         if let Some(prior) = super::board::command_replay(&tx, request)? { return Ok((prior, vec![])); }
     }
+    crate::team_task_projection::guard_start_on(&tx, id)?;
     let current = get_on(&tx, id)?;
     if current.revision != revision || current.run_id != item.run_id || current.control_pending.is_some()
         || super::board::is_active_on(&tx, &current)? || current.stage != item.stage {
@@ -536,12 +547,27 @@ fn continue_turn(
     if automatic && !super::automation::automatic_dispatch_allowed_on(&tx, &current)? {
         return Ok((current, vec![]));
     }
-    let (_, events) = host_queue::mutate_on(
+    let settings = if session["permissionMode"] != permission {
+        host_sessions::commit_session_settings(
+            &tx,
+            &format!("inbox.permission.{next}"),
+            &session_id,
+            &snapshot,
+            json!({"permissionMode":permission}),
+            true,
+        )?.event
+    } else {
+        None
+    };
+    let (_, mut events) = host_queue::mutate_on(
         &tx,
         &format!("inbox.schedule.{next}"),
         &session_id,
         host_queue::Mutation::Schedule { message, spec },
     )?;
+    if let Some(event) = settings {
+        events.insert(0, event);
+    }
     if let Some(request) = review {
         item.reviews.push(Review {
             id: request.command_id.clone(),

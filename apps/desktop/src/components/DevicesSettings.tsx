@@ -213,15 +213,7 @@ export function DevicesSettings({ target }: { target?: string } = {}) {
     if (lostScreen) setDesk(undefined);
   }, [lostScreen]);
   if (desktopDevice && !lostScreen)
-    return (
-      <RemoteDesk
-        device={desktopDevice}
-        onClose={() => setDesk(undefined)}
-        onDisconnect={() =>
-          void perform(desktopDevice.id, () => devices.disconnect(desktopDevice.id))
-        }
-      />
-    );
+    return <RemoteDesk device={desktopDevice} onClose={() => setDesk(undefined)} />;
   const removeComputer = (device: SavedDevice, permanent: boolean) => {
     void perform(device.id, async () => {
       if (permanent) {

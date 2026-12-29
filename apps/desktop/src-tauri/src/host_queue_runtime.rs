@@ -99,6 +99,39 @@ impl PreparedTurn {
         )
     }
 }
+
+pub(crate) fn set_pending_permission_on(
+    tx: &Transaction<'_>,
+    session: &Value,
+    mode: crate::types::PermissionMode,
+) -> Result<(), String> {
+    let mut query = tx.prepare(
+        "SELECT j.message_id,j.document FROM host_queue_jobs j JOIN host_queue q USING(message_id)
+         WHERE q.session_id=?1 AND q.status='queued' AND j.state='pending'
+         AND COALESCE(json_extract(j.document,'$.request.permissionMode'),'auto')!=?2",
+    ).map_err(database)?;
+    let jobs = query.query_map(params![session["id"].as_str(), mode.as_str()], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }).map_err(database)?;
+    for job in jobs {
+        let (id, document) = job.map_err(database)?;
+        let mut spec: PreparedTurn = serde_json::from_str(&document).map_err(database)?;
+        spec.request.permission_mode = mode;
+        crate::host_preparation::reset_pending_resume(&mut spec.request, &spec.assistant, session);
+        // The old native key must not map to a turn with different permissions.
+        let key = format!("queue-permission/{}/{}", mode.as_str(), spec.request.run_id);
+        spec.assistant["nativeKey"] = json!(key);
+        if let Some(reference) = spec.request.logical_turn.as_mut() {
+            reference.native_key = key;
+        }
+        tx.execute(
+            "UPDATE host_queue_jobs SET document=?2 WHERE message_id=?1",
+            params![id, serde_json::to_string(&spec).map_err(database)?],
+        ).map_err(database)?;
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 struct Job {
     entry: QueueEntry,
@@ -1344,6 +1377,10 @@ pub async fn host_queue_snapshot(state: State<'_, crate::Hub>) -> Result<Value, 
     }).await.map_err(database)?
 }
 
+#[cfg(test)]
+#[path = "host_queue_runtime/tests/kimi_headless_tests.rs"]
+mod kimi_headless_tests;
+
 #[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
@@ -1387,6 +1424,29 @@ mod tests {
             thread: Some("new-thread".into()),
             goal: None,
         }
+    }
+    #[test]
+    fn changing_pending_permission_rebuilds_the_turn_without_the_old_native_thread() {
+        let f = Fixture::new();
+        let mut queued = spec("pending");
+        queued.request.permission_mode = crate::types::PermissionMode::Full;
+        queued.request.resume_id = Some("old-thread".into());
+        queued.request.prompt = "latest request".into();
+        add(&f.store, "pending", queued);
+        let session = json!({"id":"s","messages":[{
+            "id":"history","role":"user","name":"User",
+            "blocks":[{"type":"text","text":"previous request"}]
+        }]});
+        let mut db = f.store.connection().unwrap();
+        let tx = db.transaction().unwrap();
+        set_pending_permission_on(&tx, &session, crate::types::PermissionMode::Ask).unwrap();
+        tx.commit().unwrap();
+
+        let launched = claimed(&f.store);
+        assert_eq!(launched.spec.request.permission_mode, crate::types::PermissionMode::Ask);
+        assert!(launched.spec.request.resume_id.is_none());
+        assert!(launched.spec.request.prompt.contains("previous request"));
+        assert!(launched.spec.request.prompt.ends_with("latest request"));
     }
     #[test]
     fn plugin_push_rechecks_persisted_authorization_and_keeps_the_queue_moving() {

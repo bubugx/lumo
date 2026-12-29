@@ -92,9 +92,43 @@ async fn verify_with_deadline(
 /// Check the actual launch arguments, including ACP flags and bundled entry points.
 /// An initialize request does not create a session or access a model.
 pub(crate) async fn verify_acp(agent: &crate::types::Agent, path: &str) -> Result<String, String> {
-    let mut command = Command::new(&agent.command);
+    verify_acp_at(&agent.command, agent, path).await
+}
+
+/// The resolved executable can be a managed entry outside the inherited PATH.
+pub(crate) async fn verify_acp_at(
+    program: &str,
+    agent: &crate::types::Agent,
+    path: &str,
+) -> Result<String, String> {
+    let mut command = Command::new(program);
     command.args(&agent.args).env("PATH", path).envs(&agent.env);
     run(command, &Probe::Acp, None, Duration::from_secs(20)).await
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn pi_probe_uses_resolved_entry_and_configured_arguments() {
+    let path = std::env::var("PATH").unwrap();
+    let node = crate::resolve_command("node", &path).unwrap();
+    let wrapper = r#"
+        const input = require("node:readline").createInterface({input:process.stdin});
+        input.once("line", line => {
+            const req = JSON.parse(line);
+            if (req.method !== "initialize" || process.argv[1] !== "acp" ||
+                process.argv[2] !== process.env.LUMO_TEST_ARG) process.exit(3);
+            console.log(JSON.stringify({jsonrpc:"2.0",id:req.id,
+              result:{protocolVersion:1,agentInfo:{version:"1.2.3"}}}));
+        });
+    "#;
+    let mut agent: crate::types::Agent = serde_json::from_value(json!({
+        "id":"pi","name":"Pi","command":"unused-entry","protocol":"acp",
+        "args":["-e", wrapper, "acp", "custom value"],"env":{"LUMO_TEST_ARG":"custom value"}
+    }))
+    .unwrap();
+    assert_eq!(verify_acp_at(&node, &agent, &path).await.unwrap(), "1.2.3");
+    agent.args[2] = "other".into();
+    assert!(verify_acp_at(&node, &agent, &path).await.is_err());
 }
 
 async fn run(

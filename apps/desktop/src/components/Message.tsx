@@ -49,6 +49,7 @@ import type { Message } from "../lib/types";
 import { AgentMark } from "./AgentMark";
 import { Avatar } from "./Avatar";
 import { activityLabel, isToolActivity } from "../lib/activity";
+import { isSubagentDetailActivity } from "../lib/subagents";
 import { agentFailureGuidance, agentFailureText } from "../lib/agent-health";
 import { agentStatusText } from "../lib/agent-status-text";
 import { ExecutionTrace } from "./ExecutionTrace";
@@ -505,6 +506,7 @@ export const MessageView = memo(function MessageView({
     );
   const timeline: { blocks: typeof m.blocks; text: boolean }[] = [];
   for (const block of concierge ? [] : m.blocks) {
+    if (isSubagentDetailActivity(block)) continue;
     if (recordedFailure && block.type === "text" && block.text.trim() === recordedFailure) continue;
     if (m.role === "user" && block.type === "text" && (block.textReference || !block.text.trim()))
       continue;

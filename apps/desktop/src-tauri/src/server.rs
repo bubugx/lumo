@@ -785,3 +785,75 @@ async fn serve(server: Arc<Server>, root: &Path) -> Result<(), String> {
     crate::provider_connections::close_all();
     result
 }
+
+#[cfg(test)]
+mod task_defaults_tests {
+    use super::*;
+    use crate::task_inbox::{self, automation, defaults};
+
+    #[tokio::test]
+    async fn tasks_with_no_execution_overrides_use_all_defaults_in_the_scheduler() {
+        let root = crate::data_paths::scratch(&format!("defaults-{}", uuid::Uuid::new_v4())).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agent.py");
+        crate::storage::save(&root.path().join("workspace.json"), &json!({
+            "version":1,"hostEventCursor":0,"hostSessionRevision":0,
+            "sessions":[{
+                "id":"source-check","name":"来源巡检","mode":"single","workspaceId":"",
+                "agentId":"claude","profileId":"source-profile","permissionMode":"ask",
+                "scheduleId":"source-schedule","messages":[]
+            }],
+            "agents":[{
+                "id":"codex","name":"Codex 验收","command":"python3","protocol":"codex",
+                "args":[fixture,"codex","permission-full"],
+                "env":{"LUMO_QA_TASK_DEFAULT_MODEL":"task-model","LUMO_QA_TASK_DEFAULT_EFFORT":"high"}
+            }],
+            "workspaces":[],"profiles":[],"resources":[],"plugins":[],
+            "roles":[{"id":"reviewer","name":"验收角色","agentId":"codex","identity":"核对任务交付"}]
+        })).unwrap();
+        let server = Arc::new(Server::open(root.path()).unwrap());
+        defaults::task_defaults_save(server.clone(), serde_json::from_value(json!({
+            "revision":0,"agentId":"codex","nativeModel":"task-model",
+            "reasoningEffort":"high","permissionMode":"full","roleMode":"specified","roleId":"reviewer"
+        })).unwrap()).await.unwrap();
+        let manual = task_inbox::task_inbox_submit(server.clone(), serde_json::from_value(json!({
+            "idempotencyKey":"manual-defaults",
+            "draft":{"title":"手动任务","instruction":"核对任务设置"}
+        })).unwrap()).await.unwrap();
+        let proposed = task_inbox::propose_from_session(&server, "source-check".into(), "lumo".into(), None, &json!({
+            "requestId":"schedule-defaults","title":"定时检查提案","instruction":"核对任务设置","stage":"ready"
+        })).await.unwrap();
+        let proposed_id = proposed["id"].as_str().unwrap();
+        assert_eq!(manual.stage.as_deref(), Some("ready"));
+
+        automation::start(server.clone());
+        let mut settings = automation::task_automation_settings(server.clone()).await.unwrap();
+        settings.enabled = true;
+        automation::task_automation_save(server.clone(), settings).await.unwrap();
+        for id in [manual.id.as_str(), proposed_id] {
+            let item = tokio::time::timeout(std::time::Duration::from_secs(45), async {
+                loop {
+                    let item = task_inbox::task_inbox_get(server.clone(), id.into(), None).await.unwrap();
+                    assert!(item.management.error.is_none(), "{:?}", item.management.error);
+                    assert!(item.execution_waiting.is_none());
+                    if item.stage.as_deref() == Some("review") {
+                        break item;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                }
+            }).await.unwrap();
+            assert_eq!(item.draft.permission_mode, "default");
+            assert_eq!(item.management.role.unwrap().id.as_deref(), Some("reviewer"));
+            let db = server.store.connection().unwrap();
+            let raw: String = db.query_row(
+                "SELECT document FROM host_queue_jobs WHERE run_id=?1",
+                [item.run_id.as_deref()], |row| row.get(0),
+            ).unwrap();
+            let job: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(job["request"]["agent"]["id"], "codex");
+            assert_eq!(job["request"]["nativeModel"], "task-model");
+            assert_eq!(job["request"]["reasoningEffort"], "high");
+            assert_eq!(job["request"]["permissionMode"], "full");
+            assert_eq!(job["assistant"]["roleId"], "reviewer");
+        }
+    }
+}

@@ -26,6 +26,7 @@ import { readNavigation, rememberNavigation, restoreNavigation } from "./navigat
 import { teamTargets } from "./team-targets";
 import { asksForTeamwork } from "./team-governance";
 import { migrateRoleCatalog } from "./role-catalog";
+import { upgradeKimiSessions } from "./kimi-session-upgrade";
 import { projectTeam, type TeamView } from "./host-team";
 import { createHubRuntime } from "./hub-runtime";
 import { readWorkflow, workflowEnabled, WORKFLOW_MENTION } from "./workflows";
@@ -391,7 +392,7 @@ function snapshot(s: Hub): Snapshot {
 }
 export function restoreHostSnapshot(recovered: Snapshot) {
   validateHostSnapshot(recovered);
-  recovered = migrateRoleCatalog(recovered);
+  recovered = upgradeKimiSessions(migrateRoleCatalog(recovered));
   const current = useHub.getState();
   const activeSession = recovered.sessions.find(
     (session) => session.id === current.activeSession && !session.skydive,
@@ -549,7 +550,7 @@ export const useHub = create<Hub>((set, get) => ({
     startupPhase("load_state", loadStarted);
     const hydrateStarted = performance.now();
     if (saved && saved.version !== 1) throw new Error("工作空间格式无法识别。");
-    if (saved?.version === 1) saved = migrateRoleCatalog(saved);
+    if (saved?.version === 1) saved = upgradeKimiSessions(migrateRoleCatalog(saved));
     // Versions before durable projection had no cursor. Keep their existing
     // transcript and usage intact instead of replaying already-applied deltas.
     if (desktop && saved && saved.hostEventCursor === undefined) {

@@ -89,6 +89,9 @@ impl Auth {
     }
 
     pub fn for_agent(agent: &Agent) -> Option<Self> {
+        if agent.id == "kimi" && crate::desktop_agents::default_agent(agent) {
+            return None;
+        }
         let named = agent.instance_id.is_some();
         let kind = if named {
             agent.protocol.as_str()
@@ -342,6 +345,17 @@ mod tests {
         let (_, plan) = login_plan(root.path(), &agent, "/path with spaces/kimi".into(), false).unwrap();
         assert_eq!(plan.program, "/path with spaces/kimi");
         assert!(plan.args.is_empty(), "the native TUI owns its /login menu");
+    }
+
+    #[test]
+    fn kimi_chat_uses_desktop_auth_while_code_and_custom_cli_keep_native_login() {
+        let mut agent: Agent = serde_json::from_value(json!({"id":"kimi","name":"Kimi","command":"kimi","args":["acp"],"protocol":"acp"})).unwrap();
+        assert!(Auth::for_agent(&agent).is_none());
+        agent.id = "kimi-code".into();
+        assert!(Auth::for_agent(&agent).is_some());
+        agent.id = "kimi".into();
+        agent.command = "/custom/kimi".into();
+        assert!(Auth::for_agent(&agent).is_some());
     }
 
 }

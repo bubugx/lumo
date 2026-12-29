@@ -55,7 +55,7 @@ async fn standalone_cli_precedes_installed_desktop_and_custom_commands_never_fal
         crate::data_paths::scratch(&format!("desktop-cli-priority-{}", uuid::Uuid::new_v4()))
             .unwrap();
     let path = temp.path().to_str().unwrap();
-    for id in ["pi", "omp", "hermes", "cline", "kimi", "kimi-code"] {
+    for id in ["pi", "omp", "hermes", "cline", "kimi-code"] {
         let mut a = agent(id);
         let file = temp.path().join(format!(
             "{}{}",
@@ -487,4 +487,47 @@ async fn installed_kimi_code_initializes_and_preserves_native_login_errors() {
         Ok(items) => { eprintln!("Kimi Code native catalog: {} models", items.len()); assert!(!items.is_empty(), "the authenticated CLI must expose its native model catalog"); },
         Err(error) => { assert!(error.to_lowercase().contains("auth") || error.contains("登录"), "native login must remain explicit: {error}"); eprintln!("Kimi Code requires native login; no model inference requested"); },
     }
+}
+
+#[tokio::test]
+#[ignore = "requires an installed Kimi chat desktop with a configured native Agent; no model inference"]
+async fn installed_kimi_chat_uses_its_own_runtime_and_detects_without_a_cli() {
+    let original = agent("kimi");
+    let detected = detect(&original, "/usr/bin:/bin").await;
+    assert_eq!(detected["installed"], true, "{detected}");
+    assert_eq!(detected["desktopBundle"], true);
+    assert!(detected["version"].as_str().unwrap().contains("Kimi 聊天"));
+    let mut launch = original;
+    prepare(&mut launch).unwrap();
+    assert!(kimi::is_bridge(&launch));
+    assert_eq!(detected["path"], launch.command);
+    assert!(kimi::config_path(&launch)
+        .unwrap()
+        .ends_with("kimi-desktop/daimon-share/daimon/config.json"));
+}
+
+#[tokio::test]
+async fn default_kimi_chat_does_not_launch_a_kimi_code_cli_with_the_same_name() {
+    let temp = crate::data_paths::scratch(&format!("kimi-cli-shadow-{}", uuid::Uuid::new_v4())).unwrap();
+    let cli = temp.path().join(if cfg!(windows) { "kimi.cmd" } else { "kimi" });
+    std::fs::write(&cli, "CLI discovery fixture").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut launch = agent("kimi");
+    let bundle = locate(&launch).ok().flatten();
+    let result = crate::prepare_agent_launch(&mut launch, &temp.path().to_string_lossy()).await;
+    if bundle.is_some() {
+        result.unwrap();
+        assert!(kimi::is_bridge(&launch));
+    } else {
+        assert!(result.is_err(), "a Code CLI must not masquerade as the chat desktop");
+    }
+    assert_ne!(launch.command, cli.to_string_lossy());
+    let mut custom = agent("kimi");
+    custom.command = cli.to_string_lossy().into_owned();
+    crate::prepare_agent_launch(&mut custom, &temp.path().to_string_lossy()).await.unwrap();
+    assert_eq!(dunce::canonicalize(custom.command).unwrap(), dunce::canonicalize(cli).unwrap());
 }

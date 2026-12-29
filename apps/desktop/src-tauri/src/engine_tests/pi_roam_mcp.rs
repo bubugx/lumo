@@ -1,5 +1,36 @@
 use super::*;
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_bridge_receives_eof_before_force_kill() {
+    let root = crate::data_paths::scratch(&format!("roam-exit-{}", uuid::Uuid::new_v4())).unwrap();
+    let marker = root.path().join("closed");
+    let script = r#"
+        import { writeFileSync } from 'node:fs';
+        process.stdin.on('end', () => setTimeout(() => writeFileSync(process.argv[2], 'clean'), 50));
+        process.stdin.resume();
+    "#;
+    let request: RunRequest = serde_json::from_value(json!({
+        "runId":"roam-exit","sessionId":"roam-exit","cwd":root.path(),"prompt":"test",
+        "agent":{"id":"pi-roam","name":"Pi Roam","protocol":"acp","command":"node",
+            "args":["--input-type=module","-e",script,"--","--lumo-pi-roam",marker]}
+    })).unwrap();
+    let p = launch_context(
+        request,
+        None,
+        std::env::var("PATH").unwrap(),
+        Arc::new(|_| {}),
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    p.connection.close();
+    p.connection.wait_closed().await.unwrap();
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "clean");
+    assert!(p.write(json!({})).await.is_err());
+}
+
 /// Real Roam, real saved account, real MCP receipts through the production
 /// engine. The CLI route uses the vendor CLI already shipped with the app.
 #[cfg(target_os = "macos")]

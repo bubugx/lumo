@@ -63,6 +63,13 @@ export function createMobileTaskModelFixture({ useHub, useTaskInbox }) {
     return item;
   };
   fixture.native = async (command, args = {}) => {
+    if (command === "task_defaults_settings") {
+      if (fixture.failDefaults) throw Error("fixture task defaults temporarily unavailable");
+      return {
+        handled: true,
+        value: { revision: 1, permissionMode: "ask", agentId: fixture.defaultAgentId },
+      };
+    }
     if (command === "discover_agent_models") {
       await new Promise((done) => setTimeout(done, fixture.modelDelay));
       if (fixture.failModels) throw Error("fixture model discovery unavailable");
@@ -338,6 +345,24 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
     assert.equal(fixture.starts[2].id, fixture.failedStart.id);
     assert.deepEqual(fixture.starts[2].draft.automation, fixture.failedStart.draft.automation);
     pass("手机新建任务后首次启动失败，重试保留电脑返回的默认角色并使用同一任务");
+
+    await click("返回列表");
+    fixture.defaultAgentId = "cursor";
+    await click("新建");
+    await button("执行器").getByText("Cursor", { exact: true }).waitFor();
+    await click("返回列表");
+    fixture.failDefaults = true;
+    await click("新建");
+    await button("执行器").getByText("Codex", { exact: true }).waitFor();
+    await page.getByRole("textbox", { name: "任务名称", exact: true }).fill("默认设置暂时不可读");
+    await page
+      .getByRole("textbox", { name: "任务说明", exact: true })
+      .fill("手动选择执行器并保存。");
+    await chooseAgent("Cursor");
+    await click("保存");
+    await until(() => fixture.items.some((item) => item.title === "默认设置暂时不可读"));
+    assert.equal(fixture.items.at(-1).agentId, "cursor");
+    pass("新建任务读取电脑默认执行器，读取失败时仍可选择并保存执行器");
 
     await click("返回列表");
     await page.getByRole("tab", { name: "定时任务", exact: true }).click();

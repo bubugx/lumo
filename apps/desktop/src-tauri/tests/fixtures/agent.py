@@ -125,6 +125,11 @@ def output():
         send({'jsonrpc':'2.0','id':prompt_id,'result':{'stopReason':'end_turn'}})
 for line in sys.stdin:
     v=json.loads(line);method=v.get('method');kind=v.get('type')
+    if mode=='mcp-unsupported' and method in ('session/new','session/load'):
+        servers=v['params']['mcpServers']
+        if servers:
+            send({'jsonrpc':'2.0','id':v['id'],'error':{'code':-32001,'message':'Kimi 聊天版连接暂不支持外部 MCP 服务器','data':{'mcpServer':servers[0]['name']}}})
+            continue
     if mode=='mcp-unavailable' and method in ('session/new','session/load','session/create','session/resume'):
         names={server['name'] for server in v['params']['mcpServers']}
         if 'offline' in names:
@@ -178,6 +183,9 @@ for line in sys.stdin:
         if mode.startswith('permission-'):
             expected={'permission-ask':('untrusted','workspace-write'),'permission-auto':('on-request','workspace-write'),'permission-full':('never','danger-full-access')}[mode]
             assert (v['params']['approvalPolicy'],v['params']['sandbox']) == expected
+            expected_model = os.environ.get('LUMO_QA_TASK_DEFAULT_MODEL')
+            if expected_model:
+                assert v['params'].get('model') == expected_model
         if mode=='profile':
             assert v['params']['config']['model_provider']=='lumo'
             assert os.environ.get('LUMO_MODEL_KEY','').startswith('lumo-')
@@ -237,6 +245,25 @@ for line in sys.stdin:
             prompt_id=v['id']
             with open(os.environ['LUMO_QA_OWNER_STATE'],'w') as f:f.write('busy')
             continue
+        if mode == 'acp-subagent-lifecycle':
+            for state in [
+                {'state': 'running'},
+                {'state': 'idle', 'stopReason': 'end_turn', 'message': 'First result'},
+                {'state': 'running'},
+            ]:
+                notify('session/update', {'sessionId': v['params']['sessionId'], 'update': {
+                    'sessionUpdate': 'subagent_update', 'sessionId': 'fixture-child', 'state': state,
+                }})
+            reply(v, {'stopReason': 'end_turn'})
+            continue
+        if mode == 'zcode-subagent-status':
+            reply(v, {})
+            for status in ('running', 'success'):
+                notify('session/event', {'sessionId': 'zcode1', 'type': 'session.updated', 'payload': {
+                    'childSessionId': 'fixture-child', 'status': status,
+                }})
+            output()
+            continue
         assert mode!='discovery'
         assert mode!='reasoning-discovery'
         if mode in ('reasoning-runtime','reasoning-reset'):
@@ -251,6 +278,9 @@ for line in sys.stdin:
             assert reasoning_model=='vendor/deep/high'
         if method=='turn/start':
             if mode=='goal': assert v['params']['effort']=='high'
+            expected_effort = os.environ.get('LUMO_QA_TASK_DEFAULT_EFFORT')
+            if expected_effort:
+                assert v['params'].get('effort') == expected_effort
             reply(v,{'turn':{'id':'turn1'}})
         elif method=='session/send':reply(v,{})
         else:prompt_id=v['id']

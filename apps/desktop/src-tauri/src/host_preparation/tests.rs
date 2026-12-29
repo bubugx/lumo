@@ -641,12 +641,25 @@ fn managed_task_role_continues_without_inventing_a_user_mention() {
     value.configuration["roles"] = json!([{"id":"task-writer","name":"任务专家","identity":"TASK_ROLE_CONTINUATION","agentId":value.agent_id,"profileId":"","nativeModel":"specialist"}]);
     value.session["inboxId"] = json!("task"); value.session["roleIds"] = json!(["task-writer"]);
     let original = value.session["messages"].clone();
-    let plan = prepare(value).unwrap();
+    let plan = prepare(value.clone()).unwrap();
     assert!(plan.request.instructions.contains("TASK_ROLE_CONTINUATION"));
     assert_eq!(plan.request.native_model.as_deref(), Some("specialist"));
     assert_eq!(plan.assistant["roleId"], "task-writer");
     let user = original.as_array().unwrap().iter().rev().find(|m| m["role"] == "user").unwrap();
     assert_eq!(plan.request.logical_turn.as_ref().unwrap().user_digest, crate::host_store::fingerprint(&crate::checkpoints::turns::semantic(user).unwrap()));
+
+    value.configuration["roles"][0].as_object_mut().unwrap().remove("nativeModel");
+    value.configuration["profiles"] = json!([{
+        "id":"shared-profile","name":"共享模型","model":"shared-model",
+        "protocol":"responses","baseUrl":"http://localhost:8080/v1"
+    }]);
+    value.profile_id = "shared-profile".into();
+    value.session["profileId"] = json!("shared-profile");
+    value.session["reasoningEffort"] = json!("high");
+    let inherited = prepare(value).unwrap();
+    assert_eq!(inherited.request.profile.unwrap().model, "shared-model");
+    assert_eq!(inherited.request.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(inherited.assistant["roleId"], "task-writer");
 }
 
 #[test]

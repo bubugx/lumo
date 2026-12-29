@@ -27,6 +27,7 @@ mod skydive_window;
 mod file_access;
 mod agent_import;
 mod agent_history;
+mod codex_subagents;
 mod agent_storage;
 mod agent_usage;
 mod agent_products;
@@ -88,6 +89,9 @@ mod search_terms;
 mod host_snapshot;
 mod host_store;
 mod task_inbox;
+#[path = "team_collaboration/projection.rs"]
+mod team_task_projection;
+mod team_collaboration;
 mod schedule_tools;
 mod management_tools;
 mod tool_gateway;
@@ -606,6 +610,9 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
             if a.protocol == "a2a" {
                 return a2a::detection(root.parent().expect("Agent state root"), &a).await;
             }
+            if a.id == "kimi" && desktop_agents::default_agent(&a) {
+                return desktop_agents::detect(&a, &path).await;
+            }
             if desktop_agents::pi_roam_cli::native_agent(&a) {
                 return desktop_agents::pi_roam_cli::detect(&a, &path).await;
             }
@@ -634,7 +641,7 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
             // Pi's ACP adapter intentionally has no --version command. Only
             // initialize the protocol; never create a session or infer login.
             if a.id == "pi" {
-                return match cli_install::probe::verify(&command, &path, &cli_catalog::Probe::Acp, &a.env, None).await {
+                return match cli_install::probe::verify_acp_at(&command, &a, &path).await {
                     Ok(version) => json!({"id":a.id,"installed":true,"path":command,"version":version,"readiness":"unknown","detail":"已验证 ACP 入口；模型凭据由 Pi 管理，首次任务会检查可用状态。"}),
                     Err(error) => json!({"id":a.id,"installed":true,"path":command,"readiness":"unknown","detail":format!("已找到 Pi，但 ACP 初始化检查失败：{error}")}),
                 };
@@ -867,6 +874,9 @@ async fn provider_account_login(
     sign_out: Option<bool>,
     restart: Option<bool>,
 ) -> Result<Value, String> {
+    if agent.id == "kimi" && desktop_agents::default_agent(&agent) {
+        return Err("此连接沿用 Kimi 聊天桌面版的登录。请在 Kimi 应用中切换账号，再回到 Lumo 重新检测和刷新模型。".into());
+    }
     agent_storage::validate_instance(&agent)?;
     let usage = state.installations.use_cli(&agent.id)?;
     let root = state.file.parent().ok_or("应用目录不存在")?;
@@ -1169,6 +1179,9 @@ async fn launch_agent(
                 request.prompt.push_str(&format!("\n\n[Lumo 已派发任务，宿主状态参考] {tasks}\n使用 concierge 模块 lumo_task 读取具体结果或翻页；已有任务不要重复派发。"));
             }
         }
+    }
+    if let Some(context) = team_collaboration::execution_context(&app, &request.session_id).await? {
+        request.prompt.push_str(&context);
     }
     if a2a {
         request.mcp_servers.clear();
@@ -1503,6 +1516,29 @@ async fn set_session_permission(
     session_id: String,
     mode: types::PermissionMode,
 ) -> Result<(), String> {
+    let store = state.host.clone();
+    let file = state.file.clone();
+    let save = state.save_lock.clone();
+    let session = session_id.clone();
+    let (records, task_changed) = tauri::async_runtime::spawn_blocking(move || {
+        let _save = save.blocking_lock();
+        let snapshot = host_snapshot::load_compact(&file, &store)?;
+        let mut db = store.connection()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let (event, changed) = host_sessions::set_permission_on(&tx, &session, &snapshot, mode)?;
+        tx.commit().map_err(|error| error.to_string())?;
+        let mut records: Vec<_> = event.into_iter().collect();
+        records.extend(store.execution_permission(&session, mode)?);
+        records.extend(host_team::permission(&store, &session, mode)?);
+        Ok::<_, String>((records, changed))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    host_execution::publish(&app, records);
+    if task_changed {
+        task_inbox::changed(&app);
+    }
     let processes: Vec<_> = state
         .runs
         .lock()
@@ -1514,17 +1550,6 @@ async fn set_session_permission(
     for process in processes {
         process.set_permission(mode).await?;
     }
-    let store = state.host.clone();
-    let session = session_id.clone();
-    // Future host turns use the same persisted permission as the active CLI.
-    let records = tauri::async_runtime::spawn_blocking(move || {
-        let mut records = store.execution_permission(&session, mode)?;
-        records.extend(host_team::permission(&store, &session, mode)?);
-        Ok::<_, String>(records)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    host_execution::publish(&app, records);
     Ok(())
 }
 #[tauri::command]
@@ -2854,6 +2879,7 @@ pub fn run() {
             app.manage(Arc::new(host_queue_runtime::Runtime::default()));
             app.manage(Arc::new(task_inbox::automation::Runtime::default()));
             app.manage(task_inbox::concierge::runtime::Scheduler::default());
+            app.manage(team_collaboration::Runtime::default());
             app.manage(
                 host_authority::Policies::new(vec![control_mcp::authority_policy()])
                     .map_err(std::io::Error::other)?,
@@ -2909,6 +2935,7 @@ pub fn run() {
             host_queue_runtime::start_all(app.handle().clone());
             headless_host::start(app.handle().clone(), destination.clone());
             task_inbox::automation::start(app.handle().clone());
+            team_collaboration::start(app.handle().clone());
             task_inbox::concierge::runtime::start(app.handle().clone());
             notifications::wechat::start(app.handle().clone());
             notifications::control::start(app.handle().clone());
@@ -3090,6 +3117,7 @@ pub fn run() {
             save_state,
             save_state_fast,
             transcript_payload::read_transcript_text,
+            codex_subagents::read_codex_subagents,
             transcript_payload::archive_transcript_message,
             transcript_payload::transcript_digests,
             detect_agents,
@@ -3145,6 +3173,11 @@ pub fn run() {
             host_execution::host_execution_control,
             host_execution::host_execution_guide,
             host_queue::host_queue_list,
+            team_collaboration::team_collaboration_state,
+            team_collaboration::team_collaboration_set_enabled,
+            team_collaboration::team_collaboration_command,
+            team_collaboration::team_collaboration_context_access,
+            team_collaboration::team_collaboration_set_profile,
             task_inbox::task_inbox_list,
             task_inbox::concierge::lumo_work_list,
             task_inbox::concierge::plugin_push::plugin_concierge_push,

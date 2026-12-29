@@ -132,7 +132,7 @@ export function ToolPanel({
   dockWidth: number;
   viewportHeight: number;
   maximized: boolean;
-  onToggleMaximize: () => void;
+  onToggleMaximize?: () => void;
   onCollapse: () => void;
 }) {
   const locale = useLocale();
@@ -504,19 +504,21 @@ export function ToolPanel({
           role="group"
           aria-label={translate("工具面板窗口操作", "Tool Panel Window Operation")}
         >
-          <ToolIconButton
-            className={`icon-button dock-maximize${maximized ? " is-maximized" : ""}`}
-            tooltip={
-              maximized
-                ? translate("退出最大化", "Exit Maximise")
-                : translate("最大化工具面板", "Maximize Tool Panel")
-            }
-            aria-pressed={maximized}
-            onClick={onToggleMaximize}
-          >
-            {maximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-            {maximized && <span>{translate("退出最大化", "Exit Maximise")}</span>}
-          </ToolIconButton>
+          {onToggleMaximize && (
+            <ToolIconButton
+              className={`icon-button dock-maximize${maximized ? " is-maximized" : ""}`}
+              tooltip={
+                maximized
+                  ? translate("退出最大化", "Exit Maximise")
+                  : translate("最大化工具面板", "Maximize Tool Panel")
+              }
+              aria-pressed={maximized}
+              onClick={onToggleMaximize}
+            >
+              {maximized ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+              {maximized && <span>{translate("退出最大化", "Exit Maximise")}</span>}
+            </ToolIconButton>
+          )}
           <ToolIconButton
             className="icon-button"
             tooltip={translate("收起工具面板", "Collapse Tool Panel")}
@@ -587,7 +589,7 @@ export function ToolPanel({
                       visible={visible}
                     />
                   ) : tab.kind === "subagents" ? (
-                    <SubagentsPanel sessionId={tab.sessionId} visible={visible} />
+                    <SubagentsPanel tab={tab} visible={visible} />
                   ) : tab.kind === "activity" ? (
                     <ToolHistory sessionId={tab.sessionId} />
                   ) : tab.kind === "lumo-execution" ? (

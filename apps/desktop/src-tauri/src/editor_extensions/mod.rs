@@ -607,7 +607,7 @@ pub async fn editor_extensions_action(
             }
             args["path"] = json!(file.to_string_lossy());
         }
-        "save" | "extensions" | "gitlens" | "search" | "editor" | "clear" | "theme" | "diagnostics" | "terminalLayout" | "dock" => {}
+        "save" | "extensions" | "gitlens" | "gitlensRefresh" | "search" | "editor" | "clear" | "theme" | "diagnostics" | "terminalLayout" | "dock" => {}
         _ => return Err("不支持的编辑器操作".into()),
     }
     bridge::request(&editor, &action, args).await

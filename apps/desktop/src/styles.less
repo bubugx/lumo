@@ -2823,6 +2823,37 @@ html.is-dragging-float iframe {
     inset 0 0 0 1px var(--border),
     0 2px 5px #00000008;
 }
+.navigation-rail > [data-navigation-entry] {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.navigation-rail.is-reordering,
+.navigation-rail.is-reordering > button {
+  cursor: grabbing;
+}
+.navigation-rail > .navigation-drag-source {
+  opacity: 0.45;
+}
+.navigation-drop-before::after,
+.navigation-drop-after::after {
+  position: absolute;
+  inset-inline: 3px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  content: "";
+  pointer-events: none;
+}
+.navigation-drop-before::after {
+  inset-block-start: -5px;
+}
+.navigation-drop-after::after {
+  inset-block-end: -5px;
+}
+.navigation-rail > [data-navigation-entry] img {
+  -webkit-user-drag: none;
+}
 .navigation-badge {
   position: absolute;
   inset-block-start: -2px;

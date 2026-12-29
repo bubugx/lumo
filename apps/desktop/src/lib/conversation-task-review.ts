@@ -4,12 +4,19 @@ import { computerObjectId } from "./computer-identity";
 import { refreshComputerTasks, useComputerTasks } from "./computer-tasks";
 import { useComputerConnection, useComputerWorkspace } from "./computer-workspace";
 import { useTaskInbox } from "./task-inbox-state";
+import { useTeamCollaboration } from "./team-collaboration";
 
-function findReview(items: readonly TaskInboxItem[], sessionId: string) {
+function findReview(
+  items: readonly TaskInboxItem[],
+  sessionId: string,
+  teamIds?: ReadonlySet<string>,
+) {
   let accepted: TaskInboxItem | undefined;
   for (const item of items) {
     if (
       item.sessionId !== sessionId ||
+      item.source.kind === "team" ||
+      teamIds?.has(item.id) ||
       item.state !== "started" ||
       !item.runId ||
       item.executionLinked === false ||
@@ -35,8 +42,11 @@ export function useConversationTaskReview(
   deviceId?: string,
   enabled = true,
 ): TaskInboxItem | undefined {
+  const bindings = useTeamCollaboration((state) => state.snapshot.bindings);
   const local = useTaskInbox((state) =>
-    enabled && sessionId && !deviceId ? findReview(state.page.items, sessionId) : undefined,
+    enabled && sessionId && !deviceId
+      ? findReview(state.page.items, sessionId, new Set(bindings.map((binding) => binding.localId)))
+      : undefined,
   );
   const remoteDevice = enabled && sessionId && deviceId ? deviceId : "";
   const authorized = useComputerWorkspace((state) =>

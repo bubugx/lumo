@@ -104,6 +104,32 @@ impl Process {
             .or(payload["messageId"].as_str())
             .unwrap_or("zcode-response");
         match params["type"].as_str().unwrap_or(""){
+            "session.updated" => {
+                let call = payload["parentToolCallId"].as_str();
+                let child = payload["childSessionId"].as_str().filter(|id| !id.is_empty());
+                let agent = payload["agentId"].as_str().filter(|_| call.is_some());
+                if let Some(key) = child.or(agent).filter(|id| Some(*id) != params["sessionId"].as_str()) {
+                    let status = match payload["status"].as_str() {
+                        Some("running") => "running",
+                        Some("success" | "completed") => "completed",
+                        Some("failed" | "error") => "error",
+                        Some("cancelled" | "stopped") => "interrupted",
+                        Some(_) => "unknown",
+                        None if !payload["stoppedAt"].is_null() || !payload["result"].is_null() => "unknown",
+                        None => "running",
+                    };
+                    let root = params["sessionId"].as_str().unwrap_or_default();
+                    let event = self.next.fetch_add(1, Ordering::Relaxed);
+                    self.emit("tool", json!({
+                        "id":format!("zcode-subagent:{key}:{event}"),"type":"subagentEvent",
+                        "childId":format!("zcode:{root}:{key}"),"announced":child.is_some(),
+                        "callId":call,"name":payload["description"],"agentRole":payload["agentType"],
+                        "task":payload["prompt"],
+                        "result":payload["summaryText"].as_str().or_else(|| payload["result"].as_str()).or_else(|| payload["error"].as_str()),
+                        "state":status,
+                    }));
+                }
+            },
             "model.streaming"=>match payload["kind"].as_str().unwrap_or(""){
                 "text_delta"=>self.emit("text",json!({"id":id,"text":payload["delta"],"delta":true})),
                 "reasoning_delta"=>self.emit("thought",json!({"text":payload["delta"]})),_=>{}

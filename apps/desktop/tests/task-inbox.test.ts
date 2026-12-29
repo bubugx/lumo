@@ -94,6 +94,26 @@ beforeEach(() => {
 });
 
 describe("task inbox workbench service", () => {
+  it("shows a returned task as ready even when the previous run completed", () => {
+    const delivery = item("team-rework", {
+      state: "started",
+      stage: "review",
+      runId: "completed-run",
+      executionStatus: "completed",
+    });
+    const returned: TaskInboxItem = {
+      ...delivery,
+      stage: "ready",
+      reviews: [
+        { id: "rework", runId: delivery.runId, verdict: "rework", note: "补充来源", at: 200 },
+      ],
+    };
+    expect(taskInboxStatus(delivery)).toBe("待审核");
+    expect(taskInboxStatus(returned)).toBe("待执行");
+    expect(taskInboxStatus({ ...returned, stage: undefined })).toBe("待执行");
+    expect(taskInboxStatus({ ...returned, runId: "next-run", stage: undefined })).toBe("待审核");
+  });
+
   it("can accept a manual delivery with prior execution history but cannot restart it as rework", () => {
     const manual = item("manual-review", {
       state: "started",

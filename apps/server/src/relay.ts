@@ -78,7 +78,10 @@ export function registerRelay(app, { db, hash, token, router }) {
     await router.revoke(room.id);
     return { ok: true };
   });
-  app.get("/v1/relay", { websocket: true }, (socket) => {
+  app.get("/v1/relay", { websocket: true }, (socket) => connect(socket, false));
+  app.get("/v1/edge-relay", { websocket: true }, (socket) => connect(socket, true));
+
+  function connect(socket: import("@fastify/websocket").WebSocket, edge: boolean) {
     let ready = false,
       handle,
       closed = false,
@@ -191,24 +194,33 @@ export function registerRelay(app, { db, hash, token, router }) {
         if (!ready) {
           if (packet.type !== "auth" || !["desktop", "mobile"].includes(packet.role))
             throw fail("authentication required");
-          const room = db
-            .prepare("SELECT * FROM rooms WHERE id=? AND (expires=0 OR expires>?)")
-            .get(String(packet.room), now());
-          if (!room || hash(String(packet.token)) !== room[`${packet.role}_hash`])
-            return end(1008, "invalid pairing");
-          const lifetime = db
-            .prepare("SELECT expires FROM pairing_lifetimes WHERE room_id=?")
-            .get(room.id);
-          if (lifetime && lifetime.expires <= now()) throw fail("invitation expired");
-          invitationDeadline = lifetime?.expires || 0;
-          handle = await router.join(room.id, packet.role, receive, end);
-          // Revocation can race asynchronous admission; recheck before accepting.
+          let roomId: string;
+          if (edge) {
+            // The edge owns the routing credentials. The relay derives an opaque
+            // address from the receiver's secret and retains only live sockets.
+            if (typeof packet.token !== "string" || !/^[a-f0-9]{64}$/.test(packet.token))
+              return end(1008, "invalid route");
+            roomId = "edge:" + (packet.role === "desktop" ? hash(packet.token) : packet.token);
+          } else {
+            const room = db
+              .prepare("SELECT * FROM rooms WHERE id=? AND (expires=0 OR expires>?)")
+              .get(String(packet.room), now());
+            if (!room || hash(String(packet.token)) !== room[`${packet.role}_hash`])
+              return end(1008, "invalid pairing");
+            const lifetime = db
+              .prepare("SELECT expires FROM pairing_lifetimes WHERE room_id=?")
+              .get(room.id);
+            if (lifetime && lifetime.expires <= now()) throw fail("invitation expired");
+            invitationDeadline = lifetime?.expires || 0;
+            roomId = room.id;
+          }
+          handle = await router.join(roomId, packet.role, receive, end);
           if (
             closed ||
             !accepting ||
             socket.readyState !== 1 ||
             (invitationDeadline && now() >= invitationDeadline) ||
-            !db.prepare("SELECT 1 FROM rooms WHERE id=?").get(room.id)
+            (!edge && !db.prepare("SELECT 1 FROM rooms WHERE id=?").get(roomId))
           ) {
             await handle.leave();
             end(1008, "invalid pairing");
@@ -225,8 +237,8 @@ export function registerRelay(app, { db, hash, token, router }) {
           clearTimeout(authTimer);
           receive({ type: "ready" });
           await handle.activate();
-          if (packet.role === "mobile")
-            db.prepare("UPDATE rooms SET paired=1 WHERE id=?").run(room.id);
+          if (!edge && packet.role === "mobile")
+            db.prepare("UPDATE rooms SET paired=1 WHERE id=?").run(roomId);
           return;
         }
         alive = true;
@@ -311,5 +323,5 @@ export function registerRelay(app, { db, hash, token, router }) {
       clearTimeout(expiryTimer);
       void (worker ?? Promise.resolve()).then(() => handle?.leave()).catch(() => {});
     });
-  });
+  }
 }

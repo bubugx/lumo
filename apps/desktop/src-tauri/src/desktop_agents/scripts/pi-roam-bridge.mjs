@@ -22,6 +22,7 @@ const deferred = () => {
 export async function localRequest(socketPath, request) {
   return new Promise((resolve, reject) => {
     const socket = connect(socketPath);
+    socket.setEncoding("utf8");
     let data = "";
     socket.setTimeout(5000, () => socket.destroy(new Error("Pi Roam 本地服务响应超时")));
     socket.once("connect", () => socket.write(JSON.stringify(request) + "\n"));
@@ -40,6 +41,16 @@ export async function localRequest(socketPath, request) {
     socket.once("error", reject);
     socket.once("close", () => reject(new Error("请先打开 Pi Roam，启动其本地服务，再重新检测。")));
   });
+}
+
+// Windows uses a named pipe with a server proof. Leave both the pipe naming
+// and the authentication exchange to the installed Pi Roam client.
+export function windowsChannel(socketPath, { askServer }) {
+  return async (request) => {
+    const reply = await askServer(path.dirname(socketPath), request, 5000);
+    if (reply?.kind !== "answered") throw new Error("无法确认 Pi Roam 本地服务连接。");
+    return reply.answer;
+  };
 }
 
 export class RoamNative {
@@ -65,9 +76,13 @@ export class RoamNative {
     this.context = withAbortSignal(this.controller.signal, BACKGROUND_CONTEXT);
     this.deadline = (ms = 30000) => withAbortSignal(AbortSignal.timeout(ms), this.context);
     const { default: WebSocket } = await import(pathToFileURL(require.resolve("ws")).href);
+    const request =
+      process.platform === "win32"
+        ? windowsChannel(this.socketPath, await load("dist/src/local-socket.js"))
+        : (payload) => localRequest(this.socketPath, payload);
     let status;
     try {
-      status = await localRequest(this.socketPath, { kind: "status" });
+      status = await request({ kind: "status" });
     } catch {
       throw new Error("请先打开 Pi Roam，启动其本地服务，再重新检测。");
     }
@@ -82,7 +97,7 @@ export class RoamNative {
     if (!/^1\.(10|12)\./.test(this.version || ""))
       throw new Error("此 Pi Roam 版本尚未验证，请使用 1.10.x、1.12.x 或更新 Lumo 适配器。");
     this.origin = `http://127.0.0.1:${status.port}`;
-    const answer = await localRequest(this.socketPath, { kind: "command", name: "owner-link" });
+    const answer = await request({ kind: "command", name: "owner-link" });
     if (answer.kind !== "answer") throw new Error("Pi Roam 未提供原生登录入口");
     const link = new URL(answer.value);
     if (link.origin !== this.origin || link.pathname !== "/_pi-roam/sign-in/owner/" || !link.hash)
@@ -491,8 +506,10 @@ export class PiRoamBridge {
     active.promise.catch(() => {});
     try {
       await this.attach();
+      if (active.cancelled) return await active.promise;
       await this.native.configure(this.choice());
       const baseline = await this.native.view();
+      if (active.cancelled) return await active.promise;
       if (baseline.docs?.["pi.live"]?.run)
         throw new Error("Pi Roam 原生会话仍在执行，请先停止或等待完成");
       const turn = new RoamTurn(baseline, (update) =>
@@ -505,19 +522,22 @@ export class PiRoamBridge {
       const observe = this.native
         .observe((view) => {
           try {
-            if (turn.accept(view))
-              active.resolve({ stopReason: active.cancelled ? "cancelled" : "end_turn" });
+            if (!active.cancelled && turn.accept(view)) active.resolve({ stopReason: "end_turn" });
           } catch (error) {
             active.reject(error);
           }
         }, active.controller.signal)
         .catch(() => {
-          if (!active.controller.signal.aborted)
+          if (!active.cancelled && !active.controller.signal.aborted)
             active.reject(new Error("Pi Roam 连接已中断，请重试。"));
         });
       try {
-        if (!active.cancelled) await this.native.submit(text, randomUUID());
-        if (active.cancelled) await this.native.abort();
+        if (!active.cancelled) {
+          active.submission = this.native.submit(text, randomUUID());
+          await active.submission.catch((error) => {
+            if (!active.cancelled) throw error;
+          });
+        }
         return await active.promise;
       } finally {
         active.controller.abort();
@@ -533,9 +553,18 @@ export class PiRoamBridge {
     const active = this.active;
     active.cancelled = true;
     for (const pending of this.permissions.values()) pending.reject(new Error("MCP 已取消"));
-    if (this.attached) await this.native.abort();
-    // Resolve only once the native Stop has been acknowledged.
-    active.resolve({ stopReason: "cancelled" });
+    active.stop ??= (async () => {
+      if (active.submission) {
+        // A Stop sent first can acknowledge idle before the submitted turn starts.
+        await active.submission.catch(() => {});
+        await this.native.abort();
+      }
+      active.resolve({ stopReason: "cancelled" });
+    })().catch((error) => {
+      active.reject(error);
+      throw error;
+    });
+    await active.stop;
   }
   async close() {
     if (this.active) await this.cancel({ sessionId: this.sessionId }).catch(() => {});

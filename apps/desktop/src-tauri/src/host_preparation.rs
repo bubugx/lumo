@@ -73,10 +73,10 @@ fn plugin_event(message: &Value, body: &str) -> String {
     .to_string()
 }
 
-fn transcript(messages: &[Value]) -> String {
+fn transcript<'a>(messages: impl DoubleEndedIterator<Item = &'a Value>) -> String {
     let mut parts = Vec::new();
     let mut remaining = 32_000;
-    for m in messages.iter().rev().filter(|m| m["role"] != "system") {
+    for m in messages.rev().filter(|m| m["role"] != "system") {
         let part = {
             let body = array(m, "blocks")
                 .iter()
@@ -125,6 +125,43 @@ fn transcript(messages: &[Value]) -> String {
     }
     parts.reverse();
     parts.concat()
+}
+
+fn role_context_from(session: &Value, boundary: usize) -> Option<usize> {
+    session["roleContext"]["signature"]
+        .as_str()
+        .filter(|signature| signature.len() == 64 && signature.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|_| session["roleContext"]["fromMessage"].as_u64())
+        .and_then(|from| usize::try_from(from).ok())
+        .map(|from| from.min(boundary))
+}
+
+pub(crate) fn reset_pending_resume(request: &mut RunRequest, assistant: &Value, session: &Value) {
+    if request.resume_id.take().is_none()
+        || request.action.is_some()
+        || request.agent.protocol == "a2a"
+        || (request.agent.protocol == "claude" && request.prompt.trim_start().starts_with('/'))
+    {
+        return;
+    }
+    let messages = array(session, "messages");
+    let start = if assistant["roleId"].is_string() {
+        role_context_from(session, messages.len()).unwrap_or(0)
+    } else {
+        0
+    };
+    let before = request.logical_turn.as_ref().map(|turn| {
+        turn.before_ids.iter().map(String::as_str).collect::<HashSet<_>>()
+    });
+    let history = transcript(messages[start..].iter().filter(|message| {
+        before.as_ref().is_none_or(|ids| ids.contains(string(message, "id")))
+    }));
+    if !history.is_empty() {
+        request.prompt = format!(
+            "对话上下文：\n{history}\n\n当前待执行请求（以此为准）：\n{}",
+            request.prompt
+        );
+    }
 }
 fn context_runs(messages: &[Value]) -> Vec<String> {
     let active: HashSet<_> = messages
@@ -269,11 +306,7 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
     // A role's product history remains complete, while its new model context
     // starts at the host-visible rotation boundary. Keep the logical audit
     // reference below on the full immutable message boundary.
-    let role_context_from=if role.is_some() {
-        session["roleContext"]["signature"].as_str().filter(|signature|signature.len()==64&&signature.bytes().all(|b|b.is_ascii_hexdigit()))
-            .and_then(|_|session["roleContext"]["fromMessage"].as_u64())
-            .and_then(|from|usize::try_from(from).ok()).map(|from|from.min(user))
-    } else {None};
+    let role_context_from = role.and_then(|_| role_context_from(session, user));
     let lumo = crate::concierge_prompt::is_lumo_turn(session);
     let plugin_wake = lumo && last["pluginPush"]["mode"] == "wake";
     let mut remote_mentions = mentions.iter().filter_map(|id| id.strip_prefix("a2a:"));
@@ -302,7 +335,22 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
     let context_messages=&messages[context_from..];
     let selection = role.unwrap_or(session);
     let agent_id = remote.unwrap_or_else(|| role.map_or(input.agent_id.as_str(), |r| string(r, "agentId")));
-    let profile_id = if remote.is_some() { "" } else { role.map_or(input.profile_id.as_str(), |r| string(r, "profileId")) };
+    let inherits_task_model = session["inboxId"].is_string()
+        && role.is_some_and(|role| {
+            role["agentId"] == input.agent_id
+                && string(role, "profileId").is_empty()
+                && optional(role, "nativeModel").is_none()
+        });
+    let profile_id = if remote.is_some() {
+        ""
+    } else if inherits_task_model {
+        input.profile_id.as_str()
+    } else {
+        role.map_or(input.profile_id.as_str(), |r| string(r, "profileId"))
+    };
+    let model_settings = if inherits_task_model { session } else { selection };
+    let reasoning_effort = optional(selection, "reasoningEffort")
+        .or_else(|| inherits_task_model.then(|| optional(session, "reasoningEffort")).flatten());
     let user_text = text(last);
     if user_text.len() > 4 * 1024 * 1024 {
         return Err("本条消息超过 4 MB，请将大段资料作为附件导入".into());
@@ -422,7 +470,7 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
         key.push_str(&format!("/endpoint:{}", host_store::fingerprint(&json!(connection))));
     }
     if profile.is_none() && !a2a {
-        if let Some(model) = optional(selection, "nativeModel") {
+        if let Some(model) = optional(model_settings, "nativeModel") {
             key.push_str(&format!("/model:{model}"));
         }
     }
@@ -472,10 +520,22 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
             }
         }
     }
+    // Headless can open a pre-upgrade workspace without the desktop migration.
+    // Legacy CLI IDs belong to Code; retain the native key as a continuation
+    // alias so queue outcomes and later headless turns still use the same thread.
+    // Use the saved connection (including env), not another Code account.
+    let saved_thread = optional(&session["nativeIds"], &key);
+    if agent.id == "kimi"
+        && crate::desktop_agents::default_agent(&agent)
+        && saved_thread.as_deref().is_some_and(|id| !id.starts_with("kimi-desktop:"))
+    {
+        agent.id = "kimi-code".into();
+        agent.name = "Kimi Code".into();
+    }
     let resume_id = if input.retry || lumo || !resume_allowed {
         None
     } else {
-        optional(&session["nativeIds"], &key)
+        saved_thread
     };
     let project_file = workspace
         .and_then(|w| optional(w, "filePath"))
@@ -587,7 +647,7 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
     // The transcript window must never truncate the current long request.
     // Bound prior visible text separately; tool payloads are evidence, not prompt.
     if let Some(event) = &external_event {
-        let history = transcript(prior_messages);
+        let history = transcript(prior_messages.iter());
         prompt = if history.is_empty() {
             event.clone()
         } else {
@@ -595,16 +655,16 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
         };
     } else if command_expanded {
         let command_prompt = format!("用户要求执行项目命令：\n{expanded_request}");
-        let prior = if resume_id.is_none() { transcript(prior_messages) } else { String::new() };
+        let prior = if resume_id.is_none() { transcript(prior_messages.iter()) } else { String::new() };
         prompt = if prior.is_empty() { command_prompt } else { format!("{prior}\n\n{command_prompt}") };
     } else if resume_id.is_none() && user_text.encode_utf16().count() > 16_000 {
-        let prior = transcript(prior_messages);
+        let prior = transcript(prior_messages.iter());
         prompt = format!("本次用户请求（完整）：\n{user_text}");
         if !prior.trim().is_empty() {
             prompt = format!("对话上下文（较早内容可能已省略）：\n{prior}\n\n{prompt}");
         }
     } else if resume_id.is_none() {
-        let history = transcript(context_messages);
+        let history = transcript(context_messages.iter());
         prompt = format!("对话上下文：\n{history}\n\n以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。");
     }
     if native_slash || a2a {
@@ -683,9 +743,9 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
         native_model: if a2a || profile.is_some() {
             None
         } else {
-            optional(selection, "nativeModel")
+            optional(model_settings, "nativeModel")
         },
-        reasoning_effort: if a2a { None } else { optional(selection, "reasoningEffort") },
+        reasoning_effort: if a2a { None } else { reasoning_effort },
         logical_turn: reference(messages, user, &input.assistant_id, &key, input.queued, root)?,
         goal: None,
         state_root: None,
@@ -741,7 +801,7 @@ pub(crate) fn preserve_relocated_context(
     for message in &mut before {
         crate::transcript_payload::expand_message(file.parent().ok_or("会话目录不可用")?, message)?;
     }
-    let history = transcript(&before);
+    let history = transcript(before.iter());
     if !history.is_empty() {
         request.prompt = format!(
             "任务先前的对话上下文：\n{history}\n\n本轮请求：\n{}",

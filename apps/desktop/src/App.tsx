@@ -5,7 +5,7 @@ import { LumoEntry } from "./components/LumoEntry";
 import { useComputerTaskPage } from "./lib/computer-tasks";
 import { WorkspaceCode } from "./components/WorkspaceCode";
 import { createNavigationSelector } from "./lib/navigation-sessions";
-import { pluginContributions, resolvePluginSurface } from "./lib/plugin-surfaces";
+import { resolvePluginSurface } from "./lib/plugin-surfaces";
 import { StartupScreen } from "./components/StartupScreen";
 import { PluginPages } from "./components/PluginPages";
 import { PluginRuntimes } from "./components/PluginRuntimes";
@@ -13,17 +13,13 @@ import { startupPhase } from "./lib/startup";
 import { lazyView } from "./components/lazy-view";
 import { preparePluginOverlay } from "./lib/plugins/overlay";
 import { MessageNotice, Button as UiButton, useMotion } from "@lumo/ui";
-import { officialPluginMetadata } from "@lumo/i18n/official-plugins";
 import { remoteMessage } from "@lumo/i18n/remote-messages";
 import { canControlDesktop, canKeepDesktop } from "@lumo/protocol/remote-types";
 import {
   ArrowLeft,
   ArrowRight,
   ChevronLeft,
-  Clock3,
   FolderOpen,
-  Home,
-  Inbox,
   ListTree,
   MessageCircleQuestion,
   PanelLeft,
@@ -31,12 +27,13 @@ import {
   Search,
   Settings,
   Share2,
-  SlidersHorizontal,
   SquarePen,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ActivityFloat, useExecutionFloatVisibility } from "./components/ActivityFloat";
+import { SubagentsButton } from "./components/Subagents";
+import { useToolDock } from "./lib/tool-dock";
 import { CheckpointRecovery } from "./components/CheckpointRecovery";
 import { ClientUpdateDialog, ClientUpdateEntry } from "./components/ClientUpdates";
 import { Conversation } from "./components/Conversation";
@@ -69,7 +66,7 @@ const FeatureTour = lazyView(() =>
   import("./components/FeatureTour").then((m) => ({ default: m.FeatureTour })),
 );
 const Pet = lazyView(() => import("./components/Pet").then((m) => ({ default: m.Pet })));
-import { PluginIcon } from "./components/PluginIcon";
+import { MainNavigation } from "./components/MainNavigation";
 import { RemoteConsent } from "./components/RemoteSettings";
 import { ResizeHandle } from "./components/ResizeHandle";
 const SchedulesPage = lazyView(() =>
@@ -78,8 +75,13 @@ const SchedulesPage = lazyView(() =>
 const TaskInboxPage = lazyView(() =>
   import("./components/TaskInbox").then((m) => ({ default: m.TaskInboxPage })),
 );
+const TeamManagementPage = lazyView(() =>
+  import("./components/TeamManagement").then((m) => ({ default: m.TeamManagementPage })),
+);
+import { initCollaboration, useTeamCollaboration } from "./lib/team-collaboration";
 import { initTaskInbox } from "./lib/task-inbox";
 import { taskInboxNeedsAttention } from "./lib/task-inbox-attention";
+import { teamTaskInbox, teamTaskNeedsAttention } from "./lib/team-task-inbox";
 import { SessionDialogs } from "./components/SessionDialogs";
 import type { ConversationShareTarget } from "./lib/conversation-share-mode";
 import ConversationShare from "./components/ConversationShare";
@@ -156,6 +158,7 @@ function startWorkbench() {
         initUsageMetrics();
         void import("./lib/device-conversation").then((m) => m.initDeviceConversations());
         if (desktop) {
+          void initCollaboration().catch(() => {});
           void initScheduleToolBridge().catch((e) => useHub.getState().notify(errorText(e)));
           void import("./lib/device-tool-bridge")
             .then((m) => m.initDeviceToolBridge())
@@ -215,7 +218,22 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const locale = useLocale();
   const computerTaskPage = useComputerTaskPage();
   const taskItems = computerTaskPage.page.items;
-  const inboxCount = useMemo(() => taskItems.filter(taskInboxNeedsAttention).length, [taskItems]);
+  const team = useTeamCollaboration((state) => state.snapshot);
+  const teamLoaded = useTeamCollaboration((state) => state.loaded);
+  const inboxCount = useMemo(() => {
+    const { rows, byRow } = teamTaskInbox(
+      taskItems,
+      team,
+      ["local", "all"].includes(computerTaskPage.scope),
+    );
+    return rows.filter((item) => {
+      if (item.management?.archivedAt) return false;
+      const shared = byRow.get(item.id);
+      return shared
+        ? teamTaskNeedsAttention(shared.task, team.memberId, shared.execution)
+        : taskInboxNeedsAttention(item);
+    }).length;
+  }, [taskItems, team, computerTaskPage.scope]);
   useEffect(
     () =>
       useHub.subscribe((state, previous) => {
@@ -366,6 +384,16 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const toolsPage = chatPage || (s.page === "inbox" && taskBrowserSessionId !== undefined);
   const toolSessionId =
     s.page === "inbox" ? (taskBrowserSessionId ?? activeSessionId) : activeSessionId;
+  const subagentsOpen = useToolDock(
+    (dock) =>
+      chatPage &&
+      !!s.tool &&
+      !remoteTarget &&
+      dock.tabs.some(
+        (tab) =>
+          tab.id === dock.activeId && tab.kind === "subagents" && tab.sessionId === s.activeSession,
+      ),
+  );
   useEffect(() => {
     if (s.page !== "inbox") useTaskBrowser.setState({ sessionId: undefined });
   }, [s.page]);
@@ -398,9 +426,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     setChatHistory({ ...chatHistory, index });
     selectChat(id);
   };
-  const sidebarPlugins = s.plugins.filter(
-    (p) => p.enabled && pluginContributions(p)?.sidebar && p.manifest.panel,
-  );
+  useEffect(() => {
+    if (teamLoaded && !team.enabled && s.page === "teams") s.update({ page: "inbox" });
+  }, [teamLoaded, team.enabled, s.page, s.update]);
   const [viewport, setViewport] = useState(() => ({
     width: window.innerWidth,
     height: window.innerHeight,
@@ -414,10 +442,15 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const sidebarVisible = chatPage && !s.sidebarCollapsed;
   const navigationWidth = 52 + (sidebarVisible ? s.sidebarWidth || 260 : 0);
   const maxToolWidth = Math.max(240, viewport.width - navigationWidth);
+  // Keep room for the conversation even when a wider file viewer was used last.
+  const maxDockWidth = subagentsOpen
+    ? maxToolWidth - Math.min(300, Math.floor(maxToolWidth / 2))
+    : maxToolWidth;
   const [toolMaximized, setToolMaximized] = useState(false);
   const previousToolWidth = useRef(s.toolWidth || 480);
-  const toolWidth = toolMaximized ? maxToolWidth : Math.min(s.toolWidth || 480, maxToolWidth);
-  const toolsExpanded = toolsPage && !!s.tool && toolWidth >= maxToolWidth - 1;
+  const toolWidth =
+    toolMaximized && !subagentsOpen ? maxDockWidth : Math.min(s.toolWidth || 480, maxDockWidth);
+  const toolsExpanded = toolsPage && !!s.tool && !subagentsOpen && toolWidth >= maxToolWidth - 1;
   const toggleToolMaximize = () => {
     if (toolsExpanded) {
       setToolMaximized(false);
@@ -880,6 +913,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               </UiButton>
             )}
             <UsageViewer showCurrentAgent remoteTarget={remoteTarget} />
+            {chatPage && !remoteTarget && s.activeSession && (
+              <SubagentsButton sessionId={s.activeSession} />
+            )}
             {desktop &&
               chatPage &&
               (remoteTarget ? remoteTarget.sessionId && remoteCanShare : s.activeSession) && (
@@ -964,78 +1000,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           </div>
         </header>
         <div className="app-body">
-          <nav className="navigation-rail" aria-label={t("主导航", "Main navigation")}>
-            {[
-              { page: "workbench" as const, label: t("会话", "Chats"), icon: Home },
-              { page: "schedules" as const, label: t("定时任务", "Schedules"), icon: Clock3 },
-              { page: "inbox" as const, label: t("任务", "Tasks"), icon: Inbox },
-              {
-                page: "tools" as const,
-                label: t("工具配置", "Tools setup"),
-                icon: SlidersHorizontal,
-              },
-            ].map((item) => (
-              <UiButton
-                key={item.page}
-                className={s.page === item.page ? "active" : ""}
-                title={
-                  item.page === "inbox" && inboxCount
-                    ? t("{0} · {1} 项待处理", "{0} · {1} pending", item.label, inboxCount)
-                    : item.label
-                }
-                aria-label={
-                  item.page === "inbox" && inboxCount
-                    ? t("{0} · {1} 项待处理", "{0} · {1} pending", item.label, inboxCount)
-                    : item.label
-                }
-                aria-current={s.page === item.page ? "page" : undefined}
-                onClick={() => s.update({ page: item.page })}
-              >
-                <item.icon size={20} />
-                {item.page === "inbox" && inboxCount > 0 && (
-                  <span className="navigation-badge" aria-hidden="true">
-                    {inboxCount > 99 ? "99+" : inboxCount}
-                  </span>
-                )}
-              </UiButton>
-            ))}
-            <span className="navigation-inbox-status" role="status" aria-atomic="true">
-              {inboxCount > 0
-                ? t("任务 · {0} 项待处理", "Tasks · {0} pending", inboxCount)
-                : t("暂无待处理任务", "No pending tasks")}
-            </span>
-            {sidebarPlugins.map((p) => {
-              const label = officialPluginMetadata(locale, p.id, {
-                name: p.manifest.contributes!.sidebar!.label,
-              }).name;
-              return (
-                <UiButton
-                  key={`plugin-${p.id}`}
-                  className={
-                    s.page === "plugin" && s.pluginSurface === "sidebar" && s.pluginId === p.id
-                      ? "active"
-                      : ""
-                  }
-                  title={label}
-                  aria-label={label}
-                  aria-current={
-                    s.page === "plugin" && s.pluginSurface === "sidebar" && s.pluginId === p.id
-                      ? "page"
-                      : undefined
-                  }
-                  onClick={() =>
-                    s.update({
-                      page: "plugin",
-                      pluginId: p.id,
-                      pluginSurface: "sidebar",
-                      tool: null,
-                    })
-                  }
-                >
-                  <PluginIcon plugin={p} size={20} />
-                </UiButton>
-              );
-            })}
+          <MainNavigation inboxCount={inboxCount}>
             <span className="rail-spacer" />
             <SkydiveLauncher />
             <ClientUpdateEntry />
@@ -1060,7 +1025,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             >
               <Settings size={19} />
             </UiButton>
-          </nav>
+          </MainNavigation>
           <div
             className="session-sidebar-slot"
             hidden={!chatPage}
@@ -1120,7 +1085,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             </div>
           </div>
           <div
-            className={`main-shell${sidebarVisible ? " beside-sidebar" : ""}${toolsPage && s.tool ? " beside-tools" : ""}`}
+            className={`main-shell${sidebarVisible ? " beside-sidebar" : ""}${toolsPage && s.tool ? " beside-tools" : ""}${subagentsOpen ? " beside-subagents" : ""}`}
             inert={toolsExpanded}
           >
             {(s.page === "settings" || s.page === "tools") && (
@@ -1136,6 +1101,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             )}
             {s.page === "schedules" && <SchedulesPage />}
             {s.page === "inbox" && <TaskInboxPage />}
+            {s.page === "teams" && team.enabled && <TeamManagementPage />}
             <PluginPages plugins={s.plugins} activeId={s.page === "plugin" ? s.pluginId : ""} />
             {desktopDevice && (
               <RemoteDesk
@@ -1143,11 +1109,6 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 device={desktopDevice}
                 returnLabel={t("返回会话", "Back to chat")}
                 onClose={() => setDesktopTarget(undefined)}
-                onDisconnect={() =>
-                  void devices
-                    .disconnect(desktopDevice.id)
-                    .catch((error) => s.notify(errorText(error)))
-                }
               />
             )}
             <div ref={workbench} className="workbench" hidden={!chatPage || !!desktopDevice}>
@@ -1183,8 +1144,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             <ResizeHandle
               label={t("调整工具面板宽度", "Resize tools panel")}
               value={toolWidth}
-              min={Math.min(320, maxToolWidth)}
-              max={maxToolWidth}
+              min={Math.min(subagentsOpen ? 250 : 320, maxDockWidth)}
+              max={maxDockWidth}
               reverse
               onChange={(toolWidth) => {
                 if (toolWidth < maxToolWidth - 1) previousToolWidth.current = toolWidth;
@@ -1204,7 +1165,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 dockWidth={toolWidth}
                 viewportHeight={viewport.height}
                 maximized={toolsExpanded}
-                onToggleMaximize={toggleToolMaximize}
+                onToggleMaximize={subagentsOpen ? undefined : toggleToolMaximize}
                 onCollapse={() => s.update({ tool: null })}
               />
             )}

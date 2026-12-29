@@ -120,6 +120,21 @@ html[data-lumo-fixed-layout] .notifications-list-container .notification-list-it
 html[data-lumo-fixed-layout]:not([data-lumo-show-sidebar]) .part.sidebar {
   visibility: hidden !important;
 }
+html[data-lumo-inline-sidebar] .monaco-workbench .part.sidebar {
+  box-sizing: border-box;
+  transform: translateY(var(--lumo-sidebar-top));
+  height: max(0px, calc(100vh - var(--lumo-sidebar-top) - var(--lumo-sidebar-bottom))) !important;
+  display: flex;
+  flex-direction: column;
+}
+html[data-lumo-inline-sidebar] .monaco-workbench .part.sidebar > .content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+html[data-lumo-inline-sidebar] .monaco-workbench .part.sidebar .webview-view {
+  height: 100% !important;
+}
 html[data-lumo-fixed-layout] .monaco-sash:not(.part .monaco-sash) {
   visibility: hidden !important;
   pointer-events: none !important;

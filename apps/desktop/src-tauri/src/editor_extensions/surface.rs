@@ -20,6 +20,7 @@ pub(super) struct Layout {
     dock: Option<Dock>,
     grid: Option<(Bounds, Dock)>,
     sidebar_visible: Option<bool>,
+    sidebar_insets: Option<SidebarInsets>,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
@@ -30,7 +31,13 @@ pub struct Dock {
     visible: bool,
     #[serde(default)]
     dragging: bool,
+    sidebar_insets: Option<SidebarInsets>,
     panel: Option<DockPanel>,
+}
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+struct SidebarInsets {
+    top: f64,
+    bottom: f64,
 }
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 pub struct DockPanel {
@@ -43,6 +50,11 @@ impl Dock {
             && self.width.is_finite()
             && self.width >= 0.
             && self.width <= bounds.width
+            && self.sidebar_insets.as_ref().is_none_or(|insets| {
+                insets.top >= 0.
+                    && insets.bottom >= 0.
+                    && insets.top + insets.bottom <= bounds.height + 1.
+            })
             && self.panel.as_ref().is_none_or(|panel| {
                 matches!(panel.position.as_str(), "left" | "right" | "bottom")
                     && panel.size.is_finite()
@@ -258,6 +270,15 @@ pub async fn editor_extensions_layout(
             let show = visible && !mirror && target.is_some();
             let mut resize_grid = false;
             if let Some(bounds) = target {
+                let sidebar_insets = grid_dock.as_ref().and_then(|dock| dock.sidebar_insets.as_ref());
+                if layout.sidebar_insets.as_ref() != sidebar_insets {
+                    let (top, bottom) = sidebar_insets.map_or((0., 0.), |insets| (insets.top, insets.bottom));
+                    child.eval(format!(
+                        "document.documentElement.style.setProperty('--lumo-sidebar-top', '{top}px'); document.documentElement.style.setProperty('--lumo-sidebar-bottom', '{bottom}px'); document.documentElement.toggleAttribute('data-lumo-inline-sidebar', {});",
+                        sidebar_insets.is_some()
+                    )).map_err(|error| error.to_string())?;
+                    layout.sidebar_insets = sidebar_insets.cloned();
+                }
                 if let Some(dock) = &grid_dock {
                     if layout.sidebar_visible != Some(dock.visible) {
                         child.eval(format!("document.documentElement.toggleAttribute('data-lumo-show-sidebar', {});", dock.visible)).map_err(|error| error.to_string())?;
@@ -624,6 +645,7 @@ mod tests {
             width: 230.,
             visible: false,
             dragging: false,
+            sidebar_insets: None,
             panel: Some(DockPanel {
                 position: "bottom".into(),
                 size: 180.,

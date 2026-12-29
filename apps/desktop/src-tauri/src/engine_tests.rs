@@ -16,6 +16,8 @@ mod cline_mcp;
 mod desktop_agents;
 #[path = "engine_tests/hermes.rs"]
 mod hermes;
+#[path = "engine_tests/kimi_chat.rs"]
+mod kimi_chat;
 #[path = "engine_tests/kimi_code.rs"]
 mod kimi_code;
 #[path = "engine_tests/a2a_stream.rs"]
@@ -282,6 +284,9 @@ async fn persistent_cli_leases_reuse_only_completed_matching_turns_and_keep_run_
         tokio::time::sleep(Duration::from_millis(30)).await;
         request.run_id = "second".into();
         request.prompt = "second".into();
+        if protocol == "claude" {
+            request.prompt.push_str(" LUMO_QA_CLAUDE_CHILD");
+        }
         request.request_title = None;
         request.resource_installation = Some(true);
         request.resume_id = Some(thread.clone());
@@ -308,6 +313,20 @@ async fn persistent_cli_leases_reuse_only_completed_matching_turns_and_keep_run_
         assert!(events
             .iter()
             .any(|event| event.kind == "text" && event.data.to_string().contains("POOL_OUTPUT_2")));
+        if protocol == "claude" {
+            let child = events
+                .iter()
+                .filter(|event| event.kind == "tool" && event.data["type"] == "subagentEvent")
+                .map(|event| &event.data)
+                .collect::<Vec<_>>();
+            assert_eq!(child.len(), 4);
+            assert_eq!(child[0]["childId"], "claude:persistent-thread:review-task");
+            assert_eq!(child[0]["state"], "running");
+            assert_eq!(child[1]["activity"]["text"], "Child reviewed the source");
+            assert_eq!(child[2]["activity"]["text"], "Read");
+            assert_ne!(child[1]["id"], child[2]["id"]);
+            assert_eq!(child[2]["id"], child[3]["id"]);
+        }
         tokio::time::sleep(Duration::from_millis(30)).await;
         request.permission_mode = PermissionMode::Full;
         // Instructions are part of the pool slot. A different slot must still
@@ -1768,6 +1787,43 @@ async fn collect_answers(
     })
     .await
     .expect("fixture lifecycle timed out")
+}
+
+#[tokio::test]
+async fn acp_resumed_child_keeps_separate_lifecycle_records() {
+    let (p, rx) = peer("acp", "acp-subagent-lifecycle", None).await;
+    let events = collect(&p, rx, true).await;
+    p.stop_probe().await;
+    let updates = events
+        .iter()
+        .filter(|event| event.kind == "tool" && event.data["type"] == "subagentEvent")
+        .map(|event| &event.data)
+        .collect::<Vec<_>>();
+    assert_eq!(updates.len(), 3);
+    assert_eq!(updates[0]["state"], "running");
+    assert_eq!(updates[1]["state"], "completed");
+    assert_eq!(updates[1]["result"], "First result");
+    assert_eq!(updates[2]["state"], "running");
+    assert!(updates[2].get("result").is_none());
+    assert!(updates.iter().all(|update| update["childId"] == updates[0]["childId"]));
+    let record_ids = updates
+        .iter()
+        .map(|update| update["id"].as_str().unwrap())
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(record_ids.len(), updates.len());
+}
+
+#[tokio::test]
+async fn zcode_explicit_running_status_is_reported_until_the_child_finishes() {
+    let (p, rx) = peer("zcode", "zcode-subagent-status", None).await;
+    let events = collect(&p, rx, true).await;
+    let states = events
+        .iter()
+        .filter(|event| event.kind == "tool" && event.data["type"] == "subagentEvent")
+        .map(|event| event.data["state"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(states, ["running", "completed"]);
+    assert_eq!(events.last().unwrap().data["status"], "completed");
 }
 
 #[tokio::test]

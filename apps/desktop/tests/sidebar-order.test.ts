@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  moveVisibleIds,
   orderProjectSessions,
   retainRunningSessionOrders,
   type SidebarOrders,
@@ -101,4 +102,18 @@ test("new running conversations missing from a saved order are promoted, then st
       orders,
     ),
   ).toEqual(["new", "first"]);
+});
+
+test("moving navigation entries preserves the saved slots of hidden entries", () => {
+  const order = ["workbench", "teams", "inbox", "plugin:disabled", "tools", "plugin:enabled"];
+  const visible = ["workbench", "inbox", "tools", "plugin:enabled"];
+  expect(moveVisibleIds(order, visible, 3, 0)).toEqual([
+    "plugin:enabled",
+    "teams",
+    "workbench",
+    "plugin:disabled",
+    "inbox",
+    "tools",
+  ]);
+  expect(moveVisibleIds(order, visible, 0, -1)).toBe(order);
 });

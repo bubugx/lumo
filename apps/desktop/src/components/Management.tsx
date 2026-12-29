@@ -7,6 +7,7 @@ import { A2aAgents, newA2aAgent } from "./A2aAgents";
 import { LumoSettingsPanel } from "./LumoSettings";
 import { saveRole } from "../lib/role-persistence";
 import { DictationSettings } from "./VoiceInput";
+import { TeamCollaborationSetting } from "./TeamCollaborationSetting";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { useShallow } from "zustand/react/shallow";
 import { Empty } from "@lumo/ui";
@@ -96,6 +97,7 @@ import { Modal } from "./Modal";
 import { RoleExecutionSettings } from "./RoleExecutionSettings";
 import { TeamConcurrencyDialog } from "./TeamConcurrencyDialog";
 import { roleReadiness } from "../lib/role-mode";
+import { agentConnectionStatus } from "../lib/agent-detection";
 import "../management-catalog.less";
 import { settingsGroups, type SettingsTab, type SettingsTarget } from "../lib/settings-navigation";
 export { Modal } from "./Modal";
@@ -325,6 +327,7 @@ function General() {
       <Heading title={translate("通用", "General")} />
       <LanguageSetting />
       <Appearance />
+      <TeamCollaborationSetting />
       <section className="setting-section">
         <h2>{translate("桌面宠物", "Desktop pet")}</h2>
         <div className="pet-settings">
@@ -501,9 +504,8 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
     [editing, setEditing] = useState<Agent | null>(null);
   const missingDesktop = s.agents.filter(
     (a) =>
-      (a.id === "zcode" || a.id === "opencode" || a.id === "qwen") &&
-      matchesSearch(query, a.name) &&
-      s.detections.some((d) => d.id === a.id && d.desktopBundle && !d.installed),
+      s.detections.some((d) => d.id === a.id && d.desktopBundle && !d.installed) &&
+      matchesSearch(query, a.name, a.command, a.description),
   );
   const installed = s.agents.filter(
     (a) => a.protocol !== "a2a" && s.detections.some((d) => d.id === a.id && d.installed),
@@ -518,8 +520,17 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
       <div className="settings-list">
         {missingDesktop.map((a) => (
           <article className="setting-row" key={a.id}>
+            <AgentMark agent={a} />
             <div>
-              <strong>{a.name}</strong>
+              <div className="agent-name-line">
+                <strong>{s.detections.find((d) => d.id === a.id)?.version || a.name}</strong>
+                <span className="agent-readiness unavailable">
+                  {translate(
+                    "已找到桌面版 · 需要连接组件",
+                    "Desktop app found · Connection component required",
+                  )}
+                </span>
+              </div>
               <p>
                 {a.id === "opencode"
                   ? translate(
@@ -529,8 +540,13 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
                   : agentStatusText(s.detections.find((d) => d.id === a.id)?.detail)}
               </p>
             </div>
-            <UiButton className="secondary" onClick={() => onInstall(a.id)}>
-              {translate("安装独立 CLI", "Install standalone CLI")}
+            {!["pi-roam", "kimi"].includes(a.id) && (
+              <UiButton className="secondary" onClick={() => onInstall(a.id)}>
+                {translate("安装独立 CLI", "Install standalone CLI")}
+              </UiButton>
+            )}
+            <UiButton className="secondary" onClick={() => setEditing(a)}>
+              {translate("配置", "Configure")}
             </UiButton>
           </article>
         ))}
@@ -538,6 +554,7 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
           .filter((a) => matchesSearch(query, a.name, a.command, a.description))
           .map((a) => {
             const d = s.detections.find((d) => d.id === a.id);
+            const connection = agentConnectionStatus(a.id, d, s.sessions);
             const desktopZcode = a.id === "zcode" && d?.desktopBundle;
             const desktopOpenCode = a.id === "opencode" && d?.desktopBundle;
             const version = d?.version
@@ -549,25 +566,28 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
                     "可选择已配置 API Key 的自定义模型直接运行。使用 Claude 原生模型时，请从「账号」登录。",
                     'Select a custom model that has been configured for API Key to run directly. If using the Claude original model, log in from " account ".',
                   )
-                : agentStatusText(d?.detail);
+                : agentStatusText(connection.detail);
             return (
               <article className="setting-row" key={a.id}>
                 <AgentMark agent={a} />
                 <div>
                   <div className="agent-name-line">
                     <strong>{a.name}</strong>
-                    <span className={`agent-readiness ${d?.readiness || "unknown"}`}>
+                    <span
+                      className={`agent-readiness ${connection.state === "verified" ? "ready" : connection.state}`}
+                    >
                       <span>
                         {
                           {
                             ready: translate("已就绪", "Ready"),
+                            verified: translate("对话已验证", "Conversation verified"),
                             login_required: translate("CLI 账号未登录", "Not signed in"),
                             unknown:
                               a.id === "deveco"
                                 ? translate("已安装", "Installed")
                                 : translate("状态待确认", "Unverified"),
                             unavailable: translate("需要修复", "Needs attention"),
-                          }[d?.readiness || "unknown"]
+                          }[connection.state]
                         }
                       </span>
                     </span>
@@ -588,11 +608,12 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
                     <p className={`agent-readiness ${d?.readiness || "unknown"}`}>{detail}</p>
                   )}
                 </div>
-                {desktopZcode ? (
+                {d?.desktopBundle && !["pi-roam", "kimi", "opencode", "qwen"].includes(a.id) && (
                   <UiButton className="secondary" onClick={() => onInstall(a.id)}>
                     {translate("安装独立 CLI", "Install standalone CLI")}
                   </UiButton>
-                ) : (
+                )}
+                {!desktopZcode && (
                   <UiButton className="secondary" onClick={() => setAccounts(a)}>
                     {a.id === "deveco"
                       ? translate("使用设置", "Use Settings")
@@ -650,8 +671,8 @@ function LocalAgents({ onInstall }: { onInstall: (id: string) => void }) {
         </p>
         <p>
           {translate(
-            "Codex app-server、Claude stream-json、ZCode Protocol v1，以及支持 ACP 的 CLI。Pi 通过独立安装的 pi-acp 入口连接。不同版本的 ACP 启动参数可在配置中调整。",
-            "Codex app-server, Claude stream-json, ZCode Protocol v1, and CLI-supported ACP. Pi connects via the independent pi-acp entry. Different versions of ACP can be adjusted in the configuration.",
+            "支持 Codex app-server、Claude stream-json、ZCode Protocol v1 及兼容 ACP 的入口。桌面运行时沿用原生账号与模型，请先打开对应应用并启动本地服务；Pi (ACP) 使用独立的 pi-acp 适配器。不同版本的启动参数可在配置中调整。",
+            "Supports Codex app-server, Claude stream-json, ZCode Protocol v1 and compatible ACP entry points. Desktop runtimes use native accounts and models; open the app and start its local service first. Pi (ACP) uses the independent pi-acp adapter. Adjust launch arguments in connection settings.",
           )}
         </p>
       </details>

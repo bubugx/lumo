@@ -147,10 +147,7 @@ export function useExecutionOverview(messages?: Message[]) {
 export function useSessionSubagents(messages?: Message[]) {
   const revision = useConversationToolRecords(messages, !!messages?.some(pendingSubagentPages));
   return useMemo(
-    () =>
-      messages && !messages.some(pendingSubagentPages)
-        ? sessionSubagents({ messages })
-        : emptySubagents,
+    () => (messages ? sessionSubagents({ messages }, true) : emptySubagents),
     [messages, revision],
   );
 }

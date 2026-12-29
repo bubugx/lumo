@@ -463,24 +463,29 @@ export function ProviderAccounts({
           ? translate("登录此账号", "Log in to this account number")
           : translate("登录账号", "Login account");
   const accountHint =
-    agent.id === "pi-roam"
+    agent.id === "kimi" && auth === null
       ? translate(
-          "此连接沿用 Pi Roam 的账号与模型。请在 Pi Roam 中管理认证，完成后回到 Lumo 重新检测并刷新模型；当前会话的 MCP 可在 Lumo 中选择。",
-          "This connection uses Pi Roam's account and models. Manage sign-in in Pi Roam, then check the connection and refresh models. Select MCP servers for the current session in Lumo.",
+          "此连接沿用 Kimi 聊天桌面版的账号与模型，请在 Kimi 应用中管理登录，完成后重新检测并刷新模型。",
+          "This connection uses the Kimi chat desktop account and models. Manage sign-in in Kimi, then check the connection and refresh models.",
         )
-      : auth === null
+      : agent.id === "pi-roam"
         ? translate(
-            "请通过 CLI 或服务提供方管理认证。",
-            "Please manage certification through CLI or service provider.",
+            "此连接沿用 Pi Roam 的账号与模型。请在 Pi Roam 中管理认证，完成后回到 Lumo 重新检测并刷新模型；当前会话的 MCP 可在 Lumo 中选择。",
+            "This connection uses Pi Roam's account and models. Manage sign-in in Pi Roam, then check the connection and refresh models. Select MCP servers for the current session in Lumo.",
           )
-        : auth?.interactive
-          ? agentStatusText(auth.hint)
-          : !selected && auth
-            ? translate(
-                "可沿用现有 CLI 登录、API Key 或自定义模型配置。",
-                "The existing CLI login, API Key or custom model configuration can be used.",
-              )
-            : "";
+        : auth === null
+          ? translate(
+              "请通过 CLI 或服务提供方管理认证。",
+              "Please manage certification through CLI or service provider.",
+            )
+          : auth?.interactive
+            ? agentStatusText(auth.hint)
+            : !selected && auth
+              ? translate(
+                  "可沿用现有 CLI 登录、API Key 或自定义模型配置。",
+                  "The existing CLI login, API Key or custom model configuration can be used.",
+                )
+              : "";
 
   const selectAccount = async (id: string) => {
     if (await dismissLogin()) setSelected(id);

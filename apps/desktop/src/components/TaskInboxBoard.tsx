@@ -16,7 +16,9 @@ import {
   Plus,
   Search,
   Trash2,
+  Users,
 } from "lucide-react";
+import type { CollaborationStage } from "@lumo/protocol/team-collaboration";
 import type { TaskInboxItem, TaskWorkflowColumn } from "@lumo/protocol/task-inbox";
 import {
   taskInboxStage,
@@ -27,6 +29,7 @@ import {
 } from "@lumo/protocol/task-inbox";
 import { Menu } from "./Select";
 import { computerReference } from "../lib/computer-identity";
+import { isComputerSessionExecution } from "../lib/computer-tasks";
 import { useTaskBoardMotion } from "../lib/task-board-motion";
 import { useTaskBoardColumnDrag } from "../lib/task-board-column-drag";
 import { TaskExecutionRoles } from "./TaskExecutionRoles";
@@ -93,6 +96,8 @@ export function taskQueueMenuItems(
 
 export type TaskBoardMove = { id: string; stage: InboxBoardStage; beforeId?: string };
 
+type SharedCard = { stage: CollaborationStage; label: string; assignee: string };
+
 type BoardProps = {
   items: TaskInboxItem[];
   moving?: TaskBoardMove;
@@ -101,6 +106,7 @@ type BoardProps = {
   workflowOwner?: string;
   onQueue?: (item: TaskInboxItem, columnId?: string) => void;
   isReadOnly?: (item: TaskInboxItem) => boolean;
+  sharedCard?: (item: TaskInboxItem) => SharedCard | undefined;
   selectedId?: string;
   checked: string[];
   selecting: boolean;
@@ -113,7 +119,9 @@ type BoardProps = {
   agentName: (id: string) => string;
   projectName: (id: string) => string;
   onOpen: (item: TaskInboxItem) => void;
-  onCreate: (stage: InboxBoardStage) => void;
+  onAssign?: (item: TaskInboxItem) => void;
+  canAssign?: (item: TaskInboxItem) => boolean;
+  onCreate?: (stage: InboxBoardStage) => void;
   onCheck: (id: string) => void;
   onSelectColumn: (items: TaskInboxItem[]) => void;
   onHide: (stage: InboxBoardStage) => void;
@@ -159,17 +167,32 @@ function followsGlobalScheduler(item: TaskInboxItem, stage: InboxBoardStage) {
 
 function TaskCardContent({
   item,
-  board: { agentName, projectName, automationEnabled, columns, workflowOwner, isReadOnly },
+  board: {
+    agentName,
+    projectName,
+    automationEnabled,
+    columns,
+    workflowOwner,
+    isReadOnly,
+    sharedCard,
+  },
   moving,
 }: {
   item: TaskInboxItem;
   board: Pick<
     BoardProps,
-    "agentName" | "projectName" | "automationEnabled" | "columns" | "workflowOwner" | "isReadOnly"
+    | "agentName"
+    | "projectName"
+    | "automationEnabled"
+    | "columns"
+    | "workflowOwner"
+    | "isReadOnly"
+    | "sharedCard"
   >;
   moving?: boolean;
 }) {
   const stage = inboxStage(item);
+  const shared = sharedCard?.(item);
   const ownsWorkflow = computerReference(item.id)?.deviceId === workflowOwner;
   const queueId = item.automation?.columnId;
   const queue = ownsWorkflow ? columns?.find((column) => column.id === queueId) : undefined;
@@ -181,18 +204,20 @@ function TaskCardContent({
         {item.title || translate("未命名任务", "Untitled task")}
       </span>
       <span className="inbox-task-context">
-        <Folder size={11} />
-        {taskInboxWorkspaceIds(item).map(projectName).join("、") || projectName("")}
+        {shared ? <Users size={11} /> : <Folder size={11} />}
+        {shared
+          ? item.source.name
+          : taskInboxWorkspaceIds(item).map(projectName).join("、") || projectName("")}
       </span>
       <span
         className={`inbox-task-meta${item.executionWaiting || stage === "clarify" ? " attention" : ""}`}
       >
-        <span>{item.management?.role?.name || agentName(item.agentId)}</span>
+        <span>{shared?.assignee || item.management?.role?.name || agentName(item.agentId)}</span>
         <span>·</span>
         <span
           className={`inbox-status-badge${item.executionWaiting ? " is-waiting" : ""}${["error", "interrupted"].includes(item.executionStatus || "") ? " is-error" : ""}`}
         >
-          {moving ? translate("正在移动", "Moving") : inboxStageName(item)}
+          {moving ? translate("正在移动", "Moving") : (shared?.label ?? inboxStageName(item))}
         </span>
         {showAutomation && (
           <span className="inbox-status-badge inbox-task-automation-badge">
@@ -225,7 +250,13 @@ export function TaskInboxBoard(props: BoardProps) {
     onReorder: props.onReorder,
     onStart: () => setPreviewStage(undefined),
   });
-  const orderedStages = props.stageOrder.map((id) => inboxStages.find((stage) => stage.id === id)!);
+  const hasOffers = props.items.some((item) => props.sharedCard?.(item)?.stage === "offered");
+  const orderedStages = props.stageOrder.map((id) => {
+    const stage = inboxStages.find((entry) => entry.id === id)!;
+    return id === "clarify" && hasOffers
+      ? { id, label: translate("待澄清 / 待接收", "Clarify / Accept") }
+      : stage;
+  });
   const collapsedStages = orderedStages.filter((stage) => !props.visibleStages.includes(stage.id));
   const nextFocus = useRef<{ stage: InboxBoardStage; collapsed: boolean } | undefined>(undefined);
   const collapseColumn = (stage: InboxBoardStage) => {
@@ -486,27 +517,33 @@ export function TaskInboxBoard(props: BoardProps) {
                           label={translate("{0}的执行角色", "Executor for {0}", stage.label)}
                           onTask={props.onOpen}
                         />
-                        <Button
-                          className="icon-button"
-                          aria-label={translate(
-                            "在{0}新建任务",
-                            "Create a new task in {0}",
-                            stage.label,
-                          )}
-                          disabled={props.busy}
-                          onClick={() => props.onCreate(stage.id)}
-                        >
-                          <Plus size={15} />
-                        </Button>
+                        {props.onCreate && (
+                          <Button
+                            className="icon-button"
+                            aria-label={translate(
+                              "在{0}新建任务",
+                              "Create a new task in {0}",
+                              stage.label,
+                            )}
+                            disabled={props.busy}
+                            onClick={() => props.onCreate?.(stage.id)}
+                          >
+                            <Plus size={15} />
+                          </Button>
+                        )}
                         <Menu
                           label={translate("{0}列操作", "Column operations for {0}", stage.label)}
                           trigger={<MoreHorizontal size={16} />}
                           items={[
-                            {
-                              label: translate("新建任务", "New task"),
-                              onSelect: () => props.onCreate(stage.id),
-                              disabled: props.busy,
-                            },
+                            ...(props.onCreate
+                              ? [
+                                  {
+                                    label: translate("新建任务", "New task"),
+                                    onSelect: () => props.onCreate?.(stage.id),
+                                    disabled: props.busy,
+                                  },
+                                ]
+                              : []),
                             {
                               label: translate("选择本列任务", "Select this column task"),
                               onSelect: () =>
@@ -566,7 +603,9 @@ export function TaskInboxBoard(props: BoardProps) {
                               key={item.id}
                               data-inbox-card={item.id}
                               data-task-id={item.id}
-                              data-execution-state={inboxStageName(item)}
+                              data-execution-state={
+                                props.sharedCard?.(item)?.label ?? inboxStageName(item)
+                              }
                               className={`inbox-task-card${props.selectedId === item.id ? " selected" : ""}${dragged?.id === item.id ? " dragging" : ""}${drop?.stage === stage.id && drop.before === item.id ? " drop-before" : ""}`}
                               role="listitem"
                               draggable={false}
@@ -653,10 +692,9 @@ export function TaskInboxBoard(props: BoardProps) {
                                       readOnly
                                         ? [
                                             {
-                                              label: translate(
-                                                "打开原会话",
-                                                "Open original session",
-                                              ),
+                                              label: isComputerSessionExecution(item)
+                                                ? translate("打开原会话", "Open original session")
+                                                : translate("查看任务", "View task"),
                                               onSelect: () => props.onOpen(item),
                                             },
                                           ]
@@ -673,6 +711,18 @@ export function TaskInboxBoard(props: BoardProps) {
                                                   : translate("查看任务", "View task"),
                                               onSelect: () => props.onOpen(item),
                                             },
+                                            ...(props.canAssign?.(item)
+                                              ? [
+                                                  {
+                                                    label: translate(
+                                                      "分派到团队",
+                                                      "Assign to a team",
+                                                    ),
+                                                    disabled: props.busy,
+                                                    onSelect: () => props.onAssign?.(item),
+                                                  },
+                                                ]
+                                              : []),
                                             {
                                               label: translate(
                                                 "置于本列顶部",

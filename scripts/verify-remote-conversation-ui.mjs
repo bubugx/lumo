@@ -346,12 +346,22 @@ else {
     );
     checks.push("opening a remote desktop conversation acknowledges only that computer's result");
     assert.equal(await conversation.locator(".tool-call").count(), 0);
-    assert.equal(await conversation.locator(".message-artifact-icon").count(), 5);
+    const artifacts = conversation.getByRole("region", { name: "交付产物" });
+    const cards = artifacts.locator(".message-artifact-card");
+    assert.equal(await cards.count(), 3);
+    const expand = artifacts.getByRole("button", { name: "再显示 3 个产物", exact: true });
+    assert.equal(await expand.getAttribute("aria-expanded"), "false");
+    await expand.click();
+    const collapse = artifacts.getByRole("button", { name: "收起产物", exact: true });
+    assert.equal(await collapse.getAttribute("aria-expanded"), "true");
+    assert.equal(await cards.count(), 6);
+    await collapse.click();
+    assert.equal(await cards.count(), 3);
     await conversation.locator(".process-toggle").click();
     await conversation.getByLabel("执行过程").waitFor();
     await page.screenshot({ path: join(output, "02-remote-desktop.png") });
     checks.push(
-      "remote messages use the shared desktop execution summary, Markdown table and artifact cards",
+      "remote messages use the shared desktop execution summary, Markdown table and collapsible artifact cards",
     );
 
     const projectBranch = conversation.locator(".context-bar .project-git-branch");
@@ -582,8 +592,8 @@ else {
     await tools.locator(".monaco-diff-editor .line-delete").first().waitFor();
     await page.screenshot({ path: join(output, "08-diff.png") });
     checks.push("remote changes use the desktop side-by-side diff editor");
-    const branch = tools.locator(".workspace-branch:visible").first();
-    await branch.filter({ hasText: "main" }).waitFor();
+    const statusBar = tools.locator('.workspace-git-status[aria-label="文件查看器状态栏"]:visible');
+    await statusBar.getByText("main", { exact: true }).waitFor();
     await page.evaluate(() => window.remoteQA.offline("a"));
     await conversation
       .getByText(/暂时无法连接/)
@@ -593,7 +603,7 @@ else {
       window.remoteQA.branch = "after-reconnect";
       window.remoteQA.restore("a");
     });
-    await branch.filter({ hasText: "after-reconnect" }).waitFor({ timeout: 4000 });
+    await statusBar.getByText("after-reconnect", { exact: true }).waitFor({ timeout: 4000 });
     await projectBranch.getByText("after-reconnect", { exact: true }).waitFor();
     checks.push("reconnecting refreshes the visible remote branch without reopening the editor");
     await tools.getByRole("button", { name: "代码", exact: true }).click();

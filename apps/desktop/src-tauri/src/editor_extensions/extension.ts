@@ -297,6 +297,17 @@ export function activate(context: vscode.ExtensionContext) {
         }
         return { opened: true };
       }
+      case "gitlensRefresh": {
+        if (!vscode.extensions.getExtension("eamodio.gitlens")) {
+          return executeAction({ action: "gitlens", args: {} });
+        }
+        const commands = await vscode.commands.getCommands(true);
+        const refresh = commands.includes("gitlens.views.graph.refresh")
+          ? "gitlens.views.graph.refresh"
+          : "gitlens.graph.refresh";
+        await vscode.commands.executeCommand(refresh);
+        return { opened: true };
+      }
       case "install":
         await vscode.commands.executeCommand(
           "workbench.extensions.installExtension",

@@ -24,6 +24,8 @@ mod startup_payload;
 mod storage;
 mod browser_tools;
 mod task_inbox;
+#[path = "team_collaboration/projection.rs"]
+mod team_task_projection;
 mod tool_catalog;
 mod tool_input;
 mod transcript_payload;

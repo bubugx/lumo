@@ -1,5 +1,5 @@
 pub mod access;
-mod crypto;
+pub(crate) mod crypto;
 mod replay;
 pub mod screen;
 mod transport;

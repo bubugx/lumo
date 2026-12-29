@@ -1,25 +1,130 @@
 import { t as translate } from "../lib/i18n";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button as UiButton } from "@lumo/ui";
 import {
   ArrowLeft,
   Bot,
   Check,
+  ChevronDown,
   ChevronRight,
   CircleAlert,
   CircleHelp,
+  Code2,
+  Compass,
+  FlaskConical,
+  ListTodo,
+  ListTree,
   Loader2,
+  MessageSquareText,
+  ShieldCheck,
   Square,
+  Terminal,
 } from "lucide-react";
+import { AgentMark } from "./AgentMark";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { useHub } from "../lib/store";
 import { openSubagents } from "../lib/tool-resources";
+import { useToolDock, type ToolTab } from "../lib/tool-dock";
 import { expandedSubagent, subagentStateLabels, type Subagent } from "../lib/subagents";
-import { useSessionSubagents } from "../lib/use-conversation-tool-records";
+import {
+  useConversationSubagents,
+  useNativeSubagentDetails,
+  useWatchNativeSubagents,
+} from "../lib/native-subagents";
 import { readTranscriptBlock } from "../lib/transcript-text";
 import { errorText } from "../lib/bridge";
 import type { Session } from "../lib/types";
 import "../subagents.less";
+
+const roleIcons = {
+  explore: {
+    icon: Compass,
+    label: ["探索", "Explorer"],
+    roles: ["explore", "explorer", "research", "researcher"],
+  },
+  code: {
+    icon: Code2,
+    label: ["开发", "Developer"],
+    roles: ["worker", "code", "coder", "developer", "implementer"],
+  },
+  review: {
+    icon: ShieldCheck,
+    label: ["审查", "Reviewer"],
+    roles: ["review", "reviewer", "code-reviewer", "auditor"],
+  },
+  plan: { icon: ListTodo, label: ["规划", "Planner"], roles: ["plan", "planner", "architect"] },
+  test: {
+    icon: FlaskConical,
+    label: ["测试", "Tester"],
+    roles: ["test", "tester", "qa", "verifier"],
+  },
+} as const;
+
+function avatarRole(agentRole = "") {
+  const role = agentRole.toLowerCase().replace(/[_\s]+/g, "-");
+  return ["agent", "default", "general-purpose"].includes(role) ? "" : role;
+}
+
+function avatarKind(role: string) {
+  return (Object.keys(roleIcons) as (keyof typeof roleIcons)[]).find((kind) =>
+    roleIcons[kind].roles.some((alias) => alias === role),
+  );
+}
+
+function agentRoleLabel(role?: string) {
+  const kind = avatarKind(avatarRole(role));
+  const label = kind && roleIcons[kind].label;
+  return label ? translate(label[0], label[1]) : role;
+}
+
+function SubagentAvatar({ agent, size }: { agent: Subagent; size: "small" | "regular" | "large" }) {
+  const role = avatarRole(agent.agentRole);
+  const kind = avatarKind(role);
+  const Icon = kind && roleIcons[kind].icon;
+  const provider = agent.nativeCodex ? "codex" : agent.owner?.agentId;
+  const iconSize = size === "large" ? 21 : size === "regular" ? 17 : 14;
+  return (
+    <span className={`subagent-avatar ${size}`} data-role={kind} aria-hidden="true">
+      {Icon ? (
+        <Icon size={iconSize} />
+      ) : role ? (
+        <span className="subagent-monogram">{Array.from(role)[0].toLocaleUpperCase()}</span>
+      ) : provider ? (
+        <AgentMark agent={{ id: provider, name: provider }} size={iconSize} />
+      ) : (
+        <Bot size={iconSize} />
+      )}
+    </span>
+  );
+}
+
+function SubagentAvatars({ agents }: { agents: Subagent[] }) {
+  const byRole = new Map<string, Subagent>();
+  for (const agent of agents) {
+    const role = avatarRole(agent.agentRole);
+    const key =
+      avatarKind(role) || role || (agent.nativeCodex ? "codex" : agent.owner?.agentId) || "";
+    if (!byRole.has(key)) byRole.set(key, agent);
+    if (byRole.size === 3) break;
+  }
+  const visible = [...byRole.values()];
+  if (visible.length < 3) {
+    const first = new Set(visible);
+    visible.push(...agents.filter((agent) => !first.has(agent)).slice(0, 3 - visible.length));
+  }
+  return (
+    <span className="subagent-avatars" aria-hidden="true">
+      {visible.map((agent) => (
+        <SubagentAvatar key={agent.id} agent={agent} size="small" />
+      ))}
+      {agents.length > visible.length && (
+        <span className="subagent-avatar small subagent-avatars-more">
+          +{agents.length - visible.length}
+        </span>
+      )}
+    </span>
+  );
+}
 
 function StateIcon({ state }: { state: Subagent["state"] }) {
   const Icon =
@@ -36,7 +141,7 @@ function StateIcon({ state }: { state: Subagent["state"] }) {
 }
 
 export function Subagents({ session }: { session?: Session }) {
-  const agents = useSessionSubagents(session?.messages);
+  const agents = useConversationSubagents(session);
   const active = agents.filter((a) => a.state === "running");
   const unknown = agents.filter((a) => a.state === "unknown");
   const failed = agents.filter((a) => a.state === "error").length;
@@ -56,138 +161,200 @@ export function Subagents({ session }: { session?: Session }) {
               : "",
         );
   return (
-    <section className="execution-subagents" aria-label={translate("子智能体", "Sub-intelligent")}>
+    <section className="execution-subagents" aria-label={translate("子智能体", "Subagents")}>
       <header>
-        <span>{translate("子智能体", "Sub-intelligent")}</span>
+        <span>{translate("子智能体", "Subagents")}</span>
       </header>
       <UiButton
         className="execution-resource subagents-trigger"
-        aria-label={translate("查看子智能体：{0}", "View sub-intelligent: {0}", summary)}
-        onClick={() => openSubagents(session.id)}
+        aria-label={translate("查看子智能体：{0}", "View subagents: {0}", summary)}
+        onClick={() => openSubagents(session.id, agents)}
       >
-        <Bot size={16} />
-        <span>{summary}</span>
-        <ChevronRight size={14} />
+        <SubagentAvatars agents={agents} />
+        <span className="subagents-trigger-summary">{summary}</span>
+        <ChevronRight size={14} aria-hidden="true" />
       </UiButton>
     </section>
   );
 }
 
-export function SubagentsPanel({ sessionId, visible }: { sessionId?: string; visible: boolean }) {
+export function SubagentsButton({ sessionId }: { sessionId: string }) {
   const session = useHub((s) => s.sessions.find((item) => item.id === sessionId));
-  const agents = useSessionSubagents(visible ? session?.messages : undefined);
-  const [selected, setSelected] = useState<string>();
-  const backButton = useRef<HTMLButtonElement>(null);
-  const heading = useRef<HTMLElement>(null);
-  const list = useRef<HTMLDivElement>(null);
-  const lastSelected = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (!visible) return;
-    if (selected) backButton.current?.focus();
-    else {
-      const row = [
-        ...(list.current?.querySelectorAll<HTMLButtonElement>(".subagent-row") || []),
-      ].find((row) => row.dataset.subagentId === lastSelected.current);
-      (row || heading.current)?.focus();
-    }
-  }, [visible, selected]);
-  const active = agents.filter((a) => a.state === "running");
-  const ended = agents.filter((a) => a.state !== "running" && a.state !== "unknown");
-  const unknown = agents.filter((a) => a.state === "unknown");
-  const selectedAgent = agents.find((a) => a.id === selected);
-  if (!visible) return null;
+  useWatchNativeSubagents(session);
+  const agents = useConversationSubagents(session);
+  if (!agents.length) return null;
+  const label = translate("查看子智能体（{0}）", "View subagents ({0})", agents.length);
   return (
-    <section
-      className="subagents-panel"
-      aria-label={translate("子智能体执行情况", "Subagent activity")}
+    <UiButton
+      className="icon-button"
+      title={label}
+      aria-label={label}
+      onClick={() => openSubagents(sessionId, agents)}
     >
-      <header className="subagents-heading" ref={heading} tabIndex={-1}>
-        {selectedAgent && (
-          <UiButton
-            className="icon-button"
-            ref={backButton}
-            aria-label={translate("返回子智能体列表", "Back to subagents")}
-            onClick={() => setSelected(undefined)}
-          >
-            <ArrowLeft size={16} />
-          </UiButton>
-        )}
-        <strong>
-          {selectedAgent?.name || translate("子智能体 · {0}", "Subagents · {0}", agents.length)}
-        </strong>
-      </header>
-      {selectedAgent ? (
-        <SubagentDetails key={selectedAgent.id} agent={selectedAgent} />
-      ) : (
-        <div className="subagents-list" ref={list}>
-          {!agents.length && (
-            <p className="subagents-empty">
-              {translate("当前会话没有子智能体执行记录。", "No subagent runs in this session.")}
-            </p>
-          )}
-          {[
-            { id: "active", label: translate("活跃", "Active"), items: active },
-            { id: "finished", label: translate("已结束", "Finished"), items: ended },
-            ...(unknown.length
-              ? [
-                  {
-                    id: "unknown",
-                    label: translate("状态未确认", "Status unconfirmed"),
-                    items: unknown,
-                  },
-                ]
-              : []),
-          ].map(({ id, label, items }) => (
-            <div className="subagents-group" key={id}>
-              <h3>
-                {label} · {items.length}
-              </h3>
-              {items.map((agent) => (
-                <UiButton
-                  key={agent.id}
-                  data-subagent-id={agent.id}
-                  className="subagent-row"
-                  onClick={() => {
-                    lastSelected.current = agent.id;
-                    setSelected(agent.id);
-                  }}
-                >
-                  <Bot size={20} aria-hidden="true" />
-                  <span className="subagent-row-copy">
-                    <strong>{agent.name}</strong>
-                    <small>
-                      {agent.task ||
-                        translate(
-                          "任务内容未由 Agent 提供",
-                          "Task content has not been provided by the agent.",
-                        )}
-                    </small>
-                  </span>
-                  <span className={`subagent-state ${agent.state}`}>
-                    <StateIcon state={agent.state} />
-                    {subagentStateLabels[agent.state]}
-                  </span>
-                  <ChevronRight size={14} aria-hidden="true" />
-                </UiButton>
-              ))}
-              {id === "active" && !items.length && (
-                <p className="subagents-empty">
-                  {translate("没有正在执行的子智能体", "No subagents are running")}
-                </p>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </section>
+      <Bot size={17} />
+    </UiButton>
   );
 }
 
-function SubagentDetails({ agent }: { agent: Subagent }) {
+export function SubagentsPanel({ tab, visible }: { tab: ToolTab; visible: boolean }) {
+  const session = useHub((s) => s.sessions.find((item) => item.id === tab.sessionId));
+  const agents = useConversationSubagents(visible ? session : undefined);
+  const agent =
+    agents.find((a) => a.id === tab.subagentId) ||
+    agents.find((a) => a.state === "running") ||
+    agents[0];
+  const selected = agent?.id;
+  const names = new Map(
+    agents.map((a, index) => [
+      a.id,
+      a.name || translate("子智能体 {0}", "Subagent {0}", index + 1),
+    ]),
+  );
+  const [showList, setShowList] = useState(false);
+  const rosterId = useId();
+  const list = useRef<HTMLDivElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const focus = useRef<"list" | "detail" | undefined>(undefined);
+  useLayoutEffect(() => {
+    const target = focus.current;
+    focus.current = undefined;
+    if (target === "list") {
+      list.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+    } else if (target === "detail" && back.current?.getClientRects().length) {
+      back.current.focus();
+    }
+  }, [showList, selected]);
+
+  if (!visible) return null;
+  const groups = [
+    {
+      id: "active",
+      label: translate("活跃", "Active"),
+      items: agents.filter((a) => a.state === "running"),
+    },
+    {
+      id: "finished",
+      label: translate("已结束", "Finished"),
+      items: agents.filter((a) => a.state !== "running" && a.state !== "unknown"),
+    },
+    {
+      id: "unknown",
+      label: translate("状态未确认", "Status unconfirmed"),
+      items: agents.filter((a) => a.state === "unknown"),
+    },
+  ];
+
+  return (
+    <div className="subagents-viewer">
+      <div
+        className="subagents-layout"
+        data-compact-view={showList || !selected ? "list" : "detail"}
+      >
+        <section
+          className="subagent-execution"
+          aria-label={translate("子智能体执行情况", "Subagent activity")}
+        >
+          <header className="subagents-heading">
+            <strong className="subagent-detail-heading">
+              {translate("执行详情", "Execution details")}
+            </strong>
+            <UiButton
+              className="subagent-back"
+              ref={back}
+              aria-controls={rosterId}
+              onClick={() => {
+                focus.current = "list";
+                setShowList(true);
+              }}
+            >
+              <ArrowLeft size={15} aria-hidden="true" />
+              {translate("返回子智能体列表", "Back to subagents")}
+            </UiButton>
+          </header>
+          <div className="subagent-execution-scroll" key={selected}>
+            {agent && session ? (
+              <SubagentDetails agent={agent} name={names.get(agent.id)!} sessionId={session.id} />
+            ) : (
+              <p className="subagents-empty">
+                {translate("暂无执行记录。", "No activity available.")}
+              </p>
+            )}
+          </div>
+        </section>
+        <section
+          className="subagents-panel"
+          id={rosterId}
+          aria-label={translate("子智能体列表", "Subagent list")}
+        >
+          <header className="subagents-heading">
+            <strong>{translate("子智能体", "Subagents")}</strong>
+            <span className="subagents-count">{agents.length}</span>
+          </header>
+          <div className="subagents-list" ref={list}>
+            {!agents.length && (
+              <p className="subagents-empty">
+                {translate("当前会话没有子智能体执行记录。", "No subagent runs in this session.")}
+              </p>
+            )}
+            {groups
+              .filter(({ items }) => items.length)
+              .map(({ id, label, items }) => (
+                <div className="subagents-group" key={id}>
+                  <h3>
+                    {label}
+                    <span className="subagents-count">{items.length}</span>
+                  </h3>
+                  {items.map((agent) => (
+                    <UiButton
+                      key={agent.id}
+                      data-subagent-id={agent.id}
+                      className="subagent-row"
+                      aria-pressed={selected === agent.id}
+                      onClick={() => {
+                        if (showList || !selected) focus.current = "detail";
+                        useToolDock.getState().patch(tab.id, { subagentId: agent.id });
+                        setShowList(false);
+                      }}
+                    >
+                      <SubagentAvatar agent={agent} size="regular" />
+                      <span className="subagent-row-copy">
+                        <strong>{names.get(agent.id)}</strong>
+                        {(agent.task || agent.agentRole || agent.model) && (
+                          <small>
+                            {agent.task || agentRoleLabel(agent.agentRole) || agent.model}
+                          </small>
+                        )}
+                      </span>
+                      <span className={`subagent-state ${agent.state}`}>
+                        <StateIcon state={agent.state} />
+                        {translate(...subagentStateLabels[agent.state])}
+                      </span>
+                      <ChevronRight size={14} aria-hidden="true" />
+                    </UiButton>
+                  ))}
+                </div>
+              ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function SubagentDetails({
+  agent,
+  name,
+  sessionId,
+}: {
+  agent: Subagent;
+  name: string;
+  sessionId: string;
+}) {
   const [expanded, setExpanded] = useState<Subagent>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const native = useNativeSubagentDetails(sessionId, agent, retry);
   useEffect(() => {
     let live = true;
     setExpanded(undefined);
@@ -213,52 +380,92 @@ function SubagentDetails({ agent }: { agent: Subagent }) {
     };
   }, [agent, retry]);
   const detail = expanded || agent;
+  const activity = native.child?.activity?.length ? native.child.activity : detail.activity;
+  const nativeState = native.child?.state;
+  const state =
+    !agent.records.length && nativeState && nativeState !== "unknown" && nativeState !== "running"
+      ? nativeState
+      : agent.state;
+  const result =
+    detail.result || (state === nativeState || state === "unknown" ? native.child?.result : "");
+  const task = detail.task || native.child?.task;
+  const metadata = [
+    agentRoleLabel(native.child?.agentRole || detail.agentRole),
+    native.child?.model || detail.model,
+    native.child?.reasoningEffort || detail.reasoningEffort,
+  ].filter(Boolean);
+  const loadingRecord = loading || native.loading;
   return (
     <div className="subagent-detail">
-      <div className="subagent-detail-meta">
-        <span className={`subagent-state ${agent.state}`}>
-          <StateIcon state={agent.state} />
-          {subagentStateLabels[agent.state]}
+      <div className="subagent-profile">
+        <SubagentAvatar agent={agent} size="large" />
+        <div className="subagent-profile-copy">
+          <h2>{name}</h2>
+          {!!metadata.length && <p>{metadata.join(" · ")}</p>}
+        </div>
+        <span className={`subagent-state ${state}`}>
+          <StateIcon state={state} />
+          {translate(...subagentStateLabels[state])}
         </span>
-        {(detail.model || detail.reasoningEffort) && (
-          <span>{[detail.model, detail.reasoningEffort].filter(Boolean).join(" · ")}</span>
-        )}
       </div>
-      <h3>{translate("任务", "Task")}</h3>
-      <p className="subagent-task">
-        {detail.task ||
-          translate("Agent 未提供任务内容。", "Subagents have not provided task content.")}
-      </p>
-      {loading && <p role="status">{translate("正在读取完整记录…", "Reading full record…")}</p>}
-      {error && (
-        <div role="alert">
+      <section className="subagent-detail-section">
+        <h3>{translate("任务", "Task")}</h3>
+        {task ? (
+          <p className="subagent-task">{task}</p>
+        ) : (
+          <p className="subagents-empty" role={loadingRecord ? "status" : undefined}>
+            {loadingRecord
+              ? translate("正在读取任务…", "Reading task…")
+              : translate("暂无任务内容。", "No task details available.")}
+          </p>
+        )}
+      </section>
+      {(error || native.error) && (
+        <div className="subagent-detail-section subagent-read-error" role="alert">
           <p>
             {translate("完整记录读取失败：", "Could not read the full record: ")}
-            {error}
+            {error || native.error}
           </p>
           <UiButton className="secondary" onClick={() => setRetry((n) => n + 1)}>
             {translate("重试", "Try again")}
           </UiButton>
         </div>
       )}
-      <h3>{translate("执行结果", "Execution Results")}</h3>
-      {detail.result ? (
-        <MessageMarkdown text={detail.result} />
-      ) : (
-        <p className="subagents-empty">
-          {agent.state === "running"
-            ? translate(
-                "正在执行，返回结果后会实时更新。",
-                "Implementation is ongoing and will be updated in real time upon return.",
-              )
-            : agent.state === "unknown"
-              ? translate(
-                  "尚未收到明确的子智能体结束状态。",
-                  "No clear end state for sub-intelligents has been received.",
-                )
-              : translate("Agent 未返回结果内容。", "Agent did not return the result content.")}
-        </p>
+      {!!activity?.length && (
+        <details className="subagent-detail-section subagent-activity" open={state === "running"}>
+          <summary>
+            <ListTree size={15} aria-hidden="true" />
+            <span>{translate("近期执行记录", "Recent activity")}</span>
+            <small className="subagents-count">{activity.length}</small>
+            <ChevronDown className="subagent-activity-chevron" size={14} aria-hidden="true" />
+          </summary>
+          <ol>
+            {activity.map((entry, index) => {
+              const StepIcon = entry.kind === "tool" ? Terminal : MessageSquareText;
+              return (
+                <li key={index}>
+                  <StepIcon size={13} aria-hidden="true" />
+                  {entry.kind === "tool" ? <code>{entry.text}</code> : <span>{entry.text}</span>}
+                </li>
+              );
+            })}
+          </ol>
+        </details>
       )}
+      <section className="subagent-detail-section">
+        <h3>{translate("执行结果", "Result")}</h3>
+        {result ? (
+          <MessageMarkdown text={result} />
+        ) : (
+          <p className="subagents-empty" role={loadingRecord ? "status" : undefined}>
+            {loadingRecord
+              ? translate("正在读取结果…", "Reading result…")
+              : state === "running"
+                ? translate("正在等待执行结果。", "Waiting for the result.")
+                : translate("暂无执行结果。", "No result available.")}
+          </p>
+        )}
+      </section>
     </div>
   );
 }

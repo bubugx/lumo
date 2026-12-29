@@ -5,6 +5,7 @@ import type { LumoPluginSource } from "@lumo/protocol/lumo";
 export type Page =
   | "workbench"
   | "team"
+  | "teams"
   | "agents"
   | "models"
   | "resources"

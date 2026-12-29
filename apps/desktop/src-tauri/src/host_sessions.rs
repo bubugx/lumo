@@ -388,7 +388,6 @@ pub(crate) fn commit_change(
     }, Projection::Delta)
 }
 
-#[cfg(not(feature = "desktop"))]
 pub(crate) fn commit_session_settings(
     tx: &Transaction<'_>,
     command: &str,
@@ -404,6 +403,33 @@ pub(crate) fn commit_session_settings(
         archive: Default::default(),
         relocate: Default::default(),
     }, Projection::Delta)
+}
+
+pub(crate) fn set_permission_on(
+    tx: &Transaction<'_>,
+    session: &str,
+    snapshot: &Value,
+    mode: crate::types::PermissionMode,
+) -> Result<(Option<StoredEvent>, bool), String> {
+    let current = snapshot["sessions"].as_array().into_iter().flatten()
+        .find(|value| value["id"] == session && !value["archivedAt"].is_number())
+        .ok_or("会话已移除或归档，请重新选择")?;
+    let permission = json!(mode);
+    let event = if current["permissionMode"] != permission {
+        commit_session_settings(
+            tx,
+            &uuid::Uuid::new_v4().to_string(),
+            session,
+            snapshot,
+            json!({"permissionMode":permission}),
+            true,
+        )?.event
+    } else {
+        None
+    };
+    let task_changed = crate::task_inbox::set_session_permission_on(tx, session, mode)?;
+    crate::host_queue_runtime::set_pending_permission_on(tx, current, mode)?;
+    Ok((event, task_changed))
 }
 
 #[cfg(not(feature = "desktop"))]

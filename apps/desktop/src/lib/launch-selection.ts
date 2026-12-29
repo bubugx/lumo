@@ -29,7 +29,9 @@ export function detectedLaunchAgents(state: Pick<LaunchState, "agents" | "detect
   const detections = new Map(state.detections.map((item) => [item.id, item]));
   return state.agents.flatMap((agent) => {
     const detection = detections.get(agent.id);
-    return detection?.installed ? [{ agent, detection }] : [];
+    return detection && (detection.installed || detection.desktopBundle)
+      ? [{ agent, detection }]
+      : [];
   });
 }
 
@@ -59,7 +61,14 @@ export function inspectLaunchSelection(
   if (!detection?.installed)
     return {
       state: "install",
-      reason: t("请先安装或检测 {0}。", "Install {0} or check its connection.", agent.name),
+      reason: detection?.desktopBundle
+        ? agentStatusText(detection.detail) ||
+          t(
+            "已找到 {0} 桌面版，请安装兼容的连接组件。",
+            "Found the {0} desktop app. Install a compatible connection component.",
+            agent.name,
+          )
+        : t("请先安装或检测 {0}。", "Install {0} or check its connection.", agent.name),
     };
   if (detection.readiness === "unavailable")
     return {

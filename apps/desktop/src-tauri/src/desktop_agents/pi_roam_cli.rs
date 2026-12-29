@@ -19,10 +19,10 @@ pub(crate) fn native_agent(agent: &Agent) -> bool {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
-    if !matches!(
-        filename,
-        "pi-roam" | "pi-roam.cmd" | "pi-roam.js" | "pi-roam.exe"
-    ) {
+    if !["pi-roam", "pi-roam.cmd", "pi-roam.js", "pi-roam.exe"]
+        .iter()
+        .any(|name| filename == *name || (cfg!(windows) && filename.eq_ignore_ascii_case(name)))
+    {
         return false;
     }
     let mut args = agent.args.iter();
@@ -35,20 +35,57 @@ pub(crate) fn native_agent(agent: &Agent) -> bool {
     true
 }
 
+fn valid_package(root: &Path) -> bool {
+    let Some(metadata) = std::fs::read(root.join("package.json"))
+        .ok()
+        .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
+    else {
+        return false;
+    };
+    metadata["name"] == "@earendil-works/pi-roam"
+        && root.join("dist/pi-roam.js").is_file()
+        && root.join("dist/src/api/v1/index.js").is_file()
+}
+
 fn package_for(command: &str) -> Option<PathBuf> {
     let command = dunce::canonicalize(command).ok()?;
     let parent = command.parent()?;
-    command.ancestors().skip(1).map(Path::to_owned).chain([
-        parent.join("node_modules/@earendil-works/pi-roam"),
-        parent.parent()?.join("lib/node_modules/@earendil-works/pi-roam"),
-    ]).find_map(|root| {
-        let metadata: Value =
-            serde_json::from_slice(&std::fs::read(root.join("package.json")).ok()?).ok()?;
-        (metadata["name"] == "@earendil-works/pi-roam"
-            && root.join("dist/pi-roam.js").is_file()
-            && root.join("dist/src/api/v1/index.js").is_file())
-        .then(|| root.to_owned())
-    })
+    command
+        .ancestors()
+        .skip(1)
+        .map(Path::to_owned)
+        .chain([
+            parent.join("node_modules/@earendil-works/pi-roam"),
+            parent
+                .parent()?
+                .join("lib/node_modules/@earendil-works/pi-roam"),
+        ])
+        .find(|root| valid_package(root))
+}
+
+#[cfg(windows)]
+#[path = "pi_roam_windows.rs"]
+mod windows;
+
+fn runtime_for(command: &str, search: &str) -> Result<(PathBuf, String), String> {
+    #[cfg(windows)]
+    if let Some(runtime) = windows::installer_runtime(Path::new(command))? {
+        return Ok(runtime);
+    }
+    let package =
+        package_for(command).ok_or("指定入口不是完整的官方 Pi Roam CLI，请检查安装目录。")?;
+    let node = Path::new(command)
+        .parent()
+        .and_then(|parent| {
+            crate::executable_candidate(&parent.join(if cfg!(windows) {
+                "node.exe"
+            } else {
+                "node"
+            }))
+        })
+        .or_else(|| crate::resolve_command("node", search))
+        .ok_or("Pi Roam CLI 需要 Node.js 26.15.1 或更新版本。")?;
+    Ok((package, node))
 }
 
 pub(crate) async fn prepare(agent: &mut Agent, base: &str) -> Result<String, String> {
@@ -68,19 +105,7 @@ pub(crate) async fn prepare(agent: &mut Agent, base: &str) -> Result<String, Str
         }
         return Err("找不到指定的 Pi Roam CLI，请检查可执行文件路径。".into());
     };
-    let package =
-        package_for(&command).ok_or("指定入口不是完整的官方 Pi Roam CLI，请检查安装目录。")?;
-    let node = Path::new(&command)
-        .parent()
-        .and_then(|parent| {
-            crate::executable_candidate(&parent.join(if cfg!(windows) {
-                "node.exe"
-            } else {
-                "node"
-            }))
-        })
-        .or_else(|| crate::resolve_command("node", &search))
-        .ok_or("Pi Roam CLI 需要 Node.js 26.15.1 或更新版本。")?;
+    let (package, node) = runtime_for(&command, &search)?;
     let mut probe = Command::new(&node);
     probe
         .arg(package.join("dist/pi-roam.js"))
@@ -113,7 +138,9 @@ pub(crate) async fn detect(agent: &Agent, path: &str) -> Value {
     let mut launch = agent.clone();
     let search = match prepare(&mut launch, path).await {
         Ok(search) => search,
-        Err(error) => return json!({"id":agent.id,"installed":false,"readiness":"unavailable","detail":error}),
+        Err(error) => {
+            return json!({"id":agent.id,"installed":false,"readiness":"unavailable","detail":error})
+        }
     };
     let bundled = crate::resolve_command(&agent.command, &search).is_none();
     match crate::cli_install::probe::verify_acp(&launch, &search).await {

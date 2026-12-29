@@ -77,7 +77,12 @@ where
             return Err(error);
         };
         let server = servers.remove(index);
-        p.emit("notice", json!({"message":crate::mcp::unavailable(&server, "当前 Agent 无法连接此服务")}));
+        let message = if p.request.agent.id == "kimi" {
+            "Kimi 聊天版不支持自定义 MCP。请切换到 Kimi Code（kimi acp），Lumo 会在 Kimi Code 中接入 MCP 和 Skill。"
+        } else {
+            "当前 Agent 无法连接此服务"
+        };
+        p.emit("notice", json!({"message":crate::mcp::unavailable(&server, message)}));
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]

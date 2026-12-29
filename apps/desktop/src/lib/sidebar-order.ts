@@ -40,3 +40,14 @@ export function retainRunningSessionOrders<S extends { id: string; busy: boolean
   }
   return next;
 }
+
+export function moveVisibleIds(order: string[], visible: string[], from: number, to: number) {
+  if (from < 0 || to < 0 || from >= visible.length || to >= visible.length || from === to) {
+    return order;
+  }
+  const reordered = [...visible];
+  reordered.splice(to, 0, reordered.splice(from, 1)[0]);
+  const present = new Set(visible);
+  let index = 0;
+  return order.map((id) => (present.has(id) ? reordered[index++] : id));
+}
