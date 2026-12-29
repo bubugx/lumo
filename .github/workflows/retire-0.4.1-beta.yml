@@ -1,4 +1,4 @@
-name: Retire 0.4.1 beta downloads
+name: Deploy the stable download page
 
 on:
   push:
@@ -6,29 +6,20 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
-  group: client-release
+  group: lumo-production-site-deploy
   cancel-in-progress: false
 
 jobs:
-  retire:
+  website:
     if: github.repository == 'bubugx/lumo'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: write
-      issues: write
-      pull-requests: read
+    timeout-minutes: 15
     env:
-      LUMO_DEPLOY_HOST: ${{ secrets.LUMO_DEPLOY_HOST }}
-      LUMO_DEPLOY_ADMIN: ${{ secrets.LUMO_DEPLOY_ADMIN }}
-      LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
-      LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
-      LUMO_GITHUB_REPOSITORY: ${{ github.repository }}
-      LUMO_RELEASE_SHA: 5e21c13f9a831d9af565e73d84525dec2e883a4f
-      LUMO_CLIENT_OUTPUT: work/published-release
+      DEPLOY_HOST: ${{ secrets.LUMO_DEPLOY_HOST }}
+      VITE_LUMO_API: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+      VITE_LUMO_ADMIN_URL: ${{ format('{0}/admin/', vars.LUMO_PUBLIC_ORIGIN) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,66 +28,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: pnpm --filter @lumo/server... install --prod --frozen-lockfile --ignore-scripts --config.node-linker=isolated
-      - name: Configure the production deployment identity
-        env:
-          DEPLOY_KEY: ${{ secrets.LUMO_DEPLOY_SSH_KEY }}
-          KNOWN_HOSTS: ${{ secrets.LUMO_DEPLOY_KNOWN_HOSTS }}
-        run: |
-          set -euo pipefail
-          : "${DEPLOY_KEY:?Set LUMO_DEPLOY_SSH_KEY}"
-          : "${KNOWN_HOSTS:?Set LUMO_DEPLOY_KNOWN_HOSTS}"
-          umask 077
-          install -m 700 -d "$HOME/.ssh"
-          printf '%s\n' "$DEPLOY_KEY" > "$HOME/.ssh/id_ed25519"
-          printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
-          printf 'Host *\n  BatchMode yes\n  StrictHostKeyChecking yes\n  IdentitiesOnly yes\n' > "$HOME/.ssh/config"
-      - name: Sync and verify the published stable release
-        env:
-          GH_TOKEN: ${{ secrets.LUMO_RELEASE_TOKEN || github.token }}
-        run: pnpm run release --tag v0.4.1 --verify
-      - name: Verify that the stable feed upgrades the beta
-        run: |
-          node --input-type=module <<'JS'
-          import assert from "node:assert/strict";
-          const origin = process.env.LUMO_PUBLIC_ORIGIN;
-          const read = async (path) => {
-            const response = await fetch(new URL(path, origin), { signal: AbortSignal.timeout(15000) });
-            assert.equal(response.status, 200, path);
-            return response.json();
-          };
-          const preview = await read("/downloads/preview.json");
-          assert.ok(preview.artifacts.every((item) => item.version !== "0.4.1-beta"));
-          for (const platform of ["darwin/aarch64", "darwin/x86_64", "windows/x86_64"]) {
-            const update = await read(`/v1/client-updates/${platform}/0.4.1-beta`);
-            assert.equal(update.version, "0.4.1");
-            assert.ok(update.signature);
-          }
-          JS
-      - if: always()
-        run: rm -f "$HOME/.ssh/id_ed25519"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: beta-retirement-verification
-          path: work/published-release/distribution-verification.json
-          if-no-files-found: ignore
-
-  deploy:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    if: github.repository == 'bubugx/lumo'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
           cache: pnpm
-      - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @lumo/web run build
       - name: Configure the existing deployment SSH identity and host keys
         env:
           DEPLOY_KEY: ${{ secrets.LUMO_DEPLOY_SSH_KEY }}
@@ -110,89 +44,56 @@ jobs:
           printf '%s\n' "$DEPLOY_KEY" > "$HOME/.ssh/id_ed25519"
           printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           printf 'Host *\n  BatchMode yes\n  StrictHostKeyChecking yes\n  IdentitiesOnly yes\n' > "$HOME/.ssh/config"
-      - name: Deploy website, admin, mobile web, and API
+      - name: Stage hashed assets and switch the website index
         env:
-          GH_TOKEN: ${{ github.token }}
-          LUMO_GITHUB_REPOSITORY: ${{ github.repository }}
-          LUMO_DEPLOY_HOST: ${{ secrets.LUMO_DEPLOY_HOST }}
-          LUMO_DEPLOY_ADMIN: ${{ secrets.LUMO_DEPLOY_ADMIN }}
-          LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
-          LUMO_RELEASE: site-0.4.1-beta-retired
+          TARGET: site-beta-retirement-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
-          node --input-type=module <<'NODE'
-          import { spawnSync } from 'node:child_process';
-          import { isIPv4 } from 'node:net';
-          const tlsIP = process.env.LUMO_DEPLOY_HOST?.split('@').at(-1);
-          const tlsDomain = new URL(process.env.LUMO_PUBLIC_ORIGIN).hostname;
-          if (!isIPv4(tlsIP) || !/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(tlsDomain))
-            throw Error('Expected a deployment IP and public TLS domain');
-          const result = spawnSync('pnpm', ['run', 'deploy', '--validation', 'auto'], {
-            env: { ...process.env, LUMO_TLS_IP: tlsIP, LUMO_TLS_DOMAIN: tlsDomain },
-            stdio: 'inherit',
-          });
-          if (result.error) throw result.error;
-          process.exitCode = result.status ?? 1;
-          NODE
-      - name: Verify public HTML, guide assets, and API routes
-        env:
-          LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
-          LUMO_RELEASE: site-0.4.1-beta-retired
-        run: |
-          node --input-type=module <<'NODE'
-          import assert from 'node:assert/strict';
-          import { createHash } from 'node:crypto';
-          import { readFile, readdir, writeFile } from 'node:fs/promises';
-          const origin = new URL(process.env.LUMO_PUBLIC_ORIGIN);
-          const stage = 'work/deploy/' + process.env.LUMO_RELEASE;
-          const request = (path) => fetch(new URL(path, origin), {signal: AbortSignal.timeout(18000)});
-          const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
-          const checked = [];
-          async function matchFile(route, file) {
-            const response = await request(route);
-            assert.equal(response.status, 200, route);
-            assert.equal(sha(Buffer.from(await response.arrayBuffer())), sha(await readFile(stage+'/'+file)), route);
-            checked.push(route);
-          }
-          const health = await request('/health');
-          assert.equal(health.status, 200);
-          assert.equal((await health.json()).ok, true);
-          checked.push('/health');
-          assert.equal((await request('/v1/admin/analytics')).status, 401);
-          checked.push('/v1/admin/analytics rejects anonymous requests');
-          const expected = JSON.parse(await readFile(stage+'/apps/server/scripts/official-package.json','utf8'));
-          const {plugins} = await (await request('/v1/plugins')).json();
-          for (const {name,version} of expected) {
-            assert.ok(plugins.some((plugin) => plugin.packageName === name && plugin.version === version && plugin.official));
-          }
-          checked.push(expected.length + ' official plugin versions');
-          await matchFile('/', 'apps/web/dist/index.html');
-          await matchFile('/docs/guide/team-tasks', 'apps/web/dist/index.html');
-          await matchFile('/admin/', 'apps/admin/dist/index.html');
-          await matchFile('/mobile/', 'apps/mobile/dist/index.html');
-          const assets = (await readdir(stage+'/apps/web/dist/assets')).filter((name) => /^team-task-.+\.webp$/.test(name));
-          assert.equal(assets.length, 6);
-          await Promise.all(assets.map((name) => matchFile('/assets/'+name, 'apps/web/dist/assets/'+name)));
-          for (const route of ['/v1/relay','/v1/edge-relay']) {
-            const socket = new WebSocket(new URL(route, origin).href.replace(/^https:/,'wss:'));
-            try {
-              await new Promise((resolve, reject) => {
-                const timeout = setTimeout(() => reject(Error('WebSocket connect timeout: ' + route)), 12000);
-                socket.addEventListener('open', () => { clearTimeout(timeout); resolve(); }, {once:true});
-                socket.addEventListener('error', () => { clearTimeout(timeout); reject(Error('WebSocket connect failed: ' + route)); }, {once:true});
-              });
-            } finally { socket.close(); }
-            checked.push(route + ' WebSocket upgrade');
-          }
-          await writeFile(stage+'/public-verification.json', JSON.stringify({passed:true, checks:checked},null,2)+'\n');
-          console.log(checked);
-          NODE
-      - name: Remove the deployment identity
-        if: always()
+          set -euo pipefail
+          dist=apps/web/dist
+          expected_index=$(curl -fsS --max-time 30 "$VITE_LUMO_API/" | sha256sum | cut -d' ' -f1)
+          new_index=$(sha256sum "$dist/index.html" | cut -d' ' -f1)
+          [[ "$expected_index" =~ ^[a-f0-9]{64}$ && "$new_index" =~ ^[a-f0-9]{64}$ ]]
+          (cd "$dist" && find assets -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          tar -czf entry.tar.gz -C "$dist" index.html SHA256SUMS assets
+          ssh "$DEPLOY_HOST" "mkdir -m 755 '/opt/lumo/shared/incoming/$TARGET'"
+          for attempt in 1 2 3; do
+            if scp -q -o ServerAliveInterval=20 -o ServerAliveCountMax=6 entry.tar.gz "$DEPLOY_HOST:/opt/lumo/shared/incoming/$TARGET/entry.tar.gz"; then
+              break
+            fi
+            [[ "$attempt" -lt 3 ]] || exit 1
+            sleep 5
+          done
+          ssh "$DEPLOY_HOST" bash -s -- "$TARGET" "$expected_index" "$new_index" <<'SSH'
+          set -euo pipefail
+          umask 022
+          stage="/opt/lumo/shared/incoming/$1"
+          old=$2
+          new=$3
+          cd "$stage"
+          tar --no-same-owner -xzf entry.tar.gz
+          sha256sum --quiet -c SHA256SUMS
+          test "$(sha256sum index.html | cut -d' ' -f1)" = "$new"
+          exec 9>/opt/lumo/shared/.publish-website.lock
+          flock -x 9
+          live="$(readlink -f /opt/lumo/current)/apps/web/dist"
+          test "$(sha256sum "$live/index.html" | cut -d' ' -f1)" = "$old"
+          find assets -type f -print0 | while IFS= read -r -d '' file; do
+            if [[ -e "$live/$file" ]]; then cmp --silent "$file" "$live/$file"; fi
+          done
+          find assets -type f -print0 | while IFS= read -r -d '' file; do
+            if [[ ! -e "$live/$file" ]]; then
+              install -D -m 644 "$file" "$live/$file.part"
+              mv -T "$live/$file.part" "$live/$file"
+            fi
+          done
+          (cd "$live" && sha256sum --quiet -c "$stage/SHA256SUMS")
+          install -m 644 "$live/index.html" "$stage/index.previous.html"
+          test "$live" = "$(readlink -f /opt/lumo/current)/apps/web/dist"
+          install -m 644 index.html "$live/index.html.part"
+          mv -T "$live/index.html.part" "$live/index.html"
+          SSH
+          live_index=$(curl -fsS --max-time 30 "$VITE_LUMO_API/download" | sha256sum | cut -d' ' -f1)
+          test "$live_index" = "$new_index"
+          curl -fsS --max-time 20 "$VITE_LUMO_API/health" >/dev/null
+      - if: always()
         run: rm -f "$HOME/.ssh/id_ed25519"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: lumo-production-deployment
-          path: work/deploy/site-0.4.1-beta-retired/*.json
-          if-no-files-found: ignore
-          retention-days: 30
