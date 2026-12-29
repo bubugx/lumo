@@ -419,8 +419,14 @@ fn windows_relative<'a>(path: &'a std::path::Path, root: &std::path::Path) -> Op
     for expected in roots {
         let actual = parts.next()?;
         if actual != expected {
-            if !actual.as_os_str().eq_ignore_ascii_case(expected.as_os_str()) {
-                return None;
+            let (a, b) = (actual.as_os_str(), expected.as_os_str());
+            if !a.eq_ignore_ascii_case(b) {
+                // Unicode case mappings can expand (ß -> SS). They only select
+                // candidates; the real directory identity is checked below.
+                let (a, b) = (a.to_str()?, b.to_str()?);
+                if (a.is_ascii() && b.is_ascii()) || a.to_uppercase() != b.to_uppercase() {
+                    return None;
+                }
             }
             case_differs = true;
         }
@@ -576,6 +582,31 @@ mod collaboration_path_tests {
             assert!(super::rebase_project_file(&mapped.unwrap(), source, copy).is_none());
             assert!(super::rebase_project_file(r"\\server\share-old\project\new.txt", source, copy).is_none());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unicode_root_aliases_require_the_same_directory_for_pending_files() {
+        use std::fs;
+        let temp = std::env::temp_dir().join(format!("lumo-unicode-{}", uuid::Uuid::new_v4()));
+        let copy = temp.join("copy");
+        for (source, alias) in [("Équipe", "équipe"), ("Straße", "STRASSE"), ("Équipe", "équipe-old")] {
+            let source = temp.join(source);
+            let alias = temp.join(alias);
+            fs::create_dir_all(&source).unwrap();
+            fs::create_dir_all(&alias).unwrap();
+            let pending = alias.join("out").join("new.txt");
+            let mapped = super::rebase_project_file(
+                pending.to_str().unwrap(), source.to_str().unwrap(), copy.to_str().unwrap(),
+            );
+            // Case-sensitive volumes can hold both spellings as separate directories.
+            if fs::canonicalize(&source).unwrap() == fs::canonicalize(&alias).unwrap() {
+                assert_eq!(mapped.as_deref(), copy.join("out").join("new.txt").to_str());
+            } else {
+                assert!(mapped.is_none());
+            }
+        }
+        fs::remove_dir_all(temp).unwrap();
     }
 
     #[cfg(windows)]
