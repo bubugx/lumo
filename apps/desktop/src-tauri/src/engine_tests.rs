@@ -15,6 +15,8 @@ mod a2a_stream;
 mod acp_history;
 #[path = "engine_tests/mcp_approval.rs"]
 mod mcp_approval;
+#[path = "engine_tests/codex_file_approval.rs"]
+mod codex_file_approval;
 #[path = "engine_tests/dispatch.rs"]
 mod dispatch;
 #[path = "engine_tests/draft_pool.rs"]

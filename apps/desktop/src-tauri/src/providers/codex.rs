@@ -346,6 +346,21 @@ impl ProviderAdapter for Codex {
             if p.reused_thread.is_some() && expected.is_empty() && v["method"] == "turn/completed" {
                 return;
             }
+            // Only correlate notifications after the thread and turn filters.
+            // Keep the same display metadata on the pending host request and UI event.
+            if method == "item/fileChange/requestApproval" && v.get("id").is_some() {
+                let preview = p.codex_file_previews.lock().unwrap().take(data);
+                if let Some(mut preview) = preview {
+                    let mut request = v;
+                    for secret in &p.model_header_secrets {
+                        preview = preview.replace(secret, "[redacted]");
+                    }
+                    request["params"]["fileChangePreview"] = json!(p.redact_response_text(preview));
+                    request["params"]["approvalMethod"] = json!("item/fileChange/requestApproval");
+                    handle_client_request(&p, &request).await;
+                    return;
+                }
+            }
             if handle_client_request(&p, &v).await {
                 return;
             }
@@ -365,6 +380,9 @@ impl ProviderAdapter for Codex {
                 }
                 "item/started" | "item/completed" => {
                     let item = &data["item"];
+                    if item["type"] == "fileChange" {
+                        p.codex_file_previews.lock().unwrap().observe(method, data, &p.request.cwd);
+                    }
                     if item["type"] == "contextCompaction" {
                         p.emit("compaction", json!({"active":method=="item/started"}));
                     }
@@ -396,6 +414,9 @@ impl ProviderAdapter for Codex {
                         }
                         p.emit("tool", item);
                     }
+                }
+                "item/fileChange/patchUpdated" => {
+                    p.codex_file_previews.lock().unwrap().observe(method, data, &p.request.cwd);
                 }
                 "turn/started" => {
                     *p.turn.lock().await = data["turn"]["id"].as_str().unwrap_or("").into();
