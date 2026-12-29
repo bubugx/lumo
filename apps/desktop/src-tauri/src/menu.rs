@@ -392,7 +392,7 @@ pub fn action(app: &AppHandle, id: &str) {
             let _ = crate::focus_main(app.clone());
         }
         "pet" => {
-            let _ = crate::show_pet(app.clone());
+            crate::request_pet(app.clone());
         }
         _ => {
             if let Some(main) = app.get_webview_window("main") {

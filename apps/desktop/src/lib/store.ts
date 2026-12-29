@@ -89,6 +89,7 @@ const agentDetector = createAgentDetector({
 });
 /** Setup needs the actual failure, while background detection retains its notifications. */
 export const refreshAgentDetections = () => agentDetector.refresh();
+export const invalidateAgentDetections = () => agentDetector.invalidate();
 let applyingReplayableOutput = false;
 const replayableOutputKinds = new Set([
   // These receipts are already committed in the host outbox, even when the

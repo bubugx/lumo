@@ -118,6 +118,9 @@ fn git_index(cwd: &Path, args: &[&str], index: Option<&Path>) -> Result<String, 
         // Git errors can contain remote URLs or local configuration values.
         // Return the operation and keep private diagnostics out of events.
         let _ = err;
+        if args == ["rev-parse", "--show-toplevel"] {
+            return Err("无法确认 Git 仓库根目录，请检查项目或上级目录的 .git 和访问权限".into());
+        }
         return Err(format!(
             "Git 协作操作未完成（{}）；请检查工作副本或冲突",
             args.first().unwrap_or(&"git")
@@ -245,6 +248,46 @@ pub(super) fn retain(cwd: &Path, namespace: &str, commit: &str) -> Result<(), St
     Ok(())
 }
 
+/// A placeholder in a parent directory must not hide a real repository farther up.
+/// Leave gitfiles, links and the project's own marker to Git, even if malformed.
+pub(crate) fn requires_isolation(cwd: &Path) -> Result<bool, String> {
+    const INACCESSIBLE: &str = "无法检查项目或上级目录的 .git，请核对访问权限";
+    for directory in cwd.ancestors() {
+        let marker = directory.join(".git");
+        let info = match fs::symlink_metadata(&marker) {
+            Ok(info) => info,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(INACCESSIBLE.into()),
+        };
+        if directory != cwd && ordinary_directory(&info) {
+            let mut entries = fs::read_dir(&marker).map_err(|_| INACCESSIBLE)?;
+            if entries
+                .next()
+                .transpose()
+                .map_err(|_| INACCESSIBLE)?
+                .is_none()
+            {
+                continue;
+            }
+        }
+        root(cwd)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn ordinary_directory(info: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    info.is_dir()
+}
+
 pub(crate) fn root(cwd: &Path) -> Result<PathBuf, String> {
     let root = PathBuf::from(git(cwd, &["rev-parse", "--show-toplevel"])?);
     let requested = dunce::canonicalize(cwd).map_err(|_| "项目目录不可访问")?;
@@ -264,4 +307,93 @@ pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     file.write_all(bytes)
         .and_then(|_| file.sync_all())
         .map_err(|_| "无法保存不可变成果文件".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_team::tests::TestRoot;
+
+    fn sandbox() -> TestRoot {
+        let path = std::env::temp_dir().join(format!("lumo-workcopy-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&path).unwrap();
+        TestRoot(path)
+    }
+
+    #[test]
+    fn only_empty_ancestor_markers_allow_plain_projects() {
+        let parent = sandbox();
+        let project = parent.join("资料 project");
+        fs::create_dir(&project).unwrap();
+        assert!(!requires_isolation(&project).unwrap());
+        fs::create_dir(parent.join(".git")).unwrap();
+        assert!(!requires_isolation(&project).unwrap());
+        assert!(requires_isolation(&parent).unwrap_err().contains(".git"));
+        fs::write(parent.join(".git/config"), "broken").unwrap();
+        assert!(requires_isolation(&project).unwrap_err().contains(".git"));
+    }
+
+    #[test]
+    fn placeholder_does_not_bypass_outer_repository() {
+        let repo = sandbox();
+        git(&repo, &["init", "--quiet"]).unwrap();
+        assert!(requires_isolation(&repo).unwrap());
+        let project = repo.join("nested/project");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir(repo.join("nested/.git")).unwrap();
+        assert!(requires_isolation(&project)
+            .unwrap_err()
+            .contains("仓库根目录"));
+    }
+
+    #[test]
+    fn linked_worktrees_keep_isolation_and_broken_gitfiles_fail_closed() {
+        let parent = sandbox();
+        let repo = parent.join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "--quiet"]).unwrap();
+        git(&repo, &["commit", "--allow-empty", "-m", "base"]).unwrap();
+        git(&repo, &["worktree", "add", "--detach", "../linked"]).unwrap();
+        let linked = parent.join("linked");
+        assert!(linked.join(".git").is_file());
+        assert!(requires_isolation(&linked).unwrap());
+        fs::write(parent.join(".git"), "broken").unwrap();
+        assert!(requires_isolation(&parent).unwrap_err().contains(".git"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_to_an_empty_ancestor_marker_is_not_a_placeholder() {
+        let parent = sandbox();
+        let project = parent.join("project");
+        fs::create_dir(&project).unwrap();
+        let empty = parent.join("empty");
+        fs::create_dir(&empty).unwrap();
+        std::os::unix::fs::symlink(empty, parent.join(".git")).unwrap();
+        assert!(requires_isolation(&project).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_ancestor_marker_cannot_be_treated_as_empty() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY,
+        };
+        let parent = sandbox();
+        let project = parent.join("project");
+        let marker = parent.join(".git");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir(&marker).unwrap();
+        let _lock = fs::OpenOptions::new()
+            .read(true)
+            .access_mode(FILE_LIST_DIRECTORY)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&marker)
+            .unwrap();
+        assert!(requires_isolation(&project)
+            .unwrap_err()
+            .contains("访问权限"));
+    }
 }

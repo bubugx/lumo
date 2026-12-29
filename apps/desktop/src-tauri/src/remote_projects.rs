@@ -246,6 +246,7 @@ mod tests {
         assert_eq!(store.replay(0, None, 10).unwrap().events.len(), 1);
         let remote_view = list_host(&file, &store, false).unwrap();
         assert!(remote_view["projects"][0].get("path").is_none());
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
