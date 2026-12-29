@@ -145,8 +145,7 @@ pub(super) fn prepare(
             identity: member.identity.clone(),
         })
         .collect();
-    let workcopy_policy = if crate::git_worktree::worktree_git_directory(cwd).is_some() {
-        host_team::workcopy::root(cwd)?;
+    let workcopy_policy = if host_team::workcopy::requires_isolation(cwd)? {
         Some("git-task-isolated".into())
     } else {
         None
