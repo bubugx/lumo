@@ -109,13 +109,17 @@ export function approvalDetails(title: string, input: unknown) {
   ];
   const toolTitle = text(tool.title);
   const reason = text(params.reason ?? args.description);
+  const filePreview =
+    params.approvalMethod === "item/fileChange/requestApproval"
+      ? text(params.fileChangePreview)
+      : "";
   const target = text(args.url ?? args.pattern);
   const fallback = !title || title.includes("/request") ? "授权 Agent 操作" : title;
   return {
     title:
       operation || (command ? "执行命令" : scopes.length ? "授予额外权限" : toolTitle || fallback),
     description: [
-      ...new Set([toolTitle, reason, target, ...paths, ...scopes].filter(Boolean)),
+      ...new Set([filePreview, toolTitle, reason, target, ...paths, ...scopes].filter(Boolean)),
     ].join("\n"),
     command,
   };

@@ -542,9 +542,13 @@ pub(crate) fn approval_data(record: &Value) -> Value {
         .or_else(|| record["request"].get("input"))
         .cloned()
         .unwrap_or(Value::Null);
+    let file_preview = input["fileChangePreview"]
+        .as_str()
+        .filter(|_| record["method"] == "item/fileChange/requestApproval");
     let title = input["reason"]
         .as_str()
         .or(input["toolCall"]["title"].as_str())
+        .or(file_preview.map(|_| "apply_patch"))
         .or(record["request"]["tool_name"].as_str())
         .unwrap_or("这项操作需要你确认");
     if serde_json::to_vec(&input)
@@ -554,7 +558,12 @@ pub(crate) fn approval_data(record: &Value) -> Value {
     {
         return json!({"title":"审批内容过长，请在电脑端查看","input":{},"truncated":true});
     }
-    json!({"title":title,"input":input,"question":input["questions"].is_array()})
+    let mut data = json!({"title":title,"input":input,"question":input["questions"].is_array()});
+    if let Some(preview) = file_preview {
+        // Direct mobile clients render description without parsing the native request.
+        data["description"] = json!(preview);
+    }
+    data
 }
 fn assistant_work(store: &HostStore, session: &str) -> Result<Value, String> {
     let page = crate::task_inbox::concierge::task_page(store, session, 0, 100)?;
