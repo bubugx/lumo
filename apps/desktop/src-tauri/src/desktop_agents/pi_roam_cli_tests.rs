@@ -1,5 +1,38 @@
 use super::*;
 
+#[test]
+fn explicit_roam_entry_names_follow_platform_case_rules_and_preserve_custom_acp() {
+    let root = std::env::temp_dir().join("Pi install/bin");
+    let mut agent: Agent = serde_json::from_value(json!({
+        "id":"pi-roam", "name":"Pi Roam", "protocol":"acp",
+        "command":root.join("pi-roam.cmd"), "args":["--pi", "work"]
+    }))
+    .unwrap();
+    assert!(Path::new(&agent.command).is_absolute());
+    assert!(native_agent(&agent));
+    for name in [
+        "PI-ROAM.CMD",
+        "Pi-Roam.Cmd",
+        "PI-ROAM.EXE",
+        "Pi-Roam.Js",
+        "PI-ROAM",
+    ] {
+        agent.command = root.join(name).to_string_lossy().into_owned();
+        assert_eq!(native_agent(&agent), cfg!(windows), "{name}");
+    }
+    agent.command = root
+        .join("custom-pi-roam.cmd")
+        .to_string_lossy()
+        .into_owned();
+    assert!(!native_agent(&agent));
+    agent.command = root.join("pi-roam.cmd").to_string_lossy().into_owned();
+    agent.args = vec!["acp".into()];
+    assert!(!native_agent(&agent));
+    agent.args.clear();
+    agent.instance_id = Some("custom".into());
+    assert!(!native_agent(&agent));
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_installer_pairs_the_selected_build_with_its_private_node() {
@@ -45,6 +78,11 @@ fn windows_installer_pairs_the_selected_build_with_its_private_node() {
     for (id, (package, node)) in [("202612251826", old), ("202612291213", new)] {
         select(id);
         let (resolved, exe) = runtime_for(&command, path).unwrap();
+        let explicit = bin.join("PI-ROAM.CMD");
+        assert_eq!(
+            runtime_for(explicit.to_str().unwrap(), path).unwrap(),
+            (resolved.clone(), exe.clone())
+        );
         assert_eq!(resolved, dunce::canonicalize(&package).unwrap());
         assert_eq!(Path::new(&exe), dunce::canonicalize(&node).unwrap());
         std::fs::remove_file(node).unwrap();

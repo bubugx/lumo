@@ -19,10 +19,10 @@ pub(crate) fn native_agent(agent: &Agent) -> bool {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
-    if !matches!(
-        filename,
-        "pi-roam" | "pi-roam.cmd" | "pi-roam.js" | "pi-roam.exe"
-    ) {
+    if !["pi-roam", "pi-roam.cmd", "pi-roam.js", "pi-roam.exe"]
+        .iter()
+        .any(|name| filename == *name || (cfg!(windows) && filename.eq_ignore_ascii_case(name)))
+    {
         return false;
     }
     let mut args = agent.args.iter();
