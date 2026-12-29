@@ -705,3 +705,7 @@ fn business_queue_preserves_clarification_and_external_delivery_lifecycle() {
         0
     );
 }
+
+#[cfg(all(feature = "desktop", windows))]
+#[path = "team_continuation_tests.rs"]
+mod team_continuation;
