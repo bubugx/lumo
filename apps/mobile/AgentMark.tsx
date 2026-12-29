@@ -21,6 +21,7 @@ const logos: Record<string, ImageSourcePropType> = {
   "openclaude.png": require("../desktop/public/agent-logos/openclaude.png"),
   "opencode.png": require("../desktop/public/agent-logos/opencode.png"),
   "pi.png": require("../desktop/public/agent-logos/pi.png"),
+  "pi-roam.png": require("../desktop/public/agent-logos/pi-roam.png"),
   "qwen.png": require("../desktop/public/agent-logos/qwen.png"),
   "zcode.png": require("../desktop/public/agent-logos/zcode.png"),
 };
@@ -41,7 +42,7 @@ export function AgentMark({ agentId, size = 28 }: { agentId?: string; size?: num
         style={{
           width: size,
           height: size,
-          borderRadius: size * 0.15,
+          borderRadius: agentId === "pi-roam" ? 0 : size * 0.15,
           backgroundColor: agentId === "pi" ? "#fff" : undefined,
         }}
       />

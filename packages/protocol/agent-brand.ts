@@ -16,10 +16,13 @@ const brandedAgents = new Set([
   "openclaude",
   "opencode",
   "pi",
+  "pi-roam",
   "qwen",
   "zcode",
 ]);
 
-export function agentLogoFile(id?: string) {
-  return id && brandedAgents.has(id) ? `${id}.png` : undefined;
+export function agentLogoFile(id?: string, preferredFormat: "png" | "svg" = "png") {
+  if (!id || !brandedAgents.has(id)) return;
+  const format = preferredFormat === "svg" && id === "pi-roam" ? "svg" : "png";
+  return `${id}.${format}`;
 }

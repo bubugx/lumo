@@ -138,6 +138,9 @@ pub(crate) async fn refreshed_agent_path(base: &str) -> String {
         .into_owned()
 }
 pub(crate) async fn prepare_agent_launch(agent: &mut Agent, base: &str) -> Result<String, String> {
+    if crate::desktop_agents::pi_roam_cli::native_agent(agent) {
+        return crate::desktop_agents::pi_roam_cli::prepare(agent, base).await;
+    }
     #[cfg(all(feature = "desktop", any(windows, target_os = "macos")))]
     if crate::zcode_desktop::default_agent(agent) {
         let search = refreshed_agent_path(base).await;

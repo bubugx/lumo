@@ -1,6 +1,15 @@
 use super::*;
 use crate::model_selection::codex_default_model;
 use tokio::sync::mpsc;
+#[path = "engine_tests/pi_mcp.rs"]
+mod pi_mcp;
+#[path = "engine_tests/pi_roam.rs"]
+mod pi_roam;
+#[path = "engine_tests/pi_roam_mcp.rs"]
+mod pi_roam_mcp;
+#[cfg(unix)]
+#[path = "engine_tests/pi_roam_path.rs"]
+mod pi_roam_path;
 #[path = "engine_tests/cline_mcp.rs"]
 mod cline_mcp;
 #[path = "engine_tests/desktop_agents.rs"]
@@ -15,6 +24,8 @@ mod a2a_stream;
 mod acp_history;
 #[path = "engine_tests/mcp_approval.rs"]
 mod mcp_approval;
+#[path = "engine_tests/codex_file_approval.rs"]
+mod codex_file_approval;
 #[path = "engine_tests/dispatch.rs"]
 mod dispatch;
 #[path = "engine_tests/draft_pool.rs"]

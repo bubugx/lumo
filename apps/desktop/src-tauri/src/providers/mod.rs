@@ -20,6 +20,7 @@ mod approval;
 mod claude;
 pub(super) use claude::ClaudeStream;
 mod codex;
+pub(super) mod codex_files;
 mod codex_fork;
 mod codex_head;
 pub(super) mod opencode_models;

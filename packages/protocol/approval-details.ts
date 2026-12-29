@@ -68,7 +68,7 @@ export function lumoApproval(input: unknown): LumoApproval | undefined {
   };
 }
 
-export function approvalDetails(title: string, input: unknown) {
+export function approvalDetails(title: string, input: unknown, remote = false) {
   const params = record(input);
   const tool = record(params.toolCall);
   const args = record(tool.rawInput ?? tool.raw_input ?? params.input);
@@ -109,14 +109,55 @@ export function approvalDetails(title: string, input: unknown) {
   ];
   const toolTitle = text(tool.title);
   const reason = text(params.reason ?? args.description);
+  const fileApproval = (params.approvalMethod || title) === "item/fileChange/requestApproval";
+  const filePreview = fileApproval ? text(params.fileChangePreview) : "";
+  const filePaths = fileApproval
+    ? [text(params.path), text(params.file_path), text(params.grantRoot)]
+    : [];
   const target = text(args.url ?? args.pattern);
   const fallback = !title || title.includes("/request") ? "授权 Agent 操作" : title;
+  const unique = (parts: string[]) =>
+    [...new Set(parts.filter((part) => (fileApproval ? part.trim() : part)))].join("\n");
+  const description = unique([
+    filePreview,
+    toolTitle,
+    reason,
+    target,
+    ...filePaths,
+    ...paths,
+    ...scopes,
+  ]);
+  // The desktop relay caps descriptions at 3000 UTF-16 units. Never let a
+  // long reason push the requested write scope off an actionable mobile card.
+  if (
+    remote &&
+    fileApproval &&
+    (description.length > 3000 || new TextEncoder().encode(JSON.stringify(params)).length > 24000)
+  ) {
+    const prioritized = unique([
+      text(params.grantRoot),
+      ...filePaths,
+      filePreview,
+      ...paths,
+      toolTitle,
+      reason,
+      target,
+      ...scopes,
+    ]);
+    return {
+      title: operation || fallback,
+      description:
+        prioritized.length > 3000
+          ? prioritized.slice(0, 2999).replace(/[\uD800-\uDBFF]$/, "") + "…"
+          : prioritized,
+      command,
+      localOnly: true,
+    };
+  }
   return {
     title:
       operation || (command ? "执行命令" : scopes.length ? "授予额外权限" : toolTitle || fallback),
-    description: [
-      ...new Set([toolTitle, reason, target, ...paths, ...scopes].filter(Boolean)),
-    ].join("\n"),
+    description,
     command,
   };
 }

@@ -11,7 +11,7 @@ export function AgentMark({
   size?: number;
 }) {
   if (agent?.avatar) return <Avatar avatar={agent.avatar} name={agent.name} size={size} />;
-  const logo = agentLogoFile(agent?.id);
+  const logo = agentLogoFile(agent?.id, "svg");
   if (logo) {
     return (
       <img
@@ -23,7 +23,7 @@ export function AgentMark({
           width: size,
           height: size,
           objectFit: "contain",
-          borderRadius: size * 0.15,
+          borderRadius: agent?.id === "pi-roam" ? 0 : size * 0.15,
           background: agent?.id === "pi" ? "#fff" : undefined,
         }}
         alt=""

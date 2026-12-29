@@ -8,4 +8,5 @@
 - [Pi icon](https://pi.dev/favicon.svg) from the project site.
 - Cline, CodeBuddy, Cursor, DeepSeek Harness, Gemini CLI, Hermes Agent, Kimi, Kiro, OpenClaude, OpenCode, Qwen Code and ZCode use the published brand artwork distributed in [Orca's Agent icons](https://github.com/stablyai/orca/tree/b9b1e81e65dab4e72fba77459de5e025c84c7164/src/shared/agent-icons).
 
+- [Pi Roam](https://pi.dev/roam) uses the official color SVG distributed in Pi Roam 1.10.0 at `@earendil-works/pi-roam/src/web/public/icons/favicon.svg`. `pi-roam.svg` preserves that artwork; `pi-roam.png` is rendered from it for native mobile image components. The macOS Dock icon adds platform-specific background and shading to the same mark.
 - Kimi Code uses the official Kimi Code Desktop application icon from the [Kimi Code download](https://code.kimi.com/kimi-code/desktop/download/KimiCode-mac-arm64.dmg).

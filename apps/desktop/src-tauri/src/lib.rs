@@ -609,6 +609,9 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
             if a.protocol == "a2a" {
                 return a2a::detection(root.parent().expect("Agent state root"), &a).await;
             }
+            if desktop_agents::pi_roam_cli::native_agent(&a) {
+                return desktop_agents::pi_roam_cli::detect(&a, &path).await;
+            }
             let Some(command) = resolve_command(&a.command, &path) else {
                 #[cfg(any(windows, target_os = "macos"))]
                 if zcode_desktop::default_agent(&a) {

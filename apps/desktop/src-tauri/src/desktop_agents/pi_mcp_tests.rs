@@ -1,0 +1,135 @@
+use super::*;
+
+#[test]
+fn pi_acp_mcp_config_is_private_and_uses_an_explicit_session_extension() {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    let root = crate::data_paths::scratch(&format!("pi-mcp-{}", uuid::Uuid::new_v4())).unwrap();
+    let package = root
+        .path()
+        .join("node_modules/@earendil-works/pi-coding-agent");
+    let bin = package.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("package.json"),
+        r#"{"name":"@earendil-works/pi-coding-agent"}"#,
+    )
+    .unwrap();
+    let pi = bin.join(if cfg!(windows) { "pi.cmd" } else { "pi" });
+    let acp = bin.join(if cfg!(windows) { "pi-acp.cmd" } else { "pi-acp" });
+    let node = bin.join(if cfg!(windows) { "node.exe" } else { "node" });
+    std::fs::write(&pi, "pi").unwrap();
+    std::fs::write(&acp, "pi-acp").unwrap();
+    std::fs::write(&node, "node").unwrap();
+    for file in [&pi, &acp, &node] {
+        #[cfg(unix)]
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(not(unix))]
+        let _ = file;
+    }
+    let req: RunRequest = serde_json::from_value(json!({
+        "runId":"pi-mcp", "sessionId":"pi-mcp", "cwd":root.path(), "prompt":"test",
+        "agent":{"id":"pi","name":"Pi (ACP)","protocol":"acp","command":acp,"args":[],"env":{"PATH":bin}},
+        "mcpServers":[{"name":"probe", "command":"node", "args":["probe.mjs"], "env":{"TOKEN":"secret"}},
+            {"name":"remote", "type":"http", "url":"https://example.com/mcp"}]
+    })).unwrap();
+    let mut command = Command::new("pi-acp");
+    let lease = configure(&mut command, &req, bin.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let env = command.as_std().get_envs().collect::<Vec<_>>();
+    let config = env
+        .iter()
+        .find(|(key, _)| *key == "LUMO_PI_MCP_CONFIG")
+        .and_then(|(_, value)| *value)
+        .unwrap();
+    let config = PathBuf::from(config);
+    let value: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    assert_eq!(value["cwd"], json!(root.path()));
+    assert_eq!(value["servers"][0]["name"], "probe");
+    assert!(value["servers"][0]["env"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|pair| pair["name"] == "TOKEN" && pair["value"] == "secret"));
+    assert!(value["proxySource"]
+        .as_str()
+        .unwrap()
+        .contains("class McpProxy"));
+    let wrapper = env
+        .iter()
+        .find(|(key, _)| *key == "PI_ACP_PI_COMMAND")
+        .and_then(|(_, value)| *value)
+        .unwrap();
+    assert!(Path::new(wrapper).is_file());
+    assert!(std::fs::read_to_string(wrapper)
+        .unwrap()
+        .contains("pi-launch.mjs"));
+    assert!(
+        std::fs::read_to_string(lease.directory.join("extension.mjs"))
+            .unwrap()
+            .contains("registerMcpServer")
+    );
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            std::fs::metadata(&config).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(config.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+}
+
+#[test]
+fn npm_shims_resolve_the_official_js_entry_and_reject_package_escapes() {
+    let root = crate::data_paths::scratch(&format!("pi-npm-{}", uuid::Uuid::new_v4())).unwrap();
+    let command = root.path().join("pi.cmd");
+    let package = root.path().join("node_modules/@earendil-works/pi-coding-agent");
+    std::fs::create_dir_all(package.join("dist")).unwrap();
+    std::fs::write(&command, "npm shim").unwrap();
+    std::fs::write(package.join("package.json"), r#"{"name":"@earendil-works/pi-coding-agent","bin":{"pi":"dist/cli.js"}}"#).unwrap();
+    let entry = package.join("dist/cli.js");
+    std::fs::write(&entry, "console.log('fixture')").unwrap();
+    assert_eq!(installation_for(command.to_str().unwrap()), Some((dunce::canonicalize(&package).unwrap(), dunce::canonicalize(&entry).unwrap())));
+    std::fs::write(package.join("package.json"), r#"{"name":"@earendil-works/pi-coding-agent","bin":{"pi":"../../../pi.cmd"}}"#).unwrap();
+    assert!(installation_for(command.to_str().unwrap()).is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wrapper_runs_the_official_js_entry_with_spaced_paths_and_preserves_arguments() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let root = crate::data_paths::scratch(&format!("pi-wrapper-{}", uuid::Uuid::new_v4())).unwrap();
+    let package = root.path().join("a space/package");
+    let bin = package.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(package.join("package.json"), r#"{"name":"@earendil-works/pi-coding-agent"}"#).unwrap();
+    let entry = bin.join("pi");
+    std::fs::write(&entry, "process.stdout.write(JSON.stringify(process.argv.slice(2)))").unwrap();
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let search = std::env::var("PATH").unwrap();
+    symlink(crate::resolve_command("node", &search).unwrap(), bin.join("node")).unwrap();
+    let request: RunRequest = serde_json::from_value(json!({
+        "runId":"pi-wrapper", "sessionId":"pi-wrapper", "cwd":root.path(), "prompt":"test",
+        "agent":{"id":"pi","name":"Pi","protocol":"acp","command":"pi-acp","args":[],"env":{"PI_ACP_PI_COMMAND":entry}},
+        "mcpServers":[{"name":"probe","command":"node","args":[]}]
+    })).unwrap();
+    let mut command = Command::new("unused");
+    let lease = configure(&mut command, &request, &search).unwrap().unwrap();
+    let wrapper = command.as_std().get_envs().find(|(key,_)| *key == "PI_ACP_PI_COMMAND").unwrap().1.unwrap();
+    let output = Command::new(wrapper).args(["--mode","rpc","two words"]).output().await.unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let args: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(args, json!(["--mode","rpc","two words","--extension",lease.directory.join("extension.mjs")]));
+    let directory = lease.directory.clone();
+    drop(lease);
+    assert!(!directory.exists());
+}

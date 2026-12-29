@@ -2,6 +2,7 @@ use super::*;
 
 fn agent(id: &str) -> Agent {
     let (command, args) = match id {
+        "pi-roam" => ("pi-roam", vec![]),
         "pi" => ("pi-acp", vec![]),
         "cline" => ("cline", vec!["--acp"]),
         "omp" => ("omp", vec!["acp"]),
@@ -20,6 +21,7 @@ fn agent(id: &str) -> Agent {
 fn only_unmodified_builtin_launches_can_reuse_a_desktop_runtime() {
     for id in [
         "pi",
+        "pi-roam",
         "omp",
         "hermes",
         "cline",
@@ -43,7 +45,7 @@ fn only_unmodified_builtin_launches_can_reuse_a_desktop_runtime() {
         let mut custom = original;
         custom.env.insert("CUSTOM_HOME".into(), "/account".into());
         assert!(default_agent(&custom));
-        assert!(guide(&custom).contains("安装管理"));
+        assert!(guide(&custom).contains(if id == "pi-roam" { "官方 Pi Roam" } else { "安装管理" }));
     }
 }
 
@@ -157,6 +159,23 @@ async fn bundled_acp_probe_preserves_flags_and_environment_without_creating_sess
     assert!(crate::cli_install::probe::verify_acp(&a, "/usr/bin:/bin")
         .await
         .is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires an installed Pi Roam desktop application"]
+async fn installed_pi_roam_uses_its_native_bridge_without_an_acp_adapter() {
+    let original = agent("pi-roam");
+    let command = locate(&original).unwrap().expect("installed Pi Roam");
+    let mut launch = original.clone();
+    apply(&mut launch, command).unwrap();
+    assert!(pi_roam::is_bridge(&launch));
+    assert!(launch.command.ends_with(pi_roam::NODE));
+    let detection = detect(&original, "/usr/bin:/bin").await;
+    assert_eq!(detection["installed"], true, "{detection}");
+    assert_eq!(detection["desktopBundle"], true);
+    assert_ne!(detection["readiness"], "unavailable", "{detection}");
+    assert!(!launch.args.iter().any(|arg| arg == "pi-acp"));
 }
 
 #[test]

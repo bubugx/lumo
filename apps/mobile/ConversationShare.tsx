@@ -73,6 +73,7 @@ const agentLogos: Record<string, number> = {
   openclaude: require("../desktop/public/agent-logos/openclaude.png"),
   opencode: require("../desktop/public/agent-logos/opencode.png"),
   pi: require("../desktop/public/agent-logos/pi.png"),
+  "pi-roam": require("../desktop/public/agent-logos/pi-roam.png"),
   qwen: require("../desktop/public/agent-logos/qwen.png"),
   zcode: require("../desktop/public/agent-logos/zcode.png"),
 };
@@ -350,7 +351,7 @@ function ShareMessage({
               <Image
                 source={logo}
                 accessible={false}
-                style={styles.agentLogo}
+                style={[styles.agentLogo, row.agent?.logo === "pi-roam" && { borderRadius: 0 }]}
                 resizeMode="contain"
               />
             ) : (

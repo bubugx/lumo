@@ -1,0 +1,11 @@
+{
+  "title": "apply_patch",
+  "description": "apply_patch (1/1)\n+ docs/资料.txt\nUpdate the guide\ndocs",
+  "question": false,
+  "input": {
+    "approvalMethod": "item/fileChange/requestApproval",
+    "fileChangePreview": "apply_patch (1/1)\n+ docs/资料.txt",
+    "reason": "Update the guide",
+    "grantRoot": "docs"
+  }
+}
