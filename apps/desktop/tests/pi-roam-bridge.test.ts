@@ -81,6 +81,17 @@ it("keeps official Roam separate from the independent ACP adapter", () => {
   expect(AGENTS.find((a) => a.id === "pi")).toMatchObject({ name: "Pi (ACP)", command: "pi-acp" });
 });
 
+it("reads native models/defaults and creates no native session while probing", async () => {
+  const f = await fixture();
+  expect(f.bridge.options()[0]).toMatchObject({
+    currentValue: "provider/flash",
+    options: [{ value: "provider/flash", name: "DeepSeek · Flash" }],
+  });
+  expect(f.bridge.thinking).toBe("high");
+  expect(f.native.create).not.toHaveBeenCalled();
+  await expect(fs.stat(f.root + "/state")).rejects.toThrow();
+});
+
 it("uses Roam's authenticated Windows client for status and login and rejects unproven replies", async () => {
   const root = path.join(tmpdir(), "Pi 测试");
   const status = { kind: "running", version: "1.12.0" };
@@ -100,17 +111,6 @@ it("uses Roam's authenticated Windows client for status and login and rejects un
     [root, login, 5000],
     [root, login, 5000],
   ]);
-});
-
-it("reads native models/defaults and creates no native session while probing", async () => {
-  const f = await fixture();
-  expect(f.bridge.options()[0]).toMatchObject({
-    currentValue: "provider/flash",
-    options: [{ value: "provider/flash", name: "DeepSeek · Flash" }],
-  });
-  expect(f.bridge.thinking).toBe("high");
-  expect(f.native.create).not.toHaveBeenCalled();
-  await expect(fs.stat(f.root + "/state")).rejects.toThrow();
 });
 
 it("installs session-owned MCP and removes its endpoints when closing", async () => {
