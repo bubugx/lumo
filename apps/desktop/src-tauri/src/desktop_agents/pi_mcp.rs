@@ -100,6 +100,24 @@ fn private_write(path: &Path, bytes: &[u8], executable: bool) -> Result<(), Stri
         .map_err(|_| "无法写入 Pi MCP 临时配置。".into())
 }
 
+// cmd.exe cannot start a batch file at MAX_PATH, even when Node and Rust
+// can open the script beside it. Keep normal sessions under the chosen TEMP.
+#[cfg(windows)]
+fn wrapper_parent(parent: PathBuf, session: &str, local: Option<PathBuf>) -> Result<PathBuf, String> {
+    use std::os::windows::ffi::OsStrExt;
+    let fits = |root: &Path| {
+        root.join(session).join("pi.cmd").as_os_str().encode_wide().count() < 260
+    };
+    if fits(&parent) {
+        return Ok(parent);
+    }
+    local
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join("Temp").join("lumo"))
+        .filter(|path| fits(path))
+        .ok_or_else(|| "Pi MCP 启动路径过长，请缩短 Windows 临时目录路径。".into())
+}
+
 pub(crate) fn configure(
     cmd: &mut Command,
     req: &RunRequest,
@@ -127,8 +145,11 @@ pub(crate) fn configure(
         .ok_or("此 Pi CLI 安装方式尚未验证会话级 MCP，请使用官方 npm 安装的 Pi。")?;
     let node = node_for(Path::new(&pi), search).ok_or("Pi MCP 需要 Node.js。")?;
     let parent = crate::data_paths::scratch_root();
+    let session = format!("pi-mcp-{}", uuid::Uuid::new_v4());
+    #[cfg(windows)]
+    let parent = wrapper_parent(parent, &session, std::env::var_os("LOCALAPPDATA").map(PathBuf::from))?;
     fs::create_dir_all(&parent).map_err(|_| "无法创建 Pi MCP 临时目录。")?;
-    let directory = parent.join(format!("pi-mcp-{}", uuid::Uuid::new_v4()));
+    let directory = parent.join(session);
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {

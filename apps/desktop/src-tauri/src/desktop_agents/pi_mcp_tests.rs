@@ -1,5 +1,23 @@
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn windows_wrapper_uses_user_temp_only_when_cmd_cannot_reach_the_batch_file() {
+    use std::os::windows::ffi::OsStrExt;
+    let name = format!("pi-mcp-{}", uuid::Uuid::new_v4());
+    let root = PathBuf::from(r"C:\临时 🐈");
+    let suffix = root.join("x").join(&name).join("pi.cmd");
+    let n = 260 - suffix.as_os_str().encode_wide().count();
+    let short = root.join("a".repeat(n));
+    let long = root.join("a".repeat(n + 1));
+    let local = PathBuf::from(r"C:\本地 用户");
+    assert_eq!(wrapper_parent(short.clone(), &name, Some(local.clone())).unwrap(), short);
+    assert_eq!(wrapper_parent(long.clone(), &name, Some(local.clone())).unwrap(), local.join("Temp/lumo"));
+    assert!(wrapper_parent(long.clone(), &name, None).is_err());
+    assert!(wrapper_parent(long.clone(), &name, Some("relative".into())).is_err());
+    assert!(wrapper_parent(long.clone(), &name, Some(long)).is_err());
+}
+
 #[test]
 fn pi_acp_mcp_config_is_private_and_uses_an_explicit_session_extension() {
     #[cfg(unix)]
