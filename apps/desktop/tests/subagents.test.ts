@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { expandedSubagent, sessionSubagents } from "../src/lib/subagents";
+import { mergeNativeSubagents } from "../src/lib/native-subagents";
 import type { Message, ToolBlock } from "../src/lib/types";
 
 const tool = (id: string, data: Record<string, unknown>): ToolBlock => ({
@@ -128,11 +129,129 @@ describe("session subagents", () => {
             agentPath: "/root/log",
             kind: "completed",
           }),
+          tool("root", {
+            type: "subAgentActivity",
+            agentThreadId: "primary",
+            agentPath: "/root",
+            kind: "started",
+          }),
         ]),
       ],
     });
     expect(agents).toHaveLength(1);
     expect(agents[0]).toMatchObject({ name: "log", task: "审查日志", state: "completed" });
+  });
+  it("recovers index-only Codex children and combines duplicate native identities", () => {
+    const live = sessionSubagents({
+      messages: [
+        message([collab("spawn", "spawnAgent", { prompt: "检查日志", agentRole: "worker" })]),
+      ],
+    });
+    const child = {
+      id: "child-1",
+      name: "audit",
+      task: "",
+      model: "native-model",
+      reasoningEffort: "",
+      state: "completed" as const,
+      result: "",
+    };
+    const roster = mergeNativeSubagents(
+      live,
+      [child, { ...child, id: "index-only", agentRole: "reviewer" }],
+      false,
+    );
+    expect(roster).toHaveLength(2);
+    expect(roster[0]).toMatchObject({
+      state: "completed",
+      task: "检查日志",
+      agentRole: "worker",
+      model: "native-model",
+      nativeCodex: true,
+    });
+    expect(roster[1]).toMatchObject({
+      id: "index-only",
+      agentRole: "reviewer",
+      state: "completed",
+      records: [],
+    });
+  });
+  it("keeps a redispatched Codex child running while the local index still shows its previous result", () => {
+    const live = sessionSubagents({
+      messages: [
+        message([
+          collab("start", "followupTask", {
+            prompt: "复查",
+            agentsStates: { "child-1": { status: "running" } },
+          }),
+        ]),
+      ],
+    });
+    const [child] = mergeNativeSubagents(
+      live,
+      [
+        {
+          id: "child-1",
+          name: "audit",
+          task: "初次审查",
+          model: "",
+          reasoningEffort: "",
+          state: "completed",
+          result: "上一次的结果",
+        },
+      ],
+      true,
+    );
+    expect(child).toMatchObject({ state: "running", task: "复查", result: "" });
+  });
+  it("combines provider lifecycle, task calls and child output without counting unrelated tasks", () => {
+    const lifecycle = (id: string, data: Record<string, unknown>) =>
+      tool(id, { type: "subagentEvent", ...data });
+    const agents = sessionSubagents({
+      messages: [
+        message([
+          tool("delegate", {
+            type: "tool_use",
+            name: "Agent",
+            input: { prompt: "执行后台检查", run_in_background: true },
+            status: "completed",
+            output: "后台任务已派工",
+          }),
+          lifecycle("start", {
+            childId: "claude:session:task",
+            callId: "delegate",
+            announced: true,
+            agentRole: "explorer",
+            state: "running",
+          }),
+          lifecycle("child-tool", {
+            callId: "delegate",
+            activity: { kind: "tool", text: "Read" },
+          }),
+          lifecycle("finish", {
+            childId: "claude:session:task",
+            state: "completed",
+            result: "后台检查完成",
+          }),
+          lifecycle("shell", { childId: "claude:session:shell", state: "completed" }),
+          lifecycle("acp", {
+            childId: "acp:root:child",
+            announced: true,
+            state: "error",
+            result: "子会话失败",
+          }),
+        ]),
+      ],
+    });
+    expect(agents).toHaveLength(2);
+    expect(agents[0]).toMatchObject({
+      state: "completed",
+      task: "执行后台检查",
+      agentRole: "explorer",
+      result: "后台检查完成",
+      activity: [{ kind: "tool", text: "Read" }],
+    });
+    expect(agents[1]).toMatchObject({ id: "acp:root:child", state: "error" });
   });
   it("handles Claude delegated Task results and does not claim a background dispatch has finished", () => {
     const agents = sessionSubagents({
@@ -240,6 +359,42 @@ describe("session subagents", () => {
     expect(agents).toHaveLength(1);
     expect(agents[0]).toMatchObject({ task: "继续检查", result: "最终结果", state: "completed" });
     expect(expandedSubagent(agents[0], agents[0].records).result).toBe("最终结果");
+  });
+  it("keeps Claude background activity arriving during a later parent turn", () => {
+    const agents = sessionSubagents({
+      messages: [
+        message(
+          [
+            tool("spawn", {
+              type: "tool_use",
+              name: "Agent",
+              input: { prompt: "后台检查", run_in_background: true },
+              status: "completed",
+            }),
+            tool("started", {
+              type: "subagentEvent",
+              callId: "spawn",
+              childId: "claude:root:child",
+              announced: true,
+              state: "running",
+            }),
+          ],
+          { status: "completed", agentId: "claude" },
+        ),
+        message(
+          [
+            tool("child-step", {
+              type: "subagentEvent",
+              callId: "spawn",
+              activity: { kind: "message", text: "后台任务仍在检查" },
+            }),
+          ],
+          { id: "next", runId: "next-run", agentId: "claude" },
+        ),
+      ],
+    });
+    expect(agents).toHaveLength(1);
+    expect(agents[0].activity).toEqual([{ kind: "message", text: "后台任务仍在检查" }]);
   });
   it("skips unrelated large tool output and tolerates malformed records", () => {
     const blocks = [

@@ -27,6 +27,7 @@ mod skydive_window;
 mod file_access;
 mod agent_import;
 mod agent_history;
+mod codex_subagents;
 mod agent_storage;
 mod agent_usage;
 mod agent_products;
@@ -1509,6 +1510,29 @@ async fn set_session_permission(
     session_id: String,
     mode: types::PermissionMode,
 ) -> Result<(), String> {
+    let store = state.host.clone();
+    let file = state.file.clone();
+    let save = state.save_lock.clone();
+    let session = session_id.clone();
+    let (records, task_changed) = tauri::async_runtime::spawn_blocking(move || {
+        let _save = save.blocking_lock();
+        let snapshot = host_snapshot::load_compact(&file, &store)?;
+        let mut db = store.connection()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let (event, changed) = host_sessions::set_permission_on(&tx, &session, &snapshot, mode)?;
+        tx.commit().map_err(|error| error.to_string())?;
+        let mut records: Vec<_> = event.into_iter().collect();
+        records.extend(store.execution_permission(&session, mode)?);
+        records.extend(host_team::permission(&store, &session, mode)?);
+        Ok::<_, String>((records, changed))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    host_execution::publish(&app, records);
+    if task_changed {
+        task_inbox::changed(&app);
+    }
     let processes: Vec<_> = state
         .runs
         .lock()
@@ -1520,17 +1544,6 @@ async fn set_session_permission(
     for process in processes {
         process.set_permission(mode).await?;
     }
-    let store = state.host.clone();
-    let session = session_id.clone();
-    // Future host turns use the same persisted permission as the active CLI.
-    let records = tauri::async_runtime::spawn_blocking(move || {
-        let mut records = store.execution_permission(&session, mode)?;
-        records.extend(host_team::permission(&store, &session, mode)?);
-        Ok::<_, String>(records)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    host_execution::publish(&app, records);
     Ok(())
 }
 #[tauri::command]
@@ -3098,6 +3111,7 @@ pub fn run() {
             save_state,
             save_state_fast,
             transcript_payload::read_transcript_text,
+            codex_subagents::read_codex_subagents,
             transcript_payload::archive_transcript_message,
             transcript_payload::transcript_digests,
             detect_agents,

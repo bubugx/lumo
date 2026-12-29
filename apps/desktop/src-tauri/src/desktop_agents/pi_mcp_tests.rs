@@ -158,10 +158,14 @@ fn windows_pi_mcp_resolves_both_managed_layouts_and_their_node_runtime() {
         let node = if private {
             // A missing private runtime must not silently pick the system one.
             assert!(node_for(&pi, search).is_none());
+            let uppercase_pi = release.join(".LUMO-BIN/pi.CMD");
+            assert!(node_for(&uppercase_pi, search).is_none());
             let runtime = release.join(".lumo-node");
             fs::create_dir(&runtime).unwrap();
             fs::write(runtime.join("node.exe"), "").unwrap();
-            runtime.join("node.exe")
+            let node = runtime.join("node.exe");
+            assert_eq!(node_for(&uppercase_pi, search).as_deref(), node.to_str());
+            node
         } else {
             system.join("node.exe")
         };

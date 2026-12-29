@@ -32,6 +32,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ActivityFloat, useExecutionFloatVisibility } from "./components/ActivityFloat";
+import { SubagentsButton } from "./components/Subagents";
+import { useToolDock } from "./lib/tool-dock";
 import { CheckpointRecovery } from "./components/CheckpointRecovery";
 import { ClientUpdateDialog, ClientUpdateEntry } from "./components/ClientUpdates";
 import { Conversation } from "./components/Conversation";
@@ -382,6 +384,16 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const toolsPage = chatPage || (s.page === "inbox" && taskBrowserSessionId !== undefined);
   const toolSessionId =
     s.page === "inbox" ? (taskBrowserSessionId ?? activeSessionId) : activeSessionId;
+  const subagentsOpen = useToolDock(
+    (dock) =>
+      chatPage &&
+      !!s.tool &&
+      !remoteTarget &&
+      dock.tabs.some(
+        (tab) =>
+          tab.id === dock.activeId && tab.kind === "subagents" && tab.sessionId === s.activeSession,
+      ),
+  );
   useEffect(() => {
     if (s.page !== "inbox") useTaskBrowser.setState({ sessionId: undefined });
   }, [s.page]);
@@ -430,10 +442,15 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const sidebarVisible = chatPage && !s.sidebarCollapsed;
   const navigationWidth = 52 + (sidebarVisible ? s.sidebarWidth || 260 : 0);
   const maxToolWidth = Math.max(240, viewport.width - navigationWidth);
+  // Keep room for the conversation even when a wider file viewer was used last.
+  const maxDockWidth = subagentsOpen
+    ? maxToolWidth - Math.min(300, Math.floor(maxToolWidth / 2))
+    : maxToolWidth;
   const [toolMaximized, setToolMaximized] = useState(false);
   const previousToolWidth = useRef(s.toolWidth || 480);
-  const toolWidth = toolMaximized ? maxToolWidth : Math.min(s.toolWidth || 480, maxToolWidth);
-  const toolsExpanded = toolsPage && !!s.tool && toolWidth >= maxToolWidth - 1;
+  const toolWidth =
+    toolMaximized && !subagentsOpen ? maxDockWidth : Math.min(s.toolWidth || 480, maxDockWidth);
+  const toolsExpanded = toolsPage && !!s.tool && !subagentsOpen && toolWidth >= maxToolWidth - 1;
   const toggleToolMaximize = () => {
     if (toolsExpanded) {
       setToolMaximized(false);
@@ -896,6 +913,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               </UiButton>
             )}
             <UsageViewer showCurrentAgent remoteTarget={remoteTarget} />
+            {chatPage && !remoteTarget && s.activeSession && (
+              <SubagentsButton sessionId={s.activeSession} />
+            )}
             {desktop &&
               chatPage &&
               (remoteTarget ? remoteTarget.sessionId && remoteCanShare : s.activeSession) && (
@@ -1065,7 +1085,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             </div>
           </div>
           <div
-            className={`main-shell${sidebarVisible ? " beside-sidebar" : ""}${toolsPage && s.tool ? " beside-tools" : ""}`}
+            className={`main-shell${sidebarVisible ? " beside-sidebar" : ""}${toolsPage && s.tool ? " beside-tools" : ""}${subagentsOpen ? " beside-subagents" : ""}`}
             inert={toolsExpanded}
           >
             {(s.page === "settings" || s.page === "tools") && (
@@ -1124,8 +1144,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             <ResizeHandle
               label={t("调整工具面板宽度", "Resize tools panel")}
               value={toolWidth}
-              min={Math.min(320, maxToolWidth)}
-              max={maxToolWidth}
+              min={Math.min(subagentsOpen ? 250 : 320, maxDockWidth)}
+              max={maxDockWidth}
               reverse
               onChange={(toolWidth) => {
                 if (toolWidth < maxToolWidth - 1) previousToolWidth.current = toolWidth;
@@ -1145,7 +1165,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 dockWidth={toolWidth}
                 viewportHeight={viewport.height}
                 maximized={toolsExpanded}
-                onToggleMaximize={toggleToolMaximize}
+                onToggleMaximize={subagentsOpen ? undefined : toggleToolMaximize}
                 onCollapse={() => s.update({ tool: null })}
               />
             )}

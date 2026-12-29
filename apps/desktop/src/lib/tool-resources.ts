@@ -6,7 +6,7 @@ import { call, desktop, errorText } from "./bridge";
 import { useHub } from "./store";
 import { toolPanelView, useToolDock, type ToolTab } from "./tool-dock";
 import { listen } from "@tauri-apps/api/event";
-import { sessionSubagents } from "./subagents";
+import { sessionSubagents, type Subagent } from "./subagents";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
 import { useTaskBrowser } from "./browser-navigation";
 
@@ -173,16 +173,22 @@ export function openConversationTask(sessionId: string, task: Pick<TaskInboxItem
     hub.update({ activeSession: sessionId, activeWorkspace: session.workspaceId });
   restoreToolTab(tab);
 }
-export function openSubagents(sessionId: string) {
+export function openSubagents(
+  sessionId: string,
+  detected?: ReadonlyArray<Pick<Subagent, "id" | "state">>,
+) {
   const hub = useHub.getState();
   const session = hub.sessions.find((s) => s.id === sessionId);
-  if (sessionId !== hub.activeSession || !sessionSubagents(session).length) return;
+  if (!session || sessionId !== hub.activeSession) return;
+  const agents = detected ?? sessionSubagents(session);
+  if (!agents.length) return;
   const dock = useToolDock.getState();
-  const tab = dock.open(
-    "subagents",
-    { sessionId },
-    dock.tabs.find((t) => t.kind === "subagents" && t.sessionId === sessionId)?.id,
-  );
+  const existing = dock.tabs.find((t) => t.kind === "subagents" && t.sessionId === sessionId);
+  const agent =
+    agents.find(({ id }) => id === existing?.subagentId) ||
+    agents.find(({ state }) => state === "running") ||
+    agents[0];
+  const tab = dock.open("subagents", { sessionId, subagentId: agent.id }, existing?.id);
   restoreToolTab(tab);
 }
 export function mirrorTabs(

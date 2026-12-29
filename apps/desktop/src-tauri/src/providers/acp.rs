@@ -219,6 +219,40 @@ impl ProviderAdapter for Acp {
                             p.acp_output_received.store(true, Ordering::Release);
                             p.emit("tool", u.clone());
                         }
+                        "subagent_update" => {
+                            let Some(child) = u["sessionId"].as_str().filter(|id| !id.is_empty() && *id != thread) else { return };
+                            let state = &u["state"];
+                            let status = match (state["state"].as_str(), state["stopReason"].as_str()) {
+                                (Some("running" | "requires_action"), _) => "running",
+                                (Some("idle"), Some("end_turn")) => "completed",
+                                (Some("idle"), Some("cancelled")) => "interrupted",
+                                (Some("idle"), Some("error" | "refusal" | "max_tokens" | "max_turn_requests")) => "error",
+                                (Some("idle"), None) => match u["_meta"]["hermes"]["status"].as_str() {
+                                    Some("completed") => "completed",
+                                    Some("failed" | "error") => "error",
+                                    Some("interrupted" | "cancelled" | "stopped") => "interrupted",
+                                    _ => "",
+                                },
+                                (Some("unknown"), _) => "unknown",
+                                _ => "",
+                            };
+                            // Keep sparse transitions in order when the same child starts another turn.
+                            let id = p.next.fetch_add(1, Ordering::Relaxed);
+                            let mut event = json!({
+                                "id":format!("acp-subagent:{child}:{id}"),"type":"subagentEvent",
+                                "childId":format!("acp:{thread}:{child}"),"announced":true,
+                            });
+                            for (field, value) in [
+                                ("callId",u["toolCallId"].as_str().or_else(|| u["_meta"]["toolCallId"].as_str())),
+                                ("name",u["title"].as_str()),("task",u["description"].as_str()),
+                                ("result",state["message"].as_str()),("state",Some(status)),
+                            ] {
+                                if let Some(value) = value.filter(|value| !value.is_empty()) {
+                                    event[field] = json!(value);
+                                }
+                            }
+                            p.emit("tool", event);
+                        }
                         "usage_update" => {
                             if let Some(usage) =
                                 crate::agent_usage::acp_context(u, &p.request.run_id)

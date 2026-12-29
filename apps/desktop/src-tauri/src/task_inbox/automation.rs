@@ -54,6 +54,8 @@ pub struct Management {
     pub role: Option<super::roles::Choice>,
     pub workspace: Option<super::workspace::Workspace>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub dispatched_permission: Option<crate::types::PermissionMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_cleanup_requested: Option<String>,
     pub waiting_reason: Option<String>,
     pub waiting_suspended: bool,
@@ -585,6 +587,10 @@ pub(super) async fn start_item(
     let task_id = id.clone();
     let (item, events) = tokio::task::spawn_blocking(move || {
         let _lock = save.blocking_lock();
+        let defaults = super::defaults::Settings {
+            permission_mode: super::defaults::settings(&store)?.permission_mode,
+            ..defaults
+        };
         let db = store.connection()?;
         let tx = write_transaction(&db)?;
         if let Some(item) = start_preflight_on(&tx, &task_id, revision, &effective_draft, automatic)? {

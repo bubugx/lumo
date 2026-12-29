@@ -185,33 +185,24 @@ pub(super) async fn set_permission(
 ) -> Result<(), String> {
     let _update = PERMISSION_UPDATE.lock().await;
     let target = id.clone();
-    let update = json!(mode);
-    let events = read(app, move |file, store| {
+    let (events, task_changed) = read(app, move |file, store| {
         let snapshot = host_snapshot::load_compact(file, store)?;
-        let current = session(&snapshot, &target)?;
-        let mut events = vec![];
-        if current["permissionMode"] != update {
-            let mut db = store.connection()?;
-            let tx = db
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|error| error.to_string())?;
-            let result = host_sessions::commit_session_settings(
-                &tx,
-                &uuid::Uuid::new_v4().to_string(),
-                &target,
-                &snapshot,
-                json!({"permissionMode":update}),
-                true,
-            )?;
-            tx.commit().map_err(|error| error.to_string())?;
-            events.extend(result.event);
-        }
+        let mut db = store.connection()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        let (event, changed) = host_sessions::set_permission_on(&tx, &target, &snapshot, mode)?;
+        tx.commit().map_err(|error| error.to_string())?;
+        let mut events: Vec<_> = event.into_iter().collect();
         events.extend(store.execution_permission(&target, mode)?);
         events.extend(host_team::permission(store, &target, mode)?);
-        Ok(events)
+        Ok((events, changed))
     })
     .await?;
     host_execution::publish(app, events);
+    if task_changed {
+        crate::task_inbox::changed(app);
+    }
     let running: Vec<_> = app
         .runs()
         .lock()

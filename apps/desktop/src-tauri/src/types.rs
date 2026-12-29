@@ -58,6 +58,14 @@ impl std::fmt::Debug for Profile {
 }
 
 impl PermissionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Auto => "auto",
+            Self::Full => "full",
+        }
+    }
+
     pub fn codex(self) -> (&'static str, &'static str) {
         match self {
             Self::Ask => ("untrusted", "workspace-write"),

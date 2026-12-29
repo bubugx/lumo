@@ -141,6 +141,7 @@ pub struct Review {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Proposal {
     pub idempotency_key: String,
+    #[serde(deserialize_with = "proposal_draft")]
     pub draft: Draft,
     #[serde(default)]
     pub project_required: bool,
@@ -150,6 +151,35 @@ pub struct Proposal {
     pub clarification_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clarification_note: Option<String>,
+}
+
+const OMITTED: &str = "\0";
+
+fn proposal_draft<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Draft, D::Error> {
+    let value = Value::deserialize(input)?;
+    let omitted_permission = value.get("permissionMode").is_none();
+    let omitted_role = value["automation"].get("roleMode").is_none();
+    let mut draft: Draft = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+    if omitted_permission {
+        draft.permission_mode = OMITTED.into();
+    } else if draft.permission_mode == OMITTED {
+        return Err(serde::de::Error::custom("任务权限无效"));
+    }
+    if let Some(policy) = draft.automation.as_mut() {
+        if omitted_role {
+            policy.role_mode = OMITTED.into();
+        } else if policy.role_mode == OMITTED {
+            return Err(serde::de::Error::custom("任务角色分配无效"));
+        }
+    }
+    Ok(draft)
+}
+
+#[derive(Clone, Copy)]
+enum DefaultInheritance {
+    Task,
+    SourceFallback,
+    ExistingExecution,
 }
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -325,7 +355,7 @@ pub(crate) fn submit_on(
     proposal: Proposal,
     source: Source,
 ) -> Result<Item, String> {
-    submit_initial_with_permission_replay(tx, proposal, source, None, None, false)
+    submit_initial_with_permission_replay(tx, proposal, source, None, None, DefaultInheritance::ExistingExecution)
 }
 
 pub(crate) fn submit_with_stage(
@@ -335,10 +365,21 @@ pub(crate) fn submit_with_stage(
     stage: Option<InitialStage>,
     previous_permission: Option<&str>,
 ) -> Result<Item, String> {
+    submit_staged(store, proposal, source, stage, previous_permission, DefaultInheritance::Task)
+}
+
+fn submit_staged(
+    store: &HostStore,
+    proposal: Proposal,
+    source: Source,
+    stage: Option<InitialStage>,
+    previous_permission: Option<&str>,
+    inheritance: DefaultInheritance,
+) -> Result<Item, String> {
     let db = store.connection()?;
     let tx = write_transaction(&db)?;
     let item = submit_initial_with_permission_replay(
-        &tx, proposal, source, stage, previous_permission, true,
+        &tx, proposal, source, stage, previous_permission, inheritance,
     )?;
     tx.commit().map_err(error)?;
     Ok(item)
@@ -350,17 +391,29 @@ pub(crate) fn submit_initial_on(
     source: Source,
     stage: Option<InitialStage>,
 ) -> Result<Item, String> {
-    submit_initial_with_permission_replay(tx, proposal, source, stage, None, true)
+    submit_initial_with_permission_replay(tx, proposal, source, stage, None, DefaultInheritance::Task)
 }
 
 fn submit_initial_with_permission_replay(
     tx: &Transaction<'_>,
-    proposal: Proposal,
+    mut proposal: Proposal,
     source: Source,
     stage: Option<InitialStage>,
     previous_permission: Option<&str>,
-    inherit_role_defaults: bool,
+    inheritance: DefaultInheritance,
 ) -> Result<Item, String> {
+    let omitted_permission = proposal.draft.permission_mode == OMITTED;
+    if omitted_permission {
+        proposal.draft.permission_mode = "default".into();
+    }
+    let omitted_role = proposal.draft.automation.as_mut().is_some_and(|policy| {
+        if policy.role_mode == OMITTED {
+            policy.role_mode = "auto".into();
+            true
+        } else {
+            false
+        }
+    });
     validate(&proposal.draft)?;
     if proposal
         .clarification_note
@@ -398,15 +451,35 @@ fn submit_initial_with_permission_replay(
     if let Some(stage) = stage {
         identity["stage"] = json!(stage);
     }
+    if omitted_role {
+        identity["proposal"]["draft"]["automation"].as_object_mut().unwrap().remove("roleMode");
+    }
+    let source_identity = matches!(inheritance, DefaultInheritance::SourceFallback).then(|| {
+        let previous = identity.clone();
+        // The source model is resolved at creation, and can change before a retry.
+        let draft = identity["proposal"]["draft"].as_object_mut().unwrap();
+        draft.insert("agentId".into(), json!(""));
+        draft.insert("profileId".into(), json!(""));
+        draft.remove("nativeModel");
+        draft.remove("reasoningEffort");
+        previous
+    });
     let hash = host_store::fingerprint(&identity);
-    let previous_hash = previous_permission
-        .filter(|_| proposal.draft.permission_mode == "default")
-        .map(|permission| {
-            // Earlier generators embedded a concrete permission in the request.
-            identity["proposal"]["draft"]["permissionMode"] = json!(permission);
-            host_store::fingerprint(&identity)
-        });
-    let matches_request = |stamp: &str| stamp == hash || previous_hash.as_deref() == Some(stamp);
+    // Older creation requests defaulted a missing permission to Ask.
+    let legacy_permission = if omitted_permission { Some("ask") } else { previous_permission };
+    let mut legacy_hashes = Vec::new();
+    for mut previous in std::iter::once(identity).chain(source_identity) {
+        if omitted_role {
+            legacy_hashes.push(host_store::fingerprint(&previous));
+            previous["proposal"]["draft"]["automation"]["roleMode"] = json!("auto");
+        }
+        legacy_hashes.push(host_store::fingerprint(&previous));
+        if let Some(permission) = legacy_permission.filter(|_| proposal.draft.permission_mode == "default") {
+            previous["proposal"]["draft"]["permissionMode"] = json!(permission);
+            legacy_hashes.push(host_store::fingerprint(&previous));
+        }
+    }
+    let matches_request = |stamp: &str| stamp == hash || legacy_hashes.iter().any(|old| old == stamp);
     board::reject_deleted(tx, &source.id, &proposal.idempotency_key, &matches_request)?;
     let previous: Option<(String, String)> = tx
         .query_row(
@@ -425,8 +498,10 @@ fn submit_initial_with_permission_replay(
     automation::validate_policy_references(tx, "", proposal.draft.automation.as_ref())?;
     let original = proposal.draft.clone();
     let mut draft = proposal.draft;
-    if inherit_role_defaults && matches!(stage, None | Some(InitialStage::Clarify | InitialStage::Ready)) {
-        defaults::apply_role_on(tx, &mut draft)?;
+    if !matches!(inheritance, DefaultInheritance::ExistingExecution)
+        && matches!(stage, None | Some(InitialStage::Clarify | InitialStage::Ready))
+    {
+        defaults::apply_creation(tx, &mut draft, inheritance, omitted_role)?;
     }
     let now = host_store::now();
     let mut item = Item {
@@ -650,6 +725,28 @@ pub(crate) fn scheduling_changed(app: &Host) {
         runtime.changed.notify_waiters();
     }
 }
+pub(crate) fn set_session_permission_on(
+    db: &rusqlite::Connection,
+    session: &str,
+    mode: crate::types::PermissionMode,
+) -> Result<bool, String> {
+    let id: Option<String> = db.query_row(
+        "SELECT id FROM task_inbox WHERE json_extract(document,'$.sessionId')=?1
+         AND state='started' AND json_extract(document,'$.management.archivedAt') IS NULL",
+        [session],
+        |row| row.get(0),
+    ).optional().map_err(error)?;
+    let Some(id) = id else { return Ok(false); };
+    let mut item = stored_on(db, &id)?;
+    if item.draft.permission_mode == mode.as_str() {
+        return Ok(false);
+    }
+    item.draft.permission_mode = mode.as_str().into();
+    item.revision += 1;
+    item.updated_at = host_store::now();
+    write_on(db, &item)?;
+    Ok(true)
+}
 pub(crate) fn changed(app: &Host) {
     scheduling_changed(app);
     #[cfg(feature = "desktop")]
@@ -660,7 +757,7 @@ pub(crate) fn changed(app: &Host) {
 pub(crate) fn tools() -> Vec<Value> {
     vec![json!({
         "name": "task_inbox_propose",
-        "description": "在任务收件箱创建任务。执行时跟随执行电脑的全局任务权限。省略 stage 时按提案信息进入待澄清或待执行。running、review 和 done 登记外部进度或结果，需要 evidence。定时执行会话只能提交待澄清或待执行提案。重试复用 requestId 和原参数。",
+        "description": "在任务收件箱创建任务。继承执行电脑的全局任务设置；未配置默认执行器时沿用来源会话的执行器。省略 stage 时按提案信息进入待澄清或待执行。running、review 和 done 登记外部进度或结果，需要 evidence。定时执行会话只能提交待澄清或待执行提案。重试复用 requestId 和原参数。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -787,7 +884,7 @@ pub(crate) async fn propose_from_session(
             session_id: Some(source_session),
             evidence: args["evidence"].as_str().map(String::from),
         };
-        submit_with_stage(&store, proposal, source, stage, Some("ask"))
+        submit_staged(&store, proposal, source, stage, Some("ask"), DefaultInheritance::SourceFallback)
     })
     .await
     .map_err(error)??;

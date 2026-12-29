@@ -777,7 +777,7 @@ pub(crate) async fn launch_durable(
     Ok(process)
 }
 
-async fn launch_with_sink(
+pub(crate) async fn launch_with_sink(
     req: RunRequest,
     key: Option<String>,
     path: String,

@@ -56,6 +56,35 @@ fn conversation_followup_reuses_original_and_tracks_real_runs_without_dispatch()
     assert!(connections::from_session(&store, &snapshot, "original-chat", Some("missing"), false, ready_proposal("missing-message")).is_err());
 }
 
+#[test]
+fn independent_session_task_replays_after_the_source_changes_model() {
+    let (_dir, store) = store();
+    let mut snapshot = json!({"sessions":[{
+        "id":"original-chat","name":"原会话","mode":"single","agentId":"codex",
+        "permissionMode":"ask","nativeModel":"first-model","reasoningEffort":"high"
+    }]});
+    let proposal = || {
+        let mut proposal = ready_proposal("independent-retry");
+        proposal.draft.agent_id.clear();
+        proposal.draft.permission_mode = "default".into();
+        proposal
+    };
+    let created = connections::from_session(
+        &store, &snapshot, "original-chat", None, false, proposal(),
+    ).unwrap();
+    assert_eq!(created.draft.native_model.as_deref(), Some("first-model"));
+    assert_eq!(created.draft.reasoning_effort.as_deref(), Some("high"));
+
+    snapshot["sessions"][0]["nativeModel"] = json!("second-model");
+    snapshot["sessions"][0]["reasoningEffort"] = json!("low");
+    let replay = connections::from_session(
+        &store, &snapshot, "original-chat", None, false, proposal(),
+    ).unwrap();
+    assert_eq!(replay.id, created.id);
+    assert_eq!(replay.draft.native_model.as_deref(), Some("first-model"));
+    assert_eq!(replay.draft.reasoning_effort.as_deref(), Some("high"));
+}
+
 #[cfg(feature = "desktop")]
 #[test]
 fn attached_resources_are_authoritative_current_deduplicated_and_revision_guarded() {
@@ -619,8 +648,8 @@ fn complete_queue(store: &HostStore, item: &Item) {
     .unwrap();
     db.execute("UPDATE host_queue_jobs SET state='completed' WHERE message_id IN (SELECT message_id FROM host_queue WHERE session_id=?1)",[item.session_id.as_ref().unwrap()]).unwrap();
 }
-#[test]
-fn inherited_task_permission_is_resolved_for_each_turn_and_explicit_mode_wins() {
+#[tokio::test]
+async fn inherited_task_permission_is_resolved_for_each_turn_and_explicit_mode_wins() {
     use crate::types::PermissionMode;
 
     let (dir, store) = store();
@@ -635,14 +664,18 @@ fn inherited_task_permission_is_resolved_for_each_turn_and_explicit_mode_wins() 
 
     let mut settings = automation::settings(&store).unwrap();
     assert_eq!(settings.default_permission_mode, Some(PermissionMode::Ask));
+    settings.enabled = true;
     settings.default_permission_mode = Some(PermissionMode::Full);
     let mut settings = automation::save_settings(&store, settings).unwrap();
     settings.default_permission_mode = None;
-    let mut settings = automation::save_settings(&store, settings).unwrap();
+    let settings = automation::save_settings(&store, settings).unwrap();
     assert_eq!(settings.default_permission_mode, Some(PermissionMode::Full));
+    let mut defaults = defaults::settings(&store).unwrap();
+    assert_eq!(defaults.permission_mode, PermissionMode::Full);
+    defaults = defaults::save_settings(&store, defaults).unwrap();
 
     let start = |item: Item| {
-        dispatch::start(&store, &file, &item.id, item.revision, item.draft, |_| unreachable!())
+        dispatch::start_with_mode(&store, &file, &item.id, item.revision, item.draft, |_| unreachable!(), true)
             .unwrap()
             .0
     };
@@ -659,15 +692,115 @@ fn inherited_task_permission_is_resolved_for_each_turn_and_explicit_mode_wins() 
     assert_eq!(queued_permission(&inherited), "full");
     assert_eq!(queued_permission(&explicit), "ask");
 
-    settings.default_permission_mode = Some(PermissionMode::Auto);
-    automation::save_settings(&store, settings).unwrap();
+    let raw: String = store.connection().unwrap().query_row(
+        "SELECT document FROM host_queue_jobs WHERE json_extract(document,'$.request.runId')=?1",
+        [inherited.run_id.as_deref()],
+        |row| row.get(0),
+    ).unwrap();
+    let mut request = serde_json::from_str::<crate::host_queue_runtime::PreparedTurn>(&raw).unwrap().request;
+    request.agent.command = "python3".into();
+    request.agent.args = vec![
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agent.py").display().to_string(),
+        "codex".into(),
+        "permission-full".into(),
+    ];
+    request.mcp_servers.clear();
+    let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let process = crate::engine::launch_with_sink(
+        request,
+        None,
+        std::env::var("PATH").unwrap(),
+        std::sync::Arc::new(move |event| { let _ = send.send(event); }),
+    ).await.unwrap();
+    crate::engine::execute(process).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while let Some(event) = events.recv().await {
+            assert_ne!(event.kind, "approval");
+            if event.kind == "done" {
+                assert_eq!(event.data["status"], "completed");
+                return;
+            }
+        }
+        panic!("未收到任务结束回执");
+    }).await.unwrap();
+
+    defaults.permission_mode = PermissionMode::Auto;
+    defaults::save_settings(&store, defaults).unwrap();
     complete_queue(&store, &inherited);
     let review = get_on(&store.connection().unwrap(), &inherited.id).unwrap();
-    let mut rework = action(&review, "inherited-rework", "rework");
+    let mut rework = action(&review, "task-continue-inherited-rework", "rework");
     rework.note = Some("复核任务执行权限".into());
     let (reworking, _) = dispatch::rework(&store, &file, &rework).unwrap();
     assert_eq!(reworking.draft.permission_mode, "default");
     assert_eq!(queued_permission(&reworking), "auto");
+    let snapshot = crate::host_snapshot::load_compact(&file, &store).unwrap();
+    let session = snapshot["sessions"].as_array().unwrap().iter()
+        .find(|s| s["id"].as_str() == reworking.session_id.as_deref()).unwrap();
+    assert_eq!(session["permissionMode"], "auto");
+}
+
+#[test]
+fn session_permission_changes_pending_and_future_task_runs() {
+    use crate::types::PermissionMode;
+
+    let (dir, store) = store();
+    let (file, started) = started_fixture(&dir, &store, "session-permission");
+    let session = started.session_id.as_deref().unwrap();
+    let snapshot = crate::host_snapshot::load_compact(&file, &store).unwrap();
+    let mut db = store.connection().unwrap();
+    let tx = db.transaction().unwrap();
+    let (event, changed) = crate::host_sessions::set_permission_on(
+        &tx, session, &snapshot, PermissionMode::Full,
+    ).unwrap();
+    assert!(event.is_some() && changed);
+    tx.commit().unwrap();
+
+    let queued = |run: &str| -> Value {
+        let raw: String = db.query_row(
+            "SELECT document FROM host_queue_jobs WHERE json_extract(document,'$.request.runId')=?1",
+            [run],
+            |row| row.get(0),
+        ).unwrap();
+        serde_json::from_str(&raw).unwrap()
+    };
+    let first = queued(started.run_id.as_deref().unwrap());
+    assert_eq!(first["request"]["permissionMode"], "full");
+    assert_eq!(first["assistant"]["nativeKey"], first["request"]["logicalTurn"]["nativeKey"]);
+    complete_queue(&store, &started);
+    let review = get_on(&db, &started.id).unwrap();
+    assert_eq!(review.draft.permission_mode, "full");
+    let mut rework = action(&review, "session-permission-rework", "rework");
+    rework.note = Some("继续核对任务".into());
+    let (reworking, _) = dispatch::rework(&store, &file, &rework).unwrap();
+    assert_eq!(reworking.session_id, started.session_id);
+    assert_eq!(queued(reworking.run_id.as_deref().unwrap())["request"]["permissionMode"], "full");
+    assert_eq!(defaults::settings(&store).unwrap().permission_mode, PermissionMode::Ask);
+}
+
+#[test]
+fn continuation_preserves_a_legacy_session_permission_change() {
+    let (dir, store) = store();
+    let (file, started) = started_fixture(&dir, &store, "legacy-session-permission");
+    let mut snapshot = crate::host_snapshot::load_compact(&file, &store).unwrap();
+    snapshot["sessions"][0]["permissionMode"] = json!("full");
+    crate::storage::save(&file, &snapshot).unwrap();
+    let db = store.connection().unwrap();
+    db.execute(
+        "UPDATE task_inbox SET document=json_remove(document,'$.management.dispatchedPermission') WHERE id=?1",
+        [&started.id],
+    ).unwrap();
+    complete_queue(&store, &started);
+    let review = get_on(&db, &started.id).unwrap();
+    let mut rework = action(&review, "legacy-session-permission-rework", "rework");
+    rework.note = Some("继续核对任务".into());
+    let (reworking, _) = dispatch::rework(&store, &file, &rework).unwrap();
+    let mode: String = db.query_row(
+        "SELECT json_extract(document,'$.request.permissionMode') FROM host_queue_jobs WHERE json_extract(document,'$.request.runId')=?1",
+        [reworking.run_id.as_deref()],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(mode, "full");
+    assert_eq!(reworking.draft.permission_mode, "full");
 }
 
 #[test]
@@ -1668,6 +1801,59 @@ fn external_proposal_flags_cannot_override_the_global_switch() {
     assert!(!automation::automatic_dispatch_allowed_on(&db, &task).unwrap());
     automation::save_settings(&store, automation::Settings { enabled: true, ..Default::default() }).unwrap();
     assert!(automation::automatic_dispatch_allowed_on(&db, &task).unwrap());
+}
+
+#[test]
+fn omitted_creation_permissions_and_roles_inherit_without_changing_old_receipts() {
+    let (_dir, store) = store();
+    defaults::save_settings(&store, defaults::Settings {
+        permission_mode: crate::types::PermissionMode::Full,
+        agent_id: Some("codex".into()),
+        role_mode: Some("specified".into()),
+        role_id: Some("reviewer".into()),
+        ..Default::default()
+    }).unwrap();
+    let draft = json!({
+        "title":"继承默认配置",
+        "instruction":"核对规范",
+        "automation":{"rules":"保留单任务规则"}
+    });
+    let input = |key, draft| serde_json::from_value::<Proposal>(json!({
+        "idempotencyKey":key,
+        "draft":draft
+    })).unwrap();
+
+    let old = submit(&store, Proposal {
+        idempotency_key: "old-omissions".into(),
+        draft: serde_json::from_value(draft.clone()).unwrap(),
+        project_required: false,
+        required_parameters: vec![],
+        clarification_required: false,
+        clarification_note: None,
+    }, source()).unwrap();
+    let replay = submit(&store, input("old-omissions", draft.clone()), source()).unwrap();
+    assert_eq!(replay.id, old.id);
+    assert_eq!(replay.draft.permission_mode, "ask");
+
+    let new = submit_with_stage(
+        &store, input("new-omissions", draft.clone()), source(), Some(InitialStage::Ready), None,
+    ).unwrap();
+    assert_eq!(new.stage.as_deref(), Some("ready"));
+    assert_eq!(new.draft.agent_id, "codex");
+    assert_eq!(new.draft.permission_mode, "default");
+    let policy = new.draft.automation.unwrap();
+    assert_eq!(policy.role_mode, "specified");
+    assert_eq!(policy.role_id.as_deref(), Some("reviewer"));
+    assert_eq!(policy.rules, "保留单任务规则");
+
+    let mut explicit = draft;
+    explicit["permissionMode"] = json!("ask");
+    explicit["agentId"] = json!("claude");
+    explicit["automation"]["roleMode"] = json!("auto");
+    let explicit = submit(&store, input("explicit-choices", explicit), source()).unwrap();
+    assert_eq!(explicit.draft.permission_mode, "ask");
+    assert_eq!(explicit.draft.agent_id, "claude");
+    assert_eq!(explicit.draft.automation.unwrap().role_mode, "auto");
 }
 
 #[test]

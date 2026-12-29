@@ -56,6 +56,7 @@ export interface ToolTab {
   sideSessionId?: string;
   taskId?: string;
   messageId?: string;
+  subagentId?: string;
 }
 const names: Record<ToolKind, string> = {
   browser: "新标签页",

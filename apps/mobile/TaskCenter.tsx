@@ -18,6 +18,7 @@ import {
   taskInboxNoteText,
   type TaskInboxAction,
   taskSourceLabel,
+  type TaskDefaultsSettings,
   type TaskInboxDraft,
   type TaskInboxItem,
   type TaskInboxPage,
@@ -377,14 +378,14 @@ export function TaskCenter({
         })
         .catch(() => {});
   }, [snapshot.taskCenterVersion]);
-  const perform = async (fn: () => Promise<void>) => {
+  const perform = async (fn: () => Promise<void>, refresh = true) => {
     if (lock.current || !connected || !authorized) return;
     lock.current = true;
     setBusy(true);
     setError("");
     try {
       await fn();
-      if (mounted.current) await load();
+      if (refresh && mounted.current) await load();
     } catch (e) {
       if (mounted.current) setError((e as Error).message);
     } finally {
@@ -574,13 +575,20 @@ export function TaskCenter({
       </Pressable>
     </View>
   );
-  const newItem = () => {
-    creationKey.current = Crypto.randomUUID();
-    setItem(undefined);
-    setDraft(taskDraft());
-    setSettings(false);
-    setNotice("");
-  };
+  const newItem = () =>
+    void perform(async () => {
+      const defaults = snapshot.capabilities?.includes("task_defaults_v1")
+        ? await request<TaskDefaultsSettings>("task_defaults_settings").catch(() => undefined)
+        : undefined;
+      if (!mounted.current) return;
+      const next = taskDraft();
+      if (defaults?.agentId) next.agentId = defaults.agentId;
+      creationKey.current = Crypto.randomUUID();
+      setItem(undefined);
+      setDraft(next);
+      setSettings(false);
+      setNotice("");
+    }, false);
   const newSchedule = () => {
     planCreationKey.current = Crypto.randomUUID();
     setSchedule(undefined);

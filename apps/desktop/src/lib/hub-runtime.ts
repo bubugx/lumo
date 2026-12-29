@@ -2308,7 +2308,10 @@ export function createHubRuntime(get: () => Hub) {
       }
       return;
     }
-    if (desktop) await call("set_session_permission", { sessionId, mode });
+    if (desktop) {
+      if (!session.messages.length) await get().save();
+      await call("set_session_permission", { sessionId, mode });
+    }
     patchSession(sessionId, (s) => ({
       ...s,
       permissionMode: mode,

@@ -1,8 +1,10 @@
 import * as fs from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  localRequest,
   PiRoamBridge,
   RoamNative,
   RoamTurn,
@@ -79,6 +81,30 @@ it("keeps official Roam separate from the independent ACP adapter", () => {
   });
   expect(AGENTS.find((a) => a.id === "pi")).toMatchObject({ name: "Pi (ACP)", command: "pi-acp" });
 });
+
+it.skipIf(process.platform === "win32")(
+  "decodes Unicode split across native socket reads",
+  async () => {
+    // macOS limits Unix socket paths to 103 bytes.
+    const root = await fs.mkdtemp("/tmp/roam-socket-");
+    const socketPath = path.join(root, "test.sock");
+    const server = createServer((socket) => {
+      socket.once("data", () => {
+        const response = Buffer.from('{"name":"会话"}\n');
+        socket.write(response.subarray(0, 10));
+        setTimeout(() => socket.end(response.subarray(10)), 30);
+      });
+    });
+    cleanups.push(async () => {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await fs.rm(root, { recursive: true, force: true });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject).listen(socketPath, resolve);
+    });
+    await expect(localRequest(socketPath, { kind: "status" })).resolves.toEqual({ name: "会话" });
+  },
+);
 
 it("reads native models/defaults and creates no native session while probing", async () => {
   const f = await fixture();
@@ -218,12 +244,33 @@ it("waits for native cancellation before reporting cancelled and releases the ob
   void prompt.then(() => {
     settled = true;
   });
-  await Promise.resolve();
+  f.notify(view([assistant(3, "current output")]));
+  await new Promise<void>((resolve) => setImmediate(resolve));
   expect(settled).toBe(false);
   stopped();
   await cancel;
   await expect(prompt).resolves.toEqual({ stopReason: "cancelled" });
   expect(f.native.observe.mock.calls[0][1].aborted).toBe(true);
+});
+
+it("stops once after an in-flight native submission is acknowledged", async () => {
+  const f = await fixture();
+  let acknowledge!: () => void;
+  f.native.submit.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        acknowledge = resolve;
+      }),
+  );
+  const prompt = f.bridge.prompt({ ...f.params, prompt: [{ type: "text", text: "Hi" }] });
+  await vi.waitFor(() => expect(f.native.submit).toHaveBeenCalled());
+  const cancelling = Promise.all([f.bridge.cancel(f.params), f.bridge.cancel(f.params)]);
+  const stopsBeforeAcknowledgment = f.native.abort.mock.calls.length;
+  acknowledge();
+  await cancelling;
+  await expect(prompt).resolves.toEqual({ stopReason: "cancelled" });
+  expect(stopsBeforeAcknowledgment).toBe(0);
+  expect(f.native.abort).toHaveBeenCalledTimes(1);
 });
 
 it("releases its observer when sending fails and allows a later turn", async () => {

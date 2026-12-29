@@ -78,7 +78,7 @@ pub(crate) fn from_session(
     session_id: &str,
     message_id: Option<&str>,
     linked: bool,
-    proposal: Proposal,
+    mut proposal: Proposal,
 ) -> Result<Item, String> {
     host_store::valid_id(session_id)?;
     let session = snapshot["sessions"]
@@ -112,6 +112,9 @@ pub(crate) fn from_session(
         )
     };
     let session_permission = session["permissionMode"].as_str().unwrap_or("ask");
+    if linked && proposal.draft.permission_mode == OMITTED {
+        proposal.draft.permission_mode = session_permission.into();
+    }
     if linked
         && (proposal.draft.workspace_id != session["workspaceId"].as_str().unwrap_or("")
             || proposal.draft.agent_id != session["agentId"].as_str().unwrap_or("")
@@ -146,13 +149,29 @@ pub(crate) fn from_session(
         session_id: Some(session_id.into()),
         evidence: Some(evidence.chars().take(4000).collect()),
     };
+    let inheritance = if linked {
+        DefaultInheritance::ExistingExecution
+    } else if proposal.draft.agent_id.is_empty()
+        && proposal.draft.profile_id.is_empty()
+        && proposal.draft.native_model.is_none()
+        && proposal.draft.reasoning_effort.is_none()
+    {
+        // These values are the fallback and the original request fingerprint.
+        proposal.draft.agent_id = session["agentId"].as_str().unwrap_or("").into();
+        proposal.draft.profile_id = session["profileId"].as_str().unwrap_or("").into();
+        proposal.draft.native_model = session["nativeModel"].as_str().map(str::to_owned);
+        proposal.draft.reasoning_effort = session["reasoningEffort"].as_str().map(str::to_owned);
+        DefaultInheritance::SourceFallback
+    } else {
+        DefaultInheritance::Task
+    };
     let mut item = submit_initial_with_permission_replay(
         &tx,
         proposal,
         source,
         None,
         (!linked).then_some(session_permission),
-        !linked,
+        inheritance,
     )?;
     if linked {
         item.state = "started".into();

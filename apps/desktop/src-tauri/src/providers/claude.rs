@@ -1,4 +1,5 @@
 use super::*;
+use std::hash::{DefaultHasher, Hash, Hasher};
 pub(super) struct Claude;
 
 pub(in crate::engine) struct ClaudeStream {
@@ -298,6 +299,38 @@ impl Process {
                 }
             }
             "system" => {
+                let subtype = v["subtype"].as_str().unwrap_or_default();
+                if matches!(subtype, "task_started" | "task_progress" | "task_updated" | "task_notification") {
+                    let Some(task) = v["task_id"].as_str().filter(|id| !id.is_empty()) else { return };
+                    let started = subtype == "task_started";
+                    let agent = matches!(v["task_type"].as_str(), Some("local_agent" | "local_subagent" | "subagent" | "teammate"))
+                        || (v["task_type"].is_null() && v["subagent_type"].is_string());
+                    if (started && !agent) || v["ambient"] == true || v["skip_transcript"] == true {
+                        return;
+                    }
+                    let status = match v["status"].as_str() {
+                        Some("completed") => "completed",
+                        Some("failed") => "error",
+                        Some("stopped" | "cancelled" | "interrupted") => "interrupted",
+                        _ if started => "running",
+                        _ => "",
+                    };
+                    let thread = self.thread.lock().await.clone();
+                    let Some(root) = (!thread.is_empty())
+                        .then_some(thread.as_str())
+                        .or(self.reused_thread.as_deref()) else { return };
+                    if v["session_id"].as_str().is_some_and(|id| id != root) { return; }
+                    // Sparse lifecycle frames have distinct IDs so earlier identity fields survive.
+                    let id = self.next.fetch_add(1, Ordering::Relaxed);
+                    self.emit("tool", json!({
+                        "id":format!("claude-subagent:{task}:{id}"),"type":"subagentEvent",
+                        "childId":format!("claude:{root}:{task}"),"announced":started,
+                        "callId":v["tool_use_id"].as_str().or_else(|| v["patch"]["tool_use_id"].as_str()),
+                        "name":v["description"],"agentRole":v["subagent_type"],
+                        "task":v["prompt"],"result":v["summary"],"state":status,
+                    }));
+                    return;
+                }
                 if v["slash_commands"].is_array() {
                     self.emit("commands", json!({"commands":v["slash_commands"]}));
                 }
@@ -312,6 +345,9 @@ impl Process {
             }
             "stream_event" => {
                 let scope = stream_scope(&v);
+                if !scope.is_empty() {
+                    return;
+                }
                 let e = &v["event"];
                 match e["type"].as_str() {
                     Some("message_start") => {
@@ -350,6 +386,29 @@ impl Process {
             }
             "assistant" => {
                 let message = &v["message"];
+                let scope = stream_scope(&v);
+                if !scope.is_empty() {
+                    if let (Some(id), Some(content)) = (message["id"].as_str(), message["content"].as_array()) {
+                        for block in content {
+                            let (kind, value) = match block["type"].as_str() {
+                                Some("text") => ("message", &block["text"]),
+                                Some("tool_use") => ("tool", &block["name"]),
+                                _ => continue,
+                            };
+                            if let Some(text) = value.as_str().filter(|text| !text.is_empty()) {
+                                // Claude can reuse the message ID in consecutive single-block snapshots.
+                                let mut block_key = DefaultHasher::new();
+                                (kind, block["id"].as_str(), text).hash(&mut block_key);
+                                let block_key = block_key.finish();
+                                self.emit("tool", json!({
+                                    "id":format!("claude-subagent-output:{scope}:{id}:{block_key:x}"),
+                                    "type":"subagentEvent","callId":scope,"activity":{"kind":kind,"text":text},
+                                }));
+                            }
+                        }
+                    }
+                    return;
+                }
                 if let Some(content) = message["content"].as_array() {
                     let (id, text_index) = {
                         let streams = self.claude_streams.lock().await;
@@ -377,6 +436,9 @@ impl Process {
                 }
             }
             "user" => {
+                if !stream_scope(&v).is_empty() {
+                    return;
+                }
                 if let Some(content) = v["message"]["content"].as_array() {
                     for b in content {
                         if b["type"] == "tool_result" {
@@ -390,6 +452,9 @@ impl Process {
                 }
             }
             "result" => {
+                if !stream_scope(&v).is_empty() {
+                    return;
+                }
                 if let Some(usage) = crate::agent_usage::claude_tokens(&v, &self.request.run_id) {
                     self.emit("usage", usage);
                 }

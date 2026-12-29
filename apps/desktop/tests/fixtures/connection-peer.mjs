@@ -46,6 +46,26 @@ for await (const line of createInterface({ input: process.stdin })) {
     const prompt = value.message.content.map((item) => item.text || "").join("\n");
     turn++;
     log("turn");
+    if (prompt.includes("LUMO_QA_CLAUDE_CHILD")) {
+      const child = {
+        type: "system",
+        subtype: "task_started",
+        task_type: "local_agent",
+        task_id: "review-task",
+        tool_use_id: "delegate",
+      };
+      send({ ...child, session_id: "unrelated-thread" });
+      send({ ...child, session_id: "persistent-thread" });
+      const note = { type: "text", text: "Child reviewed the source" };
+      const tool = { type: "tool_use", name: "Read", id: "read-child-source" };
+      for (const block of [note, tool, tool]) {
+        send({
+          type: "assistant",
+          parent_tool_use_id: "delegate",
+          message: { id: "child-snapshot", content: [block] },
+        });
+      }
+    }
     send({ type: "system", session_id: "persistent-thread" });
     send({
       type: "assistant",
