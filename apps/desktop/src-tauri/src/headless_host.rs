@@ -85,7 +85,8 @@ async fn dispatch(app: &AppHandle, method: &str, params: Value) -> Result<Value,
                     "event_replay_v1",
                     "background_runs_v1",
                     "native_composer_v1",
-                    "native_conversations_v1"
+                    "native_conversations_v1",
+                    "team_collaboration_v1"
                 ]
             }))
         }
@@ -98,8 +99,27 @@ async fn dispatch(app: &AppHandle, method: &str, params: Value) -> Result<Value,
             crate::focus_main(app.clone())?;
             Ok(json!({"activated":true,"pid":std::process::id()}))
         }
+        "collaboration.set_enabled" => {
+            let enabled = params["enabled"].as_bool().ok_or("缺少 enabled 开关")?;
+            crate::team_collaboration::set_enabled(app, enabled).await
+        }
+        "collaboration.set_profile" => crate::team_collaboration::set_profile(app, &params).await,
+        "collaboration.state" if params["refresh"] == true => {
+            crate::team_collaboration::refresh(app).await
+        }
+        "collaboration.state" => crate::team_collaboration::state(app),
+        "collaboration.context" => {
+            crate::team_collaboration::private_context::dispatch(app, &params).await
+        }
+        "collaboration.command" => {
+            crate::team_collaboration::command(
+                app,
+                params["request"].clone(),
+                params["localId"].as_str().map(str::to_owned),
+            )
+            .await
+        }
         _ => remote_tasks::local_request(app, method, params).await,
-
     }
 }
 

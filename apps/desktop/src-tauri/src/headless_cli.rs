@@ -12,6 +12,29 @@ use std::{
     time::Duration,
 };
 pub(crate) fn command(group: Command) -> Command {
+    #[cfg(feature = "desktop")]
+    let group = group.subcommand(
+        Command::new("collaboration")
+            .about("Inspect and manage team tasks")
+            .subcommand_required(true)
+            .subcommand(
+                Command::new("state")
+                    .arg(Arg::new("refresh").long("refresh").action(ArgAction::SetTrue)),
+            )
+            .subcommand(Command::new("enable").about("Turn on team collaboration for this Host"))
+            .subcommand(Command::new("disable").about("Pause team collaboration for this Host"))
+            .subcommand(
+                Command::new("context")
+                    .about("Manage or read a task context grant using a JSON file")
+                    .arg(Arg::new("file").value_parser(value_parser!(PathBuf)).required(true)),
+            )
+            .subcommand(
+                Command::new("apply")
+                    .about("Apply a collaboration command from a JSON file")
+                    .arg(Arg::new("file").value_parser(value_parser!(PathBuf)).required(true))
+                    .arg(Arg::new("local-id").long("local-id")),
+            ),
+    );
     group
         .about("Start and inspect the local Lumo instance")
         .subcommand_required(true)
@@ -255,6 +278,26 @@ pub(crate) fn run(args: &ArgMatches) -> Result<Output, String> {
             let result = cli::block_on(rpc(&Endpoint::read(&root)?, &format!("{group}.{action}"), params))?;
             let text = serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?;
             Ok(output(result, &text))
+        }
+        #[cfg(feature = "desktop")]
+        Some(("collaboration", args)) => {
+            let endpoint = Endpoint::read(&root)?;
+            let (method,params) = match args.subcommand() {
+                Some(("state",args)) => ("collaboration.state",json!({"refresh":args.get_flag("refresh")})),
+                Some((operation @ ("enable" | "disable"), _)) =>
+                    ("collaboration.set_enabled", json!({"enabled":operation == "enable"})),
+                Some((operation @ ("apply" | "context"),args)) => {
+                    let file = args.get_one::<PathBuf>("file").ok_or("缺少命令文件")?;
+                    let bytes = std::fs::read(file).map_err(|error|error.to_string())?;
+                    let request:Value = serde_json::from_slice(&bytes).map_err(|error|error.to_string())?;
+                    if operation=="context" { ("collaboration.context",request) }
+                    else { ("collaboration.command",json!({"request":request,"localId":args.get_one::<String>("local-id")})) }
+                }
+                _ => return Err("缺少团队协作子命令".into()),
+            };
+            let result = cli::block_on(rpc(&endpoint,method,params))?;
+            let text = serde_json::to_string_pretty(&result).map_err(|error|error.to_string())?;
+            Ok(output(result,&text))
         }
         Some(("models", args)) => {
             let mut payload = json!({"agentId":args.get_one::<String>("agent")});

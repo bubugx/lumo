@@ -7,6 +7,7 @@ import { A2aAgents, newA2aAgent } from "./A2aAgents";
 import { LumoSettingsPanel } from "./LumoSettings";
 import { saveRole } from "../lib/role-persistence";
 import { DictationSettings } from "./VoiceInput";
+import { TeamCollaborationSetting } from "./TeamCollaborationSetting";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { useShallow } from "zustand/react/shallow";
 import { Empty } from "@lumo/ui";
@@ -325,6 +326,7 @@ function General() {
       <Heading title={translate("通用", "General")} />
       <LanguageSetting />
       <Appearance />
+      <TeamCollaborationSetting />
       <section className="setting-section">
         <h2>{translate("桌面宠物", "Desktop pet")}</h2>
         <div className="pet-settings">

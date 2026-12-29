@@ -37,6 +37,8 @@ type Dock = {
   side: "left" | "right";
   width: number;
   visible: boolean;
+  inlineSidebar?: boolean;
+  editor?: boolean;
   terminal?: "left" | "right" | "bottom";
   terminalHeight: number;
 };
@@ -45,7 +47,7 @@ const terminalClip = (inset?: TerminalInset) =>
     ? `polygon(0 0, 100% 0, 100% 100%, calc(100% - ${inset.sidebar}px) 100%, calc(100% - ${inset.sidebar}px) calc(100% - ${inset.height}px), 0 calc(100% - ${inset.height}px))`
     : undefined;
 const overlays =
-  ".resize-shield, .modal-shade, [data-editor-suggestions], [role=dialog], dialog[open], [data-radix-popper-content-wrapper], .file-layout-customizer, .extension-editor-notice, .lumo-message, .toast";
+  ".resize-shield, .modal-shade, .workspace-git-picker-overlay, [data-editor-suggestions], [role=dialog], dialog[open], [data-radix-popper-content-wrapper], .file-layout-customizer, .extension-editor-notice, .lumo-message, .toast";
 type Region = { x: number; y: number; width: number; height: number };
 function subtractRegion(region: Region, overlay: Region): Region[] {
   const left = Math.max(region.x, overlay.x),
@@ -480,7 +482,7 @@ export function ExtensionWorkbench({
         const switchingSidebar = !!panel && !!appliedPanel.current && !frozenFrame.current;
         if (dock) {
           if (panel !== appliedPanel.current) {
-            if (appliedPanel.current && current.current.shown) {
+            if (appliedPanel.current && current.current.shown && !dock.inlineSidebar) {
               const width = await call<number | null>("editor_extensions_sidebar", { id });
               if (!valid) return;
               if (width) flushSync(() => onSidebarWidth(width));
@@ -762,11 +764,18 @@ export function ExtensionWorkbench({
         return { x: box.x - rect.x, y: box.y - rect.y, width: box.width, height: box.height };
       };
       const editor = body?.querySelector(".workspace-viewer");
-      const sidebar = body?.querySelector(".workspace-file-sidebar");
+      const sidebar = body?.querySelector(
+        dock?.inlineSidebar
+          ? ".workspace-git-lens-surface:not([hidden])"
+          : ".workspace-file-sidebar",
+      );
+      const sidebarRegion = dock?.visible && sidebar ? relative(sidebar) : undefined;
       const baseRegions =
-        dock && editor
-          ? [relative(editor), ...(dock.visible && sidebar ? [relative(sidebar)] : [])]
-          : undefined;
+        dock &&
+        [
+          ...(editor && dock.editor !== false ? [relative(editor)] : []),
+          ...(sidebarRegion ? [sidebarRegion] : []),
+        ].filter((region) => region.width > 0 && region.height > 0);
       const separators = body?.querySelectorAll(
         ":scope > .resize-handle, .workspace-inline-terminal > .resize-handle",
       );
@@ -804,7 +813,7 @@ export function ExtensionWorkbench({
         (overlay) =>
           !dock ||
           overlay.matches(
-            ".resize-shield, .modal-shade, [role=dialog], dialog[open], .file-layout-customizer",
+            ".resize-shield, .modal-shade, .workspace-git-picker-overlay, [role=dialog], dialog[open], .file-layout-customizer",
           ),
       );
       const show =
@@ -813,6 +822,7 @@ export function ExtensionWorkbench({
         active &&
         (shown || presenting.current) &&
         !document.hidden &&
+        (baseRegions === undefined || baseRegions.length > 0) &&
         rect.width > 0 &&
         rect.height > 0;
       needsMirror = show && (minimized || occluded);
@@ -835,6 +845,13 @@ export function ExtensionWorkbench({
               width: dock.width,
               visible: dock.visible,
               dragging: passthrough,
+              sidebar_insets:
+                dock.inlineSidebar && sidebarRegion
+                  ? {
+                      top: Math.max(0, sidebarRegion.y),
+                      bottom: Math.max(0, rect.height - sidebarRegion.y - sidebarRegion.height),
+                    }
+                  : undefined,
               panel:
                 dock.terminal && terminalRect
                   ? {
@@ -864,8 +881,9 @@ export function ExtensionWorkbench({
             ? contentRegions
             : clipOverlays(contentRegions)
           : undefined;
-      if (regions)
-        node.style.clipPath = `path("${regions.map((region) => `M${region.x} ${region.y}h${region.width}v${region.height}h${-region.width}Z`).join(" ")}")`;
+      node.style.clipPath = regions
+        ? `path("${regions.map((region) => `M${region.x} ${region.y}h${region.width}v${region.height}h${-region.width}Z`).join(" ")}")`
+        : "";
       const signature = JSON.stringify([
         bounds,
         show,
@@ -924,6 +942,8 @@ export function ExtensionWorkbench({
     resize.observe(node);
     const body = node.closest(".workspace-file-body");
     if (body) resize.observe(body);
+    const slot = body?.querySelector(".workspace-git-lens-surface");
+    if (slot) resize.observe(slot);
     const surface = node.closest(".tool-instance");
     const mutations = new MutationObserver((records) => {
       if (
@@ -979,7 +999,12 @@ export function ExtensionWorkbench({
     extensionPreparationStages.findIndex((item) => item.id === stage),
   );
   return (
-    <div className="workspace-extension-editor" data-extension-host={id} hidden={!shown}>
+    <div
+      className="workspace-extension-editor"
+      data-extension-host={id}
+      data-sidebar-only={dock?.editor === false || undefined}
+      hidden={!shown}
+    >
       {panelFrame &&
         createPortal(
           <img
@@ -1017,97 +1042,101 @@ export function ExtensionWorkbench({
             draggable={false}
           />
         </div>
-        {((preparing && showLoading) || phase === "stopped" || phase === "unresponsive") && (
-          <div className="extension-editor-status" role={preparing ? "status" : "alert"}>
-            {preparing ? (
-              <LoaderCircle size={24} className="spin" aria-hidden="true" />
-            ) : (
-              <Blocks size={24} aria-hidden="true" />
-            )}
-            <strong>
-              {preparing
-                ? stage === "prepare" && download
-                  ? translate("正在准备扩展环境", "Preparing to expand the environment.")
-                  : translate("正在打开编辑器", "Opening editor in progress.")
-                : translate("扩展编辑器需要恢复", "Extension editor needs to be restored")}
-            </strong>
-            <ol
-              className="extension-preparation-steps"
-              aria-label={translate("编辑器启动进度", "Editor start progress")}
-            >
-              {extensionPreparationStages.map((item, index) => (
-                <li
-                  key={item.id}
-                  data-state={
-                    index < setupStep ? "complete" : index === setupStep ? "current" : "pending"
-                  }
-                  aria-current={index === setupStep ? "step" : undefined}
-                >
-                  <span className="extension-preparation-step-number" aria-hidden="true">
-                    {index < setupStep ? <Check size={12} /> : index + 1}
-                  </span>
-                  {item.label}
-                  {index === setupStep && !preparing && (
-                    <span className="extension-preparation-failed">
-                      {translate("未完成", "Incomplete")}
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ol>
-            {!preparing && error && <MessageFeedback>{error}</MessageFeedback>}
-            <p>
-              {preparing
-                ? extensionPreparationMessage(stage, download)
-                : translate(
-                    "文件可继续查看和编辑，请重新连接扩展。",
-                    "File can continue to be viewed and edited. Please reconnect to the extension.",
-                  )}
-            </p>
-            <p className="extension-preparation-time" aria-live="off">
-              {translate("已用时 ", "Used ")}
-              {elapsed}
-              {translate(" 秒", " sec")}
-              {preparing && elapsed >= 10
-                ? translate(
-                    " · 仍在等待当前阶段完成",
-                    " Still waiting for current stage to complete.",
-                  )
-                : ""}
-            </p>
-            {preparing &&
-            stage === "prepare" &&
-            download?.total &&
-            download.phase === "download" ? (
-              <progress
-                aria-label={translate("编辑器环境下载进度", "Editor environment download progress")}
-                max={download.total}
-                value={download.bytes}
-              />
-            ) : null}
-            <div>
-              {!preparing && (
-                <Button
-                  aria-label={translate("重启扩展编辑器", "Restart extension editor.")}
-                  onClick={restart}
-                >
-                  {translate("重新连接扩展", "Reconnect extension.")}
-                </Button>
+        {dock?.editor !== false &&
+          ((preparing && showLoading) || phase === "stopped" || phase === "unresponsive") && (
+            <div className="extension-editor-status" role={preparing ? "status" : "alert"}>
+              {preparing ? (
+                <LoaderCircle size={24} className="spin" aria-hidden="true" />
+              ) : (
+                <Blocks size={24} aria-hidden="true" />
               )}
-              <Button
-                disabled={!preparing && hasDirty}
-                onClick={() => {
-                  if (preparing) void call("editor_extensions_cancel");
-                  onFallback();
-                }}
-              >
+              <strong>
                 {preparing
-                  ? translate("取消", "Cancel")
-                  : translate("继续查看文件", "Continue viewing files.")}
-              </Button>
+                  ? stage === "prepare" && download
+                    ? translate("正在准备扩展环境", "Preparing to expand the environment.")
+                    : translate("正在打开编辑器", "Opening editor in progress.")
+                  : translate("扩展编辑器需要恢复", "Extension editor needs to be restored")}
+              </strong>
+              <ol
+                className="extension-preparation-steps"
+                aria-label={translate("编辑器启动进度", "Editor start progress")}
+              >
+                {extensionPreparationStages.map((item, index) => (
+                  <li
+                    key={item.id}
+                    data-state={
+                      index < setupStep ? "complete" : index === setupStep ? "current" : "pending"
+                    }
+                    aria-current={index === setupStep ? "step" : undefined}
+                  >
+                    <span className="extension-preparation-step-number" aria-hidden="true">
+                      {index < setupStep ? <Check size={12} /> : index + 1}
+                    </span>
+                    {item.label}
+                    {index === setupStep && !preparing && (
+                      <span className="extension-preparation-failed">
+                        {translate("未完成", "Incomplete")}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ol>
+              {!preparing && error && <MessageFeedback>{error}</MessageFeedback>}
+              <p>
+                {preparing
+                  ? extensionPreparationMessage(stage, download)
+                  : translate(
+                      "文件可继续查看和编辑，请重新连接扩展。",
+                      "File can continue to be viewed and edited. Please reconnect to the extension.",
+                    )}
+              </p>
+              <p className="extension-preparation-time" aria-live="off">
+                {translate("已用时 ", "Used ")}
+                {elapsed}
+                {translate(" 秒", " sec")}
+                {preparing && elapsed >= 10
+                  ? translate(
+                      " · 仍在等待当前阶段完成",
+                      " Still waiting for current stage to complete.",
+                    )
+                  : ""}
+              </p>
+              {preparing &&
+              stage === "prepare" &&
+              download?.total &&
+              download.phase === "download" ? (
+                <progress
+                  aria-label={translate(
+                    "编辑器环境下载进度",
+                    "Editor environment download progress",
+                  )}
+                  max={download.total}
+                  value={download.bytes}
+                />
+              ) : null}
+              <div>
+                {!preparing && (
+                  <Button
+                    aria-label={translate("重启扩展编辑器", "Restart extension editor.")}
+                    onClick={restart}
+                  >
+                    {translate("重新连接扩展", "Reconnect extension.")}
+                  </Button>
+                )}
+                <Button
+                  disabled={!preparing && hasDirty}
+                  onClick={() => {
+                    if (preparing) void call("editor_extensions_cancel");
+                    onFallback();
+                  }}
+                >
+                  {preparing
+                    ? translate("取消", "Cancel")
+                    : translate("继续查看文件", "Continue viewing files.")}
+                </Button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
         {error && usable && <MessageFeedback>{error}</MessageFeedback>}
       </div>
     </div>

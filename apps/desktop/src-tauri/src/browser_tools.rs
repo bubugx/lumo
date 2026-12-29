@@ -69,6 +69,7 @@ fn build_tools() -> Value {
     items.as_array_mut().unwrap().extend(crate::computer_tools::tools());
     items.as_array_mut().unwrap().extend(crate::device_tools::tools());
     items.as_array_mut().unwrap().extend(crate::host_team::context::tools());
+    items.as_array_mut().unwrap().extend(crate::team_collaboration::tools::tools());
     items.as_array_mut().unwrap().extend(crate::task_inbox::tools());
     items.as_array_mut().unwrap().extend(crate::schedule_tools::tools());
     items.as_array_mut().unwrap().extend(crate::management_tools::tools());
@@ -128,6 +129,11 @@ async fn handle(
     }
     #[cfg(feature = "desktop")]
     {
+        if request["method"] == "team_collaboration_available" {
+            return Ok(Json(json!({
+                "enabled": crate::team_collaboration::enabled(app).unwrap_or_default()
+            })));
+        }
     if request["method"]=="gateway_call" {
         let result=crate::tool_gateway::agent_call(&state.app,run_id,&request["args"],&request["callId"]).await;
         return Ok(Json(match result {Ok(result)=>json!({"result":result}),Err(error)=>json!({"error":error})}));

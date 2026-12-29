@@ -9,7 +9,7 @@ import {
   screenKeys,
   type SavedDevice,
 } from "@lumo/protocol/remote-types";
-import { ArrowLeft, Minimize, Monitor, Pause, Play, Unplug, ZoomIn } from "lucide-react";
+import { ArrowLeft, Minimize, Monitor, MonitorOff, Pause, Play, ZoomIn } from "lucide-react";
 import { devices } from "../lib/devices";
 import { useComputerConnection } from "../lib/computer-workspace";
 import { DesktopScreen } from "./DesktopScreen";
@@ -59,12 +59,10 @@ function ScreenKeyboard({ input, busy }: { input: ScreenInput; busy: boolean }) 
 export function RemoteDesk({
   device,
   onClose,
-  onDisconnect,
   returnLabel = translate("返回设备", "Return to Device"),
 }: {
   device: SavedDevice;
   onClose: () => void;
-  onDisconnect: () => void;
   returnLabel?: string;
 }) {
   const [attempt, setAttempt] = useState<number | undefined>(0);
@@ -222,10 +220,10 @@ export function RemoteDesk({
         <button
           type="button"
           className="remote-player-control remote-player-disconnect"
-          onClick={onDisconnect}
+          onClick={onClose}
         >
-          <Unplug size={17} aria-hidden="true" />
-          <span>{translate("断开连接", "Disconnect")}</span>
+          <MonitorOff size={17} aria-hidden="true" />
+          <span>{translate("结束控屏", "End screen control")}</span>
         </button>
       </footer>
     </section>

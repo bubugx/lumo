@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import type { ConversationSource } from "./conversation-source";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { artifactInventory, cachedArtifactInventory } from "./artifact-inventory";
 import { desktop } from "./bridge";
 import {
@@ -87,8 +87,12 @@ export function useSessionArtifacts(
   const [loaded, setLoaded] = useState<Record<string, MessageArtifact[]>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const previousRevision = useRef(0);
   useEffect(() => {
     if ((!desktop && !source) || !cwd || !visible) return;
+    const fresh = revision !== previousRevision.current;
+    previousRevision.current = revision;
     let active = true;
     setLoading(true);
     setError("");
@@ -101,7 +105,7 @@ export function useSessionArtifacts(
                 ...query,
                 artifactMessageId: id,
               })
-            : await artifactInventory(query);
+            : await artifactInventory(query, fresh);
           if (!active) return;
           const files = inventoryFiles(entries);
           setLoaded((previous) => ({ ...previous, [JSON.stringify(query)]: files }));
@@ -115,7 +119,7 @@ export function useSessionArtifacts(
     return () => {
       active = false;
     };
-  }, [queries, visible, cwd]);
+  }, [queries, visible, cwd, revision]);
   const deliveries = turns
     .map((turn) => {
       const entries = source ? undefined : cachedArtifactInventory(turn.query);
@@ -126,7 +130,12 @@ export function useSessionArtifacts(
       return { ...turn, files: files.map((file) => ({ ...file, messageId: turn.id })) };
     })
     .filter((turn) => turn.files.length);
-  return { groups: groupSessionArtifacts(deliveries, cwd), loading, error };
+  return {
+    groups: groupSessionArtifacts(deliveries, cwd),
+    loading,
+    error,
+    refresh: () => setRevision((value) => value + 1),
+  };
 }
 
 export function groupSessionArtifacts<

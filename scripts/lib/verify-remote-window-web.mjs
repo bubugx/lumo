@@ -13,7 +13,7 @@ import {
   decryptPacket,
   assistedScreenPermissionCapability,
 } from "@lumo/protocol";
-import { positionedScrollCapability } from "@lumo/protocol/remote-types";
+import { allowsCollaboration, positionedScrollCapability } from "@lumo/protocol/remote-types";
 
 async function serve(directory) {
   const root = resolve(directory);
@@ -77,6 +77,7 @@ async function screenHost(config, images, collaboration = false, name = "测试�
     );
   const calls = [];
   const actions = [];
+  const chatMessages = [];
   let frame;
   let refreshDuringDrag = false;
   let corruptFrame = false;
@@ -115,6 +116,13 @@ async function screenHost(config, images, collaboration = false, name = "测试�
   };
   async function respond({ method, args }) {
     if (method === "snapshot") return snapshot;
+    if (method === "session_index")
+      return { items: snapshot.sessions, total: snapshot.sessions.length, version: "fixture" };
+    if (method === "send_message") {
+      assert(allowsCollaboration(scope));
+      chatMessages.push(args);
+      return { ok: true };
+    }
     if (method === "desktop_ping") return { ok: true };
     if (collaboration && method === "pairing_invitation_status")
       return { state: "none", requests: [] };
@@ -238,6 +246,7 @@ async function screenHost(config, images, collaboration = false, name = "测试�
     link: pairingLink(server, room, mobileToken, key),
     calls,
     actions,
+    chatMessages,
     screenPermissionChanges,
     setScreenError(error) {
       refreshedAfterProtection = !error && screenError === secureInputMessage;
@@ -277,7 +286,7 @@ async function screenHost(config, images, collaboration = false, name = "测试�
       scope = enabled ? "collaboration_screen" : "screen";
       snapshot.sessions = enabled ? [chat] : [];
       snapshot.capabilities = enabled
-        ? ["remote_screen_v1", positionedScrollCapability]
+        ? ["remote_screen_v1", positionedScrollCapability, "workbench_conversations_v1"]
         : ["approval_only_v1", "remote_screen_v1", positionedScrollCapability];
       snapshot.updated = Date.now();
       send({ type: "consent", allowed: true, scope });
@@ -374,15 +383,15 @@ async function verifyPhonePinch(page, picture, actions, capture) {
     await touch("touchStart", a);
     await touch("touchStart", a, b);
     await touch("touchMove", { ...a, x: x - 80 }, { ...b, x: x + 80 });
-    await until(
-      async () => (await picture.boundingBox()).width > before.width * 1.95,
-      "a two-finger spread did not zoom the remote desktop",
-    );
+    await until(async () => {
+      const box = await picture.boundingBox();
+      return box && box.width > before.width * 1.95;
+    }, "a two-finger spread did not zoom the remote desktop");
     await touch("touchMove", { ...a, x: x - 114 }, { ...b, x: x + 46 });
-    await until(
-      async () => (await picture.boundingBox()).x < x - before.width - 25,
-      "two fingers did not pan the enlarged desktop",
-    );
+    await until(async () => {
+      const box = await picture.boundingBox();
+      return box && box.x < x - before.width - 25;
+    }, "two fingers did not pan the enlarged desktop");
     await capture("pinch");
     await touch("touchEnd", { ...a, x: x - 114 });
     await touch("touchMove", { ...a, x: x - 114, y: y + 55 });
@@ -401,10 +410,10 @@ async function verifyPhonePinch(page, picture, actions, capture) {
     await touch("touchStart", { ...a, x: x - 90 }, { ...b, x: x + 90 });
     await touch("touchMove", a, b);
     await touch("touchEnd");
-    await until(
-      async () => Math.abs((await picture.boundingBox()).width - before.width) < 1,
-      "pinching in did not restore the fitted frame",
-    );
+    await until(async () => {
+      const box = await picture.boundingBox();
+      return box && Math.abs(box.width - before.width) < 1;
+    }, "pinching in did not restore the fitted frame");
     await wait(380);
     assert.equal(actions.length, count + 1, "pinch-in produced remote input");
   } finally {
@@ -972,8 +981,9 @@ async function verifyScreen(page, host, phone, capture) {
     const box = await picture.boundingBox();
     return box && box.width > box.height;
   }, "unplugging the active display did not restore the primary display");
-  await button(phone ? "退出全屏" : "返回设备").click();
+  await button(phone ? "退出全屏" : "结束控屏").click();
   await closed(1);
+  if (!phone) await button("断开本次连接").waitFor();
   const openDesktopChoices = async () => {
     await button("更多").click();
     await button("控制电脑桌面").click();
@@ -1348,13 +1358,31 @@ export async function verifyRemoteWindowWeb({
                 host.calls.filter(({ method }) => method === "remote_screen_frame").length > frames,
               "session desktop stopped when collaboration was disabled",
             );
-            await desktop.getByRole("button", { name: "返回会话", exact: true }).click();
+            const closes = () =>
+              host.calls.filter(({ method }) => method === "remote_screen_close").length;
+            const beforeClose = closes();
+            const endControl = desktop.getByRole("button", { name: "结束控屏", exact: true });
+            await endControl.click();
             await desktop.waitFor({ state: "detached" });
-            await page.getByText(/在被控电脑的设备设置中开启/).waitFor();
+            await until(() => closes() === beforeClose + 1, "ending control did not close sharing");
+            const conversation = page.locator(".computer-remote-conversation");
+            await conversation.getByRole("status").filter({ hasText: "允许远程协作" }).waitFor();
+            host.setCollaboration(true);
             await more.click();
             await page.getByRole("menuitem", { name: /^控制(电脑桌面|桌面 · 测试电脑)$/ }).click();
             await desktop.getByAltText("远程电脑桌面").waitFor();
-            await desktop.getByRole("button", { name: "返回会话", exact: true }).click();
+            await endControl.click();
+            await desktop.waitFor({ state: "detached" });
+            await until(() => closes() === beforeClose + 2, "reopened sharing did not close");
+            const message = "结束控屏后继续远程会话";
+            await conversation.getByRole("textbox", { name: /^发给 .+ 的消息$/ }).fill(message);
+            await conversation.getByRole("button", { name: "发送任务", exact: true }).click();
+            await until(
+              () => host.chatMessages.length === 1,
+              "the remote chat did not receive the message",
+            );
+            assert.equal(host.chatMessages[0].sessionId, chat.id);
+            assert.equal(host.chatMessages[0].text, message);
           }
           assert.deepEqual(errors, []);
           assert.equal(collaboration?.calls.length ?? 0, 0);
@@ -1365,6 +1393,7 @@ export async function verifyRemoteWindowWeb({
             exits: true,
             revocation: true,
             collaborationToggle: true,
+            ...(!phone && { endingControlPreservesChat: true }),
           });
           console.log("PASS remote desktop", JSON.stringify(checks.at(-1)));
         } catch (error) {

@@ -23,10 +23,26 @@ export type GitRepository = {
   version: string;
   files: GitFile[];
 };
+export type GitCheckout = {
+  id: string;
+  root: string;
+  name: string;
+  branch: string;
+  worktree: string | null;
+  hasOtherWorktrees: boolean;
+};
+export type GitWorktree = {
+  path: string;
+  name: string;
+  branch: string | null;
+  head: string | null;
+  current: boolean;
+};
 
 export function workbenchGit<T>(
   cwd: string,
-  action: "status" | "write" | "diff" | "graph" | "commitDiff",
+  action:
+    "status" | "context" | "branches" | "worktrees" | "write" | "diff" | "graph" | "commitDiff",
   args: Record<string, unknown> = {},
   sessionId?: string,
 ) {

@@ -88,6 +88,9 @@ mod search_terms;
 mod host_snapshot;
 mod host_store;
 mod task_inbox;
+#[path = "team_collaboration/projection.rs"]
+mod team_task_projection;
+mod team_collaboration;
 mod schedule_tools;
 mod management_tools;
 mod tool_gateway;
@@ -1164,6 +1167,9 @@ async fn launch_agent(
                 request.prompt.push_str(&format!("\n\n[Lumo 已派发任务，宿主状态参考] {tasks}\n使用 concierge 模块 lumo_task 读取具体结果或翻页；已有任务不要重复派发。"));
             }
         }
+    }
+    if let Some(context) = team_collaboration::execution_context(&app, &request.session_id).await? {
+        request.prompt.push_str(&context);
     }
     if a2a {
         request.mcp_servers.clear();
@@ -2835,6 +2841,7 @@ pub fn run() {
             app.manage(Arc::new(host_queue_runtime::Runtime::default()));
             app.manage(Arc::new(task_inbox::automation::Runtime::default()));
             app.manage(task_inbox::concierge::runtime::Scheduler::default());
+            app.manage(team_collaboration::Runtime::default());
             app.manage(
                 host_authority::Policies::new(vec![control_mcp::authority_policy()])
                     .map_err(std::io::Error::other)?,
@@ -2890,6 +2897,7 @@ pub fn run() {
             host_queue_runtime::start_all(app.handle().clone());
             headless_host::start(app.handle().clone(), destination.clone());
             task_inbox::automation::start(app.handle().clone());
+            team_collaboration::start(app.handle().clone());
             task_inbox::concierge::runtime::start(app.handle().clone());
             notifications::wechat::start(app.handle().clone());
             notifications::control::start(app.handle().clone());
@@ -3126,6 +3134,11 @@ pub fn run() {
             host_execution::host_execution_control,
             host_execution::host_execution_guide,
             host_queue::host_queue_list,
+            team_collaboration::team_collaboration_state,
+            team_collaboration::team_collaboration_set_enabled,
+            team_collaboration::team_collaboration_command,
+            team_collaboration::team_collaboration_context_access,
+            team_collaboration::team_collaboration_set_profile,
             task_inbox::task_inbox_list,
             task_inbox::concierge::lumo_work_list,
             task_inbox::concierge::plugin_push::plugin_concierge_push,

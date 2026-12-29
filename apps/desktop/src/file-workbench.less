@@ -37,11 +37,15 @@
 }
 .workspace-file-body > .resize-handle {
   flex: 0 0 7px;
-  margin-inline: 0;
-  background: var(--border);
+  margin-inline: -3.5px;
   z-index: 5;
 }
-.workspace-file-body > .resize-handle:is(:hover, :focus-visible) {
+.workspace-file-body > .resize-handle:focus-visible::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: calc(50% - 0.5px);
+  width: 1px;
   background: var(--accent);
 }
 .workspace-file-sidebar[data-panel-overlay] {
@@ -377,7 +381,7 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
   min-height: 0;
 }
 .workspace-git[hidden] {
@@ -394,34 +398,17 @@
 .workspace-git-worktree > * {
   flex-shrink: 0;
 }
+.workspace-git-worktree[hidden] {
+  display: none;
+}
 .workspace-git-worktree > .workspace-file-tree {
   flex: 0 0 auto;
 }
-.workspace-git-tools,
-.workspace-git-branch,
 .workspace-git-commit button,
 .workspace-git-file {
   display: flex;
   align-items: center;
   gap: 5px;
-}
-.workspace-git-tools {
-  justify-content: flex-end;
-}
-.workspace-git-branch {
-  flex: 1;
-  min-width: 0;
-  padding-inline: 4px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-.workspace-git-branch svg {
-  flex-shrink: 0;
-}
-.workspace-git-branch span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .workspace-git-commit {
   display: grid;
@@ -459,37 +446,167 @@
 .workspace-git-file .icon-button {
   flex-shrink: 0;
 }
-.workspace-git-graph {
+.workspace-git-graph,
+.workspace-git-lens {
   display: flex;
   flex: none;
   flex-direction: column;
   min-height: 0;
   border-top: 1px solid var(--border);
 }
-.workspace-git-graph[data-expanded] {
-  flex: 0 1 clamp(130px, 58%, 520px);
+.workspace-git-graph[data-expanded],
+.workspace-git-lens[data-expanded] {
+  flex: 1;
+}
+.workspace-git-lens-surface {
+  flex: 1;
+  min-height: 0;
+  margin: 2px -7px -10px;
+  overflow: auto;
+}
+.workspace-git-lens-surface[hidden] {
+  display: none;
+}
+.workspace-git-status {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  min-width: 0;
+  min-height: 23px;
+  padding-inline: 4px;
+  overflow: hidden;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.workspace-git-status > :is(button, span) {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 45%;
+  min-height: 20px;
+  padding: 1px 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+}
+.workspace-git-status > button:hover {
+  background: var(--selection);
+  color: var(--text);
+}
+.workspace-git-status > :is(button, span) svg {
+  flex: none;
+}
+.workspace-git-status > :is(button, span) > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-git-picker-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+}
+.workspace-git-picker {
+  position: fixed;
+  z-index: 1201;
+  display: grid;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 8px 30px #0003;
+  font-size: 12px;
+}
+.workspace-git-picker > h2 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.workspace-git-picker-input,
+.workspace-git-picker-feedback {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 5px;
+}
+.workspace-git-picker-input svg {
+  flex: none;
+  color: var(--muted);
+}
+.workspace-git-picker-input input,
+.workspace-git-picker-feedback span {
+  flex: 1;
+  min-width: 0;
+}
+.workspace-git-picker-options {
+  max-height: min(330px, 42vh);
+  overflow: auto;
+}
+.workspace-git-picker-options > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  text-align: left;
+  background: transparent;
+}
+.workspace-git-picker-options > button:is(:hover, [aria-selected="true"]) {
+  background: var(--selection);
+}
+.workspace-git-picker-options > button span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-git-picker-options small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
 }
 .workspace-git-graph-header,
-.workspace-git-graph-toggle {
+.workspace-git-graph-toggle,
+.workspace-git-worktree-toggle {
   display: flex;
   align-items: center;
   gap: 5px;
 }
 .workspace-git-graph-header {
   flex: none;
-  padding-top: 2px;
 }
-.workspace-git-graph-toggle {
-  flex: 1;
+.workspace-git-graph-toggle,
+.workspace-git-worktree-toggle {
   justify-content: flex-start;
   min-width: 0;
-  min-height: 30px;
+  min-height: 24px;
+  padding-block: 2px;
   border: 0;
   background: transparent;
   font-size: 12px;
   font-weight: 600;
 }
-.workspace-git-graph-toggle:hover {
+.workspace-git-graph-toggle {
+  flex: 1;
+}
+.workspace-git-worktree-toggle {
+  flex: none;
+}
+.workspace-git-graph-toggle:hover,
+.workspace-git-worktree-toggle:hover {
   background: var(--hover);
 }
 .workspace-git-graph-log {
@@ -790,7 +907,8 @@
 
 .workspace-file-sidebar {
   width: clamp(170px, 32%, 260px);
-  padding: 10px 7px;
+  padding: 6px 7px 10px;
+  gap: 5px;
   background: var(--surface);
 }
 .workspace-file-row {
@@ -895,8 +1013,16 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  min-height: 30px;
+  min-height: 24px;
   flex: none;
+}
+.workspace-file-sidebar-header .workspace-list-modes button {
+  padding-block: 3px;
+}
+.workspace-file-sidebar-header > .refresh-button,
+.workspace-git-graph-header > .refresh-button {
+  height: 24px;
+  width: 24px;
 }
 .workspace-file-sidebar-header .workspace-list-modes {
   min-width: 0;

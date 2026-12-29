@@ -43,21 +43,25 @@ pub(super) async fn project_info(directory: &Path) -> Result<Value, String> {
     let Some(root) = discover(directory).await? else {
         return Ok(json!({"repository": false}));
     };
+    checkout_info(&root).await
+}
+
+pub(super) async fn checkout_info(root: &Path) -> Result<Value, String> {
     let (branch, git_dir, common_dir) = tokio::try_join!(
-        git(&root, &["symbolic-ref", "--quiet", "HEAD"]),
-        value(&root, &["rev-parse", "--path-format=absolute", "--git-dir"]),
-        value(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+        git(root, &["symbolic-ref", "--quiet", "HEAD"]),
+        value(root, &["rev-parse", "--path-format=absolute", "--git-dir"]),
+        value(root, &["rev-parse", "--path-format=absolute", "--git-common-dir"]),
     )?;
     let branch = if branch.success() {
         let reference = branch.text.trim();
         reference.strip_prefix("refs/heads/").unwrap_or(reference).to_owned()
     } else {
-        value(&root, &["rev-parse", "--short", "HEAD"])
+        value(root, &["rev-parse", "--short", "HEAD"])
             .await?
             .trim()
             .to_owned()
     };
-    let worktree = (git_dir != common_dir).then(|| name(&root));
+    let worktree = (git_dir != common_dir).then(|| name(root));
     Ok(json!({"repository": true, "branch": branch, "worktree": worktree}))
 }
 

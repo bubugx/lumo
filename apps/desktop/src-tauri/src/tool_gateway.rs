@@ -378,6 +378,10 @@ pub(crate) fn execute<'a>(
             let value=crate::session_tools::search::dispatch(&next,args).await?;
             return Ok(tool_result(value));
         }
+        if module == "team_collaboration" {
+            let value = crate::team_collaboration::tools::dispatch(&next,name,args).await?;
+            return Ok(tool_result(value));
+        }
         if crate::management_tools::handles_native(name) {
             let value = crate::management_tools::dispatch_context(&next,name,args,write).await?;
             return Ok(tool_result(value));

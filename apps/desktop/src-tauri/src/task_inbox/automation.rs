@@ -519,6 +519,9 @@ pub(super) fn start_preflight_on(
         .iter()
         .find(|item| item.id == id)
         .ok_or("任务不存在")?;
+    if let Err(reason) = crate::team_task_projection::guard_start_on(db,id) {
+        return if automatic { Ok(Some(item.clone())) } else { Err(reason) };
+    }
     if item.revision != revision || item.management.archived_at.is_some() {
         return Err("任务已更新或归档，请重新查看".into());
     }
@@ -1312,6 +1315,7 @@ async fn reconcile(app: &Host) -> Result<(), String> {
         return Ok(());
     }
     for item in &items {
+        if crate::team_task_projection::guard_start_on(&store.connection()?, &item.id).is_err() { continue; }
         if !scheduler_enabled_for(item, &config)
             || item.session_id.as_ref().is_some_and(|session| paused_sessions.contains(session))
             || wait_reason(item, &items).is_some()

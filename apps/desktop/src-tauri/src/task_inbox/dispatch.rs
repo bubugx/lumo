@@ -251,6 +251,7 @@ pub(super) fn start_with_defaults(
     item.management.rules_run = Some(run_id.clone());
     super::automation::instructions(&item, &mut prepared.request);
     let tx = write_transaction(&db)?;
+    crate::team_task_projection::guard_start_on(&tx, id)?;
     let current = get_on(&tx, id)?;
     if current.state == "started" { return Ok((current, vec![])); }
     if current.revision != item.revision || current.control_pending.is_some() {
@@ -527,6 +528,7 @@ fn continue_turn(
     if let Some(request) = review {
         if let Some(prior) = super::board::command_replay(&tx, request)? { return Ok((prior, vec![])); }
     }
+    crate::team_task_projection::guard_start_on(&tx, id)?;
     let current = get_on(&tx, id)?;
     if current.revision != revision || current.run_id != item.run_id || current.control_pending.is_some()
         || super::board::is_active_on(&tx, &current)? || current.stage != item.stage {

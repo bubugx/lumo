@@ -14,11 +14,11 @@ export function cachedArtifactInventory(query: Query, freshOnly = false): Entry[
 
 /** Completed run inventory is stable across chat switches. Bound concurrent IPC
  * and cache only briefly, so external file edits still refresh on later visits. */
-export function artifactInventory(query: Query): Promise<Entry[]> {
+export function artifactInventory(query: Query, fresh = false): Promise<Entry[]> {
   if (!query.runId && !query.paths.length) return Promise.resolve([]);
   const key = JSON.stringify(query);
   const previous = cache.get(key);
-  if (previous && Date.now() - previous.at < 30000) return previous.result;
+  if (!fresh && previous && Date.now() - previous.at < 30000) return previous.result;
   const result = new Promise<Entry[]>((resolve, reject) => {
     const start = () => {
       active++;

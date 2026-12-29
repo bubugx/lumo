@@ -224,6 +224,50 @@ async fn file_workbench_git_commits_only_the_linked_checkout_index() {
 }
 
 #[tokio::test]
+async fn file_workbench_git_lists_and_switches_branches_in_the_selected_worktree() {
+    let source = Fixture::new();
+    setup(&source.0);
+    let data = Fixture::new();
+    let store = HostStore::open(&data.0).unwrap();
+    let source_context = || workbench::execute(&store, &source.0, "viewer", "context", &Value::Null);
+    assert_eq!(source_context().await.unwrap()["hasOtherWorktrees"], false);
+    let linked = Fixture::new();
+    let path = linked.0.join("linked checkout");
+    git(
+        &source.0,
+        &["worktree", "add", "-b", "viewer", path.to_str().unwrap()],
+    );
+    git(&path, &["branch", "review"]);
+    let initial_source_branch = git(&source.0, &["branch", "--show-current"]);
+    assert_eq!(source_context().await.unwrap()["hasOtherWorktrees"], true);
+    let cwd = path.join("src");
+    let read = |action, args| workbench::execute(&store, &cwd, "viewer", action, args);
+    let status = read("status", &Value::Null).await.unwrap();
+    let context = read("context", &Value::Null).await.unwrap();
+    assert_eq!(context["id"], status["id"]);
+    assert_eq!(context["branch"], "viewer");
+    assert_eq!(context["root"], json!(path));
+    assert_eq!(context["hasOtherWorktrees"], true);
+    let args = json!({"repositoryId":context["id"]});
+    let branches = read("branches", &args).await.unwrap();
+    assert!(branches.as_array().unwrap().contains(&json!("review")));
+    let trees = read("worktrees", &args).await.unwrap();
+    let trees = trees.as_array().unwrap();
+    assert_eq!(trees.len(), 2);
+    assert!(trees.iter().any(|tree| tree["path"] == json!(path) && tree["current"] == true));
+    assert!(trees.iter().any(|tree| tree["path"] == json!(source.0) && tree["current"] == false));
+    let switch = json!({
+        "repositoryId":context["id"],"operation":"switch","commandId":"switch","branch":"review",
+        "expectedHead":status["head"],"expectedBranch":status["branch"],"expectedVersion":status["version"]
+    });
+    read("write", &switch).await.unwrap();
+    assert_eq!(git(&path, &["branch", "--show-current"]), "review");
+    assert_eq!(git(&source.0, &["branch", "--show-current"]), initial_source_branch);
+    fs::remove_dir_all(&path).unwrap();
+    assert_eq!(source_context().await.unwrap()["hasOtherWorktrees"], false);
+}
+
+#[tokio::test]
 async fn editor_diffs_use_head_index_and_worktree_as_separate_revisions() {
     let fixture = Fixture::new();
     let cwd = &fixture.0;

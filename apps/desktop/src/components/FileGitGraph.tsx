@@ -70,8 +70,15 @@ function diffTarget(repo: GitRepository, commit: GitCommit, file: CommitFile): D
   };
 }
 
-export function FileGitGraph({ cwd, repo, visible, selectedFile, onDiff }: GraphProps) {
-  const [expanded, setExpanded] = useState<boolean>();
+export function FileGitGraph({
+  cwd,
+  repo,
+  visible,
+  selectedFile,
+  onDiff,
+  expanded,
+  onToggle,
+}: GraphProps & { expanded?: boolean; onToggle: () => void }) {
   const [revision, setRevision] = useState(0);
   const panelId = useId();
   const toggleId = useId();
@@ -83,7 +90,7 @@ export function FileGitGraph({ cwd, repo, visible, selectedFile, onDiff }: Graph
           className="workspace-git-graph-toggle"
           aria-expanded={!!expanded}
           aria-controls={panelId}
-          onClick={() => setExpanded((current) => !current)}
+          onClick={onToggle}
         >
           {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           <span>{t("Git 提交图谱", "Git Graph")}</span>

@@ -879,6 +879,16 @@
     height: 28px;
     color: var(--muted);
   }
+  .inbox-team-scope {
+    max-width: min(220px, 26vw);
+
+    > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
   .inbox-header-scope {
     font-size: 11px;
     color: var(--muted);
@@ -1446,6 +1456,9 @@
     box-shadow: -12px 0 24px -8px var(--inbox-detail-shadow, rgb(0 0 0 / 15%));
     animation: inbox-detail-enter var(--motion-enter) var(--motion-ease-out);
   }
+  .inbox-workbench-content > .inbox-task-detail.flow-navigation {
+    animation: none;
+  }
   @keyframes inbox-detail-enter {
     from {
       transform: translateX(100%);
@@ -1522,6 +1535,12 @@
   .inbox-detail-topline .icon-button {
     width: 25px;
     height: 25px;
+  }
+  .inbox-detail-topline .inbox-assign-task {
+    min-height: 26px;
+    padding: 4px 8px;
+    white-space: nowrap;
+    font-size: 11px;
   }
   .inbox-task-detail-header h2 {
     margin: 0;
@@ -2174,6 +2193,40 @@
 }
 .modal.task-inbox-create-modal .modal-body > .inbox-field {
   margin: 0;
+}
+.inbox-create-kind {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 12px;
+  background: var(--hover);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+
+  > button {
+    padding: 5px 12px;
+    border-radius: 6px;
+    color: var(--text-secondary);
+
+    &[aria-pressed="true"] {
+      background: var(--accent-soft);
+      color: var(--text);
+      box-shadow: inset 0 0 0 1px var(--selection-border);
+    }
+  }
+}
+.inbox-team-next-action {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 18px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12px;
 }
 .inbox-create-queue {
   display: flex;

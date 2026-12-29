@@ -222,6 +222,14 @@ pub(super) fn configure(base: &Path, workspace: &Path) -> Result<PathBuf, String
     let user = profile.join("User");
     std::fs::create_dir_all(&user).map_err(|e| e.to_string())?;
     let settings = user.join("settings.json");
+    let gitlens_installed = std::fs::read_dir(base.join("extensions"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .any(|entry| {
+            entry.file_name().to_string_lossy().starts_with("eamodio.gitlens-")
+                && entry.path().join("package.json").is_file()
+        });
     if !settings.exists() {
         crate::storage::save(
             &settings,
@@ -237,11 +245,20 @@ pub(super) fn configure(base: &Path, workspace: &Path) -> Result<PathBuf, String
                 "telemetry.telemetryLevel":"off", "update.mode":"none", "extensions.autoCheckUpdates":false,
                 "extensions.autoUpdate":false, "typescript.tsserver.maxTsServerMemory":1024,
                 "chat.disableAIFeatures":true, "chat.agent.enabled":false,
-                "task.allowAutomaticTasks":"off", "git.enabled":false,
+                "task.allowAutomaticTasks":"off", "git.enabled":gitlens_installed,
                 "files.watcherExclude":{"**/.git/**":true,"**/node_modules/**":true,"**/target/**":true},
                 "search.exclude":{"**/node_modules":true,"**/target":true,"**/.git":true}
             }),
         )?;
+    } else if gitlens_installed {
+        // GitLens activates during startup, before the file viewer can open its view.
+        let current = std::fs::read(&settings)
+            .ok()
+            .and_then(|contents| serde_json::from_slice::<Value>(&contents).ok());
+        if let Some(mut current) = current.filter(|value| value["git.enabled"] == false) {
+            current["git.enabled"] = json!(true);
+            crate::storage::save(&settings, &current)?;
+        }
     }
     let extension = base.join("extensions/lumo.lumo-editor-bridge-1.0.0");
     std::fs::create_dir_all(&extension).map_err(|e| e.to_string())?;

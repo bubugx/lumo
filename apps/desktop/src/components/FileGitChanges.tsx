@@ -1,6 +1,6 @@
 import { Button, ErrorState, Input, MessageFeedback, Textarea, message as notify } from "@lumo/ui";
-import { Check, GitBranch, Minus, Plus, Telescope } from "lucide-react";
-import { useRef, useState } from "react";
+import { Check, ChevronDown, ChevronRight, Minus, Plus } from "lucide-react";
+import { useId, useRef, useState } from "react";
 import { errorText } from "../lib/bridge";
 import { workbenchGit, type GitDiff, type GitRepository } from "../lib/file-workbench-git";
 import { t } from "../lib/i18n";
@@ -32,6 +32,11 @@ export function FileGitChanges({
   selected,
   refresh,
   onDiff,
+  gitLensOpen,
+  gitLensInline,
+  gitLensReady,
+  gitLensError,
+  refreshGitLens,
   onGitLens,
 }: {
   id: string;
@@ -44,11 +49,21 @@ export function FileGitChanges({
   selected?: { id: string; path: string; gitDiff?: GitDiff };
   refresh: () => Promise<void> | undefined;
   onDiff: (file: Selection) => void;
+  gitLensOpen: boolean;
+  gitLensInline: boolean;
+  gitLensReady: boolean;
+  gitLensError?: string;
+  refreshGitLens: () => void | Promise<void>;
   onGitLens: () => void;
 }) {
   const [draft, setDraft] = useState({ repositoryId: "", message: "" });
   const [pending, setPending] = useState<"stage" | "unstage" | "commit">();
   const [failure, setFailure] = useState("");
+  const [worktreeExpanded, setWorktreeExpanded] = useState(true);
+  const [graphExpanded, setGraphExpanded] = useState<boolean>();
+  const worktreeId = useId();
+  const gitLensId = useId();
+  const showWorktree = worktreeExpanded && !graphExpanded && !gitLensOpen;
   const operationPending = useRef(false);
   const repo = result?.value;
   const message = draft.repositoryId === repo?.id ? draft.message : "";
@@ -129,27 +144,22 @@ export function FileGitChanges({
       aria-labelledby={`${id}-changes`}
       hidden={!visible}
     >
-      <div className="workspace-git-tools">
-        {repo && (
-          <span className="workspace-git-branch" title={`${branch} · ${repo.root}`}>
-            <GitBranch size={14} />
-            <span>{branch}</span>
-          </span>
-        )}
-        <RefreshButton title={t("刷新 Git 变更", "Refresh Git changes")} onRefresh={refresh} />
-        {repo && (
-          <ToolIconButton
-            className="icon-button"
-            tooltip={t("打开 GitLens", "Open GitLens")}
-            onClick={onGitLens}
-          >
-            <Telescope size={15} />
-          </ToolIconButton>
-        )}
-      </div>
       {repo ? (
         <>
-          <div className="workspace-git-worktree">
+          <Button
+            className="workspace-git-worktree-toggle"
+            aria-expanded={showWorktree}
+            aria-controls={worktreeId}
+            onClick={() => {
+              if (graphExpanded) setGraphExpanded(false);
+              if (gitLensOpen) onGitLens();
+              setWorktreeExpanded(!showWorktree);
+            }}
+          >
+            {showWorktree ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            <span>{t("提交与变更", "Commit & changes")}</span>
+          </Button>
+          <div className="workspace-git-worktree" id={worktreeId} hidden={!showWorktree}>
             <form
               className="workspace-git-commit"
               onSubmit={(event) => {
@@ -200,7 +210,6 @@ export function FileGitChanges({
                 onChange={(event) => onFilter(event.target.value)}
               />
             )}
-            <MessageFeedback>{failure || result?.error}</MessageFeedback>
             <div className="workspace-file-tree" aria-busy={!!pending}>
               {groups.map(({ section, title, files }) => {
                 const matching = files.filter(matches);
@@ -277,13 +286,72 @@ export function FileGitChanges({
               )}
             </div>
           </div>
+          <MessageFeedback>{failure || result?.error}</MessageFeedback>
           <FileGitGraph
             cwd={cwd}
             repo={repo}
             visible={visible}
+            expanded={graphExpanded}
+            onToggle={() => {
+              if (gitLensOpen) onGitLens();
+              setGraphExpanded((current) => !current);
+            }}
             selectedFile={selected}
             onDiff={onDiff}
           />
+          <section
+            className="workspace-git-lens"
+            data-expanded={(gitLensOpen && gitLensInline) || undefined}
+          >
+            <div className="workspace-git-graph-header">
+              <Button
+                className="workspace-git-graph-toggle"
+                aria-label={
+                  gitLensOpen
+                    ? t("收起 GitLens 面板", "Collapse GitLens panel")
+                    : t("打开 GitLens", "Open GitLens")
+                }
+                aria-expanded={gitLensOpen}
+                aria-controls={gitLensInline ? gitLensId : undefined}
+                onClick={() => {
+                  if (!gitLensOpen && graphExpanded) setGraphExpanded(false);
+                  onGitLens();
+                }}
+              >
+                {gitLensOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <span>GitLens</span>
+              </Button>
+              {gitLensOpen && gitLensReady && (
+                <RefreshButton
+                  title={t("刷新 GitLens", "Refresh GitLens")}
+                  onRefresh={refreshGitLens}
+                />
+              )}
+            </div>
+            {gitLensInline && (
+              <div
+                className="workspace-git-lens-surface"
+                id={gitLensId}
+                hidden={!gitLensOpen}
+                aria-busy={gitLensOpen && !gitLensReady && !gitLensError}
+              >
+                {gitLensError ? (
+                  <ErrorState
+                    error={gitLensError}
+                    title={t("无法打开 GitLens", "Could not open GitLens")}
+                  >
+                    <Button onClick={refreshGitLens}>{t("重试", "Retry")}</Button>
+                  </ErrorState>
+                ) : (
+                  !gitLensReady && (
+                    <p className="workspace-list-empty" role="status">
+                      {t("正在打开 GitLens…", "Opening GitLens…")}
+                    </p>
+                  )
+                )}
+              </div>
+            )}
+          </section>
         </>
       ) : result?.error ? (
         <ErrorState

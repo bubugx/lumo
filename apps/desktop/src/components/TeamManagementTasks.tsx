@@ -1,0 +1,549 @@
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Button, Empty, SearchInput } from "@lumo/ui";
+import type {
+  CollaborationStage,
+  CollaborationTask,
+  CollaborationTeam,
+} from "@lumo/protocol/team-collaboration";
+import {
+  Activity,
+  ArrowUpRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  CornerDownRight,
+  GitGraph,
+  FileCheck2,
+  MessageSquare,
+  List,
+  ListTodo,
+  X,
+} from "lucide-react";
+import { t, useLocale } from "../lib/i18n";
+import { collaborationStageName, teamTaskGroup } from "../lib/team-collaboration";
+import { Modal } from "./Modal";
+import { Select } from "./Select";
+import { TeamTaskStatus, TeamTaskTree, teamTaskForest } from "./TeamTaskFlow";
+
+const additionalStages = ["offered", "clarify", "ready", "done"] as const;
+type TaskStageFilter = "all" | CollaborationStage;
+
+export function TeamManagementTasks({
+  team,
+  tasks,
+  group,
+  onClearGroup,
+  onOpen,
+}: {
+  team: CollaborationTeam;
+  tasks: CollaborationTask[];
+  group?: string;
+  onClearGroup: () => void;
+  onOpen: (id: string) => void;
+}) {
+  const locale = useLocale();
+  const workspace = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const [compact, setCompact] = useState(false);
+  const [mode, setMode] = useState<"tree" | "list">("tree");
+  const [query, setQuery] = useState("");
+  const [stage, setStage] = useState<TaskStageFilter>("all");
+  const [selectedId, setSelectedId] = useState("");
+  const [previewId, setPreviewId] = useState("");
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    const element = workspace.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      if (!width) return;
+      const next = width < 720;
+      setCompact(next);
+      if (!next) setPreviewId("");
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const members = useMemo(
+    () => new Map(team.members.map(({ id, name }) => [id, name])),
+    [team.members],
+  );
+  const taskIndex = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
+  const branchIds = useMemo(
+    () =>
+      new Set(
+        tasks.flatMap((task) =>
+          task.parentId && taskIndex.has(task.parentId) && task.parentId !== task.id
+            ? [task.parentId]
+            : [],
+        ),
+      ),
+    [tasks, taskIndex],
+  );
+  const memberName = (id: string) =>
+    members.get(id) ?? (id ? t("原团队成员", "Former member") : t("未分派", "Unassigned"));
+  const groupTasks = useMemo(
+    () => (group ? tasks.filter((task) => teamTaskGroup(task) === group) : tasks),
+    [group, tasks],
+  );
+  const counts = useMemo(() => {
+    const totals = new Map<CollaborationStage, number>();
+    for (const { stage } of groupTasks) totals.set(stage, (totals.get(stage) ?? 0) + 1);
+    return totals;
+  }, [groupTasks]);
+  const shortcuts = [
+    { id: "all", label: t("全部任务", "All tasks"), count: groupTasks.length },
+    { id: "running", label: collaborationStageName("running"), count: counts.get("running") ?? 0 },
+    { id: "review", label: collaborationStageName("review"), count: counts.get("review") ?? 0 },
+  ] as const;
+  const additionalStage = additionalStages.find((id) => id === stage);
+  const term = query.trim().toLocaleLowerCase(locale);
+  const filtering = !!term || stage !== "all" || !!group;
+  const matching = useMemo(
+    () =>
+      groupTasks.filter(
+        (task) =>
+          (stage === "all" || task.stage === stage) &&
+          (!term ||
+            [task.title, teamTaskGroup(task), members.get(task.assignee) ?? ""].some((text) =>
+              text.toLocaleLowerCase(locale).includes(term),
+            )),
+      ),
+    [groupTasks, stage, term, members, locale],
+  );
+  const matches = useMemo(() => new Set(matching.map(({ id }) => id)), [matching]);
+  const tree = useMemo(
+    () =>
+      mode === "tree"
+        ? teamTaskForest(tasks, filtering ? { matches } : { collapsed })
+        : {
+            nodes: matching.map((task) => ({ task, children: [] })),
+            depth: 0,
+            visible: matches,
+          },
+    [collapsed, filtering, matching, matches, mode, tasks],
+  );
+  const selected =
+    (tree.visible.has(selectedId) && taskIndex.get(selectedId)) ||
+    matching.find((task) => task.stage === "running" && tree.visible.has(task.id)) ||
+    matching.find((task) => tree.visible.has(task.id));
+  const preview = compact && previewId ? taskIndex.get(previewId) : undefined;
+  const allCollapsed = [...branchIds].every((id) => collapsed.has(id));
+
+  function selectTask(id: string, trigger?: HTMLButtonElement) {
+    setSelectedId(id);
+    if (compact) {
+      trigger?.focus({ preventScroll: true });
+      setPreviewId(id);
+    }
+  }
+
+  function toggleBranch(id: string) {
+    const next = new Set(collapsed);
+    if (!next.delete(id)) {
+      next.add(id);
+      const visited = new Set([id]);
+      let parentId = selected?.parentId;
+      while (parentId && !visited.has(parentId)) {
+        visited.add(parentId);
+        parentId = taskIndex.get(parentId)?.parentId;
+      }
+      if (parentId === id && id !== selected?.id) setSelectedId(id);
+    }
+    setCollapsed(next);
+  }
+
+  function clearFilters() {
+    setQuery("");
+    setStage("all");
+    onClearGroup();
+    search.current?.focus();
+  }
+
+  function execution(task: CollaborationTask) {
+    const parent =
+      task.parentId && task.parentId !== task.id ? taskIndex.get(task.parentId) : undefined;
+    return (
+      <TaskExecutionSummary
+        key={task.id}
+        task={task}
+        parent={parent}
+        onParent={parent && tree.visible.has(parent.id) ? () => selectTask(parent.id) : undefined}
+        memberName={memberName}
+        locale={locale}
+        onOpen={onOpen}
+      />
+    );
+  }
+
+  return (
+    <div className="team-management-workspace" ref={workspace} data-compact={compact}>
+      <section className="team-management-panel" aria-label={t("团队任务", "Team tasks")}>
+        <header className="team-management-task-toolbar">
+          <SearchInput
+            ref={search}
+            disabled={!tasks.length}
+            aria-label={t("搜索团队任务", "Search team tasks")}
+            placeholder={t("搜索任务、执行人或分组", "Search tasks, assignees or groups")}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <div
+            className="team-management-view-picker"
+            role="group"
+            aria-label={t("任务视图", "Task view")}
+          >
+            <Button
+              className="plain"
+              aria-pressed={mode === "tree"}
+              onClick={() => setMode("tree")}
+            >
+              <GitGraph size={15} aria-hidden="true" /> {t("关系树", "Tree")}
+            </Button>
+            <Button
+              className="plain"
+              aria-pressed={mode === "list"}
+              onClick={() => setMode("list")}
+            >
+              <List size={15} aria-hidden="true" /> {t("列表", "List")}
+            </Button>
+          </div>
+        </header>
+        {group && (
+          <div className="team-management-category-filter">
+            <Button
+              className="secondary"
+              onClick={onClearGroup}
+              aria-label={t("清除分组筛选：{0}", "Clear group filter: {0}", group)}
+            >
+              {t("分组 · {0}", "Group · {0}", group)}
+              <X size={14} aria-hidden="true" />
+            </Button>
+          </div>
+        )}
+        {(tasks.length > 0 || filtering) && (
+          <div className="team-management-list-heading">
+            <div
+              className="team-management-filters"
+              role="group"
+              aria-label={t("按任务状态筛选", "Filter by task status")}
+            >
+              {shortcuts.map(({ id, label, count }) => (
+                <Button
+                  key={id}
+                  className="plain team-management-filter"
+                  data-stage={id}
+                  aria-pressed={stage === id}
+                  onClick={() => setStage(id)}
+                >
+                  {label} <span>{count}</span>
+                </Button>
+              ))}
+              <Select
+                className={`team-management-more-statuses${additionalStage ? " is-active" : ""}`}
+                label={t("更多状态", "More statuses")}
+                placeholder={t("更多状态", "More statuses")}
+                value={additionalStage ?? ""}
+                options={additionalStages.map((id) => ({
+                  value: id,
+                  label: t(
+                    "{0} · {1}",
+                    "{0} · {1}",
+                    collaborationStageName(id),
+                    counts.get(id) ?? 0,
+                  ),
+                }))}
+                onValueChange={(id) => {
+                  const next = additionalStages.find((entry) => entry === id);
+                  if (next) setStage(next);
+                }}
+              />
+            </div>
+            <div className="team-management-list-actions">
+              <span
+                className={term ? "" : "team-management-announcement"}
+                role="status"
+                aria-atomic="true"
+              >
+                {filtering
+                  ? t("{0} / {1} 项任务", "{0} of {1} tasks", matching.length, groupTasks.length)
+                  : t("{0} 项任务", tasks.length === 1 ? "{0} task" : "{0} tasks", tasks.length)}
+              </span>
+              {filtering ? (
+                <Button className="plain" onClick={clearFilters}>
+                  <X size={14} aria-hidden="true" /> {t("清除筛选", "Clear filters")}
+                </Button>
+              ) : mode === "tree" && branchIds.size > 0 ? (
+                <Button
+                  className="plain"
+                  onClick={() => setCollapsed(allCollapsed ? new Set() : branchIds)}
+                >
+                  {allCollapsed ? (
+                    <ChevronsUpDown size={14} aria-hidden="true" />
+                  ) : (
+                    <ChevronsDownUp size={14} aria-hidden="true" />
+                  )}
+                  {allCollapsed ? t("展开全部", "Expand all") : t("收起全部", "Collapse all")}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        )}
+        {selected ? (
+          <TeamTaskTree
+            nodes={tree.nodes}
+            depth={tree.depth}
+            selectedId={selected.id}
+            matches={mode === "tree" && filtering ? matches : undefined}
+            collapsed={mode === "tree" && !filtering ? collapsed : undefined}
+            onToggle={mode === "tree" && !filtering ? toggleBranch : undefined}
+            memberName={memberName}
+            onSelect={selectTask}
+            label={mode === "tree" ? undefined : t("团队任务列表", "Team task list")}
+          />
+        ) : (
+          <Empty
+            image={<ListTodo />}
+            title={
+              tasks.length
+                ? t("没有匹配的任务", "No matching tasks")
+                : t("暂无团队任务", "No team tasks yet")
+            }
+          />
+        )}
+      </section>
+      {!compact && selected && (
+        <aside className="team-management-execution" aria-labelledby="team-execution-heading">
+          <h3 id="team-execution-heading">
+            <Activity size={16} aria-hidden="true" /> {t("执行情况", "Execution status")}
+          </h3>
+          {execution(selected)}
+        </aside>
+      )}
+      {preview && (
+        <Modal
+          className="team-management-task-dialog"
+          title={t("执行情况", "Execution status")}
+          onClose={() => setPreviewId("")}
+        >
+          {execution(preview)}
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function TaskExecutionSummary({
+  task,
+  parent,
+  onParent,
+  memberName,
+  locale,
+  onOpen,
+}: {
+  task: CollaborationTask;
+  parent?: CollaborationTask;
+  onParent?: () => void;
+  memberName: (id: string) => string;
+  locale: string;
+  onOpen: (id: string) => void;
+}) {
+  const group = teamTaskGroup(task);
+  const [tab, setTab] = useState<"status" | "delivery" | "discussion">("status");
+  const tabsId = useId();
+  const tabs = [
+    { id: "status", label: t("进展", "Progress"), icon: Activity },
+    { id: "delivery", label: t("交付产物", "Deliverables"), icon: FileCheck2 },
+    { id: "discussion", label: t("讨论", "Discussion"), icon: MessageSquare },
+  ] as const;
+  const updated = new Date(task.updatedAt);
+  return (
+    <div className="team-management-execution-body">
+      <div className="team-management-execution-title">
+        {parent && (
+          <div className="team-management-parent">
+            <CornerDownRight size={14} aria-hidden="true" />
+            {onParent ? (
+              <Button className="plain" title={parent.title} onClick={onParent}>
+                {parent.title}
+              </Button>
+            ) : (
+              <span>{parent.title}</span>
+            )}
+          </div>
+        )}
+        <h4>{task.title}</h4>
+        <div className="team-management-task-meta">
+          <TeamTaskStatus stage={task.stage} />
+          {group && <p>{group}</p>}
+        </div>
+      </div>
+      {task.summaryOnly ? (
+        <p className="team-management-task-visibility">
+          {t(
+            "交付、讨论和执行详情仅向任务参与人开放。",
+            "Deliveries, discussions and execution details are available to task participants.",
+          )}
+        </p>
+      ) : (
+        <>
+          <div
+            className="team-management-detail-tabs"
+            role="tablist"
+            aria-label={t("任务节点详情", "Task node details")}
+          >
+            {tabs.map(({ id, label, icon: Icon }, index) => (
+              <Button
+                key={id}
+                id={`${tabsId}-${id}`}
+                type="button"
+                role="tab"
+                className="plain"
+                aria-selected={tab === id}
+                aria-controls={`${tabsId}-panel`}
+                tabIndex={tab === id ? 0 : -1}
+                onClick={() => setTab(id)}
+                onKeyDown={(event) => {
+                  const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+                  if (!keys.includes(event.key)) return;
+                  event.preventDefault();
+                  const next =
+                    tabs[
+                      event.key === "Home"
+                        ? 0
+                        : event.key === "End"
+                          ? tabs.length - 1
+                          : (index + (event.key === "ArrowLeft" ? -1 : 1) + tabs.length) %
+                            tabs.length
+                    ].id;
+                  setTab(next);
+                  document.getElementById(`${tabsId}-${next}`)?.focus();
+                }}
+              >
+                <Icon size={14} aria-hidden="true" /> {label}
+              </Button>
+            ))}
+          </div>
+          <div
+            className="team-management-detail-panel"
+            id={`${tabsId}-panel`}
+            tabIndex={0}
+            role="tabpanel"
+            aria-labelledby={`${tabsId}-${tab}`}
+          >
+            {tab === "status" && (
+              <>
+                <dl>
+                  <div>
+                    <dt>{t("执行人", "Assignee")}</dt>
+                    <dd>{memberName(task.assignee)}</dd>
+                  </div>
+                  <div>
+                    <dt>{t("验收人", "Reviewer")}</dt>
+                    <dd>{memberName(task.reviewer)}</dd>
+                  </div>
+                  {!!task.updatedAt && (
+                    <div>
+                      <dt>{t("最近更新", "Last updated")}</dt>
+                      <dd>
+                        <time dateTime={updated.toISOString()}>
+                          {updated.toLocaleString(locale, {
+                            dateStyle: "medium",
+                            timeStyle: "short",
+                          })}
+                        </time>
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+                {task.progress && (
+                  <section className="team-management-task-note">
+                    <h5>{t("最新进展", "Latest progress")}</h5>
+                    <p>{task.progress}</p>
+                  </section>
+                )}
+              </>
+            )}
+            {tab === "delivery" &&
+              (task.deliveries.length ? (
+                [...task.deliveries].reverse().map((delivery) => (
+                  <section
+                    className="team-management-task-note team-management-task-record"
+                    key={delivery.version}
+                  >
+                    <h5>
+                      v{delivery.version} <span>{memberName(delivery.author)}</span>
+                    </h5>
+                    <p>{delivery.summary}</p>
+                    {delivery.artifacts.length > 0 && (
+                      <ul>
+                        {delivery.artifacts.map((artifact, index) => (
+                          <li key={index}>
+                            {/^(https?):\/\//i.test(artifact) ? (
+                              <a href={artifact} target="_blank" rel="noreferrer">
+                                {artifact}
+                              </a>
+                            ) : (
+                              artifact
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {delivery.feedback && <p>{delivery.feedback}</p>}
+                  </section>
+                ))
+              ) : (
+                <p className="team-management-task-visibility">
+                  {t("此节点暂无交付产物。", "This task has no deliverables yet.")}
+                </p>
+              ))}
+            {tab === "discussion" &&
+              (task.threads.length ? (
+                task.threads.map((thread) => (
+                  <section
+                    className="team-management-task-note team-management-task-record"
+                    key={thread.id}
+                  >
+                    <div className="team-management-task-meta">
+                      <h5>{thread.title}</h5>
+                      <TeamTaskStatus
+                        stage={thread.resolved ? "done" : thread.blocking ? "clarify" : "ready"}
+                        label={
+                          thread.resolved
+                            ? t("已解决", "Resolved")
+                            : thread.blocking
+                              ? t("阻塞交付", "Blocking")
+                              : t("讨论中", "Open")
+                        }
+                      />
+                    </div>
+                    {thread.anchor && <small>{thread.anchor}</small>}
+                    {thread.messages.map((entry) => (
+                      <div key={entry.id}>
+                        <small>{memberName(entry.author)}</small>
+                        <p>{entry.text}</p>
+                      </div>
+                    ))}
+                    {thread.conclusion && (
+                      <p>
+                        <strong>{t("结论", "Resolution")} </strong>
+                        {thread.conclusion}
+                      </p>
+                    )}
+                  </section>
+                ))
+              ) : (
+                <p className="team-management-task-visibility">
+                  {t("此节点暂无讨论。", "This task has no discussion yet.")}
+                </p>
+              ))}
+          </div>
+        </>
+      )}
+      <Button className="secondary team-management-open-task" onClick={() => onOpen(task.id)}>
+        {t("查看任务详情", "View task details")} <ArrowUpRight size={15} aria-hidden="true" />
+      </Button>
+    </div>
+  );
+}

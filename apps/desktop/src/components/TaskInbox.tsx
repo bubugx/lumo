@@ -1,3 +1,21 @@
+import { TeamTaskDetail, TeamTaskForm } from "./TeamCollaboration";
+import {
+  collaborationStageName,
+  initCollaboration,
+  isSharedTaskKey,
+  refreshCollaboration,
+  sharedTaskKey,
+  teamTaskGroup,
+  teamTaskGroups,
+  teamsWithAccess,
+  useTeamCollaboration,
+} from "../lib/team-collaboration";
+import {
+  teamTaskDeliveryPending,
+  teamTaskInbox,
+  teamTaskNeedsAttention,
+  teamTaskReworkPending,
+} from "../lib/team-task-inbox";
 import { getLocale, t as translate } from "../lib/i18n";
 import { useComputerWorkspace } from "../lib/computer-workspace";
 import { isComputerSessionExecution } from "../lib/computer-tasks";
@@ -31,6 +49,7 @@ import {
   Cable,
   Settings2,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -108,7 +127,7 @@ import "./TaskInbox.less";
 import { taskBoardStageOrder, moveTaskBoardStage } from "../lib/task-board-columns";
 
 type View = "all" | "attention" | "running" | "review" | "done" | "archived";
-type DetailTab = "task" | "session" | "source" | "resources";
+type DetailTab = "task" | "session" | "source" | "resources" | "collaboration";
 function taskDetailTab(item: TaskInboxItem, currentSessionId?: string): DetailTab {
   return !item.recordedStage &&
     item.executionLinked &&
@@ -183,17 +202,38 @@ type TaskPanel = {
 
 export function TaskInboxPage() {
   const scope = useComputerWorkspace((state) => state.scopes.tasks);
-  return <TaskInboxWorkspace key={scope} />;
+  const enabled = useTeamCollaboration((state) => state.snapshot.enabled);
+  const [requestedTeamId, setTeamId] = useState(() => useHub.getState().inboxTeamId);
+  const teamId = enabled ? requestedTeamId : undefined;
+  useEffect(() => {
+    const hub = useHub.getState();
+    if (hub.inboxTeamId) hub.update({ inboxTeamId: undefined });
+  }, []);
+  return (
+    <TaskInboxWorkspace
+      key={teamId || scope}
+      teamId={teamId}
+      onExitTeam={() => setTeamId(undefined)}
+    />
+  );
 }
 
 export function TaskInboxPanel(props: TaskPanel) {
   return <TaskInboxWorkspace panel={props} />;
 }
 
-function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
+function TaskInboxWorkspace({
+  panel,
+  teamId,
+  onExitTeam,
+}: {
+  panel?: TaskPanel;
+  teamId?: string;
+  onExitTeam?: () => void;
+}) {
   const localHub = useHub();
   const computerPage = useComputerTaskPage(
-    panel ? computerReference(panel.taskId)?.deviceId || "local" : undefined,
+    panel ? computerReference(panel.taskId)?.deviceId || "local" : teamId ? "local" : undefined,
   );
   const computerStatus = useComputerPageStatus("tasks", computerPage.pages);
   const authorizedComputers = useComputerWorkspace((state) => state.computers);
@@ -209,6 +249,46 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const [loaded, setLoaded] = useState(() => version.items.length > 0),
     [loadError, setLoadError] = useState("");
   const [item, setItem] = useState<TaskInboxItem>();
+  const team = useTeamCollaboration((state) => state.snapshot);
+  const [createKind, setCreateKind] = useState<"personal" | "team">("personal");
+  const [creatingTeam, setCreatingTeam] = useState(false);
+  const [sharingTask, setSharingTask] = useState<TaskInboxItem>();
+  const [sharedId, setSharedId] = useState("");
+  const [flowFocusId, setFlowFocusId] = useState("");
+  useEffect(() => {
+    void initCollaboration().catch(() => {});
+  }, []);
+  const localScope = ["local", "all"].includes(computerPage.scope);
+  const canCreateTeam =
+    team.enabled &&
+    localScope &&
+    teamsWithAccess(team).some((entry) => !teamId || entry.id === teamId);
+  const { rows: boardItems, byRow: teamRows } = teamTaskInbox(items, team, localScope, teamId);
+  const teams = new Map(team.teams.map((entry) => [entry.id, entry]));
+  const scopedTeam = teamId ? teams.get(teamId) : undefined;
+  const taskBindings = new Map(team.bindings.map((binding) => [binding.localId, binding]));
+  const currentBinding = item && taskBindings.get(item.id);
+  const currentTeamTask =
+    team.enabled && currentBinding
+      ? team.tasks.find((task) => task.id === currentBinding.taskId)
+      : undefined;
+  const sharedTask =
+    team.enabled && localScope ? team.tasks.find((task) => task.id === sharedId) : undefined;
+  const mayExecute =
+    !currentBinding ||
+    (currentBinding.mode === "execution" &&
+      currentTeamTask?.assignee === team.memberId &&
+      ["clarify", "ready", "running"].includes(currentTeamTask.stage));
+  const readOnlyRow = (entry: TaskInboxItem) =>
+    isSharedTaskKey(entry.id) || taskBindings.has(entry.id) || isComputerSessionExecution(entry);
+  const canAssignTask = (entry: TaskInboxItem) =>
+    canCreateTeam &&
+    !readOnlyRow(entry) &&
+    !computerReference(entry.id) &&
+    !entry.management?.archivedAt &&
+    entry.state !== "dismissed" &&
+    taskInboxStage(entry) !== "done";
+
   const remoteComputer = computerReference(item?.id)?.deviceId;
   const remoteConnection = useComputerConnection(remoteComputer || "");
   const [panelLoading, setPanelLoading] = useState(!!panel);
@@ -219,8 +299,9 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     const owner = computerReference(item?.id)?.deviceId;
     if (owner && !authorizedComputers.some((computer) => computer.id === owner)) setItem(undefined);
   }, [authorizedComputers, item?.id]);
-  const [tab, setTab] = useState<DetailTab>("task"),
+  const [requestedTab, setTab] = useState<DetailTab>("task"),
     [expanded, setExpanded] = useState(false);
+  const tab = requestedTab === "collaboration" && !currentTeamTask ? "task" : requestedTab;
   const [sources, setSources] = useState(false),
     [creating, setCreating] = useState(false);
   const [createStage, setCreateStage] = useState<InboxBoardStage>("ready");
@@ -229,6 +310,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     [project, setProject] = useState("");
   const [query, setQuery] = useState(""),
     [source, setSource] = useState("");
+  const [teamGroup, setTeamGroup] = useState("");
   const [selecting, setSelecting] = useState(false),
     [checked, setChecked] = useState<string[]>([]);
   const [prefs, setPrefs] = useState<Preferences>(preferences);
@@ -354,8 +436,22 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   }, [hub.inboxShowSources]);
   useEffect(() => {
     if (panel || !hub.inboxTargetId) return;
-    const token = ++active.current;
     const id = hub.inboxTargetId;
+    if (isSharedTaskKey(id)) {
+      const task = useTeamCollaboration
+        .getState()
+        .snapshot.tasks.find((entry) => entry.teamId === teamId && sharedTaskKey(entry.id) === id);
+      hub.update({ inboxTargetId: undefined });
+      if (task) void openShared(task.id, true);
+      else
+        message(translate("该团队任务已不可用", "This team task is no longer available"), "error");
+      return;
+    }
+    if (teamId) {
+      onExitTeam?.();
+      return;
+    }
+    const token = ++active.current;
     hub.update({ inboxTargetId: undefined });
     void taskInbox
       .get(id)
@@ -365,7 +461,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       .catch((error) => {
         if (active.current === token) message(errorText(error), "error");
       });
-  }, [hub.inboxTargetId]);
+  }, [hub.inboxTargetId, teamId]);
   useEffect(() => {
     if (!panel) return;
     const token = ++active.current;
@@ -395,7 +491,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     };
   }, [panel?.taskId, panel?.sessionId, panel?.openRevision, panelRetry]);
   useEffect(() => {
-    if (!item || (panel && (!panel.visible || busy))) return;
+    if ((!item && !sharedId) || (panel && (!panel.visible || busy))) return;
     const close = (event: KeyboardEvent) => {
       if (
         event.key !== "Escape" ||
@@ -406,11 +502,14 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         return;
       active.current++;
       if (panel) panel.onClose();
-      else setItem(undefined);
+      else {
+        setItem(undefined);
+        setSharedId("");
+      }
     };
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
-  }, [item?.id, panel?.visible, busy]);
+  }, [item?.id, sharedId, panel?.visible, busy]);
   const updatePrefs = (patch: Partial<Preferences>) =>
     setPrefs((previous) => ({ ...previous, ...patch }));
   const change = <K extends keyof TaskInboxDraft>(key: K, value: TaskInboxDraft[K]) =>
@@ -421,8 +520,23 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const agentName = (id: string) =>
     hub.agents.find((agent) => agent.id === id)?.name ||
     translate("未选择执行器", "No executor selected");
+  const showTask = (full: TaskInboxItem, detailTab: DetailTab, focusFlowId = "") => {
+    setSharedId("");
+    setItem(full);
+    setDraft(inboxDraft(full));
+    setExpanded(false);
+    setTab(detailTab);
+    setFlowFocusId(focusFlowId);
+  };
   const open = async (next: TaskInboxItem) => {
     if (pending.current) return;
+    const binding = useTeamCollaboration
+      .getState()
+      .snapshot.bindings.find((entry) => entry.localId === next.id);
+    if (binding) {
+      await openShared(binding.taskId);
+      return;
+    }
     if (isComputerSessionExecution(next)) {
       const source = computerReference(next.sessionId);
       if (source) openComputerSession(source.deviceId, source.id);
@@ -436,10 +550,64 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     try {
       const full = await taskInbox.get(next.id);
       if (active.current !== token) return;
-      setItem(full);
-      setDraft(inboxDraft(full));
-      setExpanded(false);
-      setTab(taskDetailTab(full));
+      showTask(full, taskDetailTab(full));
+    } catch (error) {
+      if (active.current === token) message(errorText(error), "error");
+    }
+  };
+  const openShared = async (id: string, focusFlow = false) => {
+    if (pending.current) return;
+    const token = ++active.current;
+    const snapshot = useTeamCollaboration.getState().snapshot;
+    const task = snapshot.tasks.find((entry) => entry.id === id);
+    const localId =
+      task?.assignee === snapshot.memberId
+        ? snapshot.bindings.find((binding) => binding.taskId === id && binding.mode === "execution")
+            ?.localId
+        : undefined;
+    if (localId) {
+      try {
+        const local = await taskInbox.get(localId);
+        if (active.current !== token) return;
+        const collaboration =
+          focusFlow ||
+          (task &&
+            (["review", "done"].includes(task.stage) || teamTaskDeliveryPending(task, local)));
+        showTask(
+          local,
+          collaboration ? "collaboration" : taskDetailTab(local),
+          focusFlow ? id : "",
+        );
+        return;
+      } catch {
+        // The shared task remains available while its native projection is being created.
+      }
+    }
+    if (active.current !== token) return;
+    setItem(undefined);
+    setSharedId(id);
+    setExpanded(false);
+    setFlowFocusId(focusFlow ? id : "");
+  };
+  const openBoardItem = (entry: TaskInboxItem) => {
+    if (isSharedTaskKey(entry.id)) void openShared(entry.id.slice("shared:".length));
+    else void open(entry);
+  };
+  const openAssignment = async (entry: TaskInboxItem) => {
+    if (pending.current || !canAssignTask(entry)) return;
+    const token = ++active.current;
+    try {
+      const full = await taskInbox.get(entry.id);
+      if (active.current !== token) return;
+      const snapshot = useTeamCollaboration.getState().snapshot;
+      if (
+        snapshot.enabled &&
+        teamsWithAccess(snapshot).length &&
+        !snapshot.bindings.some((binding) => binding.localId === full.id) &&
+        canAssignTask(full)
+      ) {
+        setSharingTask(full);
+      }
     } catch (error) {
       if (active.current === token) message(errorText(error), "error");
     }
@@ -472,9 +640,10 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     );
   };
   const create = (stage: InboxBoardStage = "ready") => {
-    if (pending.current) return;
+    if (pending.current || (teamId && !scopedTeam)) return;
     active.current++;
     setItem(undefined);
+    setSharedId("");
     creationComputer.current =
       computerPage.scope === "all" || computerPage.scope === "local"
         ? undefined
@@ -493,6 +662,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       };
     setDraft(next);
     setCreateStage(stage);
+    setCreateKind(teamId ? "team" : "personal");
     setEvidence("");
     creationKey.current = uid();
     setCreating(true);
@@ -704,7 +874,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     });
   const start = () =>
     void perform("start", async () => {
-      if (!item) return;
+      if (!item || !mayExecute) return;
       if (taskInboxMissing({ ...item, ...draft }, translate))
         throw new Error(taskInboxMissing({ ...item, ...draft }, translate));
       let target = item;
@@ -810,24 +980,33 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         .flatMap(taskInboxWorkspaceIds),
     ),
   ];
+  const needsAttention = (entry: TaskInboxItem) => {
+    const shared = teamRows.get(entry.id);
+    return shared
+      ? teamTaskNeedsAttention(shared.task, team.memberId, shared.execution)
+      : isAttention(entry);
+  };
   const matchesView = (entry: TaskInboxItem, scope: View) =>
     scope === "archived"
       ? !!entry.management?.archivedAt
       : !entry.management?.archivedAt &&
         (scope === "all" ||
-          (scope === "attention" ? isAttention(entry) : taskInboxStage(entry) === scope));
-  const visible = items
-    .filter(
-      (entry) =>
+          (scope === "attention" ? needsAttention(entry) : taskInboxStage(entry) === scope));
+  const visible = boardItems
+    .filter((entry) => {
+      const shared = teamRows.get(entry.id)?.task;
+      return (
         matchesView(entry, view) &&
         (!queue || queueMatches(entry, queue)) &&
         (!project || taskInboxWorkspaceIds(entry).includes(project)) &&
         (!source || entry.source.kind === source) &&
+        (!scopedTeam || !teamGroup || (!!shared && teamTaskGroup(shared) === teamGroup)) &&
         (!query ||
           `${entry.title} ${entry.instruction} ${entry.source.name}`
             .toLowerCase()
-            .includes(query.toLowerCase())),
-    )
+            .includes(query.toLowerCase()))
+      );
+    })
     .sort((a, b) => (a.order || 0) - (b.order || 0));
   const visibleStages = prefs.order.filter((stage) => !prefs.hidden.includes(stage));
   const remoteSession = computerReference(item?.sessionId);
@@ -837,7 +1016,11 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const executionAvailable = item?.executionLinked && (session || remoteSession);
   const executionIsMainSession = !!panel && !!item?.sessionId && panel.sessionId === item.sessionId;
   const editable =
-    !!item && item.state === "pending" && !item.recordedStage && !item.management?.archivedAt;
+    !!item &&
+    mayExecute &&
+    item.state === "pending" &&
+    !item.recordedStage &&
+    !item.management?.archivedAt;
   const canLinkSession = editable && !item.sessionId && !item.runId;
   const creationQueue = queues?.find((column) => column.id === draft.automation?.columnId);
   const taskQueues = remoteComputer === workflowOwner ? queues : undefined;
@@ -870,6 +1053,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
   const itemStage = item && taskInboxStage(item);
   const canContinue =
     item &&
+    mayExecute &&
     !editable &&
     itemStage === "ready" &&
     item.executionLinked &&
@@ -899,13 +1083,25 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             { ...draft, projectRequired: false, requiredParameters: [] },
             translate,
           ) || (createStage === "running" ? taskInboxExecutionUnavailable(draft, hub) : "");
+  const creationStagePicker = (
+    <Select
+      label={translate("创建阶段", "Starting stage")}
+      value={createStage}
+      disabled={!!busy}
+      onValueChange={(value) => setCreateStage(value as InboxBoardStage)}
+      options={inboxStages.map((stage) => ({ value: stage.id, label: stage.label }))}
+    />
+  );
   const chooseView = (next: View, projectId = "", queueId = "") => {
+    active.current++;
     setView(next);
     setProject(projectId);
     setQueue(queueId);
+    setSharedId("");
     setItem(undefined);
     setChecked([]);
   };
+  const selectableRows = selecting ? visible.filter((entry) => !readOnlyRow(entry)) : [];
   const views: { id: View; icon: typeof Inbox }[] = [
     { id: "all", icon: Inbox },
     { id: "attention", icon: ListTodo },
@@ -914,9 +1110,15 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     { id: "done", icon: Check },
     { id: "archived", icon: Archive },
   ];
+  const showingCollaboration = tab === "collaboration" && !!currentTeamTask;
+  const prepareTeamDelivery =
+    !showingCollaboration &&
+    !!currentTeamTask &&
+    currentTeamTask.assignee === team.memberId &&
+    teamTaskDeliveryPending(currentTeamTask, item);
   const detail = item && (
     <section
-      className={`inbox-task-detail${expanded ? " expanded" : ""}${tab === "session" ? " session-view" : ""}`}
+      className={`inbox-task-detail${expanded ? " expanded" : ""}${tab === "session" ? " session-view" : ""}${showingCollaboration && flowFocusId === currentTeamTask?.id ? " flow-navigation" : ""}`}
       aria-label={translate("任务详情", "Task details")}
       style={{ "--inbox-detail-width": `${prefs.detailWidth}px` } as CSSProperties}
     >
@@ -933,11 +1135,29 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
       <header className="inbox-task-detail-header">
         <div className="inbox-detail-topline">
           <span>
-            {taskInboxWorkspaceIds(item).map(projectName).join("、") || projectName("")} ·{" "}
-            {panel ? taskInboxStatus(item, translate) : inboxStageName(item)}
-            {taskQueue && <> · {taskQueue.name}</>}
+            {currentTeamTask ? (
+              <>
+                {translate("团队任务", "Team task")} · {teams.get(currentTeamTask.teamId)?.name} ·{" "}
+                {collaborationStageName(currentTeamTask.stage)}
+              </>
+            ) : (
+              <>
+                {taskInboxWorkspaceIds(item).map(projectName).join("、") || projectName("")} ·{" "}
+                {panel ? taskInboxStatus(item, translate) : inboxStageName(item)}
+                {taskQueue && <> · {taskQueue.name}</>}
+              </>
+            )}
           </span>
           <div>
+            {canAssignTask(item) && (
+              <Button
+                className="secondary inbox-assign-task"
+                disabled={!!busy}
+                onClick={() => void openAssignment(item)}
+              >
+                {translate("分派到团队", "Assign to a team")}
+              </Button>
+            )}
             {panel ? (
               <Button
                 className="secondary inbox-open-management"
@@ -979,14 +1199,19 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                       },
                     ]
                   : []),
-                {
-                  label: item.management?.archivedAt
-                    ? translate("恢复归档任务", "Resume archiving task")
-                    : translate("归档任务", "Archive task"),
-                  disabled: !!busy || (taskInboxStage(item) === "running" && !item.recordedStage),
-                  onSelect: () =>
-                    manage(item, item.management?.archivedAt ? "unarchive" : "archive"),
-                },
+                ...(!currentBinding || currentTeamTask?.stage === "done"
+                  ? [
+                      {
+                        label: item.management?.archivedAt
+                          ? translate("恢复归档任务", "Resume archiving task")
+                          : translate("归档任务", "Archive task"),
+                        disabled:
+                          !!busy || (taskInboxStage(item) === "running" && !item.recordedStage),
+                        onSelect: () =>
+                          manage(item, item.management?.archivedAt ? "unarchive" : "archive"),
+                      },
+                    ]
+                  : []),
                 {
                   label: translate("恢复工作区", "Reclaim Workspace"),
                   disabled: !!busy || item.management?.workspace?.status !== "released",
@@ -1015,12 +1240,16 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                     });
                   },
                 },
-                {
-                  label: translate("永久删除任务", "Permanently delete task"),
-                  danger: true,
-                  disabled: !!busy,
-                  onSelect: () => void remove([item]),
-                },
+                ...(!currentBinding
+                  ? [
+                      {
+                        label: translate("永久删除任务", "Permanently delete task"),
+                        danger: true,
+                        disabled: !!busy,
+                        onSelect: () => void remove([item]),
+                      },
+                    ]
+                  : []),
               ]}
             />
             <Button
@@ -1037,7 +1266,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             </Button>
           </div>
         </div>
-        <h2>{item.title}</h2>
+        {!showingCollaboration && <h2>{item.title}</h2>}
         {remoteComputer && (
           <span className="computer-task-source">
             {translate("在 ", "In ")}
@@ -1054,6 +1283,9 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
         {(
           [
             ["task", translate("任务", "Task")],
+            ...(currentTeamTask
+              ? [["collaboration", translate("协作流程", "Collaboration flow")] as const]
+              : []),
             ["session", translate("执行会话", "Execution session")],
             ["resources", translate("关联资源", "Associated resources")],
             ["source", translate("任务记录", "Task Record")],
@@ -1063,13 +1295,49 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             key={id}
             className={tab === id ? "active" : ""}
             aria-pressed={tab === id}
-            onClick={() => setTab(id)}
+            onClick={() => {
+              setFlowFocusId("");
+              setTab(id);
+            }}
           >
             {label}
           </Button>
         ))}
       </div>
+      {prepareTeamDelivery && (
+        <div className="inbox-team-next-action">
+          <span>
+            {translate("执行结束，待提交团队交付", "Execution finished and ready for delivery")}
+          </span>
+          <Button className="secondary" onClick={() => setTab("collaboration")}>
+            {translate("准备交付", "Prepare delivery")}
+          </Button>
+        </div>
+      )}
       <div className="inbox-task-detail-body">
+        {tab === "collaboration" && currentTeamTask && (
+          <TeamTaskDetail
+            key={currentTeamTask.id}
+            task={currentTeamTask}
+            snapshot={team}
+            local={item}
+            execution={
+              editable || canContinue || executionAvailable
+                ? {
+                    ready: !!(editable || canContinue),
+                    open: () => {
+                      setFlowFocusId("");
+                      if (editable || canContinue) setTab("task");
+                      else if (executionIsMainSession) panel.onClose();
+                      else setTab("session");
+                    },
+                  }
+                : undefined
+            }
+            onTask={(id, focus) => void openShared(id, focus)}
+            focusFlow={flowFocusId === currentTeamTask.id}
+          />
+        )}
         {tab === "task" && (
           <div className={editable ? "inbox-detail-editor" : "inbox-detail-document"}>
             {(canLinkSession || (item.sessionId && item.executionLinked)) && (
@@ -1085,17 +1353,19 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                         translate("已关联执行会话", "Associated with Executing Session")
                       : translate("执行会话", "Execution session")}
                   </strong>
-                  <p>
-                    {item.sessionId
-                      ? translate(
-                          "在原会话中查看进展、补充要求并继续跟进。",
-                          "View progress, supplemental requirements, and continue follow-up in the original session.",
-                        )
-                      : translate(
-                          "已有会话在跟进此任务，可直接关联。",
-                          "There is an ongoing session for this task, directly link to it.",
-                        )}
-                  </p>
+                  {(item.sessionId || !currentTeamTask) && (
+                    <p>
+                      {item.sessionId
+                        ? translate(
+                            "在原会话中查看进展、补充要求并继续跟进。",
+                            "View progress, supplemental requirements, and continue follow-up in the original session.",
+                          )
+                        : translate(
+                            "已有会话在跟进此任务，可直接关联。",
+                            "There is an ongoing session for this task, directly link to it.",
+                          )}
+                    </p>
+                  )}
                 </div>
                 {canLinkSession ? (
                   <TaskSessionLink
@@ -1189,7 +1459,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 )}
               </>
             )}
-            {item.recordedStage && (
+            {item.recordedStage && !currentBinding && (
               <TaskInboxRecordedDelivery
                 key={item.id}
                 item={item}
@@ -1356,6 +1626,75 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
     </section>
   );
 
+  const sharedDetail = sharedTask && (
+    <section
+      className={`inbox-task-detail team-shared-detail${expanded ? " expanded" : ""}${flowFocusId === sharedTask.id ? " flow-navigation" : ""}`}
+      aria-label={translate("任务详情", "Task details")}
+      style={{ "--inbox-detail-width": `${prefs.detailWidth}px` } as CSSProperties}
+    >
+      {!panel && !expanded && (
+        <ResizeHandle
+          label={translate("调整任务详情宽度", "Adjust task details width")}
+          value={prefs.detailWidth}
+          min={445}
+          max={Math.max(445, Math.min(1400, window.innerWidth - 80))}
+          reverse
+          onChange={(detailWidth) => updatePrefs({ detailWidth })}
+        />
+      )}
+      <header className="inbox-task-detail-header">
+        <div className="inbox-detail-topline">
+          <span>{translate("团队任务", "Team task")}</span>
+          <div>
+            {!panel && (
+              <Button
+                className="icon-button"
+                aria-label={
+                  expanded
+                    ? translate("收起任务详情", "Collapse task details")
+                    : translate("展开任务详情", "Expand task details")
+                }
+                onClick={() => setExpanded(!expanded)}
+              >
+                {expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              </Button>
+            )}
+            <Button
+              className="icon-button"
+              aria-label={translate("关闭任务详情", "Close task details")}
+              onClick={() => {
+                active.current++;
+                setFlowFocusId("");
+                if (panel) panel.onClose();
+                else setSharedId("");
+              }}
+            >
+              <X size={16} />
+            </Button>
+          </div>
+        </div>
+      </header>
+      <div className="inbox-task-detail-body">
+        <TeamTaskDetail
+          key={sharedTask.id}
+          task={sharedTask}
+          snapshot={team}
+          onTask={(id, focus) => void openShared(id, focus)}
+          focusFlow={flowFocusId === sharedTask.id}
+        />
+      </div>
+    </section>
+  );
+
+  const shareModal = team.enabled && sharingTask && (
+    <TeamTaskForm
+      snapshot={team}
+      local={sharingTask}
+      onClose={() => setSharingTask(undefined)}
+      onTask={(id) => void openShared(id)}
+    />
+  );
+
   if (panel)
     return (
       <ConversationSessionScope value={item?.sessionId}>
@@ -1373,6 +1712,18 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 {translate("重试", "Try again")}
               </Button>
             </ErrorState>
+          ) : currentBinding && !team.enabled ? (
+            <Empty
+              size="compact"
+              image={<ListTodo />}
+              title={translate("团队协作已关闭", "Team collaboration is off")}
+              description={translate(
+                "可在设置中开启，继续处理原任务。",
+                "Turn it on in Settings to continue this task.",
+              )}
+            />
+          ) : sharedTask ? (
+            sharedDetail
           ) : item ? (
             detail
           ) : (
@@ -1386,6 +1737,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               )}
             />
           )}
+          {shareModal}
           {loadError && !panelError && (
             <p className="inbox-panel-refresh-error" role="status">
               {translate("状态刷新失败：", "Failed to refresh status:")}
@@ -1435,11 +1787,13 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             <div className="inbox-sidebar-scroll">
               <Button
                 className="secondary inbox-sidebar-new"
-                disabled={!!busy}
+                disabled={!!busy || (!!teamId && !scopedTeam)}
                 onClick={() => create()}
               >
                 <Plus size={15} />
-                {translate("新建任务", "New task")}
+                {teamId
+                  ? translate("新建团队任务", "New team task")
+                  : translate("新建任务", "New task")}
               </Button>
               <div className="inbox-sidebar-label">{translate("任务视图", "Task view")}</div>
               <nav aria-label={translate("任务视图", "Task view")}>
@@ -1452,11 +1806,11 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   >
                     <Icon size={15} />
                     <span>{viewNames[id]}</span>
-                    <small>{items.filter((entry) => matchesView(entry, id)).length}</small>
+                    <small>{boardItems.filter((entry) => matchesView(entry, id)).length}</small>
                   </Button>
                 ))}
               </nav>
-              {!!automationSettings?.columns.length && (
+              {!teamId && !!automationSettings?.columns.length && (
                 <div className="inbox-queue-groups">
                   <div className="inbox-sidebar-label">
                     {computerPage.scope === "all"
@@ -1488,7 +1842,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   </nav>
                 </div>
               )}
-              {!!projects.length && (
+              {!teamId && !!projects.length && (
                 <div className="inbox-project-groups">
                   <div className="inbox-sidebar-label">
                     {translate("项目任务", "Project tasks")}
@@ -1605,26 +1959,41 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 <PanelLeft size={17} />
               </Button>
             )}
-            <ComputerScopePicker section="tasks" />
+            {teamId ? (
+              <Button
+                className="inbox-header-button inbox-team-scope"
+                aria-label={translate("清除团队筛选", "Clear team filter")}
+                title={scopedTeam?.name}
+                onClick={onExitTeam}
+              >
+                <Users size={15} aria-hidden="true" />
+                <span>{scopedTeam?.name || translate("团队任务", "Team tasks")}</span>
+                <X size={13} aria-hidden="true" />
+              </Button>
+            ) : (
+              <ComputerScopePicker section="tasks" />
+            )}
             {project && <span className="inbox-header-scope">{projectName(project)}</span>}
             {selectedQueue && <span className="inbox-header-scope">{selectedQueue.name}</span>}
             <span className="inbox-header-spacer" />
-            <TaskAutomationToolbar
-              deviceId={
-                ["local", "all"].includes(computerPage.scope) ? undefined : computerPage.scope
-              }
-              version={version}
-              onSettings={setAutomationSettings}
-              onDefaults={setTaskDefaults}
-              onQueueCreated={(id) => {
-                updatePrefs({ sidebar: true });
-                chooseView("all", "", id);
-              }}
-              onToggleBatch={() => {
-                setSelecting((active) => !active);
-                setChecked([]);
-              }}
-            />
+            {!teamId && (
+              <TaskAutomationToolbar
+                deviceId={
+                  ["local", "all"].includes(computerPage.scope) ? undefined : computerPage.scope
+                }
+                version={version}
+                onSettings={setAutomationSettings}
+                onDefaults={setTaskDefaults}
+                onQueueCreated={(id) => {
+                  updatePrefs({ sidebar: true });
+                  chooseView("all", "", id);
+                }}
+                onToggleBatch={() => {
+                  setSelecting((active) => !active);
+                  setChecked([]);
+                }}
+              />
+            )}
             <Popover
               label={translate("任务筛选", "Filter tasks")}
               className="inbox-filter-menu"
@@ -1634,7 +2003,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               align="end"
               trigger={
                 <Button
-                  className={`inbox-header-button${query || source || project || queue ? " active" : ""}`}
+                  className={`inbox-header-button${query || source || project || queue || teamGroup ? " active" : ""}`}
                   aria-label={translate("任务筛选", "Filter tasks")}
                 >
                   <Filter size={15} />
@@ -1649,51 +2018,73 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   aria-label={translate("搜索任务", "Search tasks")}
                   placeholder={translate("搜索任务…", "Search Task...")}
                 />
-                <Select
-                  label={translate("筛选来源", "Filter source")}
-                  value={source}
-                  onValueChange={setSource}
-                  options={[
-                    { value: "", label: translate("全部来源", "All Sources") },
-                    ...(
-                      [
-                        "manual",
-                        "schedule",
-                        "channel",
-                        "mcp",
-                        "agent",
-                        "webhook",
-                        "plugin",
-                      ] as const
-                    ).map((kind) => ({ value: kind, label: taskSourceLabel(kind, translate) })),
-                  ]}
-                />
-                <Select
-                  label={translate("筛选项目", "Filter project")}
-                  value={project}
-                  onValueChange={setProject}
-                  options={[
-                    { value: "", label: translate("全部项目", "All projects") },
-                    ...hub.workspaces
-                      .filter((workspace) =>
-                        items.some((entry) => taskInboxWorkspaceIds(entry).includes(workspace.id)),
-                      )
-                      .map((workspace) => ({ value: workspace.id, label: workspace.name })),
-                  ]}
-                />
-                {!!automationSettings?.columns.length && (
-                  <Select
-                    label={translate("筛选任务队列", "Filter task queues")}
-                    value={queue}
-                    onValueChange={setQueue}
-                    options={[
-                      { value: "", label: translate("全部队列", "All Queues") },
-                      ...automationSettings.columns.map((column) => ({
-                        value: column.id,
-                        label: column.name,
-                      })),
-                    ]}
-                  />
+                {teamId ? (
+                  scopedTeam && (
+                    <Select
+                      label={translate("筛选分组", "Filter groups")}
+                      value={teamGroup}
+                      onValueChange={setTeamGroup}
+                      options={[
+                        { value: "", label: translate("全部分组", "All groups") },
+                        ...teamTaskGroups(scopedTeam, team.tasks).map((value) => ({
+                          value,
+                          label: value,
+                        })),
+                      ]}
+                    />
+                  )
+                ) : (
+                  <>
+                    <Select
+                      label={translate("筛选来源", "Filter source")}
+                      value={source}
+                      onValueChange={setSource}
+                      options={[
+                        { value: "", label: translate("全部来源", "All Sources") },
+                        ...(
+                          [
+                            "manual",
+                            "schedule",
+                            "channel",
+                            "mcp",
+                            "agent",
+                            "webhook",
+                            "plugin",
+                            ...(team.enabled ? ["team" as const] : []),
+                          ] as const
+                        ).map((kind) => ({ value: kind, label: taskSourceLabel(kind, translate) })),
+                      ]}
+                    />
+                    <Select
+                      label={translate("筛选项目", "Filter project")}
+                      value={project}
+                      onValueChange={setProject}
+                      options={[
+                        { value: "", label: translate("全部项目", "All projects") },
+                        ...hub.workspaces
+                          .filter((workspace) =>
+                            items.some((entry) =>
+                              taskInboxWorkspaceIds(entry).includes(workspace.id),
+                            ),
+                          )
+                          .map((workspace) => ({ value: workspace.id, label: workspace.name })),
+                      ]}
+                    />
+                    {!!automationSettings?.columns.length && (
+                      <Select
+                        label={translate("筛选任务队列", "Filter task queues")}
+                        value={queue}
+                        onValueChange={setQueue}
+                        options={[
+                          { value: "", label: translate("全部队列", "All Queues") },
+                          ...automationSettings.columns.map((column) => ({
+                            value: column.id,
+                            label: column.name,
+                          })),
+                        ]}
+                      />
+                    )}
+                  </>
                 )}
                 <Button
                   className="secondary"
@@ -1702,6 +2093,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                     setSource("");
                     setProject("");
                     setQueue("");
+                    setTeamGroup("");
                   }}
                 >
                   {translate("清除筛选", "Clear filter")}
@@ -1727,7 +2119,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             >
               <div className="inbox-activity-popover">
                 <strong>{translate("最近更新", "Recently updated")}</strong>
-                {[...items]
+                {[...boardItems]
                   .sort((a, b) => b.updatedAt - a.updatedAt)
                   .slice(0, 7)
                   .map((entry) => (
@@ -1735,7 +2127,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                       key={entry.id}
                       onClick={() => {
                         setActivityOpen(false);
-                        void open(entry);
+                        openBoardItem(entry);
                       }}
                     >
                       <span>{entry.title}</span>
@@ -1748,7 +2140,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                       </small>
                     </Button>
                   ))}
-                {!items.length && (
+                {!boardItems.length && (
                   <Empty
                     size="compact"
                     className="inbox-activity-empty"
@@ -1810,26 +2202,37 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             <RefreshButton
               title={translate("刷新任务列表", "Refresh task list")}
               disabled={!!busy}
-              onRefresh={load}
+              onRefresh={async () => {
+                await Promise.all([
+                  teamId ? undefined : load(),
+                  localScope && team.enabled ? refreshCollaboration(true) : undefined,
+                ]);
+              }}
             />
-            <Button className="primary inbox-header-new" disabled={!!busy} onClick={() => create()}>
+            <Button
+              className="primary inbox-header-new"
+              disabled={!!busy || (!!teamId && !scopedTeam)}
+              onClick={() => create()}
+            >
               <Plus size={15} />
-              <span>{translate("新建任务", "New task")}</span>
+              <span>
+                {teamId
+                  ? translate("新建团队任务", "New team task")
+                  : translate("新建任务", "New task")}
+              </span>
             </Button>
           </header>
           {selecting && (
             <div className="inbox-batch-bar">
               <label>
                 <Checkbox
-                  checked={!!visible.length && visible.every((entry) => checked.includes(entry.id))}
+                  checked={
+                    !!selectableRows.length &&
+                    selectableRows.every((entry) => checked.includes(entry.id))
+                  }
+                  disabled={!selectableRows.length || !!busy}
                   onChange={(event) =>
-                    setChecked(
-                      event.target.checked
-                        ? visible
-                            .filter((entry) => !isComputerSessionExecution(entry))
-                            .map((entry) => entry.id)
-                        : [],
-                    )
+                    setChecked(event.target.checked ? selectableRows.map((entry) => entry.id) : [])
                   }
                 />
                 {translate("已选 ", "Selected ")}
@@ -1871,9 +2274,19 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
               </Button>
             </div>
           )}
-          <ComputerPageStatus status={computerStatus} onRetry={() => void load()} />
-          <div className={`inbox-workbench-content${item ? " has-detail" : ""}`}>
-            {!loaded && loadError ? (
+          {!teamId && <ComputerPageStatus status={computerStatus} onRetry={() => void load()} />}
+          <div className={`inbox-workbench-content${item || sharedTask ? " has-detail" : ""}`}>
+            {teamId && !scopedTeam ? (
+              <Empty
+                size="compact"
+                image={<Users />}
+                title={translate("该团队当前不可查看", "This team is unavailable")}
+              >
+                <Button className="secondary" onClick={onExitTeam}>
+                  {translate("返回任务", "Back to tasks")}
+                </Button>
+              </Empty>
+            ) : !teamId && !loaded && loadError ? (
               <ErrorState
                 error={loadError}
                 title={translate("无法读取任务", "Unable to read task")}
@@ -1882,7 +2295,7 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                   {translate("重试", "Try again")}
                 </Button>
               </ErrorState>
-            ) : !loaded || (!items.length && computerStatus.initial) ? (
+            ) : !teamId && (!loaded || (!items.length && computerStatus.initial)) ? (
               <div className="inbox-board-loading" role="status">
                 {computerStatus.retry
                   ? translate(
@@ -1899,8 +2312,30 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 columns={automationSettings?.columns}
                 workflowOwner={workflowOwner}
                 onQueue={(entry, columnId) => manage(entry, "queue", columnId || "")}
-                isReadOnly={isComputerSessionExecution}
-                selectedId={item?.id}
+                isReadOnly={readOnlyRow}
+                sharedCard={(entry) => {
+                  const shared = teamRows.get(entry.id);
+                  if (!shared) return undefined;
+                  const { task, execution } = shared;
+                  return {
+                    stage: task.stage,
+                    label: teamTaskDeliveryPending(task, execution)
+                      ? translate("待提交交付", "Ready to deliver")
+                      : teamTaskReworkPending(task, execution)
+                        ? translate("待调整", "Changes requested")
+                        : execution && task.stage === "running" && execution.executionWaiting
+                          ? taskInboxStatus(execution, translate)
+                          : collaborationStageName(task.stage),
+                    assignee:
+                      teams.get(task.teamId)?.members.find((member) => member.id === task.assignee)
+                        ?.name || translate("原团队成员", "Former member"),
+                  };
+                }}
+                selectedId={
+                  currentTeamTask && (teamId || !item || !teamRows.has(item.id))
+                    ? sharedTaskKey(currentTeamTask.id)
+                    : item?.id || (sharedTask ? sharedTaskKey(sharedTask.id) : undefined)
+                }
                 checked={checked}
                 selecting={selecting}
                 busy={!!busy}
@@ -1909,17 +2344,20 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 onReorder={(stage, target) =>
                   updatePrefs({ order: moveTaskBoardStage(prefs.order, stage, target) })
                 }
-                filtered={!!query || !!source || !!project || !!queue}
+                filtered={!!(query || source || project || queue || teamGroup)}
                 onResetFilters={() => {
                   setQuery("");
                   setSource("");
                   setProject("");
                   setQueue("");
+                  setTeamGroup("");
                 }}
                 agentName={agentName}
                 projectName={projectName}
-                onOpen={(entry) => void open(entry)}
-                onCreate={create}
+                onOpen={openBoardItem}
+                onAssign={openAssignment}
+                canAssign={canAssignTask}
+                onCreate={teamId ? undefined : create}
                 onCheck={(id) =>
                   setChecked((previous) =>
                     previous.includes(id)
@@ -1939,9 +2377,11 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
                 onMove={move}
               />
             )}
-            {detail}
+            {(!currentBinding || team.enabled) && detail}
+            {sharedDetail}
           </div>
         </main>
+        {shareModal}
         <TaskInboxSources
           open={sources}
           onClose={() => setSources(false)}
@@ -1962,76 +2402,131 @@ function TaskInboxWorkspace({ panel }: { panel?: TaskPanel }) {
             title={translate("新建任务", "New task")}
             className="task-inbox-create-modal"
             onClose={() => {
-              if (!busy) setCreating(false);
+              if (!busy && !creatingTeam) setCreating(false);
             }}
           >
             <div>
-              <div className="inbox-field">
-                <span>{translate("创建阶段", "Starting stage")}</span>
-                <Select
-                  label={translate("创建阶段", "Starting stage")}
-                  value={createStage}
-                  disabled={!!busy}
-                  onValueChange={(value) => setCreateStage(value as InboxBoardStage)}
-                  options={inboxStages.map((stage) => ({ value: stage.id, label: stage.label }))}
-                />
-              </div>
-              {creationQueue && (
-                <p className="inbox-create-queue">
-                  <ListTodo size={14} aria-hidden="true" />
-                  {translate("将归入「", "Under")}
-                  {creationQueue.name}」
-                </p>
-              )}
-              <TaskInboxFields
-                key={creationKey.current}
-                draft={draft}
-                computerId={creationComputer.current}
-                remoteDefaultPermissionMode={automationSettings?.defaultPermissionMode}
-                taskDefaults={taskDefaults}
-                disabled={!!busy}
-                onChange={change}
-                onImportingChange={setImportingResources}
-              />
-              {["review", "done"].includes(createStage) && (
-                <label className="inbox-field">
-                  <span>{translate("交付依据", "Deliverables")}</span>
-                  <Textarea
-                    value={evidence}
-                    onChange={(event) => setEvidence(event.target.value)}
-                    aria-label={translate("交付依据", "Deliverables")}
-                    disabled={!!busy}
-                    placeholder={translate(
-                      "说明已完成的工作、产出位置与验证结果…",
-                      "Description of completed work, output location and validation results...",
-                    )}
-                  />
-                  <small>
-                    {translate(
-                      "登记已有交付，不创建执行会话。",
-                      "Register existing deliverables without creating an execution session.",
-                    )}
-                  </small>
-                </label>
-              )}
-              {draft.title.trim() && createMissing && (
-                <p className="inbox-create-validation" role="status">
-                  {createMissing}
-                </p>
-              )}
-              <div className="modal-actions">
-                <Button className="secondary" disabled={!!busy} onClick={() => setCreating(false)}>
-                  {translate("取消", "Cancel")}
-                </Button>
-                <Button
-                  className="primary"
-                  disabled={!!busy || importingResources || !!createMissing}
-                  loading={busy === "create"}
-                  onClick={createTask}
+              {canCreateTeam && !teamId && (
+                <div
+                  className="inbox-create-kind"
+                  role="group"
+                  aria-label={translate("任务归属", "Task ownership")}
                 >
-                  {translate("创建任务", "Create task")}
-                </Button>
-              </div>
+                  <Button
+                    type="button"
+                    aria-pressed={createKind === "personal"}
+                    disabled={!!busy || creatingTeam || importingResources}
+                    onClick={() => setCreateKind("personal")}
+                  >
+                    {translate("个人任务", "Personal task")}
+                  </Button>
+                  <Button
+                    type="button"
+                    aria-pressed={createKind === "team"}
+                    disabled={!!busy || creatingTeam || importingResources}
+                    onClick={() => setCreateKind("team")}
+                  >
+                    {translate("团队任务", "Team task")}
+                  </Button>
+                </div>
+              )}
+              {createKind === "team" ? (
+                canCreateTeam && (!teamId || scopedTeam) ? (
+                  <TeamTaskForm
+                    snapshot={team}
+                    fixedTeamId={scopedTeam?.id}
+                    inCreateDialog={{
+                      title: draft.title,
+                      instruction: draft.instruction,
+                      onChange: change,
+                      onBusyChange: setCreatingTeam,
+                    }}
+                    onClose={() => setCreating(false)}
+                    onTask={(id) => void openShared(id)}
+                  />
+                ) : (
+                  <Empty size="compact" title={translate("团队当前不可用", "Team unavailable")} />
+                )
+              ) : (
+                <>
+                  {!canCreateTeam && (
+                    <div className="inbox-field">
+                      <span>{translate("创建阶段", "Starting stage")}</span>
+                      {creationStagePicker}
+                    </div>
+                  )}
+                  {creationQueue && (
+                    <p className="inbox-create-queue">
+                      <ListTodo size={14} aria-hidden="true" />
+                      {translate("将归入「", "Under")}
+                      {creationQueue.name}」
+                    </p>
+                  )}
+                  <TaskInboxFields
+                    key={creationKey.current}
+                    draft={draft}
+                    computerId={creationComputer.current}
+                    remoteDefaultPermissionMode={automationSettings?.defaultPermissionMode}
+                    taskDefaults={taskDefaults}
+                    disabled={!!busy}
+                    onChange={change}
+                    onImportingChange={setImportingResources}
+                  />
+                  {canCreateTeam && (
+                    <TaskSettingSection
+                      label={translate("创建选项", "Creation options")}
+                      value={inboxStages.find((stage) => stage.id === createStage)?.label}
+                    >
+                      <div className="inbox-field">{creationStagePicker}</div>
+                    </TaskSettingSection>
+                  )}
+                  {["review", "done"].includes(createStage) && (
+                    <label className="inbox-field">
+                      <span>{translate("交付依据", "Deliverables")}</span>
+                      <Textarea
+                        value={evidence}
+                        onChange={(event) => setEvidence(event.target.value)}
+                        aria-label={translate("交付依据", "Deliverables")}
+                        disabled={!!busy}
+                        placeholder={translate(
+                          "说明已完成的工作、产出位置与验证结果…",
+                          "Description of completed work, output location and validation results...",
+                        )}
+                      />
+                      <small>
+                        {translate(
+                          "登记已有交付，不创建执行会话。",
+                          "Register existing deliverables without creating an execution session.",
+                        )}
+                      </small>
+                    </label>
+                  )}
+                  {draft.title.trim() && createMissing && (
+                    <p className="inbox-create-validation" role="status">
+                      {createMissing}
+                    </p>
+                  )}
+                </>
+              )}
+              {createKind === "personal" && (
+                <div className="modal-actions">
+                  <Button
+                    className="secondary"
+                    disabled={!!busy}
+                    onClick={() => setCreating(false)}
+                  >
+                    {translate("取消", "Cancel")}
+                  </Button>
+                  <Button
+                    className="primary"
+                    disabled={!!busy || importingResources || !!createMissing}
+                    loading={busy === "create"}
+                    onClick={createTask}
+                  >
+                    {translate("创建任务", "Create task")}
+                  </Button>
+                </div>
+              )}
             </div>
           </Modal>
         )}

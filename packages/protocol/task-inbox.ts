@@ -188,7 +188,7 @@ export function taskInboxNoteText(note: string) {
   });
 }
 export type TaskInboxSource = {
-  kind: "manual" | "schedule" | "channel" | "mcp" | "agent" | "webhook" | "plugin";
+  kind: "manual" | "schedule" | "channel" | "mcp" | "agent" | "webhook" | "plugin" | "team";
   id: string;
   name: string;
   eventId: string;
@@ -283,6 +283,7 @@ export const taskSourceLabel = (
     agent: translate("会话提案", "Conversation proposal"),
     webhook: "Webhook",
     plugin: translate("插件提案", "Plugin proposal"),
+    team: translate("团队任务", "Team task"),
   })[kind];
 export function taskInboxMissing(
   item: TaskInboxDraft & { projectRequired: boolean; requiredParameters: string[] },
@@ -316,7 +317,8 @@ export function taskInboxStatus(item: TaskInboxItem, translate: Translate = chin
   if (item.executionWaiting === "question") return translate("等待回答", "Awaiting response");
   if (item.executionWaiting === "permission")
     return translate("等待授权", "Awaiting authorization");
-  if (item.state === "pending") return translate("待执行", "Ready to run");
+  if (item.state === "pending" || (stage === "ready" && item.executionStatus === "completed"))
+    return translate("待执行", "Ready to run");
   return (
     (
       {
@@ -343,6 +345,8 @@ export function taskInboxStage(item: TaskInboxItem): TaskInboxStage {
     (review) => review.verdict === "accept" && review.runId === item.runId,
   );
   if (accepted) return "done";
+  if (item.reviews?.some((review) => review.verdict === "rework" && review.runId === item.runId))
+    return "ready";
   if (item.executionStatus === "completed") return "review";
   return ["queued", "running", "approval"].includes(item.executionStatus || "")
     ? "running"

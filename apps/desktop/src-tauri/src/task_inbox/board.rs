@@ -204,6 +204,8 @@ pub(super) fn project_on(db: &Connection, item: &mut Item) -> Result<(), String>
         .any(|r| r.verdict == "accept" && r.run_id == item.run_id)
     {
         "done"
+    } else if item.reviews.iter().any(|review|review.verdict=="rework" && review.run_id==item.run_id) {
+        "ready"
     } else {
         match item.execution_status.as_deref() {
             Some("completed") => "review",

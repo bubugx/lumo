@@ -7,6 +7,7 @@ mod cleanup;
 pub(crate) mod connections;
 mod dispatch;
 pub(crate) mod concierge;
+pub(crate) mod team_projection;
 mod projects;
 pub(crate) mod relocation;
 mod roles;
@@ -204,6 +205,12 @@ pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
       .and_then(|_| automation::schema(store))
       .and_then(|_| defaults::schema(store))
       .and_then(|_| {
+          crate::team_task_projection::schema(store)?;
+          #[cfg(feature = "desktop")]
+          crate::team_collaboration::schema(store)?;
+          Ok(())
+      })
+      .and_then(|_| {
           let db = store.connection()?;
           concierge::runtime::schema(&db)?;
           concierge::runtime::migrate_child_runs(&db)
@@ -366,7 +373,7 @@ fn submit_initial_with_permission_replay(
         host_store::valid_id(id)?;
     }
     if ![
-        "manual", "schedule", "channel", "mcp", "agent", "webhook", "plugin",
+        "manual", "schedule", "channel", "mcp", "agent", "webhook", "plugin", "team",
     ]
     .contains(&source.kind.as_str())
         || source.name.len() > 240
@@ -581,6 +588,7 @@ pub(crate) fn update_on(
     action: &str,
     draft: Option<Draft>,
 ) -> Result<Item, String> {
+    crate::team_task_projection::guard_user_action_on(tx, id, action)?;
     let mut item = get_on(tx, id)?;
     if item.revision != revision {
         return Err("任务已在其他设备更新，请重新打开后操作".into());
@@ -912,6 +920,7 @@ pub async fn task_inbox_start(
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn task_inbox_action(app: Host, request: board::Action) -> Result<Item, String> {
+    crate::team_task_projection::guard_user_action(&app.store(), &request.id, &request.action)?;
     if ["archive", "unarchive", "release", "restore-workspace", "enable-auto", "pause-auto", "queue", "request-cleanup", "cancel-cleanup"].contains(&request.action.as_str()) {
         return automation::manage(&app, request).await;
     }

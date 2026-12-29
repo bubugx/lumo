@@ -1,0 +1,707 @@
+// Exercise the production Host RPCs through an actual relay and separate databases.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { createConnection } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { createApp } from "../apps/server/src/app.ts";
+
+const root = await mkdtemp(join(tmpdir(), "lumo-team-edge-"));
+const binary = resolve(
+  process.env.LUMO_HEADLESS_BINARY || "apps/desktop/src-tauri/target/debug/lumo",
+);
+const database = join(root, "relay.sqlite");
+const service = await createApp({ database });
+const nodes = [];
+
+async function launch(name) {
+  const directory = join(root, name);
+  await mkdir(directory, { recursive: true });
+  const child = spawn(binary, ["--headless-host"], {
+    env: { ...process.env, LUMO_HOST_DATA_ROOT: directory, DISPLAY: "", WAYLAND_DISPLAY: "" },
+  });
+  const exit = once(child, "exit");
+  const node = { child, directory, exit, logs: "" };
+  nodes.push(node);
+  child.stdout.on("data", (data) => {
+    node.logs += data;
+  });
+  child.stderr.on("data", (data) => {
+    node.logs += data;
+  });
+  let error;
+  child.once("error", (value) => {
+    error = value;
+  });
+  for (let attempt = 0; attempt < 240; attempt++) {
+    if (error) throw error;
+    if (child.exitCode !== null) throw new Error(node.logs || `Host exited with ${child.exitCode}`);
+    const raw = await readFile(join(directory, "host-runtime/endpoint.json"), "utf8").catch(
+      () => "",
+    );
+    if (raw && JSON.parse(raw).pid === child.pid) {
+      node.endpoint = JSON.parse(raw);
+      return node;
+    }
+    await delay(50);
+  }
+  throw new Error(`Host endpoint unavailable: ${node.logs}`);
+}
+
+async function rpc(node, method, params = {}) {
+  const { port, host, token } = node.endpoint;
+  const socket = createConnection({ host, port });
+  socket.setTimeout(30_000, () => socket.destroy(new Error(`RPC timed out: ${method}`)));
+  try {
+    await once(socket, "connect");
+    const body = Buffer.from(JSON.stringify({ id: randomUUID(), method, params, token }));
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(body.length);
+    socket.write(Buffer.concat([length, body]));
+    let data = Buffer.alloc(0);
+    for await (const part of socket) {
+      data = Buffer.concat([data, part]);
+      if (data.length >= 4 && data.length >= 4 + data.readUInt32BE()) {
+        const response = JSON.parse(data.subarray(4, 4 + data.readUInt32BE()));
+        if (response.error) throw new Error(response.error);
+        return response.result;
+      }
+    }
+    throw new Error(`Host closed before its response: ${method}`);
+  } finally {
+    socket.destroy();
+  }
+}
+
+const state = (node, refresh = false) => rpc(node, "collaboration.state", { refresh });
+const setEnabled = (node, enabled) => rpc(node, "collaboration.set_enabled", { enabled });
+const command = (node, action, input, commandId = randomUUID(), localId) =>
+  rpc(node, "collaboration.command", { request: { ...input, action, commandId }, localId });
+const context = (node, action, taskId, input = {}) =>
+  rpc(node, "collaboration.context", { ...input, action, taskId });
+const taskOf = (state, id) => {
+  const task = state.tasks.find((task) => task.id === id);
+  assert(task, `Missing task ${id}`);
+  return task;
+};
+async function update(node, action, id, input = {}) {
+  const task = taskOf(await state(node, true), id);
+  return command(node, action, { taskId: id, revision: task.revision, ...input });
+}
+function insertNote(node, id, text) {
+  const database = new DatabaseSync(join(node.directory, "host-runtime", "host.sqlite"));
+  try {
+    const at = Date.now();
+    database
+      .prepare("INSERT INTO task_inbox_timeline VALUES(?,?,?,?,'note',?)")
+      .run(
+        id,
+        "note/test",
+        at,
+        at,
+        JSON.stringify({ kind: "note", revision: 1, text, editedAt: null }),
+      );
+  } finally {
+    database.close();
+  }
+}
+
+try {
+  await service.listen({
+    port: Number(process.env.LUMO_TEAM_RELAY_TEST_PORT ?? 4545),
+    host: "127.0.0.1",
+  });
+  const [owner, initialWorker, observer] = await Promise.all(
+    ["owner", "worker", "observer"].map(launch),
+  );
+  let worker = initialWorker;
+  for (const node of [owner, worker, observer]) {
+    const fresh = await state(node, true);
+    assert.equal(fresh.enabled, false);
+    assert.equal(fresh.connected, false);
+    assert.deepEqual(fresh.teams, []);
+  }
+  await assert.rejects(command(owner, "create-team", { name: "Disabled" }), /团队协作已关闭/);
+  await assert.rejects(context(worker, "sources", "unrelated"), /团队协作已关闭/);
+  await Promise.all(
+    [owner, worker, observer].map(async (node) => {
+      assert.equal((await setEnabled(node, true)).enabled, true);
+    }),
+  );
+  const created = await command(owner, "create-team", {
+    name: "Team edge QA",
+    memberName: "Owner",
+  });
+  const teamId = created.result.teamId;
+  const ownerId = created.state.memberId;
+  const workerInvite = await command(owner, "invite", { teamId });
+  const workerId = (
+    await command(worker, "join", { code: workerInvite.inviteCode, memberName: "Worker" })
+  ).state.memberId;
+  await assert.rejects(
+    command(observer, "join", { code: workerInvite.inviteCode, memberName: "Observer" }),
+    /邀请已被使用/,
+  );
+  const observerInvite = await command(owner, "invite", { teamId });
+  const observerId = (
+    await command(observer, "join", { code: observerInvite.inviteCode, memberName: "Observer" })
+  ).state.memberId;
+
+  // A second team has a separate authority. The same member keeps one profile.
+  const separate = await command(observer, "create-team", {
+    name: "Second team",
+    memberName: "Observer",
+  });
+  const separateId = separate.result.teamId;
+  const secondInvite = await command(observer, "invite", { teamId: separateId });
+  await command(worker, "join", {
+    code: secondInvite.inviteCode,
+    memberName: "Other display name",
+  });
+  await assert.rejects(command(owner, "invite", { teamId: separateId }), /团队不存在|不可访问/);
+  await assert.rejects(
+    command(worker, "classification", { teamId, kind: "groups", name: "Admin only" }),
+    /管理员/,
+  );
+  await assert.rejects(
+    command(worker, "member-role", { teamId, memberId: workerId, role: "admin" }),
+    /管理员/,
+  );
+  await assert.rejects(
+    rpc(worker, "collaboration.set_profile", { name: "Worker", avatar: "not a JPEG" }),
+    /头像/,
+  );
+  await rpc(worker, "collaboration.set_profile", { name: "Worker across teams" });
+  await state(worker, true);
+  for (const [node, id] of [
+    [owner, teamId],
+    [observer, separateId],
+  ]) {
+    const current = (await state(node, true)).teams.find((entry) => entry.id === id);
+    const member = current.members.find((entry) => entry.id === workerId);
+    assert.equal(member.name, "Worker across teams");
+    assert.equal(member.role, "member");
+  }
+  const replicaDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"));
+  try {
+    replicaDb.exec(`
+      CREATE TABLE qa_team_replica_writes(team_id TEXT NOT NULL);
+      CREATE TRIGGER qa_count_team_replica_updates AFTER UPDATE ON team_edge_joined
+      BEGIN INSERT INTO qa_team_replica_writes VALUES(NEW.team_id); END;
+    `);
+    for (let i = 0; i < 3; i++) await state(worker, true);
+    assert.equal(replicaDb.prepare("SELECT count(*) AS n FROM qa_team_replica_writes").get().n, 0);
+    await command(owner, "classification", { teamId, kind: "groups", name: "Changed team only" });
+    await state(worker, true);
+    assert.deepEqual(
+      replicaDb
+        .prepare("SELECT team_id FROM qa_team_replica_writes")
+        .all()
+        .map((row) => row.team_id),
+      [teamId],
+    );
+  } finally {
+    replicaDb.close();
+  }
+  console.log(
+    "Verified role and team isolation, global profile sync and zero replica writes for three unchanged refreshes.",
+  );
+
+  // Members have symmetric assignment rights. Management roles do not grant private content.
+  for (const [sender, recipient, recipientId] of [
+    [worker, observer, observerId],
+    [observer, worker, workerId],
+  ]) {
+    const instruction = "Participant-only " + randomUUID();
+    const offered = await command(sender, "create-task", {
+      teamId,
+      title: "Member to member",
+      instruction,
+      assignee: recipientId,
+    });
+    const id = offered.result.taskId;
+    const ownerSummary = taskOf(await state(owner, true), id);
+    assert.equal(ownerSummary.summaryOnly, true);
+    assert.equal(ownerSummary.instruction, "");
+    assert.equal(taskOf(await state(recipient, true), id).instruction, instruction);
+    assert.equal(taskOf((await update(recipient, "accept", id)).state, id).stage, "ready");
+    await update(recipient, "deliver", id, { summary: "Member delivered", artifacts: [] });
+    assert.equal(
+      taskOf((await update(sender, "review", id, { version: 1, verdict: "accept" })).state, id)
+        .stage,
+      "done",
+    );
+  }
+  await assert.rejects(command(owner, "leave-team", { teamId }), /所有者不能退出/);
+  await assert.rejects(
+    command(worker, "member-access", { teamId, memberId: observerId, enabled: false }),
+    /管理员/,
+  );
+  await assert.rejects(
+    command(worker, "remove-member", { teamId, memberId: observerId }),
+    /管理员/,
+  );
+  await command(owner, "member-role", { teamId, memberId: observerId, role: "admin" });
+  for (const action of ["member-access", "remove-member"]) {
+    await assert.rejects(
+      command(observer, action, { teamId, memberId: ownerId, enabled: false }),
+      /不能修改该成员/,
+    );
+  }
+  console.log(
+    "Verified symmetric member assignment, task summary boundaries and management role limits.",
+  );
+
+  const fields = {
+    teamId,
+    group: "默认分组",
+    type: "测试",
+    instruction: "Participant-only requirements",
+  };
+  const key = randomUUID();
+  const parent = await command(owner, "create-task", {
+    ...fields,
+    assignee: ownerId,
+    title: "Parent",
+  });
+  const parentId = parent.result.taskId;
+  const childFields = { ...fields, parentId, assignee: workerId, title: "Child" };
+  const offer = await command(owner, "create-task", childFields, key);
+  const childId = offer.result.taskId;
+  assert.equal((await command(owner, "create-task", childFields, key)).result.taskId, childId);
+  assert.equal(taskOf(offer.state, childId).type, "测试");
+  const unclassified = await command(owner, "create-task", {
+    teamId,
+    assignee: ownerId,
+    title: "Unclassified assignment",
+    instruction: "Verify that a group and type can be left empty",
+  });
+  const unclassifiedTask = taskOf(unclassified.state, unclassified.result.taskId);
+  assert.deepEqual([unclassifiedTask.group, unclassifiedTask.type], ["", ""]);
+  await assert.rejects(
+    command(owner, "create-task", {
+      teamId,
+      assignee: workerId,
+      title: "Invalid group",
+      instruction: "Unknown group values should still be rejected",
+      group: "Not a team group",
+    }),
+    /分组/,
+  );
+  const seen = taskOf(await state(observer, true), childId);
+  assert.equal(seen.summaryOnly, true);
+  assert.equal(seen.instruction, "");
+  await assert.rejects(
+    update(observer, "discuss", childId, {
+      title: "No",
+      anchor: "Task",
+      text: "No",
+      blocking: true,
+    }),
+  );
+  await assert.rejects(
+    update(owner, "deliver", parentId, { summary: "Too early", artifacts: [] }),
+    /子任务/,
+  );
+  await assert.rejects(update(owner, "accept", childId));
+  await update(worker, "decline", childId, { note: "Please confirm ownership" });
+  await update(owner, "assign", childId, { assignee: workerId });
+  const accepted = await update(worker, "accept", childId);
+  assert.equal(taskOf(accepted.state, childId).stage, "ready");
+  const localId = accepted.state.bindings.find((binding) => binding.taskId === childId).localId;
+  assert(localId);
+  await assert.rejects(command(worker, "leave-team", { teamId }), /尚未结束的任务/);
+  await assert.rejects(
+    command(observer, "remove-member", { teamId, memberId: workerId }),
+    /尚未结束的任务/,
+  );
+
+  assert.equal((await setEnabled(worker, false)).enabled, false);
+  const paused = await state(worker, true);
+  assert.equal(paused.enabled, false);
+  assert.equal(paused.connected, false);
+  assert.deepEqual(paused.teams, []);
+  assert.deepEqual(paused.tasks, []);
+  assert.equal(paused.bindings.find((binding) => binding.taskId === childId).localId, localId);
+  await assert.rejects(context(worker, "sources", childId), /团队协作已关闭/);
+  await assert.rejects(command(worker, "deliver", { taskId: childId }), /团队协作已关闭/);
+  await rpc(worker, "host.shutdown");
+  await worker.exit;
+  worker = await launch("worker");
+  assert.equal((await state(worker, true)).enabled, false);
+  await setEnabled(worker, true);
+  const reenabled = await state(worker, true);
+  assert.equal(reenabled.memberId, workerId);
+  assert.equal(taskOf(reenabled, childId).stage, "ready");
+  assert.equal(reenabled.bindings.find((binding) => binding.taskId === childId).localId, localId);
+
+  // Seed existing personal records in the isolated Host. The handoff uses the
+  // public command, and the receiving Host materializes its own execution.
+  const existingDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"));
+  try {
+    const template = JSON.parse(
+      existingDb.prepare("SELECT document FROM task_inbox WHERE id=?").get(localId).document,
+    );
+    function seedPersonal(title, sessionId) {
+      const id = randomUUID();
+      const source = { kind: "manual", id: "manual", eventId: id, name: "Manual" };
+      const now = Date.now();
+      const task = {
+        ...template,
+        id,
+        title,
+        source,
+        stage: "ready",
+        state: sessionId ? "started" : "pending",
+        sessionId,
+        runId: sessionId && `${sessionId}-run`,
+        clarificationRequired: false,
+        projectRequired: false,
+        revision: 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+      existingDb
+        .prepare(
+          `INSERT INTO task_inbox(id,source_id,idempotency_key,fingerprint,state,revision,document,created_at,updated_at)
+          VALUES(?,?,?,?,?,1,?,?,?)`,
+        )
+        .run(id, source.id, id, id, task.state, JSON.stringify(task), now, now);
+      return task;
+    }
+    const assign = (local, group, commandId) =>
+      command(
+        worker,
+        "create-task",
+        {
+          teamId,
+          assignee: ownerId,
+          title: local.title,
+          instruction: local.instruction,
+          group,
+        },
+        commandId,
+        local.id,
+      );
+    const pending = seedPersonal("Saved personal task");
+    const assigned = await assign(pending, undefined);
+    const assignedId = assigned.result.taskId;
+    assert.equal(taskOf(assigned.state, assignedId).stage, "offered");
+    assert.equal(taskOf(assigned.state, assignedId).group, "");
+    assert.deepEqual(
+      assigned.state.bindings.find((binding) => binding.taskId === assignedId),
+      { taskId: assignedId, localId: pending.id, mode: "outgoing" },
+    );
+    const received = await update(owner, "accept", assignedId);
+    const receivedBinding = received.state.bindings.find(
+      (binding) => binding.taskId === assignedId,
+    );
+    assert.equal(receivedBinding.mode, "execution");
+    assert.notEqual(receivedBinding.localId, pending.id);
+
+    const started = seedPersonal("Existing task with a previous run", "personal-handoff-session");
+    existingDb
+      .prepare(
+        `INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at)
+        VALUES(?,?,'agent.run','fixture','running',?,?)`,
+      )
+      .run(started.runId, started.sessionId, Date.now(), Date.now());
+    const handoffKey = randomUUID();
+    await assert.rejects(assign(started, "默认分组", handoffKey), /执行结束/);
+    assert.equal(
+      (await state(worker, true)).bindings.some((binding) => binding.localId === started.id),
+      false,
+    );
+    existingDb
+      .prepare("UPDATE host_commands SET status='cancelled' WHERE command_id=?")
+      .run(started.runId);
+    const handedOff = await assign(started, "默认分组", handoffKey);
+    assert.equal(taskOf(handedOff.state, handedOff.result.taskId).group, "默认分组");
+    assert.equal(taskOf(handedOff.state, handedOff.result.taskId).type, "");
+    const retained = JSON.parse(
+      existingDb.prepare("SELECT document FROM task_inbox WHERE id=?").get(started.id).document,
+    );
+    assert.equal(retained.sessionId, started.sessionId);
+    assert.equal(retained.runId, started.runId);
+    await update(owner, "accept", handedOff.result.taskId);
+    for (const id of [assignedId, handedOff.result.taskId]) {
+      await update(owner, "deliver", id, { summary: "Assigned work delivered", artifacts: [] });
+      await update(worker, "review", id, { version: 1, verdict: "accept" });
+    }
+  } finally {
+    existingDb.close();
+  }
+
+  const privateText = "PRIVATE_NOTE_ONLY_AT_SOURCE_" + randomUUID();
+  insertNote(worker, localId, privateText);
+  const candidates = await context(worker, "sources", childId);
+  assert(candidates.sources.some((source) => source.text === privateText));
+  assert(!JSON.stringify(await state(owner, true)).includes(privateText));
+  await assert.rejects(context(owner, "read", childId, { contextId: randomUUID() }), /未授权/);
+  await assert.rejects(context(worker, "sources", parentId), /授权范围|执行节点/);
+  const grantFields = { title: "Reproduction notes", reader: ownerId, hours: 1, sourceRevision: 1 };
+  await assert.rejects(
+    context(worker, "grant", childId, { ...grantFields, sourceId: "../workspace.json" }),
+    /笔记不属于/,
+  );
+  await context(worker, "grant", childId, { ...grantFields, sourceId: "note/test" });
+  const grant = taskOf(await state(owner, true), childId).contexts[0];
+  assert.equal("key" in grant, false);
+  assert.equal("route" in grant, false);
+  assert.equal((await context(owner, "read", childId, { contextId: grant.id })).text, privateText);
+  await assert.rejects(context(owner, "read", parentId, { contextId: grant.id }), /未授权/);
+  await assert.rejects(context(observer, "read", childId, { contextId: grant.id }), /未授权/);
+  await assert.rejects(context(observer, "sources", childId), /授权范围|执行节点/);
+  await assert.rejects(context(owner, "revoke", childId, { contextId: grant.id }), /仅来源节点/);
+  await setEnabled(worker, false);
+  await assert.rejects(context(owner, "read", childId, { contextId: grant.id }), /不可达|断开/);
+  await setEnabled(worker, true);
+  await state(worker, true);
+  const sourceDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"));
+  try {
+    sourceDb
+      .prepare(
+        "UPDATE task_inbox_timeline SET document=json_set(document, '$.revision', 2) WHERE task_id=? AND id='note/test'",
+      )
+      .run(localId);
+  } finally {
+    sourceDb.close();
+  }
+  await assert.rejects(context(owner, "read", childId, { contextId: grant.id }), /来源内容已更新/);
+  await context(worker, "revoke", childId, { contextId: grant.id });
+  await assert.rejects(context(owner, "read", childId, { contextId: grant.id }));
+
+  await context(worker, "grant", childId, {
+    ...grantFields,
+    sourceId: "note/test",
+    sourceRevision: 2,
+  });
+  const suspendedGrant = taskOf(await state(owner, true), childId).contexts[0];
+  await command(observer, "member-access", { teamId, memberId: workerId, enabled: false });
+  await assert.rejects(context(owner, "read", childId, { contextId: suspendedGrant.id }));
+  const suspended = await state(worker, true);
+  assert.deepEqual(
+    suspended.teams.find(({ id }) => id === teamId).members.map(({ id }) => id),
+    [workerId],
+  );
+  assert.equal(suspended.teams.find(({ id }) => id === teamId).members[0].accessDisabled, true);
+  assert.equal(
+    suspended.tasks.some(({ teamId: id }) => id === teamId),
+    false,
+  );
+  assert(suspended.teams.some(({ id }) => id === separateId));
+  await assert.rejects(
+    command(worker, "create-task", {
+      teamId,
+      title: "Suspended assignment",
+      instruction: "Test",
+      assignee: ownerId,
+    }),
+    /访问权限已停用/,
+  );
+  await assert.rejects(
+    command(owner, "create-task", {
+      teamId,
+      title: "Unavailable assignee",
+      instruction: "Test",
+      assignee: workerId,
+    }),
+    /已启用的成员/,
+  );
+  await assert.rejects(context(worker, "sources", childId), /不可访问/);
+  await command(observer, "member-access", { teamId, memberId: workerId, enabled: true });
+  assert.equal(taskOf(await state(worker, true), childId).stage, "ready");
+  await assert.rejects(
+    context(owner, "read", childId, { contextId: suspendedGrant.id }),
+    /未授权|授权已变更/,
+  );
+  console.log(
+    "Verified suspension redacts the replica, rejects assignment and revokes private grants across restoration.",
+  );
+
+  const discussion = await update(owner, "discuss", childId, {
+    title: "Check the requirement",
+    anchor: "Acceptance",
+    text: "Need evidence",
+    blocking: true,
+  });
+  const threadId = taskOf(discussion.state, childId).threads[0].id;
+  await assert.rejects(
+    update(worker, "deliver", childId, { summary: "Blocked", artifacts: [] }),
+    /阻塞/,
+  );
+  await update(worker, "reply", childId, { threadId, text: "Evidence is available" });
+  await update(owner, "resolve", childId, { threadId, text: "Evidence attached" });
+  const delivery = await update(worker, "deliver", childId, {
+    summary: "First pass",
+    artifacts: ["https://example.test/result"],
+  });
+  assert.equal(taskOf(delivery.state, childId).deliveries[0].version, 1);
+  const summaryOnly = taskOf(await state(observer, true), childId);
+  assert.equal(summaryOnly.summaryOnly, true);
+  assert.equal(summaryOnly.instruction, "");
+  assert.deepEqual(summaryOnly.threads, []);
+  assert.deepEqual(summaryOnly.deliveries, []);
+  assert.equal(summaryOnly.contexts, undefined);
+
+  await assert.rejects(
+    command(worker, "progress", { taskId: childId, revision: 1, stage: "running" }),
+    /版本/,
+  );
+  await update(owner, "review", childId, {
+    version: 1,
+    verdict: "rework",
+    feedback: "Improve the result",
+  });
+  await update(worker, "deliver", childId, { summary: "Second pass", artifacts: [] });
+  await assert.rejects(update(owner, "review", childId, { version: 1, verdict: "accept" }), /版本/);
+  await update(owner, "review", childId, { version: 2, verdict: "accept" });
+  const completed = await state(worker, true);
+  assert.equal(taskOf(completed, childId).stage, "done");
+  assert.equal(completed.error, undefined);
+  const local = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"), {
+    readOnly: true,
+  });
+  try {
+    const row = local.prepare("SELECT document FROM task_inbox WHERE id=?").get(localId);
+    assert.equal(JSON.parse(row.document).recordedStage, "done");
+    assert.equal(local.prepare("SELECT count(*) AS n FROM team_context_reads").get().n, 1);
+  } finally {
+    local.close();
+  }
+  const manualRecovery = await command(owner, "create-task", {
+    ...fields,
+    title: "Deliver after local execution stopped",
+    assignee: workerId,
+  });
+  const recoveryId = manualRecovery.result.taskId;
+  const recovery = await update(worker, "accept", recoveryId);
+  const recoveryLocalId = recovery.state.bindings.find(
+    (binding) => binding.taskId === recoveryId,
+  ).localId;
+  const recoveryDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"));
+  try {
+    recoveryDb
+      .prepare(
+        `UPDATE task_inbox SET state='started',
+        document=json_set(document,'$.state','started','$.sessionId','recovery-session',
+                          '$.runId','recovery-run','$.clarificationRequired',json('false'))
+        WHERE id=?`,
+      )
+      .run(recoveryLocalId);
+    recoveryDb
+      .prepare(
+        `INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at)
+        VALUES('recovery-run','recovery-session','agent.run','fixture','running',?,?)`,
+      )
+      .run(Date.now(), Date.now());
+    await assert.rejects(
+      update(worker, "deliver", recoveryId, { summary: "Too early", artifacts: [] }),
+      /等待本机执行结束/,
+    );
+    assert.equal(taskOf(await state(owner, true), recoveryId).deliveries.length, 0);
+    recoveryDb
+      .prepare("UPDATE host_commands SET status='cancelled' WHERE command_id='recovery-run'")
+      .run();
+    const receipt = await update(worker, "deliver", recoveryId, {
+      summary: "Verified manually after stopping",
+      artifacts: [],
+    });
+    assert.equal(taskOf(receipt.state, recoveryId).stage, "review");
+    assert.equal(receipt.state.error, undefined);
+    const readExecution = () =>
+      JSON.parse(
+        recoveryDb.prepare("SELECT document FROM task_inbox WHERE id=?").get(recoveryLocalId)
+          .document,
+      );
+    assert.equal(readExecution().recordedStage, "review");
+    await update(owner, "review", recoveryId, { version: 1, verdict: "accept" });
+    assert.equal(taskOf(await state(worker, true), recoveryId).stage, "done");
+    assert.equal(readExecution().recordedStage, "done");
+    assert.equal(readExecution().runId, "recovery-run");
+  } finally {
+    recoveryDb.close();
+  }
+  await update(owner, "deliver", parentId, { summary: "Parent complete", artifacts: [] });
+  await update(owner, "review", parentId, { version: 1, verdict: "accept" });
+  assert.equal(taskOf(await state(owner), parentId).stage, "done");
+  await rpc(owner, "host.shutdown");
+  await owner.exit;
+  const cached = await state(worker, true);
+  assert.equal(cached.connected, false);
+  assert.equal(taskOf(cached, childId).stage, "done");
+  const resumed = await launch("owner");
+  const restored = await state(resumed, true);
+  assert.equal(restored.enabled, true);
+  assert.equal(taskOf(restored, parentId).stage, "done");
+  assert.equal((await state(worker, true)).connected, true);
+  await command(observer, "remove-member", { teamId, memberId: workerId });
+  assert.deepEqual(
+    (await state(worker, true)).teams.map(({ id }) => id),
+    [separateId],
+  );
+
+  // A new invitation can restore membership after removal. A suspended member can
+  // still leave and neither action changes their membership of another team.
+  const reinvite = await command(resumed, "invite", { teamId });
+  await command(worker, "join", { code: reinvite.inviteCode, memberName: "Worker" });
+  await command(observer, "member-access", { teamId, memberId: workerId, enabled: false });
+  const left = await command(worker, "leave-team", { teamId });
+  assert.deepEqual(
+    left.state.teams.map(({ id }) => id),
+    [separateId],
+  );
+  assert.equal(
+    left.state.tasks.some(({ teamId: id }) => id === teamId),
+    false,
+  );
+  assert(
+    !(await state(resumed, true)).teams
+      .find(({ id }) => id === teamId)
+      .members.some(({ id }) => id === workerId),
+  );
+  await command(observer, "leave-team", { teamId });
+  assert.deepEqual(
+    (await state(observer, true)).teams.map(({ id }) => id),
+    [separateId],
+  );
+  console.log(
+    "Verified admin removal, fresh invitations and voluntary exit with team-scoped cleanup.",
+  );
+
+  const relay = new DatabaseSync(database, { readOnly: true });
+  try {
+    assert.equal(relay.prepare("SELECT count(*) AS n FROM rooms").get().n, 0);
+    assert.equal(
+      relay
+        .prepare(
+          "SELECT count(*) AS n FROM sqlite_master WHERE name LIKE '%collaboration%' OR name LIKE 'team_%'",
+        )
+        .get().n,
+      0,
+    );
+  } finally {
+    relay.close();
+  }
+  assert.equal((await service.inject("/v1/team-collaboration")).statusCode, 404);
+  console.log(
+    "Verified default off, restart persistence, invitation, optional grouping and type compatibility, assignment of existing tasks before and after execution, active execution protection, task receipt replay, split, reassign, discussion, versioned delivery, review, native projection, scoped context access, member removal, and relay-only storage.",
+  );
+} finally {
+  await Promise.all(
+    nodes.map(async ({ child, exit }) => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+        await Promise.race([exit, delay(5000, null, { ref: false })]);
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      }
+    }),
+  );
+  await service.close();
+  await rm(root, { recursive: true, force: true });
+}

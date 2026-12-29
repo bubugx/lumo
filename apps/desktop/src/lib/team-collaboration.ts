@@ -1,0 +1,157 @@
+import { listen } from "@tauri-apps/api/event";
+import { create } from "zustand";
+import {
+  emptyCollaboration,
+  type CollaborationCommand,
+  type CollaborationState,
+  type CollaborationTask,
+  type CollaborationTeam,
+} from "@lumo/protocol/team-collaboration";
+import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
+import { call, desktop, uid } from "./bridge";
+import { t } from "./i18n";
+
+type CommandInput<T = CollaborationCommand> = T extends CollaborationCommand
+  ? Omit<T, "commandId">
+  : never;
+export type TeamCommand = CommandInput;
+type CommandReceipt = {
+  result: { teamId: string; taskId?: string; expires?: number };
+  state: CollaborationState;
+  inviteCode?: string;
+};
+
+export const useTeamCollaboration = create<{
+  snapshot: CollaborationState;
+  loaded: boolean;
+  selectedTeamId?: string;
+}>(() => ({
+  snapshot: emptyCollaboration(),
+  loaded: false,
+}));
+
+export function teamsWithAccess(snapshot: CollaborationState) {
+  return snapshot.teams.filter((team) =>
+    team.members.some((member) => member.id === snapshot.memberId && !member.accessDisabled),
+  );
+}
+
+let initialized: Promise<void> | undefined;
+let request = 0;
+
+export async function refreshCollaboration(refreshNow = false) {
+  if (!desktop) return;
+  const sequence = ++request;
+  const snapshot = await call<CollaborationState>("team_collaboration_state", { refreshNow });
+  if (sequence === request) useTeamCollaboration.setState({ snapshot, loaded: true });
+}
+
+export function initCollaboration() {
+  if (!desktop) return Promise.resolve();
+  initialized ??= listen("team-collaboration-changed", () => {
+    void refreshCollaboration().catch(() => {});
+  })
+    .then(async (unlisten) => {
+      try {
+        await refreshCollaboration();
+      } catch (error) {
+        unlisten();
+        throw error;
+      }
+    })
+    .catch((error: unknown) => {
+      initialized = undefined;
+      throw error;
+    });
+  return initialized;
+}
+
+export async function setCollaborationEnabled(enabled: boolean) {
+  await call("team_collaboration_set_enabled", { enabled });
+  await refreshCollaboration();
+}
+
+export async function sendTeamCommand(
+  input: TeamCommand,
+  localId?: string,
+  commandId: string = uid(),
+) {
+  if (!desktop) throw new Error(t("请在桌面端打开团队协作", "Open Teams in the desktop app"));
+  const result = await call<CommandReceipt>("team_collaboration_command", {
+    request: { ...input, commandId },
+    localId,
+  });
+  await refreshCollaboration().catch(() => {});
+  return result;
+}
+
+// Older Hosts have separate group and type fields. A named group takes precedence.
+export function teamTaskGroup(task: Pick<CollaborationTask, "group" | "type">) {
+  return task.group || task.type || "";
+}
+
+export function teamTaskGroups(team: CollaborationTeam, tasks: CollaborationTask[]) {
+  const groups = new Set(team.groups);
+  for (const task of tasks) {
+    if (task.teamId !== team.id) continue;
+    const label = teamTaskGroup(task);
+    if (label) groups.add(label);
+  }
+  return [...groups];
+}
+
+export function teamTaskGroupFields(team: CollaborationTeam, selected: string, previousType = "") {
+  // Write inherited type names in the field that already defines them on the team,
+  // so a mixed-version owner can still validate the assignment.
+  if (selected && !team.groups.includes(selected) && team.types.includes(selected)) {
+    return { group: "", type: selected };
+  }
+  return { group: selected, type: selected ? previousType : "" };
+}
+
+export function collaborationStageName(stage: CollaborationTask["stage"]) {
+  switch (stage) {
+    case "offered":
+      return t("待接收", "Awaiting acceptance");
+    case "clarify":
+      return t("待澄清", "Clarifying");
+    case "ready":
+      return t("待执行", "Ready");
+    case "running":
+      return t("执行中", "In progress");
+    case "review":
+      return t("待审核", "In review");
+    case "done":
+      return t("已完成", "Done");
+  }
+}
+
+export const sharedTaskKey = (id: string) => `shared:${id}`;
+export const isSharedTaskKey = (id: string) => id.startsWith("shared:");
+export function sharedInboxItem(task: CollaborationTask, state: CollaborationState): TaskInboxItem {
+  const team = state.teams.find((team) => team.id === task.teamId);
+  return {
+    id: sharedTaskKey(task.id),
+    revision: task.revision,
+    title: task.title,
+    instruction: task.instruction,
+    agentId: "",
+    profileId: "",
+    workspaceId: "",
+    parameters: {},
+    note: "",
+    permissionMode: "default",
+    source: {
+      kind: "team",
+      id: task.teamId,
+      eventId: task.id,
+      name: team?.name || t("团队", "Team"),
+    },
+    state: "pending",
+    stage: task.stage === "offered" ? "clarify" : task.stage,
+    projectRequired: false,
+    requiredParameters: [],
+    createdAt: task.events[0]?.at || task.updatedAt,
+    updatedAt: task.updatedAt,
+  };
+}
