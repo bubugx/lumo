@@ -88,6 +88,40 @@ describe("CLI discovery", () => {
     expect(f.probe.mock.calls[1][0][0].command).toBe("/new/codex");
   });
 
+  it.each([false, true])(
+    "discards a pre-install probe (rejected: %s) without changing the CLI command",
+    async (reject) => {
+      const f = fixture();
+      const old = deferred<Detection[]>();
+      const ready = { id: "codex", installed: true, path: "D:/bin/codex.exe" };
+      f.probe.mockReturnValueOnce(old.promise).mockResolvedValueOnce([ready]);
+      const pending = f.detector.refresh();
+      await Promise.resolve();
+      f.detector.invalidate();
+      f.detector.invalidate();
+      expect(f.detector.refresh()).toBe(pending);
+      if (reject) old.reject(Error("old executable is gone"));
+      else old.resolve([{ id: "codex", installed: false }]);
+      await pending;
+      expect(f.probe).toHaveBeenCalledTimes(2);
+      expect(f.publish.mock.calls).toEqual([[[ready]]]);
+      expect(f.setDetecting.mock.calls).toEqual([[true], [false]]);
+    },
+  );
+
+  it("does not undo a newer account check when an older scan finishes", async () => {
+    const f = fixture();
+    const old = deferred<Detection[]>();
+    const ready = { id: "codex", installed: true, readiness: "ready" as const };
+    f.probe.mockReturnValueOnce(old.promise).mockResolvedValueOnce([ready]);
+    const pending = f.detector.refresh();
+    await Promise.resolve();
+    f.detector.invalidate();
+    old.resolve([{ id: "codex", installed: true, readiness: "login_required" }]);
+    await pending;
+    expect(f.publish.mock.calls).toEqual([[[ready]]]);
+  });
+
   it("preserves successful results on IPC failure and lets a later refresh recover", async () => {
     const f = fixture();
     f.probe.mockRejectedValueOnce(Error("IPC unavailable"));
