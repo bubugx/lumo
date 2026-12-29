@@ -40,7 +40,9 @@ pub(crate) fn uses_settings(req: &RunRequest) -> bool {
 }
 
 fn installation_for(command: &str) -> Option<(PathBuf, PathBuf)> {
-    let command = dunce::canonicalize(command).ok()?;
+    // Compare canonical paths before simplifying them. On Windows only the
+    // longer child path may need the extended-length prefix.
+    let command = fs::canonicalize(command).ok()?;
     let parent = command.parent()?;
     let candidates = command.ancestors().skip(1).map(Path::to_owned).chain([
         parent.join("node_modules/@earendil-works/pi-coding-agent"),
@@ -60,11 +62,12 @@ fn installation_for(command: &str) -> Option<(PathBuf, PathBuf)> {
         let Some(metadata) = fs::read(root.join("package.json")).ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else { continue; };
         if metadata["name"] != "@earendil-works/pi-coding-agent" { continue; }
-        let root = dunce::canonicalize(root).ok()?;
-        if command.starts_with(&root) { return Some((root, command)); }
+        let root = fs::canonicalize(root).ok()?;
+        let resolved = |file: &Path| (dunce::simplified(&root).to_owned(), dunce::simplified(file).to_owned());
+        if command.starts_with(&root) { return Some(resolved(&command)); }
         let bin = metadata["bin"].as_str().or_else(|| metadata["bin"]["pi"].as_str())?;
-        let entry = dunce::canonicalize(root.join(bin)).ok()?;
-        if entry.is_file() && entry.starts_with(&root) { return Some((root, entry)); }
+        let entry = fs::canonicalize(root.join(bin)).ok()?;
+        if entry.is_file() && entry.starts_with(&root) { return Some(resolved(&entry)); }
     }
     None
 }

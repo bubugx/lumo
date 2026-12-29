@@ -103,6 +103,27 @@ fn npm_shims_resolve_the_official_js_entry_and_reject_package_escapes() {
     assert!(installation_for(command.to_str().unwrap()).is_none());
 }
 
+#[cfg(windows)]
+#[test]
+fn long_pi_entry_keeps_package_boundary_checks() {
+    let tmp = crate::data_paths::scratch(&format!("pi-path-{}", uuid::Uuid::new_v4())).unwrap();
+    let shim = tmp.path().join("pi.cmd");
+    let package = tmp.path().join("node_modules/@earendil-works/pi-coding-agent");
+    let bin = format!("{}/{}/cli.js", "a".repeat(100), "b".repeat(100));
+    let entry = package.join(&bin);
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    fs::write(&shim, "npm shim").unwrap();
+    fs::write(&entry, "fixture").unwrap();
+    let resolve = |relative: &str| {
+        fs::write(package.join("package.json"), json!({
+            "name": "@earendil-works/pi-coding-agent", "bin": {"pi": relative}
+        }).to_string()).unwrap();
+        installation_for(shim.to_str().unwrap())
+    };
+    assert_eq!(resolve(&bin), Some((dunce::canonicalize(&package).unwrap(), dunce::canonicalize(&entry).unwrap())));
+    assert!(resolve("../../../pi.cmd").is_none());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn wrapper_runs_the_official_js_entry_with_spaced_paths_and_preserves_arguments() {
