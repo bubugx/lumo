@@ -2,7 +2,7 @@
 
 Lumo 的安装界面采用与客户端一致的白色、浅灰和柔和紫色。macOS 保留原生拖拽安装。Windows 使用 NSIS 原生安装向导。安装资源只参与打包。
 
-从 `0.4.0-beta` 开始，macOS、Windows 和 Linux 桌面包都随附 `lumo` 命令行。安装后用 `lumo --version`、`lumo host --help` 和 `lumo connect --help` 检查入口。[安装与 CLI 指南](user-guide.md#headless-host-与命令行) · [Beta 下载](https://lumo.org.cn/download?channel=beta)
+macOS、Windows 和 Linux 的 `0.4.1` 正式版均随附 `lumo` 命令行。安装后用 `lumo --version`、`lumo host --help` 和 `lumo connect --help` 检查入口。[安装与 CLI 指南](user-guide.md#headless-host-与命令行) · [正式版下载](https://lumo.org.cn/download)
 
 ## macOS
 

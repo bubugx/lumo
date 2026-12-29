@@ -12,7 +12,7 @@ Run `uname -m` on the execution machine. Choose **x86-64** for `x86_64`
 or **ARM64** for `aarch64`. Both architectures are available in two formats
 starting with `0.4.0-beta` and require glibc 2.39 or later. Run
 `getconf GNU_LIBC_VERSION` to check.
-[x86-64 download](https://lumo.org.cn/download?channel=beta&platform=linux-x64&package=deb) · [ARM64 download](https://lumo.org.cn/download?channel=beta&platform=linux-arm64&package=deb)
+[x86-64 download](https://lumo.org.cn/download?platform=linux-x64&package=deb) · [ARM64 download](https://lumo.org.cn/download?platform=linux-arm64&package=deb)
 
 | Format | When to use it |
 | --- | --- |

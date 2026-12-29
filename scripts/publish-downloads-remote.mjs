@@ -16,6 +16,13 @@ if (!["latest.json", "preview.json"].includes(manifestName))
   throw Error("Invalid download channel");
 const preview = manifestName === "preview.json";
 const incoming = (await read("latest.json")).artifacts;
+async function currentManifest(name) {
+  try {
+    return JSON.parse(await readFile(join(target, name), "utf8"));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
 const atomic = async (name, value) => {
   const path = join(target, name + ".part");
   const { writeFile } = await import("node:fs/promises");
@@ -53,12 +60,7 @@ const compare = (left, right) => {
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i] ? 1 : -1;
   return 0;
 };
-let old = [];
-try {
-  old = JSON.parse(await readFile(join(target, manifestName), "utf8")).artifacts;
-} catch (error) {
-  if (error.code !== "ENOENT") throw error;
-}
+const old = (await currentManifest(manifestName))?.artifacts ?? [];
 for (const item of incoming) {
   const current = old.find((a) => a.platform === item.platform);
   if (current && compare(item.version, current.version) < 0)
@@ -73,12 +75,7 @@ for (const item of incoming) {
     throw Error("Immutable desktop download conflict");
 }
 if (updates) {
-  let previous;
-  try {
-    previous = JSON.parse(await readFile(join(target, "updates.json"), "utf8"));
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
+  const previous = await currentManifest("updates.json");
   if (previous && compare(updates.version, previous.version) < 0)
     throw Error("Cannot replace a newer signed update manifest");
   if (previous?.version === updates.version) {
@@ -103,6 +100,9 @@ if (preview) {
     })
   )
     throw Error("Invalid beta download manifest");
+  const stable = (await currentManifest("latest.json"))?.artifacts ?? [];
+  if (stable.some((item) => item.platform !== "android" && compare(item.version, version) >= 0))
+    throw Error("A stable download already covers this beta version");
   await atomic(manifestName, { artifacts: incoming });
   await rm(join(source, "latest.json"));
   console.log(`Published ${incoming.length} preview installers`);
@@ -171,6 +171,23 @@ if (updates) await atomic("updates.json", updates);
 const platforms = new Set(incoming.map((item) => item.platform)),
   merged = [...old.filter((item) => !platforms.has(item.platform)), ...incoming];
 await atomic("latest.json", { artifacts: merged });
+if (updates) {
+  const preview = (await currentManifest("preview.json"))?.artifacts ?? [];
+  const desktop = preview.filter((item) => item.platform !== "android");
+  if (
+    desktop.length &&
+    desktop.every(
+      (item) =>
+        item.version === `${updates.version}-beta` &&
+        merged.some(
+          (stable) => stable.platform === item.platform && stable.version === updates.version,
+        ),
+    )
+  ) {
+    await atomic("preview.json", { artifacts: [] });
+    console.log(`Retired website downloads for v${updates.version}-beta`);
+  }
+}
 console.log(
   JSON.stringify({
     published: merged.map(({ platform, url, bytes }) => ({ platform, url, bytes })),

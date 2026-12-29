@@ -35,9 +35,10 @@ export default function DownloadPage({ mobileOnly = false }) {
     () => new URLSearchParams(window.location.search).get("package") ?? "appimage",
   );
   const [searchParams, setSearchParams] = useSearchParams();
-  const preview = !mobileOnly && searchParams.get("channel") === "beta";
+  const previewRequested = !mobileOnly && searchParams.get("channel") === "beta";
   const [release, setRelease] = useState(null);
   const [previewRelease, setPreviewRelease] = useState(null);
+  const preview = previewRequested && previewRelease?.length !== 0;
   const [loadError, setLoadError] = useState(false);
   useEffect(() => {
     let active = true;
@@ -77,6 +78,16 @@ export default function DownloadPage({ mobileOnly = false }) {
         .catch(() => setPreviewRelease([]));
     return () => controller.abort();
   }, [mobileOnly]);
+  useEffect(() => {
+    if (previewRequested && previewRelease?.length === 0)
+      setSearchParams(
+        (current) => {
+          current.delete("channel");
+          return current;
+        },
+        { replace: true },
+      );
+  }, [previewRequested, previewRelease, setSearchParams]);
   const choices = mobileOnly
     ? platforms.filter((item) => ["ios", "android"].includes(item.id))
     : platforms;
@@ -268,7 +279,7 @@ export default function DownloadPage({ mobileOnly = false }) {
                 ))}
               </div>
             )}
-            {!mobileOnly && (preview || previewRelease?.length > 0) && (
+            {!mobileOnly && previewRelease?.length > 0 && (
               <div
                 className="download-architectures"
                 role="group"

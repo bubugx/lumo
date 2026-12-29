@@ -10,7 +10,7 @@ import {
 } from "./deployment-environment.mjs";
 import { githubClient } from "./lib/release-github.mjs";
 import { publishedRelease, verifyDistribution } from "./lib/release-distribution.mjs";
-import { markReleasePr } from "./lib/release-publication.mjs";
+import { markReleasePr, retireBetaRelease } from "./lib/release-publication.mjs";
 import { isBetaRelease } from "./lib/release-version.mjs";
 
 const { values } = parseArgs({
@@ -80,6 +80,11 @@ if (values.help || !values.tag) {
           console.log("PASS " + check);
         },
       });
+    if (!beta && values.verify && (await retireBetaRelease(api, values.tag))) {
+      const check = `Closed GitHub prerelease ${values.tag}-beta`;
+      report.checks.push(check);
+      console.log("PASS " + check);
+    }
     if (!beta && environment.GITHUB_ACTIONS === "true") await markReleasePr(api, release.sourceSha);
     report.passed = true;
   } catch (error) {

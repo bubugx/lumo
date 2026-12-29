@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { tagCommit } from "./release-github.mjs";
 import { releaseBase } from "./release-location.mjs";
-import { compareReleaseCore, isBetaRelease } from "./release-version.mjs";
+import { compareReleaseCore, isBetaRelease, versionTag } from "./release-version.mjs";
 import { validReleasePlatformSet } from "./release-platforms.mjs";
 import { serviceOrigin } from "../deployment-environment.mjs";
 
@@ -243,4 +243,21 @@ export async function markReleasePr(api, sha) {
       missing: true,
     });
   }
+}
+
+export async function retireBetaRelease(api, stableTag) {
+  if (!versionTag.test(stableTag) || isBetaRelease(stableTag))
+    throw Error("Beta retirement requires a stable release tag");
+  const tag = `${stableTag}-beta`;
+  const beta = await api(`releases/tags/${tag}`, { missing: true });
+  if (!beta || beta.draft) return false;
+  if (beta.tag_name !== tag || !beta.prerelease || !Number.isSafeInteger(beta.id) || beta.id <= 0)
+    throw Error("Expected the matching GitHub prerelease");
+  const archived = await api(`releases/${beta.id}`, {
+    method: "PATCH",
+    body: { draft: true },
+  });
+  if (archived.id !== beta.id || archived.tag_name !== tag || !archived.draft)
+    throw Error("GitHub did not close the matching prerelease");
+  return true;
 }

@@ -70,7 +70,7 @@ Lumo 对同一个数据目录只启动一个实例。你可以打开桌面窗口
 
 ### 安装 CLI <!-- install-cli -->
 
-Headless CLI 从 `0.4.0-beta` 开始随桌面包提供。先运行 `lumo --version` 和 `lumo --help` 确认安装版本及 `host`、`connect` 命令。[下载 Headless CLI 预览版](https://lumo.org.cn/download?channel=beta)
+桌面正式版 `0.4.1` 随附 Headless CLI。先运行 `lumo --version` 和 `lumo --help` 确认安装版本及 `host`、`connect` 命令。[下载正式版](https://lumo.org.cn/download)
 
 - **macOS** 将 Lumo 安装到「应用程序」，打开一次以注册 `~/.local/bin/lumo`，然后重新打开终端。用 `type -a lumo` 确认 PATH 中先找到哪个版本，也可直接运行 `/Applications/Lumo.app/Contents/MacOS/lumo`。
 - **Windows** 安装器会自动为当前用户注册 `lumo`。安装完成后，从开始菜单重新打开 PowerShell 或命令提示符，用 `where.exe lumo` 确认入口。也可直接运行安装目录中的 `cli\lumo.exe`。

@@ -16,7 +16,12 @@ import {
   tagCommit,
   verifiedMainRun,
 } from "../lib/release-github.mjs";
-import { prepareRelease, publishRelease, validateProvenance } from "../lib/release-publication.mjs";
+import {
+  prepareRelease,
+  publishRelease,
+  retireBetaRelease,
+  validateProvenance,
+} from "../lib/release-publication.mjs";
 import { publishedRelease, verifyDistribution } from "../lib/release-distribution.mjs";
 import { planRelease } from "../plan-client-release.mjs";
 import { mergeClientRelease } from "../merge-client-release.mjs";
@@ -559,6 +564,35 @@ test("publishes and verifies a signed preview without modifying the stable downl
   assert.deepEqual(JSON.parse(await readFile(join(published, "updates.json"))), { version });
   assert.deepEqual(JSON.parse(await readFile(join(published, "preview.json"))), release.latest);
 
+  const stableArtifacts = release.latest.artifacts.map((item) => ({
+    ...item,
+    version: item.platform === "android" ? item.version : "0.4.0",
+    preview: item.platform === "android",
+    downloadUrl: item.downloadUrl.replace("/v0.4.0-beta/", "/v0.4.0/"),
+  }));
+  const stableWithNextBeta = stableArtifacts.map((item) => ({
+    ...item,
+    version: item.platform === "android" ? item.version : "0.4.1-beta",
+    preview: true,
+    downloadUrl: item.downloadUrl.replace("/v0.4.0/", "/v0.4.1-beta/"),
+  }));
+  async function publishStable() {
+    await put(incoming, "latest.json", json({ artifacts: stableArtifacts }));
+    await put(incoming, "updates.json", json({ version: "0.4.0" }));
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+  }
+  await publishStable();
+  assert.deepEqual(JSON.parse(await readFile(join(published, "preview.json"))), { artifacts: [] });
+  await put(incoming, "latest.json", json(release.latest));
+  assert.match(run("preview.json").stderr, /stable download already covers this beta/);
+  await put(incoming, "latest.json", json({ artifacts: stableWithNextBeta }));
+  assert.equal(run("preview.json").status, 0);
+  await publishStable();
+  assert.deepEqual(JSON.parse(await readFile(join(published, "preview.json"))), {
+    artifacts: stableWithNextBeta,
+  });
+
   let feedVersion = version;
   const verify = () =>
     verifyDistribution({
@@ -579,6 +613,27 @@ test("publishes and verifies a signed preview without modifying the stable downl
   await verify();
   feedVersion = beta;
   await assert.rejects(verify(), /Stable update feed contains a beta/);
+});
+
+test("retirement moves only the matching prerelease to draft and can be retried", async () => {
+  const previewTag = `${tag}-beta`;
+  const preview = { id: 41, tag_name: previewTag, draft: false, prerelease: true };
+  const calls = [];
+  const api = async (path, options) => {
+    calls.push([path, options]);
+    if (path === `releases/tags/${previewTag}`) return preview.draft ? undefined : preview;
+    assert.equal(path, "releases/41");
+    assert.deepEqual(options, { method: "PATCH", body: { draft: true } });
+    preview.draft = true;
+    return preview;
+  };
+  assert.equal(await retireBetaRelease(api, tag), true);
+  assert.equal(await retireBetaRelease(api, tag), false);
+  assert.deepEqual(
+    calls.map(([path]) => path),
+    [`releases/tags/${previewTag}`, "releases/41", `releases/tags/${previewTag}`],
+  );
+  await assert.rejects(retireBetaRelease(api, previewTag), /requires a stable release tag/);
 });
 
 test("an interrupted upload leaves a draft that can be completed at the same source and version", async (t) => {
@@ -1025,15 +1080,15 @@ test("a published release enters synchronization directly without rebuilding", a
   assert.equal(result.sync, true);
 });
 
-async function taggedPlanFixture(t) {
+async function taggedPlanFixture(t, version = "0.1.71") {
   const { options, root } = await planFixture(t);
   const { git } = options;
   const base = options.workflowSha;
-  const tag = "v0.1.71";
+  const tag = `v${version}`;
   const branch = `release/${tag}`;
   git("switch", "-c", branch);
-  await put(root, "apps/desktop/version.txt", "0.1.71\n");
-  await put(root, "docs/releases/CHANGELOG.md", "# Changelog\n\n## 0.1.71\n\nRelease notes.\n");
+  await put(root, "apps/desktop/version.txt", `${version}\n`);
+  await put(root, "docs/releases/CHANGELOG.md", `# Changelog\n\n## ${version}\n\nRelease notes.\n`);
   await desktopReleaseVersion(root, { write: true });
   git("add", ".");
   git("commit", "-m", `chore(release): prepare ${tag}`);
@@ -1065,6 +1120,20 @@ async function taggedPlanFixture(t) {
   return { options, base, source, branch, tag, verify };
 }
 
+test("a beta cannot be resynchronized after the matching stable release becomes public", async (t) => {
+  const { options, tag } = await taggedPlanFixture(t, "0.1.71-beta");
+  await assert.rejects(
+    planRelease({
+      ...options,
+      event: { inputs: { mode: "sync", ref: tag } },
+      api: async (path) => {
+        assert.equal(path, "releases/tags/v0.1.71");
+        return { draft: false, prerelease: false };
+      },
+    }),
+    /superseded by its stable release/,
+  );
+});
 test("a new annotated version tag builds only the verified matching release branch", async (t) => {
   const { options, base, source, branch, tag } = await taggedPlanFixture(t);
   const automatic = {
