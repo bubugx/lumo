@@ -1171,7 +1171,7 @@ pub fn finish(
     store: &HostStore,
     id: &str,
     run: &str,
-    result: TurnResult,
+    mut result: TurnResult,
 ) -> Result<Vec<StoredEvent>, String> {
     let mut db = store.connection()?;
     let tx = db
@@ -1182,6 +1182,17 @@ pub fn finish(
         return Ok(vec![]);
     };
     let attempt = v.active.remove(index);
+    // An executor receipt can survive a crash before capture commits. Never
+    // reconstruct a missing snapshot from a working directory after restart.
+    let missing_snapshot = result.status == "succeeded"
+        && v.collaboration.as_ref().is_some_and(|state| {
+            v.spec.team.tasks.iter().any(|t| t.id == attempt.task_id && t.access == "write")
+                && !state.manifests.iter().any(|m| m.attempt_id == run && m.task_id == attempt.task_id)
+        });
+    if missing_snapshot {
+        result.status = "failed".into();
+        result.text.push_str("\n\n缺少本次执行的成果快照，未确认交付。请核对保留的工作副本。");
+    }
     if let Some(target) = v.collaboration.as_mut().and_then(|c|c.attempts.iter_mut().find(|a|a.attempt_id==run)) {
         target.state="finished".into();
         target.result_status=Some(result.status.clone());
@@ -1212,12 +1223,15 @@ pub fn finish(
     }
     .into();
     let active = v.spec.team.status == "active" && !v.cleared;
-    let limited = active && result.status == "failed"
+    let limited = active && !missing_snapshot && result.status == "failed"
         && attempt.revision == v.spec.team.revision
         && v.spec.members.iter().find(|member| member.id == task_copy.role_id)
             .map(|member| concurrency::rate_limited(&tx, run, member))
             .transpose()?.unwrap_or(false);
-    if limited {
+    if missing_snapshot && active {
+        v.spec.team.status = "error".into();
+        v.spec.team.detail = Some(format!("{}缺少成果快照，请先核对保留的工作副本。", task_copy.title));
+    } else if limited {
         // The executor may already have performed writes. Do not replay a
         // failed turn or cancel unrelated roles. An explicit resume is safe.
         task.status = "pending".into();

@@ -114,6 +114,68 @@ fn report() -> String {
     "<lumo-team>{\"state\":\"continue\",\"tasks\":[]}</lumo-team>".into()
 }
 
+fn record_success(store: &HostStore, run: &str) {
+    store.claim(run, "session", "agent.run", &json!({})).unwrap();
+    store.transition(run, "running", &Value::Null).unwrap();
+    store.transition(run, "succeeded", &Value::Null).unwrap();
+}
+
+#[test]
+fn restart_requires_the_writers_own_snapshot_before_releasing_dependents() {
+    for captured in [false, true] {
+        let f = Fixture::new(vec![
+            task("write", "role1", "write", &["a.txt"], &[]),
+            task("review", "role2", "read", &[], &["write"]),
+        ]);
+        let (launch, target) = f.dispatch();
+        let run = &launch.attempt.run_id;
+        let path = Path::new(&target.working_directory).join("a.txt");
+        fs::write(&path, "original\n").unwrap();
+        record_success(&f.store, run);
+        if captured {
+            let result = f.store.execution_result(run).unwrap().unwrap();
+            capture(&f.store, "team", run, &result).unwrap();
+        }
+        // Simulate an edit between the persisted receipt and host recovery.
+        fs::write(&path, "later\n").unwrap();
+        recover(&f.store).unwrap();
+        let value = get(&f.store, "team").unwrap();
+        assert!(value.active.is_empty());
+        assert_eq!(value.spec.team.tasks[1].status, "pending");
+        let state = value.collaboration.as_ref().unwrap();
+        assert_eq!(state.manifests.len(), usize::from(captured));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "later\n");
+        assert!(!f.source.join("a.txt").exists());
+        let head = f.store.head().unwrap();
+        recover(&f.store).unwrap();
+        assert_eq!(f.store.head().unwrap(), head);
+        if captured {
+            assert_eq!(value.spec.team.tasks[0].status, "completed");
+            control(&f.store, "resume", "team", "session", "resume", None).unwrap();
+            let (_, next) = f.dispatch();
+            assert_eq!(next.task_id, "review");
+            let input = Path::new(&next.working_directory).join("a.txt");
+            assert_eq!(fs::read_to_string(input).unwrap(), "original\n");
+        } else {
+            assert_eq!(value.spec.team.tasks[0].status, "error");
+            assert_eq!(value.spec.team.status, "error");
+            assert_eq!(state.attempts[0].result_status.as_deref(), Some("failed"));
+            assert!(dispatch(&f.store, "team").unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn restart_accepts_source_readonly_success_without_a_manifest() {
+    let f = Fixture::new(vec![task("read", "role1", "read", &[], &[])]);
+    let (launch, target) = f.dispatch();
+    assert!(target.workcopy_id.starts_with("source-readonly-"));
+    record_success(&f.store, &launch.attempt.run_id);
+    recover(&f.store).unwrap();
+    let value = get(&f.store, "team").unwrap();
+    assert_eq!(value.spec.team.tasks[0].status, "completed");
+}
+
 #[test]
 fn parallel_writers_are_isolated_and_review_reads_the_combined_snapshot_before_final_merge() {
     let a = task("a", "role1", "write", &["a.txt"], &[]);
