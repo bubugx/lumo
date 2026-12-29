@@ -1,2 +1,18 @@
 deploy/*.sh text eol=lf
 deploy/.env.local.example text eol=lf
+
+# Match Prettier even on Windows checkouts with core.autocrlf=true.
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.json text eol=lf
+*.less text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# The native contract generator compares its Rust output byte for byte.
+apps/desktop/src-tauri/src/native_wire.rs text eol=lf
