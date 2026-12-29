@@ -634,7 +634,7 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
             // Pi's ACP adapter intentionally has no --version command. Only
             // initialize the protocol; never create a session or infer login.
             if a.id == "pi" {
-                return match cli_install::probe::verify(&command, &path, &cli_catalog::Probe::Acp, &a.env, None).await {
+                return match cli_install::probe::verify_acp_at(&command, &a, &path).await {
                     Ok(version) => json!({"id":a.id,"installed":true,"path":command,"version":version,"readiness":"unknown","detail":"已验证 ACP 入口；模型凭据由 Pi 管理，首次任务会检查可用状态。"}),
                     Err(error) => json!({"id":a.id,"installed":true,"path":command,"readiness":"unknown","detail":format!("已找到 Pi，但 ACP 初始化检查失败：{error}")}),
                 };
