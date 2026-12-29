@@ -517,13 +517,14 @@ export function createRemote(
     return value === "ask" || value === "auto" || value === "full" ? value : undefined;
   }
   function remoteApproval(approval: NonNullable<import("./types").Message["approval"]>) {
-    const details = approvalDetails(approval.title, approval.input);
+    const details = approvalDetails(approval.title, approval.input, true);
     const lumo = lumoApproval(approval.input);
     const input = approval.input as { questions?: Record<string, unknown>[] } | undefined;
     return {
       id: approval.id,
       title: (approval.question ? approval.title : details.title).slice(0, 256),
       description: details.description.slice(0, 3000),
+      ...(details.localOnly && { localOnly: true }),
       command: details.command.slice(0, 3000),
       question: approval.question,
       input: lumo

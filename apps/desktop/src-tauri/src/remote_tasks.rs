@@ -542,28 +542,54 @@ pub(crate) fn approval_data(record: &Value) -> Value {
         .or_else(|| record["request"].get("input"))
         .cloned()
         .unwrap_or(Value::Null);
-    let file_preview = input["fileChangePreview"]
-        .as_str()
-        .filter(|_| record["method"] == "item/fileChange/requestApproval");
+    let oversized = serde_json::to_vec(&input)
+        .map(|bytes| bytes.len())
+        .unwrap_or(usize::MAX)
+        > 24000;
+    if record["method"] == "item/fileChange/requestApproval" {
+        // Direct mobile clients read description, not the native params. Keep
+        // grantRoot separate from paths: one patch can ask for a wider scope.
+        let describe = |fields: [&str; 5]| {
+            let mut parts = Vec::new();
+            for field in fields {
+                if let Some(value) = input[field].as_str().filter(|v| !v.trim().is_empty()) {
+                    if !parts.contains(&value) {
+                        parts.push(value);
+                    }
+                }
+            }
+            parts.join("\n")
+        };
+        let description = describe(["fileChangePreview", "reason", "path", "file_path", "grantRoot"]);
+        if oversized || description.encode_utf16().count() > 3000 {
+            // Match the desktop relay's UTF-16 budget. Keep scope first when
+            // clipped and direct the user to the host for the full request.
+            let mut summary = describe(["grantRoot", "path", "file_path", "fileChangePreview", "reason"]);
+            let mut units = 0;
+            if let Some((end, _)) = summary.char_indices().find(|(_, c)| {
+                units += c.len_utf16();
+                units > 2999
+            }) {
+                summary.truncate(end);
+                summary.push('…');
+            }
+            return json!({"title":"审批内容过长，请在电脑端查看","input":{},"truncated":true,
+                "localOnly":true,"description":summary});
+        }
+        if !description.is_empty() {
+            return json!({"title":"apply_patch","input":input,"question":false,
+                "description":description});
+        }
+    }
     let title = input["reason"]
         .as_str()
         .or(input["toolCall"]["title"].as_str())
-        .or(file_preview.map(|_| "apply_patch"))
         .or(record["request"]["tool_name"].as_str())
         .unwrap_or("这项操作需要你确认");
-    if serde_json::to_vec(&input)
-        .map(|bytes| bytes.len())
-        .unwrap_or(usize::MAX)
-        > 24000
-    {
+    if oversized {
         return json!({"title":"审批内容过长，请在电脑端查看","input":{},"truncated":true});
     }
-    let mut data = json!({"title":title,"input":input,"question":input["questions"].is_array()});
-    if let Some(preview) = file_preview {
-        // Direct mobile clients render description without parsing the native request.
-        data["description"] = json!(preview);
-    }
-    data
+    json!({"title":title,"input":input,"question":input["questions"].is_array()})
 }
 fn assistant_work(store: &HostStore, session: &str) -> Result<Value, String> {
     let page = crate::task_inbox::concierge::task_page(store, session, 0, 100)?;
@@ -1067,6 +1093,37 @@ pub(crate) async fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn codex_file_approval_mobile_description_preserves_scope_reason_and_fallbacks() {
+        for (params, expected) in [
+            (json!({"fileChangePreview":"+ docs/test","grantRoot":"docs","reason":"Review"}), "+ docs/test\nReview\ndocs"),
+            (json!({"path":"a","file_path":"b","grantRoot":"docs"}), "a\nb\ndocs"),
+            (json!({"grantRoot":"docs","reason":"Review"}), "Review\ndocs"),
+            (json!({"grantRoot":"docs","path":"docs"}), "docs"),
+            (json!({"fileChangePreview":"+ docs/test","grantRoot":null}), "+ docs/test"),
+            (json!({"reason":"Review"}), "Review"),
+            (json!({"reason":null,"grantRoot":null}), ""),
+        ] {
+            let data = approval_data(&json!({"method":"item/fileChange/requestApproval","params":params}));
+            assert_eq!(data["input"], params);
+            assert_eq!(data["description"].as_str().unwrap_or_default(), expected);
+            assert_ne!(data["title"], "Review");
+            assert!(data.get("localOnly").is_none());
+        }
+    }
+    #[test]
+    fn codex_file_approval_mobile_never_authorizes_a_clipped_scope() {
+        for reason in ["😀".repeat(1600), "x".repeat(25000)] {
+            let data = approval_data(&json!({"method":"item/fileChange/requestApproval",
+                "params":{"fileChangePreview":"+ docs/test","reason":reason,"grantRoot":"docs"}}));
+            assert_eq!(data["localOnly"], true);
+            assert_eq!(data["input"], json!({}));
+            let summary = data["description"].as_str().unwrap();
+            assert!(summary.starts_with("docs\n+ docs/test\n"));
+            assert!(summary.ends_with('…'));
+            assert!(summary.encode_utf16().count() <= 3000);
+        }
+    }
     #[test]
     fn long_results_fit_the_encrypted_relay_and_approval_details_are_visible() {
         let mut remaining = 300_000;

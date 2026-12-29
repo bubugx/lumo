@@ -13,7 +13,7 @@ async fn codex_file_approval_shares_only_targets_with_host_and_ui() {
     process
         .incoming(
             json!({"id":17,"method":"item/fileChange/requestApproval","params":{
-                "threadId":"codex1","turnId":"turn1","itemId":"patch","grantRoot":null,"reason":null
+                "threadId":"codex1","turnId":"turn1","itemId":"patch","grantRoot":"docs","reason":"Review"
             }}),
         )
         .await;
@@ -31,8 +31,8 @@ async fn codex_file_approval_shares_only_targets_with_host_and_ui() {
     let host = crate::remote_tasks::approval_data(&record);
     assert_eq!(host["title"], "apply_patch");
     assert_eq!(host["input"], event["input"]);
-    assert_eq!(host["description"], "apply_patch (1/1)\n+ 资料.txt");
-    assert_eq!(host["input"]["fileChangePreview"], host["description"]);
+    assert_eq!(host["description"], "apply_patch (1/1)\n+ 资料.txt\nReview\ndocs");
+    assert_eq!(host["input"]["fileChangePreview"], "apply_patch (1/1)\n+ 资料.txt");
     assert!(!host.to_string().contains("private text"));
     for (allow, decision) in [(false, "decline"), (true, "accept")] {
         let response = process
