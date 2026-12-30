@@ -160,7 +160,15 @@ impl Transcript {
         }
     }
 
-    pub fn push(&mut self, mut row: Value) -> Result<(), String> {
+    pub fn push(&mut self, row: Value) -> Result<(), String> {
+        self.push_row(row, false)
+    }
+
+    pub(super) fn push_codex_protocol(&mut self, row: Value) -> Result<(), String> {
+        self.push_row(row, true)
+    }
+
+    fn push_row(&mut self, mut row: Value, codex_protocol: bool) -> Result<(), String> {
         if row["isSidechain"] == true || row["teamName"].is_string() {
             return Ok(());
         }
@@ -339,8 +347,17 @@ impl Transcript {
             .find_map(|key| timestamp(&row[*key]))
             .or_else(|| timestamp(&row["time"]["created"]))
             .unwrap_or(self.default_time);
+        let mut codex_user_blocks = None;
         if row["type"] == "response_item" {
             self.is_codex_rollout = true;
+            if row["payload"]["role"] == "user" {
+                let content = super::codex::rollout_user_blocks(&row);
+                if content.is_empty() {
+                    return Ok(());
+                }
+                self.end_codex_assistant();
+                codex_user_blocks = Some(content);
+            }
             row = row["payload"].take();
             if row["role"] == "assistant"
                 || matches!(
@@ -353,9 +370,6 @@ impl Transcript {
                 )
             {
                 return self.push_codex_assistant(row, time, &owner);
-            }
-            if row["role"] == "user" {
-                self.end_codex_assistant();
             }
         } else if row["type"] == "user/message" {
             row = row["data"].clone();
@@ -382,7 +396,10 @@ impl Transcript {
         }
         if row["type"] == "event_msg" && row["payload"]["type"] == "user_message" {
             self.end_codex_assistant();
-            self.set_title(string(&row["payload"], &["message", "text"]));
+            self.set_title(super::codex::user_text(string(
+                &row["payload"],
+                &["message", "text"],
+            )));
             if self.codex_turns.len() >= 100_000 {
                 return Err("历史轮次索引超过单次读取范围".into());
             }
@@ -505,8 +522,10 @@ impl Transcript {
             .unwrap_or(&Value::Null);
         let mut content = if matches!(string(message, &["role"]), "tool" | "toolResult") {
             vec![tool_block(message)]
+        } else if codex_protocol && kind == "userMessage" {
+            super::codex::user_blocks(content)
         } else {
-            blocks(content)
+            codex_user_blocks.unwrap_or_else(|| blocks(content))
         };
         for tool in message["toolCalls"]
             .as_array()
@@ -930,7 +949,7 @@ fn tool_block(value: &Value) -> Value {
     json!({"type":"tool","text":value.to_string(),"title":string(value,&["title","name","toolName","type"]),"status":status})
 }
 
-fn blocks(value: &Value) -> Vec<Value> {
+pub(super) fn blocks(value: &Value) -> Vec<Value> {
     if let Some(text) = value.as_str() {
         return vec![json!({"type":"text","text":text})];
     }
@@ -958,13 +977,20 @@ fn blocks(value: &Value) -> Vec<Value> {
     {
         return vec![tool_block(value)];
     }
-    if matches!(kind, "image" | "input_image" | "image_url") || value.get("inlineData").is_some() {
+    if is_image(value) {
         return vec![json!({"type":"log","text":"[历史图片：请从来源会话查看原始附件]"})];
     }
     value["text"]
         .as_str()
         .map(|text| vec![json!({"type":"text","text":text})])
         .unwrap_or_default()
+}
+
+pub(super) fn is_image(value: &Value) -> bool {
+    matches!(
+        string(value, &["type"]),
+        "image" | "input_image" | "image_url" | "local_image" | "localImage"
+    ) || value.get("inlineData").is_some()
 }
 
 #[cfg(test)]

@@ -80,7 +80,7 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
       style={{
         position: "relative",
         height: "100%",
-        background: "#18131d",
+        background: "#1c1c1c",
         color: "#fff",
         fontFamily: "system-ui, sans-serif",
         display: "flex",
@@ -112,7 +112,7 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
           margin: 24,
           padding: 24,
           borderRadius: 20,
-          background: "#18131ddd",
+          background: "#1c1c1cdd",
         }}
       >
         <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600 }}>

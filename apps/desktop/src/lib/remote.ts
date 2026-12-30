@@ -63,6 +63,7 @@ import {
 import { RemoteUploads } from "./remoteUploads";
 import { RemoteMedia } from "./remoteMedia";
 import { manageRemoteQueue } from "./remote-queue";
+import type { QueueEditSource } from "./host-queue";
 import { manageTaskCenter } from "./task-center";
 import { manageRemoteLumo, remoteLumoAppearance } from "./remote-lumo";
 import { remoteContentVersion, remoteSessionVersion } from "./remote-session-version";
@@ -624,8 +625,35 @@ export function createRemote(
         )
         .map((item) => item.sessionId),
     );
-    const detailed = (id: string) => id === selectedSession || id === sideSession;
-    const sessions = hub.sessions
+    const selected = selectedSession;
+    const side = sideSession;
+    const detailed = (id: string) => id === selected || id === side;
+    const epoch = peerEpoch;
+    const accessId = currentRemoteAccess()?.id;
+    const stillAuthorized = () =>
+      epoch === peerEpoch &&
+      useRemote.getState().approved &&
+      !!currentRemoteAccess(accessId) &&
+      allowsCollaboration(scope());
+    let sliceStarted = started;
+    let longestSlice = 0;
+    const mapRows = async <T, R>(items: readonly T[], project: (item: T) => R | Promise<R>) => {
+      const rows: R[] = [];
+      for (const item of items) {
+        const elapsed = performance.now() - sliceStarted;
+        if (elapsed >= 8) {
+          longestSlice = Math.max(longestSlice, elapsed);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          if (!stillAuthorized()) throw Error("连接权限已变化");
+          sliceStarted = performance.now();
+        }
+        rows.push(await project(item));
+      }
+      return rows;
+    };
+    // The worker trims the packet, but gathering history and tool summaries
+    // still runs on the renderer. Yield between rows, including dense traces.
+    const sourceSessions = hub.sessions
       .filter(
         (session) =>
           !session.skydive &&
@@ -634,168 +662,167 @@ export function createRemote(
       .slice()
       .sort(
         (a, b) =>
-          Number(b.id === (history?.sessionId || selectedSession)) -
-            Number(a.id === (history?.sessionId || selectedSession)) ||
+          Number(b.id === (history?.sessionId || selected)) -
+            Number(a.id === (history?.sessionId || selected)) ||
           Number(!!a.archivedAt) - Number(!!b.archivedAt) ||
           (b.pinnedAt || 0) - (a.pinnedAt || 0) ||
           b.created - a.created,
       )
-      .filter((session) => !history || session.id === history.sessionId)
-      .map((session) => ({
-        id: session.id,
-        kind: session.kind,
-        inboxId: session.inboxId,
-        needsReview: reviewSessions.has(session.id) || undefined,
-        resultRunId:
-          session.status === "completed" || session.status === "error"
-            ? session.messages.at(-1)?.runId || session.messages.at(-1)?.id
-            : undefined,
-        result: sessionResult(session),
-        lumoDelegation: session.lumoDelegation,
-        detailVersion: remoteSessionVersion(session, hub.roles, hub.workspaces),
-        messageView: detailed(session.id) || history ? "full" : "preview",
-        executionToken: computerExecutionToken(session),
-        scheduleId: session.scheduleId,
-        deviceTask: session.deviceTask
+      .filter((session) => !history || session.id === history.sessionId);
+    const projected = mapRows(sourceSessions, async (session) => ({
+      id: session.id,
+      kind: session.kind,
+      inboxId: session.inboxId,
+      needsReview: reviewSessions.has(session.id) || undefined,
+      resultRunId:
+        session.status === "completed" || session.status === "error"
+          ? session.messages.at(-1)?.runId || session.messages.at(-1)?.id
+          : undefined,
+      result: sessionResult(session),
+      lumoDelegation: session.lumoDelegation,
+      detailVersion: remoteSessionVersion(session, hub.roles, hub.workspaces),
+      messageView: detailed(session.id) || history ? "full" : "preview",
+      executionToken: computerExecutionToken(session),
+      scheduleId: session.scheduleId,
+      deviceTask: session.deviceTask
+        ? {
+            id: session.deviceTask.id,
+            error: session.deviceTask.error,
+            ...(session.deviceTask.contextSnapshot
+              ? {
+                  commandId: session.deviceTask.commandId,
+                  attemptId: session.deviceTask.attemptId,
+                  contextDigest: session.deviceTask.contextSnapshot.digest,
+                  revision: session.deviceTask.contextProjection?.revision,
+                  eventSeq: session.deviceTask.contextProjection?.eventSeq,
+                  state: session.deviceTask.contextProjection?.state,
+                }
+              : {}),
+          }
+        : undefined,
+      name: session.name.slice(0, 200),
+      status: session.messages.some((m) => m.status === "approval" && m.approval)
+        ? "approval"
+        : session.status,
+      mode: session.mode,
+      permissionMode: session.permissionMode || hub.defaultPermissionMode || "ask",
+      pendingApprovals:
+        detailed(session.id) && !history
+          ? session.messages
+              .filter((m) => m.approval && m.runId && m.status === "approval")
+              .slice(-16)
+              .map((m) => ({ messageId: m.id, approval: remoteApproval(m.approval!) }))
+          : undefined,
+      modeLocked: !!sessionModeBlockReason(session),
+      agentId: session.agentId,
+      providerInstanceId: session.providerInstanceId,
+      nativeModel: session.nativeModel,
+      reasoningEffort: session.reasoningEffort,
+      contextIds: session.contextIds?.slice(0, 100),
+      profileId: session.profileId,
+      workspaceId: session.workspaceId,
+      created: session.created,
+      pinnedAt: session.pinnedAt,
+      archivedAt: session.archivedAt,
+      roleIds: session.roleIds,
+      busy: sessionBusy(session),
+      queuePaused: session.queuePaused,
+      queueDetail: session.queueDetail?.slice(0, 500),
+      queueCount: session.queuedMessages?.length || 0,
+      queuedMessages: (detailed(session.id) ? session.queuedMessages || [] : [])
+        .filter((message) => !isLumoReceiptMessage(message))
+        .slice(0, 50)
+        .map((m) => ({
+          id: m.id,
+          runId: m.runId,
+          text: m.blocks
+            .filter((b) => b.type === "text")
+            .map((b) => b.text)
+            .join("\n")
+            .slice(0, 2000),
+          revision: m.queueRevision,
+          pluginPush: m.pluginPush,
+          attachments: m.attachments?.map(({ id, name, size, mime }) => ({
+            id,
+            name: name.slice(0, 255),
+            size,
+            mime,
+          })),
+        })),
+      teamRun:
+        session.mode === "team" && session.teamRun
           ? {
-              id: session.deviceTask.id,
-              error: session.deviceTask.error,
-              ...(session.deviceTask.contextSnapshot
-                ? {
-                    commandId: session.deviceTask.commandId,
-                    attemptId: session.deviceTask.attemptId,
-                    contextDigest: session.deviceTask.contextSnapshot.digest,
-                    revision: session.deviceTask.contextProjection?.revision,
-                    eventSeq: session.deviceTask.contextProjection?.eventSeq,
-                    state: session.deviceTask.contextProjection?.state,
-                  }
-                : {}),
+              interaction:
+                session.id === selected ? session.teamRun.governance?.interaction : undefined,
+              id: session.teamRun.id,
+              hostManaged: !!session.teamRun.hostManaged,
+              status: session.teamRun.status,
+              detail: session.teamRun.detail?.slice(0, 500),
+              taskCount: session.teamRun.tasks.filter((t) => t.status !== "superseded").length,
+              members:
+                session.id === selected
+                  ? teamActivities(session, hub.roles).map(
+                      ({
+                        roleId,
+                        name,
+                        state,
+                        label,
+                        detail,
+                        taskId,
+                        messageId,
+                        completed,
+                        total,
+                      }) => ({
+                        roleId,
+                        name,
+                        state,
+                        label,
+                        detail: detail.slice(0, 250),
+                        taskId,
+                        messageId,
+                        completed,
+                        total,
+                      }),
+                    )
+                  : [],
+              review:
+                session.id === selected && session.teamRun.review
+                  ? {
+                      verdict: session.teamRun.review.verdict,
+                      evidence: session.teamRun.review.evidence.map((e) => e.slice(0, 600)),
+                    }
+                  : undefined,
+              reworkRounds: session.teamRun.reworkRounds,
+              maxReworkRounds: session.teamRun.maxReworkRounds,
+              completedCount: session.teamRun.tasks.filter((t) => t.status === "completed").length,
+              tasks: (session.id === selected
+                ? session.teamRun.tasks
+                    .filter((t) => t.status !== "superseded")
+                    .sort(
+                      (a, b) =>
+                        Number(b.status === "running") - Number(a.status === "running") ||
+                        Number(b.status === "pending") - Number(a.status === "pending"),
+                    )
+                    .slice(0, 50)
+                : []
+              ).map((t) => ({
+                id: t.id,
+                title: t.title.slice(0, 160),
+                name: hub.roles.find((r) => r.id === t.roleId)?.name.slice(0, 80) || "成员",
+                status: t.status,
+                phase: t.phase,
+                waitingReason: t.waitingReason?.slice(0, 250),
+              })),
             }
           : undefined,
-        name: session.name.slice(0, 200),
-        status: session.messages.some((m) => m.status === "approval" && m.approval)
-          ? "approval"
-          : session.status,
-        mode: session.mode,
-        permissionMode: session.permissionMode || hub.defaultPermissionMode || "ask",
-        pendingApprovals:
-          detailed(session.id) && !history
-            ? session.messages
-                .filter((m) => m.approval && m.runId && m.status === "approval")
-                .slice(-16)
-                .map((m) => ({ messageId: m.id, approval: remoteApproval(m.approval!) }))
-            : undefined,
-        modeLocked: !!sessionModeBlockReason(session),
-        agentId: session.agentId,
-        providerInstanceId: session.providerInstanceId,
-        nativeModel: session.nativeModel,
-        reasoningEffort: session.reasoningEffort,
-        contextIds: session.contextIds?.slice(0, 100),
-        profileId: session.profileId,
-        workspaceId: session.workspaceId,
-        created: session.created,
-        pinnedAt: session.pinnedAt,
-        archivedAt: session.archivedAt,
-        roleIds: session.roleIds,
-        busy: sessionBusy(session),
-        queuePaused: session.queuePaused,
-        queueDetail: session.queueDetail?.slice(0, 500),
-        queueCount: session.queuedMessages?.length || 0,
-        queuedMessages: (detailed(session.id) ? session.queuedMessages || [] : [])
-          .filter((message) => !isLumoReceiptMessage(message))
-          .slice(0, 50)
-          .map((m) => ({
-            id: m.id,
-            runId: m.runId,
-            text: m.blocks
-              .filter((b) => b.type === "text")
-              .map((b) => b.text)
-              .join("\n")
-              .slice(0, 2000),
-            revision: m.queueRevision,
-            attachments: m.attachments?.map(({ id, name, size, mime }) => ({
-              id,
-              name: name.slice(0, 255),
-              size,
-              mime,
-            })),
-          })),
-        teamRun:
-          session.mode === "team" && session.teamRun
-            ? {
-                interaction:
-                  session.id === selectedSession
-                    ? session.teamRun.governance?.interaction
-                    : undefined,
-                id: session.teamRun.id,
-                hostManaged: !!session.teamRun.hostManaged,
-                status: session.teamRun.status,
-                detail: session.teamRun.detail?.slice(0, 500),
-                taskCount: session.teamRun.tasks.filter((t) => t.status !== "superseded").length,
-                members:
-                  session.id === selectedSession
-                    ? teamActivities(session, hub.roles).map(
-                        ({
-                          roleId,
-                          name,
-                          state,
-                          label,
-                          detail,
-                          taskId,
-                          messageId,
-                          completed,
-                          total,
-                        }) => ({
-                          roleId,
-                          name,
-                          state,
-                          label,
-                          detail: detail.slice(0, 250),
-                          taskId,
-                          messageId,
-                          completed,
-                          total,
-                        }),
-                      )
-                    : [],
-                review:
-                  session.id === selectedSession && session.teamRun.review
-                    ? {
-                        verdict: session.teamRun.review.verdict,
-                        evidence: session.teamRun.review.evidence.map((e) => e.slice(0, 600)),
-                      }
-                    : undefined,
-                reworkRounds: session.teamRun.reworkRounds,
-                maxReworkRounds: session.teamRun.maxReworkRounds,
-                completedCount: session.teamRun.tasks.filter((t) => t.status === "completed")
-                  .length,
-                tasks: (session.id === selectedSession
-                  ? session.teamRun.tasks
-                      .filter((t) => t.status !== "superseded")
-                      .sort(
-                        (a, b) =>
-                          Number(b.status === "running") - Number(a.status === "running") ||
-                          Number(b.status === "pending") - Number(a.status === "pending"),
-                      )
-                      .slice(0, 50)
-                  : []
-                ).map((t) => ({
-                  id: t.id,
-                  title: t.title.slice(0, 160),
-                  name: hub.roles.find((r) => r.id === t.roleId)?.name.slice(0, 80) || "成员",
-                  status: t.status,
-                  phase: t.phase,
-                  waitingReason: t.waitingReason?.slice(0, 250),
-                })),
-              }
-            : undefined,
-        execution: session.execution && {
-          kind: session.execution.kind,
-          status: session.execution.status,
-          objective: session.execution.objective.slice(0, 1000),
-        },
-        messageTotal: session.messages.filter((message) => !isLumoReceiptMessage(message)).length,
-        messages: session.messages
+      execution: session.execution && {
+        kind: session.execution.kind,
+        status: session.execution.status,
+        objective: session.execution.objective.slice(0, 1000),
+      },
+      messageTotal: session.messages.filter((message) => !isLumoReceiptMessage(message)).length,
+      messages: await mapRows(
+        session.messages
           .slice(
             0,
             history
@@ -806,66 +833,65 @@ export function createRemote(
               : undefined,
           )
           .filter((message) => !isLumoReceiptMessage(message))
-          .slice(detailed(session.id) || history ? -25 : -3)
-          .map((m) => ({
-            id: m.id,
-            lumoWorkIds: m.lumoWorkIds,
-            lumoReplyTo: m.lumoReplyTo,
-            lumoRelatedMessageId: m.lumoRelatedMessageId,
-            lumoProgress: m.lumoProgress,
-            pluginPush: m.pluginPush && {
-              pluginId: m.pluginPush.pluginId,
-              pluginName: m.pluginPush.pluginName,
-              mode: m.pluginPush.mode,
-              title: m.pluginPush.title,
-              sourceRef: m.pluginPush.sourceRef,
-            },
-            runId: m.runId,
-            agentId: m.agentId,
-            roleId: m.roleId,
-            avatar: m.avatar,
-            finishedAt: m.finishedAt,
-            agentReadyAt: m.agentReadyAt,
-            segmentClosed: m.segmentClosed,
-            teamRunId: m.teamRunId,
-            teamTaskId: m.teamTaskId,
-            teamTaskTitle: m.teamTaskTitle?.slice(0, 200),
-            agentHealth: m.agentHealth,
-            agentConfiguration: m.agentConfiguration,
-            name: m.name?.slice(0, 200),
-            role: m.role,
-            executionKind: m.executionKind,
-            time: m.time,
-            status: m.status,
-            sendError: m.sendError?.slice(0, 16000),
-            mentionNames: m.role === "user" ? messageMentionNames(m, hub) : undefined,
-            failed: m.role === "user" && failedUserMessage(session, m.id),
-            fileChanges: (messageChangesReady(m, session) ? m.fileChanges : undefined)
-              ?.slice(0, 10)
-              .map((f) => ({ ...f, path: f.path.slice(0, 1024) })),
-            artifacts: messageChangesReady(m, session)
-              ? runMessageArtifacts(
-                  m,
-                  session,
-                  session.directory ||
-                    hub.workspaces.find((workspace) => workspace.id === session.workspaceId)?.path,
-                )?.slice(0, 30)
+          .slice(detailed(session.id) || history ? -25 : -3),
+        async (m) => ({
+          id: m.id,
+          lumoWorkIds: m.lumoWorkIds,
+          lumoReplyTo: m.lumoReplyTo,
+          lumoRelatedMessageId: m.lumoRelatedMessageId,
+          lumoProgress: m.lumoProgress,
+          pluginPush: m.pluginPush && {
+            pluginId: m.pluginPush.pluginId,
+            pluginName: m.pluginPush.pluginName,
+            mode: m.pluginPush.mode,
+            title: m.pluginPush.title,
+            sourceRef: m.pluginPush.sourceRef,
+          },
+          runId: m.runId,
+          agentId: m.agentId,
+          roleId: m.roleId,
+          avatar: m.avatar,
+          finishedAt: m.finishedAt,
+          agentReadyAt: m.agentReadyAt,
+          segmentClosed: m.segmentClosed,
+          teamRunId: m.teamRunId,
+          teamTaskId: m.teamTaskId,
+          teamTaskTitle: m.teamTaskTitle?.slice(0, 200),
+          agentHealth: m.agentHealth,
+          agentConfiguration: m.agentConfiguration,
+          name: m.name?.slice(0, 200),
+          role: m.role,
+          executionKind: m.executionKind,
+          time: m.time,
+          status: m.status,
+          sendError: m.sendError?.slice(0, 16000),
+          mentionNames: m.role === "user" ? messageMentionNames(m, hub) : undefined,
+          failed: m.role === "user" && failedUserMessage(session, m.id),
+          fileChanges: (messageChangesReady(m, session) ? m.fileChanges : undefined)
+            ?.slice(0, 10)
+            .map((f) => ({ ...f, path: f.path.slice(0, 1024) })),
+          artifacts: messageChangesReady(m, session)
+            ? runMessageArtifacts(
+                m,
+                session,
+                session.directory ||
+                  hub.workspaces.find((workspace) => workspace.id === session.workspaceId)?.path,
+              )?.slice(0, 30)
+            : undefined,
+          fileChangeCount: messageChangesReady(m, session) ? m.fileChanges?.length : undefined,
+          fileChangeSummary:
+            m.fileChanges && messageChangesReady(m, session)
+              ? summarizeFileChanges(m.fileChanges)
               : undefined,
-            fileChangeCount: messageChangesReady(m, session) ? m.fileChanges?.length : undefined,
-            fileChangeSummary:
-              m.fileChanges && messageChangesReady(m, session)
-                ? summarizeFileChanges(m.fileChanges)
-                : undefined,
-            attachments: m.attachments?.map((file) => ({
-              id: file.id,
-              name: file.name.slice(0, 255),
-              size: file.size,
-              mime: file.mime,
-            })),
-            blocks: (detailed(session.id) || history
-              ? m.blocks
-              : m.blocks.filter((b) => b.type === "text")
-            ).map((b) => {
+          attachments: m.attachments?.map((file) => ({
+            id: file.id,
+            name: file.name.slice(0, 255),
+            size: file.size,
+            mime: file.mime,
+          })),
+          blocks: await mapRows(
+            detailed(session.id) || history ? m.blocks : m.blocks.filter((b) => b.type === "text"),
+            (b) => {
               const { label, detail } = activityLabel(b);
               return {
                 ...b,
@@ -880,144 +906,154 @@ export function createRemote(
                 truncated: !!b.textSource || b.text.length > 16000,
                 text: b.text.length > 16000 ? b.text.slice(0, 16000) + "…[内容已截取]" : b.text,
               };
-            }),
-            text: m.blocks
-              .filter((b) => b.type === "text")
-              .map((b) => b.text || "")
-              .join("\n")
-              .slice(0, 4000),
-            approval:
-              m.approval && m.status === "approval" && detailed(session.id) && !history
-                ? remoteApproval(m.approval)
-                : undefined,
-          })),
-      }));
-    const result = trimRemoteSnapshot(
-      {
-        sessions,
-        selectedSessionId: selectedSession,
-        sessionIndexVersion: index.version,
-        sessionIndexTotal: index.total,
-        taskInboxCounts,
-        teamCollaborationVersion: teamVersion,
-        taskCenterVersion: JSON.stringify([
-          teamVisibility.version,
-          inboxPage.items.map((i) => [
-            i.id,
-            i.revision,
-            i.runId,
-            i.stage,
-            i.executionStatus,
-            i.executionWaiting,
-            i.executionSessionMissing,
-            i.controlPending,
-            i.notesUpdatedAt,
-            i.management?.nextRole?.id,
-            i.management?.nextRole?.version,
-          ]),
-          (hub.schedules || [])
-            .slice(0, 100)
-            .map((t) => [
-              t.id,
-              t.updatedAt,
-              t.enabled,
-              t.nextRun,
-              t.runs[0]?.id,
-              t.runs[0]?.status,
+            },
+          ),
+          text: m.blocks
+            .filter((b) => b.type === "text")
+            .map((b) => b.text || "")
+            .join("\n")
+            .slice(0, 4000),
+          approval:
+            m.approval && m.status === "approval" && detailed(session.id) && !history
+              ? remoteApproval(m.approval)
+              : undefined,
+        }),
+      ),
+    }));
+    const result = projected.then((sessions) => {
+      if (!stillAuthorized()) throw Error("连接权限已变化");
+      const pending = trimRemoteSnapshot(
+        {
+          sessions,
+          selectedSessionId: selected,
+          sessionIndexVersion: index.version,
+          sessionIndexTotal: index.total,
+          taskInboxCounts,
+          teamCollaborationVersion: teamVersion,
+          taskCenterVersion: JSON.stringify([
+            teamVisibility.version,
+            inboxPage.items.map((i) => [
+              i.id,
+              i.revision,
+              i.runId,
+              i.stage,
+              i.executionStatus,
+              i.executionWaiting,
+              i.executionSessionMissing,
+              i.controlPending,
+              i.notesUpdatedAt,
+              i.management?.nextRole?.id,
+              i.management?.nextRole?.version,
             ]),
-        ]),
-        scheduleCount: hub.schedules?.length || 0,
-        providerInstances: (hub.providerInstances || []).slice(0, 100).map((item) => ({
-          id: item.id,
-          agentId: item.agentId,
-          name: item.name.slice(0, 80),
-        })),
-        agents: hub.agents
-          .filter((a) => hub.detections.some((d) => d.id === a.id && d.installed))
-          .slice(0, 100)
-          .map((a) => ({
-            id: a.id,
-            name: a.name.slice(0, 200),
-            customModels: a.protocol !== "acp",
+            (hub.schedules || [])
+              .slice(0, 100)
+              .map((t) => [
+                t.id,
+                t.updatedAt,
+                t.enabled,
+                t.nextRun,
+                t.runs[0]?.id,
+                t.runs[0]?.status,
+              ]),
+          ]),
+          scheduleCount: hub.schedules?.length || 0,
+          providerInstances: (hub.providerInstances || []).slice(0, 100).map((item) => ({
+            id: item.id,
+            agentId: item.agentId,
+            name: item.name.slice(0, 80),
           })),
-        device: deviceInfo,
-        lumoAppearanceVersion: remoteLumoAppearance(hub.lumoAppearance).version,
-        workspaces: hub.workspaces
-          .filter((workspace) => !workspace.hidden)
-          .slice(0, 100)
-          .map((w) => ({ id: w.id, name: w.name.slice(0, 200), pinnedAt: w.pinnedAt })),
-        roles: hub.roles
-          .filter(
-            (role) =>
-              !role.archivedAt && hub.detections.some((d) => d.id === role.agentId && d.installed),
-          )
-          .slice(0, 100)
-          .map((role) => ({
-            id: role.id,
-            name: role.name.slice(0, 200),
-            agentId: role.agentId,
-          })),
-        capabilities: [
-          ...(allowsDesktopControl(scope())
-            ? ["remote_screen_v1", positionedScrollCapability]
-            : []),
-          "lumo",
-          "desktop_queue_tray_v1",
-          "message_history",
-          "session_cache",
-          sessionResultReadCapability,
-          "device_tasks",
-          "device_context_v1",
-          "collaboration_workcopies",
-          "device_task_diff",
-          "attachments",
-          "session_management",
-          "session_mode",
-          "project_browser",
-          "message_images",
-          "file_changes",
-          "message_artifacts",
-          "provider_instances",
-          "session_agent",
-          "session_reasoning",
-          "composer_catalog",
-          "session_context",
-          "session_permission",
-          "project_git",
-          "file_diff",
-          "artifact_pages",
-          "session_branch",
-          "send_receipt",
-          "text_references",
-          "conversation_share_v1",
-          shareUploadCapability,
-          "desktop_ping",
-          "host_queue",
-          "task_center",
-          memberTeamTasksCapability,
-          memberTeamDeliveryCapability,
-          "host_team",
-          "desktop_workspace_v1",
-          teamWorkspaceCapability,
-          "task_default_permission_v1",
-          "task_defaults_v1",
-          "task_default_roles_v1",
-          "task_global_automation_v1",
-          "task_board_placement_v1",
-          "task_timeline_v1",
-          "task_timeline_rich_v1",
-          ...(isMobileRemoteChannel(channel) && allowsDesktopControl(pairedScope())
-            ? [pairingDelegationCapability, assistedScreenPermissionCapability]
-            : []),
-        ],
-        teamCollaborationEnabled,
-        teamCollaborationHasTeams: teamVisibility.hasTeams,
-        updated: Date.now(),
-      },
-      history?.sessionId || selectedSession,
-    );
-    const elapsed = performance.now() - started;
-    if (elapsed >= 250) diagnostic("native_ok", "remote_snapshot_build", elapsed);
+          agents: hub.agents
+            .filter((a) => hub.detections.some((d) => d.id === a.id && d.installed))
+            .slice(0, 100)
+            .map((a) => ({
+              id: a.id,
+              name: a.name.slice(0, 200),
+              customModels: a.protocol !== "acp",
+            })),
+          device: deviceInfo,
+          lumoAppearanceVersion: remoteLumoAppearance(hub.lumoAppearance).version,
+          workspaces: hub.workspaces
+            .filter((workspace) => !workspace.hidden)
+            .slice(0, 100)
+            .map((w) => ({ id: w.id, name: w.name.slice(0, 200), pinnedAt: w.pinnedAt })),
+          roles: hub.roles
+            .filter(
+              (role) =>
+                !role.archivedAt &&
+                hub.detections.some((d) => d.id === role.agentId && d.installed),
+            )
+            .slice(0, 100)
+            .map((role) => ({
+              id: role.id,
+              name: role.name.slice(0, 200),
+              agentId: role.agentId,
+            })),
+          capabilities: [
+            ...(allowsDesktopControl(scope())
+              ? ["remote_screen_v1", positionedScrollCapability]
+              : []),
+            "lumo",
+            "desktop_queue_tray_v1",
+            "message_history",
+            "session_cache",
+            sessionResultReadCapability,
+            "device_tasks",
+            "device_context_v1",
+            "collaboration_workcopies",
+            "device_task_diff",
+            "attachments",
+            "session_management",
+            "session_mode",
+            "project_browser",
+            "message_images",
+            "file_changes",
+            "message_artifacts",
+            "provider_instances",
+            "session_agent",
+            "session_reasoning",
+            "composer_catalog",
+            "session_context",
+            "session_permission",
+            "project_git",
+            "file_diff",
+            "artifact_pages",
+            "session_branch",
+            "send_receipt",
+            "text_references",
+            "conversation_share_v1",
+            shareUploadCapability,
+            "desktop_ping",
+            "host_queue",
+            "task_center",
+            memberTeamTasksCapability,
+            memberTeamDeliveryCapability,
+            "host_team",
+            "desktop_workspace_v1",
+            teamWorkspaceCapability,
+            "task_default_permission_v1",
+            "task_defaults_v1",
+            "task_default_roles_v1",
+            "task_global_automation_v1",
+            "task_board_placement_v1",
+            "task_timeline_v1",
+            "task_timeline_rich_v1",
+            ...(isMobileRemoteChannel(channel) && allowsDesktopControl(pairedScope())
+              ? [pairingDelegationCapability, assistedScreenPermissionCapability]
+              : []),
+          ],
+          teamCollaborationEnabled,
+          teamCollaborationHasTeams: teamVisibility.hasTeams,
+          updated: Date.now(),
+        },
+        history?.sessionId || selected,
+      );
+      longestSlice = Math.max(longestSlice, performance.now() - sliceStarted);
+      if (longestSlice >= 50) diagnostic("native_ok", "remote_snapshot_build_slice", longestSlice);
+      return pending.then((value) => {
+        if (!stillAuthorized()) throw Error("连接权限已变化");
+        return value;
+      });
+    });
     if (!history)
       snapshotCache = {
         sessions: hub.sessions,
@@ -2481,7 +2517,9 @@ export function createRemote(
     }
     if (request.method === "manage_queue") {
       return manageRemoteQueue(session, args, {
-        edit: (id, text) => hub.editQueued(session.id, id, text),
+        read: (id) =>
+          call<QueueEditSource | null>("host_queue_read", { sessionId: session.id, messageId: id }),
+        edit: (id, text, base) => hub.editQueued(session.id, id, text, base),
         remove: async (id) => {
           await call("host_queue_remove", {
             commandId: uid(),

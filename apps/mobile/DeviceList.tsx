@@ -4,6 +4,7 @@ import { Text, View } from "react-native";
 import Ionicons from "./MobileIcon";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import { Pressable } from "./MobileControls";
+import { compactControl, mobileSettingsRow } from "./mobile-control-size";
 import type { SavedDevice } from "./connection-types";
 
 type Props = {
@@ -48,7 +49,7 @@ export function DeviceList({ devices, activeId, expandedId, disabled, onSelect, 
             onPress={() => onSelect(device)}
             style={styles.select}
           >
-            <Ionicons name="desktop-outline" size={20} color={palette.brand} />
+            <Ionicons name="desktop-outline" size={20} color={palette.secondary} />
             <View style={styles.copy}>
               <Text numberOfLines={1} style={styles.name}>
                 {mobileDeviceLabel(device)}
@@ -58,7 +59,7 @@ export function DeviceList({ devices, activeId, expandedId, disabled, onSelect, 
               </Text>
             </View>
             {device.id === activeId && (
-              <Ionicons name="checkmark" size={18} color={palette.brand} />
+              <Ionicons name="checkmark" size={18} color={palette.secondary} />
             )}
           </Pressable>
           <View
@@ -102,14 +103,14 @@ const useStyles = createThemedStyles(({ colors: palette }) => ({
     gap: 8,
     paddingVertical: 8,
     paddingLeft: 8,
-    minHeight: 48,
+    minHeight: mobileSettingsRow.minHeight,
   },
   copy: { flex: 1, minWidth: 0 },
   name: { fontSize: 14, color: palette.text, lineHeight: 21 },
   status: { flexShrink: 1, fontSize: 12, color: palette.muted, lineHeight: 18 },
   more: {
-    width: 44,
-    height: 44,
+    width: compactControl.targetSize,
+    height: compactControl.targetSize,
     alignItems: "center",
     justifyContent: "center",
   },

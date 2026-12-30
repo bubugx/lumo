@@ -192,7 +192,15 @@ export function createMobileTaskModelFixture({ useHub, useTaskInbox }) {
   return fixture;
 }
 
-export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, output, engine }) {
+export async function verifyMobileTaskModels({
+  page,
+  fixture,
+  smoke,
+  useHub,
+  publishSnapshot,
+  output,
+  engine,
+}) {
   const evidence = { passed: false, engine, checks: [], screenshots: [], fixtureOnly: true };
   const pass = (name) => {
     evidence.checks.push(name);
@@ -224,7 +232,8 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
   try {
     await page.getByRole("tab", { name: "任务", exact: true }).click();
     await click("调整后执行");
-    assert(await button("开始执行").isDisabled());
+    await click("开始执行");
+    await page.getByText(/Cursor 不支持自定义模型/).waitFor();
     assert.equal(fixture.starts.length, 0);
     await click("选择模型");
     await button("Cursor 原生模型").waitFor();
@@ -300,11 +309,35 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
     await page.getByRole("alert").waitFor({ state: "hidden" });
     pass("重复打开复用模型目录，刷新失败保留列表并可恢复");
 
-    for (const width of [320, 393, 720]) {
+    for (const [width, colorScheme] of [
+      [320, "dark"],
+      [393, "light"],
+      [720, "light"],
+    ]) {
       await page.setViewportSize({ width, height: 852 });
+      await page.emulateMedia({ colorScheme });
+      await page.waitForFunction(
+        (scheme) => document.documentElement.style.colorScheme === scheme,
+        colorScheme,
+      );
+      assert.equal(
+        await button("QA Model").evaluate((node) => getComputedStyle(node).backgroundColor),
+        colorScheme === "dark" ? "rgb(56, 56, 56)" : "rgb(235, 235, 235)",
+      );
       await capture(`task-model-picker-${width}`);
       const box = await button("QA Model").boundingBox();
-      assert(box.height >= 44, "model selection target must remain touchable");
+      assert.equal(box.height, 44);
+      const title = await page
+        .getByTestId("mobile-action-sheet")
+        .getByRole("heading")
+        .boundingBox();
+      const refresh = await button("刷新模型列表").boundingBox();
+      const label = await button("QA Model").getByText("QA Model", { exact: true }).boundingBox();
+      assert(
+        Math.abs(label.x - title.x) < 1 &&
+          refresh.x > title.x &&
+          Math.abs(refresh.y + refresh.height / 2 - title.y - title.height / 2) < 1,
+      );
     }
     await page.setViewportSize({ width: 393, height: 852 });
     await click("完成模型选择");
@@ -328,14 +361,75 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
     assert.equal(fixture.starts[1].draft.profileId, "");
     await click("返回列表");
     await click("新建");
-    await page.getByRole("textbox", { name: "任务名称", exact: true }).fill("新建模型选择任务");
-    await page.getByRole("textbox", { name: "任务说明", exact: true }).fill("核对新任务模型配置。");
-    await chooseModel("QA 自定义模型");
+    const taskInputs = ["任务名称", "任务说明", "补充说明"].map((name) =>
+      page.getByRole("textbox", { name, exact: true }),
+    );
+    const appearance = (locator) =>
+      locator.evaluate((element) => {
+        const { borderColor, outlineStyle, boxShadow } = getComputedStyle(element);
+        return { borderColor, outlineStyle, boxShadow };
+      });
+    const fontSize = (locator) => locator.evaluate((element) => getComputedStyle(element).fontSize);
+    for (const input of taskInputs) {
+      await input.blur();
+      const resting = await appearance(input);
+      await input.tap();
+      assert(await input.evaluate((element) => document.activeElement === element));
+      assert.deepEqual(await appearance(input), resting);
+      assert.equal(resting.outlineStyle, "none");
+      assert.equal(await fontSize(input), "13px");
+    }
+    const modelTrigger = button("选择模型");
+    for (const [label, value] of [
+      ["执行项目", "会话目录"],
+      ["执行器", "Codex"],
+      ["选择模型", "跟随 CLI 默认"],
+      ["思考深度", "自动"],
+    ]) {
+      assert.equal(await fontSize(button(label).getByText(value, { exact: true })), "13px");
+    }
+    const restingModel = await appearance(modelTrigger);
+    await modelTrigger.tap();
+    const option = button("QA 自定义模型");
+    assert.equal(await fontSize(option.getByText("QA 自定义模型", { exact: true })), "13px");
+    assert.deepEqual(await appearance(modelTrigger), restingModel);
+    await option.tap();
+    await modelTrigger.getByText("QA 自定义模型", { exact: true }).waitFor();
+    assert.deepEqual(await appearance(modelTrigger), restingModel);
+    await capture("task-form-controls");
+    pass("新建任务的输入框、选择器和选项为 13 像素，轻触和选择后边框不加深");
+    const [taskName, instructions] = taskInputs;
+    assert.equal(await instructions.evaluate((node) => node.tagName), "TEXTAREA");
+    const initialHeight = (await instructions.boundingBox()).height;
+    assert(initialHeight >= 72);
+    await instructions.fill("记录执行结果。\n".repeat(12));
+    assert(
+      await instructions.evaluate(
+        (node) =>
+          node.scrollHeight > node.clientHeight && getComputedStyle(node).overflowY === "auto",
+      ),
+    );
+    assert.equal((await instructions.boundingBox()).height, 144);
+    await instructions.clear();
+    assert.equal((await instructions.boundingBox()).height, initialHeight);
+    const title = "新建模型选择任务";
+    const instructionLines = ["核对新任务模型配置。", "保存并确认交付要求。"];
+    await taskName.fill(title);
+    await instructions.fill(instructionLines[0]);
+    await instructions.press("Enter");
+    await page.keyboard.insertText(instructionLines[1]);
+    assert.equal(await instructions.inputValue(), instructionLines.join("\n"));
     await click("保存");
-    await until(() => fixture.items.some((item) => item.title === "新建模型选择任务"));
+    await until(() => fixture.items.some((item) => item.title === title));
     assert.equal(fixture.items.at(-1).profileId, "custom-model");
+    assert.equal(fixture.items.at(-1).instruction, instructionLines.join("\n"));
     assert.equal(fixture.starts.length, 2);
     pass("默认模型任务仍可直接执行，新建任务可选择模型且保存不会自动执行");
+
+    await click("返回列表");
+    await click(`查看任务：${title}`);
+    assert.equal(await instructions.inputValue(), instructionLines.join("\n"));
+    pass("任务说明使用可见的多行输入框，长文可滚动，回车换行会保存并在重开时恢复");
 
     await click("返回列表");
     await click("新建");
@@ -373,7 +467,19 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
     pass("新建任务读取电脑默认执行器，读取失败时仍可选择并保存执行器");
 
     await click("返回列表");
-    await page.getByRole("tab", { name: "定时任务", exact: true }).click();
+    const schedules = page.getByRole("tab", { name: "定时任务", exact: true });
+    await schedules.click();
+    const scheduleRow = button("查看定时任务：旧计划模型修复");
+    await scheduleRow.waitFor();
+    const previousScheduleRow = await scheduleRow.elementHandle();
+    await page.getByRole("tab", { name: "设备", exact: true }).click();
+    await page.getByRole("tab", { name: "任务", exact: true }).click();
+    assert.equal(await schedules.getAttribute("aria-selected"), "true");
+    assert(
+      await scheduleRow.evaluate((element, previous) => element === previous, previousScheduleRow),
+    );
+    assert.equal(await page.getByTestId("mobile-task-list-loading").count(), 0);
+    pass("返回任务页恢复定时任务分类和已读取的列表，静默更新");
     const heading = (name) =>
       page.getByTestId("mobile-page-header").getByRole("heading", { name, exact: true });
     const listHeading = await heading("任务中心").boundingBox();
@@ -381,21 +487,78 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
     const planHeading = await heading("定时计划").boundingBox();
     assert.equal(await page.getByTestId("mobile-page-header").count(), 1);
     assert.equal(planHeading?.x, listHeading?.x);
+    await click("查看执行记录：1 条");
+    assert.equal((await heading("执行记录").boundingBox())?.x, listHeading?.x);
     await click("查看交付");
     await heading("交付结果").waitFor();
     await page.getByText("定时计划的验收结果已保存。", { exact: true }).waitFor();
     assert.equal(await page.getByTestId("mobile-page-header").count(), 1);
     assert.equal((await heading("交付结果").boundingBox())?.x, listHeading?.x);
-    await click("返回定时计划");
-    await heading("定时计划").waitFor();
+    await click("返回执行记录");
+    await heading("执行记录").waitFor();
     await click("查看交付");
     await heading("交付结果").waitFor();
     await page.goBack();
+    await heading("执行记录").waitFor();
+    await page.goBack();
     await heading("定时计划").waitFor();
+    await page.waitForFunction(() => history.state?.overlay === true);
     await page.goBack();
     await heading("任务中心").waitFor();
+    pass("任务中心、定时计划、执行记录和交付结果的顶部栏对齐，箭头和浏览器返回均逐级退出");
+
+    const originalSchedule = useHub.getState().schedules[0];
+    const originalRun = originalSchedule.runs[0];
+    const paginatedSchedule = {
+      ...originalSchedule,
+      runs: Array.from({ length: 51 }, (_, index) => ({
+        ...originalRun,
+        id: `history-${index}`,
+        started: originalRun.started - index * 60_000,
+        result: { text: `执行历史 ${index + 1}`, files: [] },
+      })),
+    };
+    useHub.setState({ schedules: [paginatedSchedule] });
+    await publishSnapshot();
     await click("查看定时任务：旧计划模型修复");
-    pass("任务中心、定时计划和交付结果共用一条对齐的顶部栏，箭头和浏览器返回均逐级退出");
+    await click("查看执行记录：51 条");
+    const deliverables = button("查看交付");
+    const historyList = page.getByTestId("mobile-task-list");
+    await deliverables.nth(49).waitFor();
+    assert.equal(await deliverables.count(), 50);
+    await historyList.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await deliverables.nth(50).waitFor();
+    await historyList.evaluate((element) => {
+      element.scrollTop = 160;
+    });
+    useHub.setState({
+      schedules: [
+        {
+          ...paginatedSchedule,
+          runs: [
+            { ...originalRun, id: "history-latest", status: "thinking", started: Date.now() },
+            ...paginatedSchedule.runs,
+          ],
+        },
+      ],
+    });
+    await publishSnapshot();
+    await page.getByText("共 52 条执行记录，向下滚动加载更多。", { exact: true }).waitFor();
+    await deliverables.nth(51).waitFor({ timeout: 5000 });
+    assert.equal(await deliverables.count(), 52);
+    await capture("schedule-history-after-sync");
+    await deliverables.last().click();
+    await page.getByText("执行历史 51", { exact: true }).waitFor();
+    await click("返回执行记录");
+    await click("返回定时计划");
+    await click("返回列表");
+    useHub.setState({ schedules: [originalSchedule] });
+    await publishSnapshot();
+    pass("定时计划执行记录翻页后，桌面同步新执行时保留已加载的旧记录");
+
+    await click("查看定时任务：旧计划模型修复");
     assert(await button("保存计划").isDisabled());
     assert(await button("立即运行").isDisabled());
     const controlFace = (locator, wrapped = false) =>
@@ -475,7 +638,7 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
         scheme,
       );
       const field = await readField(scheduleFields[0]);
-      assert.equal(field.fontSize, process.env.LUMO_MOBILE_IOS_WEB === "1" ? "16px" : "13px");
+      assert.equal(field.fontSize, "13px");
       assert.equal(field.height, 32);
       const inset = width >= 600 ? 24 : 16;
       await page.waitForFunction((expectedInset) => {
@@ -557,6 +720,51 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
     assert.equal(useHub.getState().schedules[0].reasoningEffort, undefined);
     assert.equal(useHub.getState().schedules[0].profileId, "");
     pass("读取模型时切换项目和 Agent，迟到的旧列表不会串入，旧模型与思考深度清除");
+
+    const currentSchedule = useHub.getState().schedules[0];
+    const schedulePage = Array.from({ length: 31 }, (_, index) => ({
+      ...currentSchedule,
+      id: `schedule-page-${index}`,
+      name: `定时计划 ${index + 1}`,
+      nextRun: currentSchedule.nextRun + index * 60_000,
+    }));
+    useHub.setState({ schedules: schedulePage });
+    await publishSnapshot();
+    await click("返回列表");
+    await button("加载更多计划").waitFor();
+    const appended = button("查看定时任务：定时计划 31");
+    assert.equal(await appended.count(), 0);
+    const appendStarted = Promise.withResolvers();
+    const refreshStarted = Promise.withResolvers();
+    const releaseReads = Promise.withResolvers();
+    let reads = 0;
+    fixture.beforeScheduleList = () => {
+      if (++reads === 1) appendStarted.resolve();
+      else refreshStarted.resolve();
+      return releaseReads.promise;
+    };
+    const waitForRead = (read, message) =>
+      Promise.race([read.promise, page.waitForTimeout(5000).then(() => assert.fail(message))]);
+    try {
+      await click("加载更多计划");
+      await waitForRead(appendStarted, "the second schedule page should start loading");
+      useHub.setState({
+        schedules: [
+          { ...schedulePage[0], name: "已同步的定时计划", updatedAt: Date.now() + 1 },
+          ...schedulePage.slice(1),
+        ],
+      });
+      await publishSnapshot();
+      await waitForRead(refreshStarted, "the new snapshot should start a background refresh");
+      releaseReads.resolve();
+      await button("查看定时任务：已同步的定时计划").waitFor();
+      await appended.waitFor({ timeout: 5000 });
+      assert.equal(await page.getByRole("button", { name: /^查看定时任务：/ }).count(), 31);
+    } finally {
+      releaseReads.resolve();
+      fixture.beforeScheduleList = undefined;
+    }
+    pass("定时计划列表加载下一页时收到桌面更新，保留翻页请求并刷新全部已加载计划");
     evidence.passed = true;
   } catch (error) {
     evidence.error = String(error);

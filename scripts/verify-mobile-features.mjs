@@ -140,6 +140,21 @@ await build({
       export const desktop=false;export const uid=()=>crypto.randomUUID();export const chooseDirectory=async()=>null;export const chooseFile=async()=>null;export const errorText=e=>e.message||String(e);
       export async function call(command,args){if(command==='remote_conversation_share')return globalThis.__mobileSmoke.shareRequest(args);
       if(command==='read_workspace_diff'&&globalThis.__mobileSmoke.fileDiff)return globalThis.__mobileSmoke.fileDiff.read(args);
+      if (command === 'host_queue_read') {
+        const { sessionId, messageId } = args;
+        const session = globalThis.__mobileSmoke.hub.getState().sessions.find(item => item.id === sessionId);
+        const ordinal = session?.queuedMessages?.findIndex(item => item.id === messageId) ?? -1;
+        const message = session?.queuedMessages?.[ordinal];
+        if (!message?.hostQueued) return null;
+        return {
+          entry: {
+            sessionId, messageId, ordinal, message, revision: message.queueRevision,
+            status: 'queued', createdAt: message.time, updatedAt: message.time,
+            preparing: message.queuePreparing,
+          },
+          contentVersion: JSON.stringify(message.blocks),
+        };
+      }
       if(globalThis.__mobileSmoke.taskModels){const result=await globalThis.__mobileSmoke.taskModels.native(command,args);if(result.handled)return result.value;}if(command==='discover_agent_models'){
         globalThis.__mobileSmoke.modelDiscoveries.push(args.agent.instanceId||'default');
         await new Promise(resolve=>setTimeout(resolve,250));
@@ -310,9 +325,24 @@ if (sessionRecoveryOnly) {
 if (process.argv.includes("--composer-only")) {
   globalThis.__mobileSmoke.sessionSwitch.delay = 0;
   globalThis.__mobileSmoke.mobileInput = { chunkDelay: 60 };
+  const project = {
+    id: "composer-long-project",
+    name: "LumoLumoMobileComposerProjectNameTooltipRegression",
+    path: "/qa/composer-long-project",
+  };
   useHub.setState({
     scan: async () => {},
     libraryRoot: "/qa",
+    workspaces: [
+      ...useHub.getState().workspaces,
+      project,
+      { id: "composer-short-project", name: "QA", path: "/qa/composer-short-project" },
+    ],
+    sessions: useHub
+      .getState()
+      .sessions.map((session) =>
+        session.id === "switch-a" ? { ...session, workspaceId: project.id } : session,
+      ),
     roles: useHub.getState().roles.map((role) => ({ ...role, identity: "移动端验收成员" })),
     resources: Array.from({ length: 25 }, (_, index) => ({
       id: `qa-skill-${index + 1}`,
@@ -423,23 +453,39 @@ verification: try {
   };
   let chain = Promise.resolve();
   let delayedSnapshot;
+  let notifyScheduleList;
   let sendProjection;
   let releaseSendProjection;
   let firstSendId;
-  const getSnapshot = async () =>
-    delayedSnapshot ?? (await dispatch({ type: "request", method: "snapshot" }));
+  const getSnapshot = async () => {
+    const snapshot = delayedSnapshot ?? (await dispatch({ type: "request", method: "snapshot" }));
+    if (!appearanceOnly) return snapshot;
+    return {
+      ...snapshot,
+      capabilities: [
+        ...new Set([
+          ...snapshot.capabilities,
+          "remote_screen_v1",
+          "pairing-delegation",
+          "assisted_screen_permission_v1",
+        ]),
+      ],
+    };
+  };
   const lumoFixture = lumoOnly ? globalThis.__mobileSmoke.taskModels : undefined;
   socket.on("message", (data) => {
     const packet = JSON.parse(data.toString());
     if (packet.type !== "packet") return;
+    const scheduleRead = notifyScheduleList?.(packet);
     chain = chain
       .then(async () => {
+        if (scheduleRead) await scheduleRead;
         const request = decryptPacket(key, pairing.room, packet.payload);
         if (request.type === "hello") {
           send({ type: "consent", allowed: true });
           send({
             type: "snapshot",
-            result: await dispatch({ type: "request", method: "snapshot" }),
+            result: await getSnapshot(),
           });
           return;
         }
@@ -512,6 +558,17 @@ verification: try {
           const fixtures = {
             availability_status: availability,
             device_task_result: { text: "来自电脑的协作结果", nextOffset: null },
+            ...(appearanceOnly && {
+              pairing_assisted_list: [
+                {
+                  channel: "demo",
+                  name: "验收电脑",
+                  desktopAuthorized: false,
+                  revokePending: false,
+                },
+              ],
+              pairing_invitation_status: { state: "none" },
+            }),
           };
           let result;
           if (request.method === "dispatch_device_task") {
@@ -568,7 +625,10 @@ verification: try {
           send({
             type: "response",
             id: request.id,
-            result: request.method === "snapshot" && delayedSnapshot ? delayedSnapshot : result,
+            result:
+              request.method === "snapshot" && (delayedSnapshot || appearanceOnly)
+                ? await getSnapshot()
+                : result,
           });
         } catch (e) {
           send({ type: "response", id: request.id, error: e.message });
@@ -919,17 +979,55 @@ verification: try {
   }
   if (keyboardOnly) {
     await page.getByRole("textbox", { name: "任务消息", exact: true }).waitFor();
+    const viewportMeta = await page.locator('meta[name="viewport"]').getAttribute("content");
+    assert.match(viewportMeta, /\bviewport-fit\s*=\s*cover\b/);
+    const device = engine === "chromium" ? await context.newCDPSession(page) : undefined;
+    const noInsets = { bottom: 0, left: 0, right: 0 };
     const checks = [];
-    for (const viewport of [
-      { width: 393, height: 852 },
-      { width: 320, height: 740 },
-      { width: 852, height: 393 },
+    for (const [viewport, safeArea] of [
+      [
+        { width: 393, height: 852 },
+        { ...noInsets, bottom: 34 },
+      ],
+      [{ width: 320, height: 740 }, noInsets],
+      [
+        { width: 852, height: 393 },
+        { bottom: 21, left: 47, right: 47 },
+      ],
     ]) {
       await page.setViewportSize(viewport);
+      const insets = device ? safeArea : noInsets;
+      await device?.send("Emulation.setSafeAreaInsetsOverride", { insets });
+      await page.waitForFunction(({ bottom, left, right }) => {
+        const nav = document.querySelector('[data-testid="mobile-bottom-navigation"]');
+        if (!nav) return false;
+        const style = getComputedStyle(nav);
+        return (
+          style.paddingBottom === `${bottom + 6}px` &&
+          style.paddingLeft === `${left}px` &&
+          style.paddingRight === `${right}px`
+        );
+      }, insets);
+      const nav = page.getByTestId("mobile-bottom-navigation");
+      const bounds = await nav.boundingBox();
+      for (const tab of await nav.getByRole("tab").all()) {
+        const box = await tab.boundingBox();
+        assert(box.height >= 44);
+        assert(box.y + box.height <= bounds.y + bounds.height - insets.bottom - 6 + 1);
+        assert(box.x >= bounds.x + insets.left - 1);
+        assert(box.x + box.width <= bounds.x + bounds.width - insets.right + 1);
+      }
+      console.log("PASS bottom tab safe area", { viewport, insets });
       await page.screenshot({ path: capture(`keyboard-web-before-${viewport.width}`) });
       await verifyMobileComposerViewport(page, capture(`keyboard-web-visible-${viewport.width}`));
-      checks.push({ ...viewport, draftAndFocusPreserved: true, layoutRestoredAfterHide: true });
+      checks.push({
+        ...viewport,
+        insets,
+        draftAndFocusPreserved: true,
+        layoutRestoredAfterHide: true,
+      });
     }
+    await device?.detach();
     assert.deepEqual(errors, []);
     assert.deepEqual(alerts, []);
     await writeFile(
@@ -940,7 +1038,7 @@ verification: try {
           engine,
           checks,
           scope:
-            "Production mobile Web export and real encrypted relay; synthetic visualViewport IME bounds. Android native behavior is checked separately.",
+            "Production mobile Web export with synthetic IME bounds and Chromium safe area insets. Android native behavior is checked separately.",
         },
         null,
         2,
@@ -1061,11 +1159,19 @@ verification: try {
     break verification;
   }
   if (process.argv.includes("--task-models-only")) {
+    const fixture = globalThis.__mobileSmoke.taskModels;
+    notifyScheduleList = (packet) => {
+      if (!fixture.beforeScheduleList) return;
+      const request = decryptPacket(key, pairing.room, packet.payload);
+      if (request.type === "request" && request.method === "schedule_list")
+        return fixture.beforeScheduleList();
+    };
     await verifyMobileTaskModels({
       page,
-      fixture: globalThis.__mobileSmoke.taskModels,
+      fixture,
       smoke: globalThis.__mobileSmoke,
       useHub,
+      publishSnapshot: async () => send({ type: "snapshot", result: await getSnapshot() }),
       output: screenshots,
       engine,
     });
@@ -1171,6 +1277,7 @@ verification: try {
   console.log(
     "PASS: session drawer retains full height while its backdrop fades with the slide and detaches at dismissal; composer footnote removed",
   );
+  await page.getByRole("button", { name: "任务配置", exact: true }).click();
   await page.getByRole("button", { name: "选择项目", exact: true }).click();
   await page.getByText("浏览电脑目录", { exact: true }).click();
   await page.getByText("Project", { exact: true }).click();
@@ -1179,7 +1286,8 @@ verification: try {
     .getByRole("button", { name: "使用当前文件夹", exact: true })
     .waitFor({ state: "hidden" });
   assert.equal(useHub.getState().workspaces.at(-1).path, "/home/qa/Project");
-  await page.getByRole("button", { name: "选择项目", exact: true }).click();
+  await closePanel();
+  await page.getByTestId("mobile-composer-project").click();
   await page.getByText("浏览电脑目录", { exact: true }).click();
   await page.getByText("report.pdf", { exact: true }).click();
   await page.getByRole("dialog", { name: "选择面板", exact: true }).waitFor({ state: "hidden" });
@@ -1656,6 +1764,7 @@ verification: try {
                 role: "user",
                 time: 1,
                 name: "你",
+                pluginPush: { pluginId: "queue-fixture", pluginName: "验收插件", mode: "wake" },
                 blocks: [{ id: "b", type: "text", text: "待移除任务" }],
               },
             ],
@@ -1678,6 +1787,9 @@ verification: try {
       .getAttribute("aria-expanded")) !== "true"
   )
     await page.getByRole("button", { name: "待执行任务队列", exact: true }).click();
+  const pluginQueueItem = page.getByRole("button", { name: "插件事件：待移除任务", exact: true });
+  await pluginQueueItem.waitFor();
+  assert.equal(await pluginQueueItem.isDisabled(), true);
   await page.getByRole("button", { name: "移除待执行任务", exact: true }).click();
   await page
     .getByRole("button", { name: "待执行任务队列", exact: true })
@@ -1694,7 +1806,7 @@ verification: try {
     }),
   });
   console.log(
-    "PASS: mobile sends during execution, encrypted queue snapshot, editing lease/save/release, immediate guidance and deletion",
+    "PASS: mobile sends during execution, encrypted queue snapshot, editing lease/save/release, immediate guidance and deletion of a read-only plugin event",
   );
   const teamFixture = {
     id: "mobile-team",
@@ -2378,7 +2490,7 @@ verification: try {
     border: "1px",
   });
   await page.emulateMedia({ contrast: "no-preference", reducedMotion: "reduce" });
-  await waitForComposerGlass({ filter: "none", background: "rgb(245, 244, 248)" });
+  await waitForComposerGlass({ filter: "none", background: "rgb(245, 245, 245)" });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   if (engine === "chromium") {
     const transparencyPreference = await context.newCDPSession(page);
@@ -2517,9 +2629,12 @@ verification: try {
   assert.equal(await modePicker.getByRole("button", { name: /^后台/ }).count(), 0);
   await modePicker.getByRole("button", { name: "关闭选择", exact: true }).click();
   await page.getByRole("button", { name: "新建会话", exact: true }).click();
+  await page.getByRole("button", { name: "任务配置", exact: true }).click();
   await page.getByRole("button", { name: "选择项目", exact: true }).click();
   await page.getByText("浏览电脑目录", { exact: true }).click();
   await page.getByText("report.pdf", { exact: true }).click();
+  await page.getByTestId("mobile-composer-project").waitFor();
+  await closePanel();
   await composer.click();
   await composer.press("@");
   await page.getByRole("button", { name: "@电脑 1", exact: true }).waitFor();

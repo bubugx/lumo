@@ -8,6 +8,7 @@ import { useDeviceLayout } from "./device-layout";
 import type { ConnectionState, SavedDevice } from "./connection-types";
 interface Props {
   state: ConnectionState;
+  visible?: boolean;
   connected: boolean;
   busy: boolean;
   uploading: boolean;
@@ -20,6 +21,7 @@ interface Props {
 }
 export function DevicePage({
   state,
+  visible = true,
   connected,
   busy,
   uploading,
@@ -99,7 +101,9 @@ export function DevicePage({
         onSelect={onSelect}
         onMore={onMore}
       />
-      {!restricted && <PairingDelegation key={state.activeDeviceId} state={state} />}
+      {!restricted && state.authorization !== "revoked" && (
+        <PairingDelegation key={state.activeDeviceId} state={state} visible={visible} />
+      )}
       {state.error && (
         <Text style={d.error} accessibilityRole="alert">
           {connectionMessage(state.error)}

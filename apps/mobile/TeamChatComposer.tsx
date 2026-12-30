@@ -62,7 +62,7 @@ export function TeamChatComposer({
 }) {
   const { colors } = useMobileTheme();
   const styles = useMobileStyles();
-  const { padding, fontSize, lineHeight, minHeight, maxHeight } = styles.composerInput;
+  const { padding, fontSize, lineHeight } = styles.composerInput;
   const editor = useRef<TextInput>(null);
   const previousReply = useRef(draft.replyTo);
   const selection = useRef<Selection>({ start: draft.text.length, end: draft.text.length });
@@ -75,7 +75,6 @@ export function TeamChatComposer({
   const [dockY, setDockY] = useState<number>();
   const [anchor, setAnchor] = useState<Point>();
   const [scrollTop, setScrollTop] = useState(0);
-  const [contentHeight, setContentHeight] = useState(0);
   const token = focused && !disabled ? composerToken(draft.text, caret) : null;
   const typedReference =
     token?.trigger === "@" && !draft.references.some((ref) => ref.start === token.start)
@@ -90,16 +89,6 @@ export function TeamChatComposer({
     if (draft.replyTo && draft.replyTo !== previousReply.current) editor.current?.focus();
     previousReply.current = draft.replyTo;
   }, [draft.replyTo]);
-  useLayoutEffect(() => {
-    if (Platform.OS !== "web") return;
-    const input = editor.current as unknown as HTMLTextAreaElement | null;
-    if (!input) return;
-    const previous = input.style.height;
-    input.style.height = "0px";
-    const height = input.scrollHeight;
-    input.style.height = previous;
-    setContentHeight(height);
-  }, [draft.text, inputSize.width]);
   useLayoutEffect(() => {
     if (start === undefined || Platform.OS !== "web") return;
     const input = editor.current as unknown as HTMLTextAreaElement | null;
@@ -359,16 +348,7 @@ export function TeamChatComposer({
                 onScroll={({ nativeEvent }) => {
                   if (Platform.OS !== "web") setScrollTop(nativeEvent.contentOffset.y);
                 }}
-                onContentSizeChange={({ nativeEvent }) => {
-                  if (Platform.OS !== "web") setContentHeight(nativeEvent.contentSize.height);
-                }}
-                style={{
-                  flex: 0,
-                  width: "100%",
-                  textAlignVertical: "top",
-                  includeFontPadding: false,
-                  height: Math.max(minHeight, Math.min(maxHeight, contentHeight)),
-                }}
+                style={s.input}
               />
               {Platform.OS !== "web" && start !== undefined && inputSize.width > 2 * padding && (
                 <Text
@@ -434,6 +414,7 @@ export function TeamChatComposer({
 
 const s = StyleSheet.create({
   field: { flex: 1, minWidth: 0, zIndex: 2 },
+  input: { flex: 0, width: "100%" },
   nativeMenu: { position: "absolute", zIndex: 3 },
   menu: {
     position: "absolute",

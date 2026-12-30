@@ -38,6 +38,7 @@ export function LumoMessage({
   onExecution,
   onReply,
   onCopy,
+  userActions,
   onOpenWork,
   links,
 }: {
@@ -52,6 +53,7 @@ export function LumoMessage({
   onExecution?: () => void;
   onReply?: (text: string) => void;
   onCopy?: (text?: string) => void;
+  userActions?: React.ReactNode;
   onOpenWork?: (item: LumoWork) => void;
   links?: LumoLinkActions;
 }) {
@@ -164,7 +166,11 @@ export function LumoMessage({
         showExecution ||
         (settled && summary && (onCopy || onReply))) && (
         <View style={[s.actions, user && s.end]}>
-          {user && <Text style={s.time}>{time}</Text>}
+          {user && (
+            <Text numberOfLines={1} style={s.time}>
+              {time}
+            </Text>
+          )}
           {showExecution && (
             <Pressable
               accessibilityRole="button"
@@ -203,6 +209,7 @@ export function LumoMessage({
               <Ionicons name="copy-outline" size={15} color={colors.muted} />
             </Pressable>
           )}
+          {userActions}
         </View>
       )}
       {!!work?.length && (
@@ -240,7 +247,7 @@ export function LumoMessage({
                 <Ionicons
                   name={
                     item.kind === "task"
-                      ? "checkbox-outline"
+                      ? "calendar-outline"
                       : item.teamId
                         ? "people-outline"
                         : "chatbubble-outline"
@@ -289,7 +296,7 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   userBubble: { alignSelf: "flex-end", borderBottomRightRadius: 4 },
   statusRow: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 21 },
   statusText: { flexShrink: 1, color: colors.secondary, fontSize: 14, lineHeight: 21 },
-  actions: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 3 },
+  actions: { flexDirection: "row", flexWrap: "nowrap", alignItems: "center", gap: 8, marginTop: 3 },
   action: {
     flexShrink: 1,
     minWidth: compactControl.face.minHeight,

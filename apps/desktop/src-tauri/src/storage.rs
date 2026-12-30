@@ -337,6 +337,7 @@ pub fn persist_plugin(root: &Path, plugin: &mut Value) -> Result<(), String> {
             write_synced(&stage.join(&name), &bytes)?;
             manifest["icon"] = json!(format!("{relative}/{name}"));
         }
+        crate::plugin_background::install_assets(plugin, &mut manifest, &stage, &relative)?;
         // The only visible switch is this manifest rename; older assets remain
         // available for readers that loaded the previous manifest.
         #[cfg(unix)]
@@ -418,6 +419,7 @@ pub fn load_plugin(directory: &str) -> Result<Value, String> {
         }
     }
     validate_plugin_compatibility(&manifest)?;
+    crate::plugin_background::validate_assets(Path::new(directory), &manifest)?;
     crate::plugin_tools::validate(&manifest)?;
     crate::composer_references::validate(&manifest)?;
     if !manifest["panel"].is_string() && !manifest["entry"].is_string() {
@@ -469,6 +471,12 @@ pub(crate) fn sync_dev_plugins(file: &Path, host: &crate::host_store::HostStore,
         let current = load_plugin(&dir.to_string_lossy()).ok();
         let matches = current.as_ref().is_some_and(|current| {
             let mut manifest = current["manifest"].clone();
+            if !crate::plugin_background::same_assets(current, &plugin) {
+                return false;
+            }
+            if let Some(process) = plugin["manifest"].get("backgroundProcess") {
+                manifest["backgroundProcess"] = process.clone();
+            }
             for asset in ["entry", "panel", "icon"] {
                 if let Some(path) = manifest[asset].as_str() {
                     manifest[asset] = json!(path.rsplit('/').next());

@@ -1,9 +1,10 @@
 import { Button } from "@lumo/ui";
 import { canAnimate } from "@lumo/ui/motion";
-import { useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
-import { errorText } from "../lib/bridge";
+import { call, desktop, errorText } from "../lib/bridge";
 import { t } from "../lib/i18n";
 import { useMainNavigation } from "../lib/main-navigation";
 import { useHub } from "../lib/store";
@@ -107,6 +108,28 @@ export function MainNavigation({
   const gesture = useRef<DragGesture>(null);
   const suppressClick = useRef(false);
   const [announcement, setAnnouncement] = useState("");
+  const [badges, setBadges] = useState<Record<string, number>>({});
+  useEffect(() => {
+    if (!desktop) return;
+    let active = true;
+    let updated = false;
+    let stop: (() => void) | undefined;
+    void listen<Record<string, number>>("plugin-sidebar-badges", ({ payload }) => {
+      updated = true;
+      if (active) setBadges(payload);
+    })
+      .then(async (unlisten) => {
+        if (!active) return unlisten();
+        stop = unlisten;
+        const initial = await call<Record<string, number>>("plugin_sidebar_badges");
+        if (active && !updated) setBadges(initial);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      stop?.();
+    };
+  }, []);
 
   function reorder(source: string, target?: string) {
     const entry = entries.find((entry) => entry.id === source);
@@ -238,10 +261,11 @@ export function MainNavigation({
           page === entry.page &&
           (entry.page !== "plugin" ||
             (pluginSurface === "sidebar" && pluginId === entry.plugin.id));
-        const label =
-          entry.page === "inbox" && inboxCount
-            ? t("{0} · {1} 项待处理", "{0} · {1} pending", entry.label, inboxCount)
-            : entry.label;
+        const pluginCount = entry.page === "plugin" ? (badges[entry.plugin.id] ?? 0) : 0;
+        const count = entry.page === "inbox" ? inboxCount : pluginCount;
+        const label = count
+          ? t("{0} · {1} 项待处理", "{0} · {1} pending", entry.label, count)
+          : entry.label;
         return (
           <Button
             key={entry.id}
@@ -286,9 +310,14 @@ export function MainNavigation({
             ) : (
               <entry.icon size={20} />
             )}
-            {entry.page === "inbox" && inboxCount > 0 && (
-              <span className="navigation-badge" aria-hidden="true">
-                {inboxCount > 99 ? "99+" : inboxCount}
+            {count > 0 && (
+              <span
+                className={
+                  pluginCount === 1 ? "navigation-badge navigation-badge-dot" : "navigation-badge"
+                }
+                aria-hidden="true"
+              >
+                {pluginCount === 1 ? null : count > 99 ? "99+" : count}
               </span>
             )}
           </Button>

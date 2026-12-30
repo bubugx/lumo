@@ -216,7 +216,10 @@ each computer. Project files do not sync automatically.
 [Device guide](docs/user-guide.md#设备连接与多电脑协作) · [Mobile guide](docs/mobile.md#配对)
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/user-guide/mobile-lumo.webp" alt="Lumo concierge follows tasks on a paired phone" width="224" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/user-guide/mobile-lumo-en-dark.webp" />
+    <img src="docs/assets/user-guide/mobile-lumo-en-light.webp" alt="Scheduled work in Lumo Assistant on a paired phone" width="224" />
+  </picture>
 </p>
 
 ## 🧩 Plugins and recurring work

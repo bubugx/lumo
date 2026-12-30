@@ -142,6 +142,7 @@ export class PluginDispatcher {
       method !== "resource.read" &&
       method !== "composer.write" &&
       method !== "agent.attachContext" &&
+      !(method.startsWith("process.") && method !== "process.start") &&
       !persistedRead
     ) {
       await this.dependencies.syncState(state);
@@ -151,6 +152,26 @@ export class PluginDispatcher {
     const current = state.plugins.find((p) => p.id === this.pluginId);
     if (!current?.enabled) throw new Error("插件已停用");
     const permissions = current.manifest.permissions;
+    if (method.startsWith("process.")) {
+      if (this.runtimeOnly) throw Error("后台进程只能由插件的交互或独立运行实例调用");
+      if (!permissions.includes("process.background"))
+        throw Error("插件缺少 process.background 权限");
+      if (current.settings?.allowBackgroundProcess !== true)
+        throw Error("请先在插件权限中允许后台进程");
+      const action = method.slice("process.".length);
+      if (action === "write") {
+        if (typeof args.text !== "string") throw Error("后台进程输入必须是字符串");
+        return this.dependencies.call("plugin_background_process", {
+          pluginId: this.pluginId,
+          request: { action, text: args.text },
+        });
+      }
+      if (!["start", "status", "stop"].includes(action)) throw Error("不支持的后台进程方法");
+      return this.dependencies.call("plugin_background_process", {
+        pluginId: this.pluginId,
+        request: action === "start" ? { action, sessionId: state.activeSession || "" } : { action },
+      });
+    }
     if (
       ["tools.search", "tools.load", "tools.read", "tools.call", "tools.graph"].includes(method)
     ) {
@@ -184,6 +205,15 @@ export class PluginDispatcher {
         }),
     );
     this.assertActive();
+    if (method === "sidebar.setBadge") {
+      if (!permissions.includes("sidebar.badge")) throw Error("插件缺少 sidebar.badge 权限");
+      if (!Number.isInteger(args.count) || args.count < 0 || args.count > 0xffffffff)
+        throw Error("徽标数量必须是有效的非负整数");
+      return this.dependencies.call("plugin_sidebar_set_badge", {
+        pluginId: this.pluginId,
+        count: args.count,
+      });
+    }
     if (method === "tasks.propose") {
       if (!permissions.includes("tasks.propose")) throw new Error("插件缺少 tasks.propose 权限");
       const { stage, evidence, ...proposal } = args;

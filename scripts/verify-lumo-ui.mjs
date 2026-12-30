@@ -12,6 +12,17 @@ try {
   await page.addInitScript(() => localStorage.setItem("lumo.onboarding.v1", "seen"));
   await page.goto(process.env.LUMO_CONCIERGE_QA_URL || "http://127.0.0.1:1517");
   const entry = page.getByRole("button", { name: "Lumo 统一管家", exact: true });
+  const newChat = page.getByRole("button", { name: "新聊天", exact: true });
+  const verifySidebarEntry = async () => {
+    const avatar = await entry.locator("img.lumo-entry-icon").boundingBox();
+    const row = await entry.boundingBox();
+    const adjacentRow = await newChat.boundingBox();
+    assert.deepEqual([avatar.width, avatar.height], [20, 20], "管家头像应与侧栏图标等大");
+    assert.equal(row.width, adjacentRow.width, "管家入口应占满一行");
+    assert.equal(row.height, adjacentRow.height, "管家入口应与新聊天等高");
+  };
+  await entry.waitFor();
+  await verifySidebarEntry();
   const mascot = page.getByRole("button", { name: "和 Lumo 打个招呼", exact: true });
   const mascotVisual = mascot.locator("canvas, img");
   const mascotSize = async () => {
@@ -69,7 +80,7 @@ try {
   const paletteFrames = await page.evaluate(async () => {
     const { useTheme } = await import("/src/lib/theme.ts");
     const sample = () =>
-      [".lumo-entry", ".quick-start-card", ".context-bar", ".composer"].map((selector) => ({
+      [".lumo-entry", ".quick-start-card", ".composer"].map((selector) => ({
         selector,
         background: getComputedStyle(document.querySelector(selector)).backgroundColor,
       }));
@@ -118,6 +129,7 @@ try {
   assert.equal(await page.locator('.conversation [data-id="lumo:guide"]').count(), 1);
   await page.screenshot({ path: join(output, "lumo-project-mention-dark.png") });
   await page.setViewportSize({ width: 900, height: 760 });
+  await verifySidebarEntry();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await page.setViewportSize({ width: 1440, height: 940 });
   await entry.click();

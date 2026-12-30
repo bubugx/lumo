@@ -11,6 +11,7 @@ import type {
   Plugin,
 } from "./types";
 import type { AgentCommand } from "./commands";
+import type { QueueEditBase } from "./host-queue";
 import type { WorkflowAnswer, WorkflowQuestion } from "./workflows";
 export interface Hub extends Snapshot {
   workflowQuestions: Record<string, WorkflowQuestion>;
@@ -58,7 +59,12 @@ export interface Hub extends Snapshot {
   removeQueued: (sessionId: string, messageId: string) => void | Promise<void>;
   takeQueued: (sessionId: string, messageId: string) => Promise<Message | undefined>;
   reorderQueued: (sessionId: string, messageIds: string[]) => Promise<void>;
-  editQueued: (sessionId: string, messageId: string, text: string) => boolean | Promise<boolean>;
+  editQueued: (
+    sessionId: string,
+    messageId: string,
+    text: string,
+    base?: QueueEditBase,
+  ) => boolean | Promise<boolean>;
   setQueueEditing: (
     sessionId: string,
     messageId: string,

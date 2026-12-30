@@ -351,7 +351,7 @@ kbd {
 .sidebar-actions > button:hover {
   background: var(--border);
 }
-.sidebar-actions span {
+.sidebar-actions > button > span {
   flex: 1;
   text-align: left;
 }
@@ -832,9 +832,14 @@ kbd {
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
-.role-directory-popover {
-  width: 300px;
+.popover-content.role-directory-popover {
+  width: 344px;
   max-width: calc(100vw - 28px);
+}
+.role-directory-create {
+  gap: 4px;
+  padding: 4px 6px;
+  font-size: 11px;
 }
 .role-directory-summary {
   display: flex;
@@ -855,12 +860,27 @@ kbd {
 .role-directory-row {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 3px;
   padding: 8px 5px;
   border-radius: 8px;
 }
 .role-directory-row:hover {
   background: var(--hover);
+}
+.role-directory-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.role-directory-select:has(input:disabled) {
+  cursor: default;
+}
+.role-directory-select input,
+.role-directory-row > button {
+  flex-shrink: 0;
 }
 .role-directory-identity {
   flex: 1;
@@ -880,12 +900,18 @@ kbd {
   color: var(--muted);
   font-size: 11px;
 }
-.role-directory-status {
-  padding: 2px 6px;
-  border-radius: 8px;
-  background: var(--soft);
+.role-directory-footer {
+  gap: 8px;
+  padding-bottom: 2px;
+}
+.role-directory-footer > small {
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
+}
+.role-directory-footer > button {
+  flex-shrink: 0;
+  padding: 5px 8px;
+  font-size: 11px;
   white-space: nowrap;
 }
 @media (max-width: 480px) {
@@ -2867,6 +2893,13 @@ html.is-dragging-float iframe {
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
+.navigation-badge-dot {
+  min-width: 10px;
+  height: 10px;
+  padding: 0;
+  inset-block-start: 2px;
+  inset-inline-end: 2px;
+}
 .navigation-inbox-status {
   position: absolute;
   width: 1px;
@@ -2973,7 +3006,7 @@ html.is-dragging-float iframe {
     0 2px 7px #00000006;
   outline: none;
 }
-.popover-content input {
+.popover-content input:not([type="checkbox"]) {
   width: 100%;
   border: 0;
   border-bottom: 1px solid var(--hover);

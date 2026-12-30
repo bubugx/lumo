@@ -89,7 +89,12 @@ function knowledgeSearch(value: unknown): boolean {
 }
 
 export function createHubRuntime(get: () => Hub) {
-  const scopedRoles = (state: Hub, session: Session, explicitRoleIds: string[] = []): Role[] =>
+  const scopedRoles = (
+    state: Hub,
+    session: Session,
+    explicitRoleIds: string[] = [],
+    directRoleIds?: string[],
+  ): Role[] =>
     session.deviceTask?.execution?.isolated
       ? [
           {
@@ -105,7 +110,9 @@ export function createHubRuntime(get: () => Hub) {
             color: "#747474",
           },
         ]
-      : availableRoles(state.roles, state.detections, explicitRoleIds);
+      : availableRoles(state.roles, state.detections, explicitRoleIds).filter(
+          (role) => !directRoleIds || directRoleIds.includes(role.id),
+        );
   const nativeScheduler = () =>
     desktop &&
     typeof window !== "undefined" &&
@@ -220,19 +227,23 @@ export function createHubRuntime(get: () => Hub) {
   async function startTeam(sessionId: string, userMessageId: string, mentions: string[] = []) {
     const s = get();
     const session = s.sessions.find((t) => t.id === sessionId)!;
-    const roles = scopedRoles(
-      s,
-      session,
-      session.messages.find((m) => m.id === userMessageId)?.mentionIds || [],
-    );
+    const user = session.messages.find((m) => m.id === userMessageId);
+    const directRoleIds = user?.directRoleIds;
+    const roles = scopedRoles(s, session, user?.mentionIds, directRoleIds);
+    if (directRoleIds && roles.length !== directRoleIds.length)
+      throw Error("被指派的角色不可用，请检查角色的 Agent 配置");
     if (!roles.length) throw Error("请先创建角色并配置可用的 Agent");
     const coordinator = nominateTeam(roles).manager;
-    mentions = mentions.filter((id) => roles.some((r) => r.id === id));
-    const user = session.messages.find((m) => m.id === userMessageId);
     const userText = user ? messageBody(user) : "";
-    const teamRequested = !session.deviceTask?.execution?.isolated && asksForTeamwork(userText);
-    mentions = teamTargets(roles, mentions, userText);
+    const teamRequested =
+      !directRoleIds && !session.deviceTask?.execution?.isolated && asksForTeamwork(userText);
+    mentions = directRoleIds ?? teamTargets(roles, mentions, userText);
     if (session.deviceTask?.execution?.isolated) mentions = [roles[0].id];
+    const request = user?.blocks.map((block) => block.text).join("\n") || "";
+    const instruction =
+      directRoleIds && roles.length > 1
+        ? `${request}\n\n本轮手动指派给 ${roles.map((role) => role.name).join("、")}。请按用户指定的分工及你的角色职责完成你负责的部分。`
+        : request;
     const teamRun: TeamRun = {
       id: uid(),
       userMessageId,
@@ -246,7 +257,7 @@ export function createHubRuntime(get: () => Hub) {
       tasks: (teamRequested ? [] : mentions).map((roleId) => ({
         id: `assigned-${uid()}`,
         title: `处理当前指派`,
-        instruction: user?.blocks.map((block) => block.text).join("\n") || "",
+        instruction,
         roleId,
         phase: "work",
         access: "write",
@@ -265,6 +276,7 @@ export function createHubRuntime(get: () => Hub) {
     const session = s.sessions.find((t) => t.id === sessionId)!;
     const team = session.teamRun!;
     const workspace = s.workspaces.find((w) => w.id === session.workspaceId);
+    const user = session.messages.find((m) => m.id === team.userMessageId);
     const roles = legacy
       ? [
           ...new Set([
@@ -275,11 +287,7 @@ export function createHubRuntime(get: () => Hub) {
         ]
           .map((id) => s.roles.find((r) => r.id === id))
           .filter((r): r is Role => !!r)
-      : scopedRoles(
-          s,
-          session,
-          session.messages.find((m) => m.id === team.userMessageId)?.mentionIds || [],
-        );
+      : scopedRoles(s, session, user?.mentionIds, user?.directRoleIds);
     patchSession(sessionId, (t) => ({
       ...t,
       status: "thinking",
@@ -604,13 +612,10 @@ export function createHubRuntime(get: () => Hub) {
     }
     const generation = get().sessions.find((t) => t.id === sessionId)?.teamRun?.id;
     const getRun = () => get().sessions.find((t) => t.id === sessionId)?.teamRun;
-    const sourceSession = get().sessions.find((t) => t.id === sessionId);
-    const roles = availableRoles(
-      get().roles,
-      get().detections,
-      sourceSession?.messages.find((m) => m.id === sourceSession.teamRun?.userMessageId)
-        ?.mentionIds || [],
-    );
+    const state = get();
+    const session = state.sessions.find((t) => t.id === sessionId);
+    const user = session?.messages.find((m) => m.id === session.teamRun?.userMessageId);
+    const roles = session ? scopedRoles(state, session, user?.mentionIds, user?.directRoleIds) : [];
     const job = (async () => {
       try {
         await driveTeam({

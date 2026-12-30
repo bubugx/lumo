@@ -277,9 +277,25 @@ pub(crate) async fn edit(
     let fingerprint =
         host_store::fingerprint(&json!({"module":module,"tool":tool,"arguments":args}));
     let lock = hub.save_lock.clone().lock_owned().await;
+    let plugins = (module == "plugins").then(|| app.clone());
+    let replaced = tool == "plugin_install";
     let (result, events) = tauri::async_runtime::spawn_blocking(move || {
         let _lock = lock;
-        edit_on(&store, &file, &source, &command, &fingerprint, apply)
+        let edited = edit_on(&store, &file, &source, &command, &fingerprint, apply)?;
+        if let Some(app) = plugins {
+            // The catalog transaction is authoritative even when no renderer
+            // is present to save it back or the disk projection needs repair.
+            for change in edited.1.iter().flat_map(|event| entries(&event.data["mutation"], "changes")) {
+                if let Some(id) = change["id"].as_str() {
+                    let plugin = &change["value"];
+                    app.state::<crate::plugin_background::Processes>()
+                        .catalog_changed(id, replaced, plugin["enabled"] == true);
+                    app.state::<crate::plugin_badges::Badges>()
+                        .catalog_changed(&app, id, plugin);
+                }
+            }
+        }
+        Ok::<_, String>(edited)
     })
     .await
     .map_err(|e| e.to_string())??;

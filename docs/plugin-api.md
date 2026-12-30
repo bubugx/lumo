@@ -114,6 +114,7 @@ button.addEventListener('click', async () => {
 | `version` | 字符串 | 插件版本，建议采用 `1.0.0` 这样的语义版本 |
 | `description` | 字符串 | 向用户说明用途 |
 | `permissions` | 字符串数组 | 只声明实际使用的权限；没有宿主调用时填写 `[]` |
+| `backgroundProcess` | 对象，可选 | 平台到包内可执行文件路径的映射，需要声明 `process.background` |
 | `panel` | 字符串，可选 | 相对目录的 HTML 内容文件，提供可见界面时填写 |
 | `entry` | 字符串，可选 | 相对目录的 JavaScript 文件；纯逻辑插件必须填写 |
 | `icon` | 字符串，可选 | 包内 SVG、PNG、JPEG、WebP 相对路径，最大 128 KiB；用于左侧、右侧和插件列表 |
@@ -196,6 +197,81 @@ const unsubscribe = lumo.on('knowledge.changed', async () => {
 事件表示资源清单已改变。纯逻辑插件也可订阅，读取文档仍需要 `knowledge.read` 权限。应用内新增、编辑、移除或重新扫描知识资源后都会通知。磁盘外部改动需要先在宿主刷新资源。用户切换项目后，下一次 `workspace.read` 使用新的当前项目。
 
 使用 `session.read` 权限可通过 `context.read` 读取当前会话标识、名称和入口类型。交互面板可进一步通过 `collaboration.snapshot` 获取当前协作会话的公开运行信息，字段和范围见「协作可视化插件接口」。
+
+### 运行插件自己的后台程序
+
+在清单的 `permissions` 中加入 `process.background`，再声明程序在包内的路径。支持 `macos-aarch64`、`macos-x86_64`、`linux-aarch64` 和 `linux-x86_64`。包里只需包含所支持的平台。每个入口须为独立可执行文件，随包声明的程序总计最多 32 MiB，发布仍适用插件安装包大小限制。
+
+```json
+{
+  "permissions": ["process.background"],
+  "backgroundProcess": {
+    "macos-aarch64": "bin/worker-macos-arm64",
+    "macos-x86_64": "bin/worker-macos-x64"
+  }
+}
+```
+
+将这些字段加到已有的插件清单中，保留 `entry` 或 `panel`。安装后在「工具配置 → 插件 → 权限」启用插件并勾选「允许后台进程」。该选项默认关闭。程序以当前系统用户身份在 Lumo 沙箱外运行，macOS 的辅助功能等系统授权仍由系统管理。
+
+交互面板和无界面纯逻辑插件可使用 SDK 的 `backgroundProcess.start()`、`status()`、`stop()` 和 `write(text)`，或直接调用：
+
+```js
+await lumo.invoke("process.start");
+await lumo.invoke("process.write", { text: JSON.stringify({ type: "ping" }) + "\n" });
+const status = await lumo.invoke("process.status");
+const output = new TextDecoder().decode(Uint8Array.from(atob(status.outputBase64), (c) => c.charCodeAt(0)));
+console.log(status.state, output);
+```
+
+`start`、`status` 和 `stop` 返回 `state`、`pid`、`exitCode`、`outputBase64` 和 `outputOffset`。重复启动会复用当前进程。`write` 向标准输入排队，每次最多 16 KiB。程序的标准输出和标准错误合并为同一字节流，`status` 返回最近 64 KiB 及该段输出在字节流中的起始偏移。程序通过 `LUMO_PLUGIN_DATA_DIR` 获得自己的持久数据目录。
+
+程序应以前台方式运行，并让子进程留在同一个进程组。关闭插件面板或隐藏 Lumo 主窗口时进程可以继续运行。关闭授权、停用或移除插件、切换已启用的插件版本及正常退出 Lumo 时，宿主会终止进程组。进程自行退出后可以再次调用 `start`。Agent 工具调用实例与浏览器客户端不可使用此接口。
+
+#### 从后台程序调用 Lumo
+
+Lumo 通过环境变量 `LUMO_PLUGIN_RPC_FD` 把一个已连接的双向文件描述符交给后台程序。程序对该描述符读写 UTF-8 JSON，每条消息以换行结束。原来的标准输入、输出和日志照常使用。
+
+```json
+{"id":1,"method":"storage.get","args":{"key":"cursor"}}
+```
+
+宿主用同一个 `id` 返回 `result` 或 `error`。单条请求最多 64 KiB，回执最多 1 MiB。身份与会话由宿主绑定，程序只发送 `id`、`method` 和 `args`。同一个后台进程最多执行一个 `agent.run`；执行期间仍可提交徽标等请求，回执可能按不同顺序到达，请用 `id` 匹配。
+
+| 方法 | 清单权限 |
+| --- | --- |
+| `storage.get/set/list/delete/batch/stats` | `storage`，数据与插件界面共用 |
+| `notifications.send` | `notifications.send`，参数仍是 `title` 和 `text` |
+| `concierge.push` | `concierge.push`，仍遵循管家配置与派发授权 |
+| `tools.search/load/read/call/graph` | `tools.read` 或 `tools.call`，按现有网关规则调用，`tools.call` 需要写入权限 |
+| `agent.list/run` | `agent.run`，发现并使用客户端已配置的 Codex、Claude Code 和模型 |
+| `sidebar.setBadge` | `sidebar.badge`，更新调用插件在左侧导航的徽标 |
+
+工具参数与插件 SDK 一致。先搜索并加载所需工具，再通过 `tools.read` 或 `tools.call` 执行，调用时提供稳定的 `commandId`。检查返回的工具回执中是否有 `isError`。
+
+进程使用首次启动时由宿主选定的会话，之后切换前台会话不会改变绑定。无会话启动时，程序仍可读写插件私有数据、发送已授权通知、向管家推送，以及调用 `project_list` 等全局工具。需要项目引用、会话或正在执行的 Agent 的工具继续沿用各自的授权检查。关闭后台进程授权或停用插件时通道关闭。
+
+#### 指定 Agent 和模型进行后台执行
+
+后台程序可先调用 `agent.list` 获取客户端保存的 Agent、账号实例和自定义模型配置 ID，再调用 `agent.run` 发起一次执行。每次运行独立返回 `runId`、`agentId`、`model` 和 `text`，不会创建或切换聊天会话。
+
+```json
+{"id":2,"method":"agent.run","args":{"agentId":"codex","profileId":"hy4-profile-id","prompt":"根据以下诊断信息给出排查结论。"}}
+```
+
+`profileId` 选择客户端已保存的自定义模型配置，例如配置为 Hy4-flash 的条目；使用 Agent 自己的模型目录时传 `nativeModel`。每次最多指定其中一项。也可传 `providerInstanceId` 选择该 Agent 的已配置账号。运行使用现有 Agent 和模型配置，调用方无需提供模型凭据。
+
+默认在临时目录执行。需要让 Codex 查看已登记项目时，传入 `workspaceId` 并声明 `workspace.read`。Codex 的文件工具只能读取本次批准的目录和运行所需的系统文件。宿主在发送任务前核对 Codex 返回的权限配置，旧版 Codex 若无法确认则需要更新。Claude Code 使用传入内容生成文本。后台调用沿用宿主的单次执行超时，所属进程停止时取消仍在运行的请求。
+
+### 更新左侧入口徽标
+
+在清单中声明 `contributes.sidebar` 和 `sidebar.badge` 权限。插件脚本调用 SDK 的 `sidebar.setBadge(count)`，或调用 `lumo.invoke("sidebar.setBadge", { count })`。独立后台程序也可向 `LUMO_PLUGIN_RPC_FD` 发送同名请求。
+
+```json
+{"id":3,"method":"sidebar.setBadge","args":{"count":3}}
+```
+
+`0` 清除徽标，`1` 显示红点，其他正整数显示数量，超过 99 显示 `99+`。徽标仅作用于调用插件的左侧入口。关闭插件面板后仍可更新，停用或移除插件时清除。
 
 ### 提交任务收件箱提案
 

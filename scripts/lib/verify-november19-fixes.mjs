@@ -88,8 +88,7 @@ export async function verifyRoleDirectory(page, output) {
     });
   });
   const trigger = page.getByRole("button", {
-    name: "查看角色目录，自动协作，52 个可用角色",
-    exact: true,
+    name: /^查看角色目录，52 个角色可自动调用/,
   });
   await trigger.waitFor();
   assert.equal(await trigger.locator(".role-directory-avatars i").count(), 2);
@@ -100,19 +99,99 @@ export async function verifyRoleDirectory(page, output) {
   const directory = page.getByRole("dialog", { name: "角色目录", exact: true });
   await directory.waitFor();
   assert.equal(await directory.locator(".role-directory-row").count(), 52);
-  assert.equal(await directory.getByRole("checkbox").count(), 0);
   await directory.getByRole("textbox", { name: "搜索角色" }).fill("协作角色 12");
   assert.equal(await directory.locator(".role-directory-row").count(), 1);
   assert.equal(await directory.getByRole("button", { name: "编辑角色 协作角色 12" }).count(), 1);
   await page.screenshot({ path: resolve(output, "role-directory-search.png") });
+
+  await directory.getByRole("checkbox", { name: "选择角色 协作角色 12" }).check();
+  await directory.getByRole("textbox", { name: "搜索角色" }).fill("协作角色 34");
+  await directory.getByRole("checkbox", { name: "选择角色 协作角色 34" }).check();
+  await directory.getByRole("button", { name: "添加 2 个角色" }).click();
+  const input = page.getByRole("textbox", { name: "任务输入", exact: true });
+  assert.equal(await input.locator('[data-type="mention"]').count(), 2);
+  await directory.waitFor({ state: "hidden" });
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("aria-label") === "任务输入",
+  );
+  const send = page.getByRole("button", { name: "发送任务", exact: true });
+  assert.equal(await send.isDisabled(), true);
+  await input.press("Home");
+  await page.keyboard.insertText("请让所选角色一起完成任务 ");
+  await page.evaluate(() => (window.__autoComplete = true));
+  await send.click();
+  await page.waitForFunction(
+    () => window.__qa.hub.getState().sessions[0].teamRun?.status === "complete",
+  );
+  const run = await page.evaluate(() => window.__qa.hub.getState().sessions[0].teamRun);
+  assert.equal(run.directed, true);
+  assert.deepEqual(
+    run.tasks.map((task) => task.roleId),
+    ["catalog-12", "catalog-34"],
+  );
+  assert.equal(await input.locator('[data-type="mention"]').count(), 0);
+
+  await page.evaluate(() => {
+    const hub = window.__qa.hub;
+    const [session] = hub.getState().sessions;
+    hub.setState({
+      sessions: [
+        {
+          ...session,
+          queuedMessages: [
+            {
+              ...session.messages.find((message) => message.role === "user"),
+              id: "queued-role-assignment",
+              blocks: [{ id: "text", type: "text", text: "核对待办 @协作角色 12 @协作角色 34" }],
+            },
+          ],
+        },
+      ],
+    });
+  });
+  await page.getByRole("button", { name: "编辑任务", exact: true }).click();
+  await page.getByRole("button", { name: "查看角色目录，已指派 2 个角色" }).waitFor();
+  assert.equal(await input.locator('[data-type="mention"]').count(), 2);
+  await input.press("Home");
+  await page.keyboard.insertText("优先 ");
+  const before = run.id;
+  await send.click();
+  await page.waitForFunction((previous) => {
+    const current = window.__qa.hub.getState().sessions[0].teamRun;
+    return current?.id !== previous && current?.status === "complete";
+  }, before);
+  const queuedRun = await page.evaluate(() => window.__qa.hub.getState().sessions[0].teamRun);
+  assert.equal(queuedRun.directed, true);
+  assert.deepEqual(
+    queuedRun.tasks.map(({ roleId }) => roleId),
+    ["catalog-12", "catalog-34"],
+  );
+
+  await trigger.click();
+  await directory.getByRole("button", { name: "新建角色", exact: true }).click();
+  const create = page.getByRole("dialog", { name: "创建一个团队角色" });
+  await create.getByRole("textbox", { name: "角色名称" }).fill("手动新增验收角色");
+  await create.getByRole("textbox", { name: "角色身份与能力" }).fill("核对交付和运行结果");
+  await create.getByRole("button", { name: "保存角色" }).click();
+  await create.waitFor({ state: "hidden" });
+  const updatedTrigger = page.getByRole("button", { name: /^查看角色目录，53 个角色可自动调用/ });
+  await updatedTrigger.click();
+  await directory.getByRole("textbox", { name: "搜索角色" }).fill("手动新增验收角色");
+  assert.equal(
+    await directory.getByRole("checkbox", { name: "选择角色 手动新增验收角色" }).isEnabled(),
+    true,
+  );
   await page.keyboard.press("Escape");
   await page.evaluate(() =>
     window.__qa.hub.setState({
-      sessions: window.__qa.hub.getState().sessions.map((s) => ({ ...s, status: "thinking" })),
+      sessions: window.__qa.hub
+        .getState()
+        .sessions.map((s) => ({ ...s, teamRun: undefined, roleIds: [], status: "thinking" })),
     }),
   );
-  await trigger.click();
+  await updatedTrigger.click();
   await directory.waitFor();
+  await directory.getByRole("textbox", { name: "搜索角色" }).fill("协作角色 12");
   assert.equal(
     await directory.getByRole("button", { name: "编辑角色 协作角色 12" }).isDisabled(),
     true,
@@ -126,18 +205,34 @@ export async function verifyRoleDirectory(page, output) {
     .screenshot({ path: resolve(output, "role-directory-composer-dark.png") });
   await page.evaluate(() => window.__qa.hub.setState({ sidebarCollapsed: true, tool: null }));
   await page.setViewportSize({ width: 540, height: 844 });
-  await trigger.waitFor();
-  assert(await trigger.isVisible());
-  const bounds = await trigger.boundingBox();
+  await updatedTrigger.waitFor();
+  assert(await updatedTrigger.isVisible());
+  const bounds = await updatedTrigger.boundingBox();
   assert(bounds.x >= 0 && bounds.x + bounds.width <= 540);
   assert(
     bounds.height <= 26 && bounds.width <= 130,
     "automatic collaboration chip must stay compact",
   );
+  await updatedTrigger.click();
+  const menuBounds = await directory.boundingBox();
+  assert(menuBounds.x >= 0 && menuBounds.x + menuBounds.width <= 540);
   await page.screenshot({ path: resolve(output, "role-directory-narrow.png") });
+  await page.keyboard.press("Escape");
   assert.deepEqual(await page.evaluate(() => window.__qa.hub.getState().sessions[0].roleIds), []);
+
+  await page.evaluate(() => {
+    const hub = window.__qa.hub;
+    hub.setState({
+      roles: [],
+      sessions: hub.getState().sessions.map((s) => ({ ...s, status: "idle", mode: "single" })),
+    });
+  });
+  await page.getByRole("combobox", { name: "会话模式" }).click();
+  await page.getByRole("option", { name: "角色模式" }).click();
+  await page.getByRole("button", { name: /^查看角色目录，0 个角色可自动调用/ }).click();
+  assert.equal(await directory.getByRole("button", { name: "新建角色" }).isEnabled(), true);
   console.log(
-    "PASS role directory: automatic dispatch chip, avatars, search, read-only rows, busy browsing, dark and narrow layouts",
+    "PASS role directory: automatic dispatch, search, manual multi-role dispatch, role creation, busy browsing, dark and narrow layouts",
   );
 }
 export async function verifyNovember19Fixes(page, output) {

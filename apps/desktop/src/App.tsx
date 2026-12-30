@@ -286,6 +286,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   );
   const computers = useComputerWorkspace();
   const remoteTarget = computers.active;
+  const lumoComputer =
+    computers.computers.find(({ id }) => id === remoteTarget?.deviceId) ??
+    computers.computers.find(({ id }) => id === computers.scopes.sessions);
   const remoteCanShare = useSyncExternalStore(devices.subscribe, () => {
     const source = remoteTarget && devices.snapshotFor(remoteTarget.deviceId);
     return (
@@ -477,10 +480,10 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     setChatHistory({ ...chatHistory, index });
     selectChat(id);
   };
-  const hasTeams = teamScopes.length > 0;
+  const canOpenTeamManagement = teamScopes.length > 0;
   useEffect(() => {
-    if (teamLoaded && !hasTeams && s.page === "teams") s.update({ page: "inbox" });
-  }, [teamLoaded, hasTeams, s.page, s.update]);
+    if (teamLoaded && !canOpenTeamManagement && s.page === "teams") s.update({ page: "inbox" });
+  }, [teamLoaded, canOpenTeamManagement, s.page, s.update]);
   const [viewport, setViewport] = useState(() => ({
     width: window.innerWidth,
     height: window.innerHeight,
@@ -1115,35 +1118,33 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                     <Search size={16} />
                   </UiButton>
                 </div>
-                {chatTeams.length > 0 && (
-                  <TeamChatNavigation
-                    key={chatDevice ?? "local"}
-                    teams={chatTeams}
-                    active={selectedTeamChat?.id}
-                    unread={teamChatUnread}
-                    select={(id) => {
+                <div className="sidebar-actions">
+                  <LumoEntry
+                    deviceId={lumoComputer?.id}
+                    active={
+                      !selectedTeamChat &&
+                      !desktopDevice &&
+                      !remoteTarget &&
+                      s.sessions.find((item) => item.id === s.activeSession)?.kind === "lumo"
+                    }
+                    onSelect={() => {
+                      setTeamChatTarget(undefined);
                       setDesktopTarget(undefined);
-                      if (selectedTeamChat?.id !== id) setTeamChatDetails(false);
-                      setTeamChatTarget({ id, sessionId: activeSessionId, deviceId: chatDevice });
                     }}
                   />
-                )}
-                <div className="sidebar-actions">
-                  <div onClickCapture={() => setTeamChatTarget(undefined)}>
-                    <LumoEntry
-                      deviceId={
-                        remoteTarget?.deviceId ||
-                        (["local", "all"].includes(computers.scopes.sessions)
-                          ? undefined
-                          : computers.scopes.sessions)
-                      }
-                      active={
-                        !selectedTeamChat &&
-                        !remoteTarget &&
-                        s.sessions.find((item) => item.id === s.activeSession)?.kind === "lumo"
-                      }
+                  {chatTeams.length > 0 && (
+                    <TeamChatNavigation
+                      key={chatDevice ?? "local"}
+                      teams={chatTeams}
+                      active={selectedTeamChat?.id}
+                      unread={teamChatUnread}
+                      select={(id) => {
+                        setDesktopTarget(undefined);
+                        if (selectedTeamChat?.id !== id) setTeamChatDetails(false);
+                        setTeamChatTarget({ id, sessionId: activeSessionId, deviceId: chatDevice });
+                      }}
                     />
-                  </div>
+                  )}
                   <UiButton
                     onClick={() => {
                       setTeamChatTarget(undefined);
@@ -1193,7 +1194,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             )}
             {s.page === "schedules" && <SchedulesPage />}
             {s.page === "inbox" && <TaskInboxPage />}
-            {s.page === "teams" && hasTeams && <TeamManagementPage scopes={teamScopes} />}
+            {s.page === "teams" && canOpenTeamManagement && (
+              <TeamManagementPage scopes={teamScopes} />
+            )}
             <PluginPages plugins={s.plugins} activeId={s.page === "plugin" ? s.pluginId : ""} />
             {desktopDevice && (
               <RemoteDesk

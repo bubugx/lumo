@@ -140,6 +140,15 @@ impl ProviderAdapter for Codex {
                 params["config"]["mcp_servers"] = json!({});
                 params["config"]["web_search"] = json!("disabled");
             }
+            let plugin_profile = r.plugin_read_scope.then(|| format!("lumo-plugin-{}", r.run_id));
+            if let Some(name) = &plugin_profile {
+                params.as_object_mut().expect("thread params").remove("sandbox");
+                params["permissions"] = json!(name);
+                params["config"]["permissions"][name] = json!({
+                    "filesystem": {":minimal": "read", (r.cwd.as_str()): "read"},
+                    "network": {"enabled": false}
+                });
+            }
             if !draft && !r.additional_directories.is_empty() {
                 params["config"]["sandbox_workspace_write"]["writable_roots"] = json!(r.additional_directories);
             }
@@ -194,6 +203,17 @@ impl ProviderAdapter for Codex {
                     }
                 }
             };
+            if let Some(name) = &plugin_profile {
+                // Older CLIs can silently ignore an unknown request field.
+                // Never submit the turn until the exact profile is confirmed.
+                if result["activePermissionProfile"]["id"] != *name
+                    || !result["activePermissionProfile"]["extends"].is_null()
+                    || result["sandbox"]["type"] != "readOnly"
+                    || result["sandbox"]["networkAccess"] != false
+                {
+                    return Err("当前 Codex 未确认后台插件的项目读取限制，请更新 Codex".into());
+                }
+            }
             let id = result["thread"]["id"]
                 .as_str()
                 .ok_or("Codex 未返回 thread.id")?

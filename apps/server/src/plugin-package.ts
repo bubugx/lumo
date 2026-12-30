@@ -5,7 +5,7 @@ import { isRetiredPlugin } from "./retired-plugins.ts";
 
 export const pluginPermissions = contract.permissions;
 const invalid = (message) => Object.assign(new Error(message), { statusCode: 400 });
-const safePath = (path) =>
+const safePath = (path: unknown): path is string =>
   typeof path === "string" &&
   path.length > 0 &&
   !/[:\\]/.test(path) &&
@@ -75,6 +75,28 @@ export async function verifyPluginArchive(
       throw invalid("插件图标格式无效");
   }
   if (!manifest.entry && !manifest.panel) throw invalid("插件需要 entry 或 panel");
+  const processes = manifest.backgroundProcess;
+  const canRunProcess = manifest.permissions.includes("process.background");
+  if (canRunProcess || processes !== undefined) {
+    if (!canRunProcess || !processes || typeof processes !== "object" || Array.isArray(processes))
+      throw invalid("插件需要同时声明后台进程和 process.background 权限");
+    const targets = Object.entries(processes);
+    if (
+      !targets.length ||
+      targets.some(([target, path]) => {
+        if (
+          !contract.processTargets.includes(target) ||
+          !safePath(path) ||
+          path.length > 512 ||
+          !/^[-a-zA-Z0-9_./]+$/.test(path)
+        )
+          return true;
+        const asset = entries.get(path);
+        return asset?.type !== "File" || asset.size === 0;
+      })
+    )
+      throw invalid("后台进程需要受支持的平台和包内普通文件");
+  }
   if (
     manifest.contributes !== undefined &&
     (!manifest.contributes ||

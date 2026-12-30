@@ -30,6 +30,7 @@ import { resolve, extname } from "node:path";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
+import { emptyCollaboration } from "@lumo/protocol/team-collaboration";
 const previewImage = new PNG({ width: 1200, height: 800 });
 previewImage.data.fill(160);
 const previewPng = PNG.sync.write(previewImage).toString("base64");
@@ -215,13 +216,14 @@ export async function call(command,args={}){
    return {events,nextCursor,snapshotRequired:false,hasMore:nextCursor<assignmentEvents.length};
  }
    if(command==='host_team_list'||command==='host_execution_list'||command==='notification_channels'||command==='task_inbox_summary_list')return [];
+ if(command==='team_collaboration_state')return ${JSON.stringify(emptyCollaboration())};
  if(command==='host_queue_snapshot')return {entries:[],sessions:[]};
  if(command==='claim_onboarding')return false;
  if(command==='detect_agents')return args.agents.map(a=>({id:a.id,installed:['codex','cursor','claude'].includes(a.id)}));
  if(command==='library_directory')return '/qa/library';
  if(command==='terminal_open')return {bytes:[],start:0,end:0};
  if(command==='message_file_directory')return args.target.cwd+'/src';
- if(['terminal_list','task_checkpoint_restores','task_checkpoint_seed_pending'].includes(command))return [];
+ if(['terminal_list','task_checkpoint_restores','task_checkpoint_seed_pending','read_codex_subagents'].includes(command))return [];
  if(command==='scan_resources'||command==='agent_commands'||command==='detect_project_apps')return [];
  if(command==='load_model_key')return 'qa-saved-model-key';
  if(command==='discover_agent_models') {await new Promise(r=>setTimeout(r,200));return args.agent.id==='codex'?[{id:'model-a',name:'模型 A',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}],defaultReasoningEffort:'high'}]:[{id:'auto',name:'自动',isDefault:true},{id:'model-b',name:'模型 B'}];}

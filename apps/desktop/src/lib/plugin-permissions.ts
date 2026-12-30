@@ -32,6 +32,18 @@ export function skydiveVoiceSupported(manifest: Plugin["manifest"]) {
 }
 
 const permissionCopy: Record<string, [chinese: string, english: string]> = {
+  "agent.run": [
+    "在后台调用已配置的 Agent 和模型，向所选服务发送任务内容并消耗模型额度",
+    "Run a configured Agent and model in the background, sending task content to the selected provider and using its quota.",
+  ],
+  "sidebar.badge": [
+    "更新此插件在左侧导航中的未读徽标",
+    "Update this plugin’s unread badge in the left navigation.",
+  ],
+  "process.background": [
+    "允许在本机运行插件随附的程序。程序在 Lumo 沙箱外运行，拥有当前系统用户的权限。",
+    "Run a program bundled with this plugin on this device. It runs outside the Lumo sandbox with your operating-system account's access.",
+  ],
   "computer.control": [
     "优先使用 Skydive 操作电脑应用；仍遵守会话授权与系统辅助功能权限",
     "Prioritize Skydive for computer control. Session and system accessibility permissions still apply.",

@@ -14,12 +14,16 @@ async function archive(
     duplicate = false,
     icon,
     permissions = ["storage"],
+    backgroundProcess,
+    worker = true,
   }: {
     id?: string;
     panel?: string;
     duplicate?: boolean;
     icon?: string;
     permissions?: string[];
+    backgroundProcess?: Record<string, unknown>;
+    worker?: boolean;
   } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), "lumo-archive-"));
@@ -33,10 +37,13 @@ async function archive(
     permissions,
     panel: "panel.html",
     ...(icon ? { icon: "icon.svg" } : {}),
+    ...(backgroundProcess ? { backgroundProcess } : {}),
   };
   await writeFile(join(dir, "package/lumo.plugin.json"), JSON.stringify(manifest));
   await writeFile(join(dir, "package/panel.html"), panel);
   if (icon) await writeFile(join(dir, "package/icon.svg"), icon);
+  if (backgroundProcess && worker)
+    await writeFile(join(dir, "package/worker"), "#!/bin/sh\nexit 0\n");
   const chunks = [];
   for await (const chunk of tarCreate(
     { cwd: dir, gzip: true },
@@ -63,6 +70,28 @@ test("shared permission validation rejects unknown capabilities", async (t) => {
     permissions: ["shell.unrestricted"],
   });
   await assert.rejects(verifyPluginArchive(bytes, manifest), /不支持的插件权限/);
+});
+
+test("background processes must declare a supported target and a regular packaged file", async (t) => {
+  const permissions = ["process.background"];
+  const valid = await archive(t, {
+    permissions,
+    backgroundProcess: { "macos-aarch64": "worker" },
+  });
+  assert.deepEqual(
+    (await verifyPluginArchive(valid.bytes, valid.manifest)).manifest,
+    valid.manifest,
+  );
+  for (const options of [
+    { permissions },
+    { backgroundProcess: { "macos-aarch64": "worker" } },
+    { permissions, backgroundProcess: { "macos-aarch64": "../worker" } },
+    { permissions, backgroundProcess: { "macos-aarch64": "worker" }, worker: false },
+    { permissions, backgroundProcess: { "unknown-target": "worker" } },
+  ]) {
+    const { bytes } = await archive(t, options);
+    await assert.rejects(verifyPluginArchive(bytes), /后台进程/);
+  }
 });
 
 test("archive manifests must match reviewed metadata semantically", async (t) => {

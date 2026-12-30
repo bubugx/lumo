@@ -38,11 +38,11 @@ export function MemberTeamSettings({
     }
   }
   return (
-    <Glass style={[styles.settingsCard, { marginBottom: 16 }]}>
+    <Glass style={styles.settingsCard}>
       <View style={styles.settingsRow}>
-        <Ionicons name="people-outline" size={21} color={colors.secondary} />
+        <Ionicons name="people-outline" size={18} color={colors.secondary} />
         <View style={{ flex: 1, gap: 4 }}>
-          <Text style={styles.sheetOptionText}>
+          <Text style={styles.settingsLabel}>
             {localize("团队协作（Beta）", "Team collaboration (Beta)")}
           </Text>
           <Text style={styles.smallMuted}>

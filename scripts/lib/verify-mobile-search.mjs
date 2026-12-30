@@ -6,6 +6,7 @@ export async function verifyMobileComposerViewport(page, screenshot) {
   const input = page.getByRole("textbox", { name: "任务消息", exact: true });
   await input.fill("键盘弹出时继续输入");
   const dock = page.getByTestId("mobile-composer-dock");
+  const nav = page.getByTestId("mobile-bottom-navigation");
   const initial = await dock.boundingBox();
   const viewport = page.viewportSize();
   const width = viewport.width;
@@ -22,6 +23,7 @@ export async function verifyMobileComposerViewport(page, screenshot) {
           .bottom <= height,
       height,
     );
+    await nav.waitFor({ state: "hidden" });
     await page.evaluate((top) => {
       Object.defineProperty(visualViewport, "offsetTop", { configurable: true, value: top });
       visualViewport.dispatchEvent(new Event("scroll"));
@@ -56,6 +58,7 @@ export async function verifyMobileComposerViewport(page, screenshot) {
       ) < 2,
     initial.y + initial.height,
   );
+  await nav.waitFor({ state: "visible" });
   assert.equal(await input.inputValue(), "键盘弹出时继续输入");
   await input.fill("");
   await input.blur();
@@ -80,8 +83,7 @@ export async function verifyMobileSearchNavigation(page) {
   const drawer = page.getByRole("dialog", { name: "会话列表", exact: true });
   const search = page.getByRole("textbox", { name: "搜索会话", exact: true });
   await search.waitFor();
-  const expectedFont = process.env.LUMO_MOBILE_IOS_WEB === "1" ? "16px" : "13px";
-  assert.equal(await search.evaluate((node) => getComputedStyle(node).fontSize), expectedFont);
+  assert.equal(await search.evaluate((node) => getComputedStyle(node).fontSize), "13px");
   await page.waitForFunction(
     () =>
       Math.abs(
@@ -91,6 +93,13 @@ export async function verifyMobileSearchNavigation(page) {
   await page.evaluate(() => {
     window.__retainedSearch = document.querySelector('[data-testid="mobile-search-page"]');
   });
+  const searchBorder = () =>
+    search.evaluate((node) => getComputedStyle(node.parentElement).borderColor);
+  await search.blur();
+  const restingBorder = await searchBorder();
+  await search.tap();
+  assert(await search.evaluate((node) => document.activeElement === node));
+  assert.equal(await searchBorder(), restingBorder);
   const before = await page.evaluate(() => ({
     height: document.documentElement.clientHeight,
     x: scrollX,

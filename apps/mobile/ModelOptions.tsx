@@ -1,6 +1,6 @@
 import { localize } from "./mobile-copy";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Text, View } from "react-native";
+import { ActivityIndicator, Text } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { RemoteModelOptions } from "@lumo/protocol/remote-types";
 import { visibleModelReasoningEfforts } from "@lumo/protocol/reasoning-effort";
@@ -14,6 +14,7 @@ import {
   modelScopeKey,
   type ModelScope,
 } from "@lumo/protocol/remote-model-catalog";
+import { MobileActionSheetItem } from "./MobileActionSheet";
 import { reasoningEffortLabel, selectedReasoningModel } from "./model-catalog";
 
 const catalogs = createModelCatalogCache(
@@ -84,7 +85,6 @@ export function ModelOptions({
   disabled,
   onModel,
   onEffort,
-  onRefresh,
   customModels = true,
 }: {
   kind: "model" | "effort";
@@ -96,7 +96,6 @@ export function ModelOptions({
   disabled: boolean;
   onModel: (value: string) => void;
   onEffort: (value: string) => void;
-  onRefresh: () => void;
   customModels?: boolean;
 }) {
   const { colors } = useMobileTheme();
@@ -131,45 +130,20 @@ export function ModelOptions({
         ];
   return (
     <>
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "flex-end",
-          minHeight: 44,
-        }}
-      >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={localize("刷新模型列表", "Refresh models")}
-          disabled={disabled || loading}
-          onPress={onRefresh}
-          style={{ minWidth: 44, minHeight: 44, justifyContent: "center", alignItems: "center" }}
-        >
-          <Text style={[styles.smallMuted, (disabled || loading) && { opacity: 0.4 }]}>
-            {localize("刷新", "Refresh")}
-          </Text>
-        </Pressable>
-      </View>
       {options.map((item) => (
-        <Pressable
+        <MobileActionSheetItem
           key={item.id}
-          accessibilityRole="button"
+          label={item.name}
           accessibilityLabel={
             kind === "effort"
               ? localize("思考深度：{1}", "Reasoning effort: {1}", item.name)
               : item.name
           }
+          role="button"
           disabled={disabled}
-          accessibilityState={{ selected: (kind === "model" ? value : effort) === item.id }}
-          style={styles.sheetOption}
+          selected={(kind === "model" ? value : effort) === item.id}
           onPress={() => (kind === "model" ? onModel(item.id) : onEffort(item.id))}
-        >
-          <Text style={styles.sheetOptionText}>{item.name}</Text>
-          {(kind === "model" ? value : effort) === item.id && (
-            <Ionicons name="checkmark" size={19} color={colors.accent} />
-          )}
-        </Pressable>
+        />
       ))}
       {loading && !catalog && (
         <ActivityIndicator
@@ -206,5 +180,21 @@ export function ModelOptions({
           </Text>
         )}
     </>
+  );
+}
+
+export function RefreshModels({ disabled, onPress }: { disabled: boolean; onPress: () => void }) {
+  const { colors } = useMobileTheme();
+  const styles = useMobileStyles();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={localize("刷新模型列表", "Refresh models")}
+      disabled={disabled}
+      onPress={onPress}
+      style={styles.iconButton}
+    >
+      <Ionicons name="refresh-outline" size={18} color={colors.secondary} />
+    </Pressable>
   );
 }

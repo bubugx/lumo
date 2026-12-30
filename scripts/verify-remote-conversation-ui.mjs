@@ -45,7 +45,7 @@ const history = Array.from({ length: 45 }, (_, index) => ({
 let indexRevision = 0;
 const files={a:{[outside]:'# 工作区外的远程交付','report.md':md,'notes.txt':'device a current\\nsecond line','preview.html':'<style>body{font:22px system-ui;background:#e5eee7;padding:30px;color:#254d39}h1{font-size:32px}</style><h1>远程 HTML 预览正常</h1><p>样式与脚本随产物取回，在右侧查看器显示。</p><script>document.body.dataset.ready="yes"</script>'},b:{'report.md':'# 设备 B 的报告\\n\\n设备 B 独立文件内容。','notes.txt':'device b current','preview.html':'<h1>设备 B HTML</h1>'},local:{'report.md':'# 本机会话报告\\n\\n本机 Markdown 首次显示正常。','notes.txt':'local content'}};
 const binary={'overview.png':atob(${JSON.stringify(image)}),[outsideImage]:atob(${JSON.stringify(image)}),'slides.pptx':atob(${JSON.stringify(pptx)})};
-const manager=(id)=>({...remoteSession,id:'manager',kind:'lumo',name:'Lumo',queueCount:1,queuedMessages:[{id:'waiting',text:'远程排队消息 '+id,revision:1}],messages:[{...user,attachments:[]},{...reply,id:'manager-reply',name:'Lumo',artifacts:[],fileChanges:[],text:'',blocks:[{id:'answer',type:'text',text:'已由电脑 '+id+' 上的管家安排工作。</think:6124c78e>'}]}]});
+const manager=(id)=>({...remoteSession,id:'manager',kind:'lumo',name:'Lumo',queueCount:2,queuedMessages:[{id:'waiting',text:'远程排队消息 '+id,revision:1},{id:'plugin-event',text:'插件待处理事件',revision:1,pluginPush:{pluginId:'fixture',pluginName:'验收插件',mode:'wake'}}],messages:[{...user,attachments:[]},{...reply,id:'manager-reply',name:'Lumo',artifacts:[],fileChanges:[],text:'',blocks:[{id:'answer',type:'text',text:'已由电脑 '+id+' 上的管家安排工作。</think:6124c78e>'}]}]});
 const child=(id)=>({...remoteSession,id:'child',name:'核对远程项目 '+id,lumoDelegation:{kind:'task',parentSessionId:'manager',sourceRunId:'run'},messages:[{...reply,name:'Codex',artifacts:[],fileChanges:[],text:'',blocks:[{id:'answer',type:'text',text:'执行电脑 '+id+' 的子任务已完成。'}]}]});
 const snapshot=(id)=>({selectedSessionId:'same-session',capabilities:['desktop_workspace_v1','artifact_pages','session_cache','session_result_read_v1','lumo','desktop_queue_tray_v1','session_reasoning'],sessions:[id==='a'?remoteSession:{...remoteSession,name:'设备 B 的会话'},manager(id),child(id)],agents:[{id:'codex',name:'Codex'}],workspaces:[{id:'project',name:'远程项目'}],updated:now});
 const connections=Object.fromEntries(['a','b'].map(id=>[id,{status:'connected',authorization:'authorized',snapshot:snapshot(id)}]));
@@ -117,7 +117,12 @@ devices.requestToDevice=async(device,method,args={})=>{
  }
  if(method==='lumo_open')return{id:'manager',snapshot:{...connections[device].snapshot,selectedSessionId:'manager'}};
  if(method==='lumo_work_list')return{items:[{id:'qa-task',kind:'session',sessionId:'child',title:'核对远程项目 '+device,sourceRunId:'run',status:'succeeded',agentId:'codex'}]};
- if(method==='manage_queue'&&args.action==='read')return{text:'远程排队消息 '+device};
+ if(method==='manage_queue'&&args.action==='read')return{text:'远程排队消息 '+device,revision:2,contentVersion:'current-body'};
+ if(method==='manage_queue'&&args.action==='edit'){
+  if(args.revision!==2||args.contentVersion!=='current-body')throw Error('任务已被更新，请重新打开后编辑');
+  if(window.remoteQA.conflictQueueEdit)throw Error('任务正文已被更新，请核对最新内容后再编辑');
+  return{ok:true};
+ }
  if(method==='session_environment')return{sessionId:args.sessionId,project:{id:'project',name:'远程项目',directory:'/remote/'+device},executor:{id:'codex',name:'Codex',model:'默认'},run:{status:'idle',busy:false,token:'done'},permissionMode:'ask',authorized:true,checkedAt:now};
  if(method==='get_project_git')return{repository:true,branch:device==='a'?(window.remoteQA.branch||'main'):'device-b'};
  if(method==='agent_models')return{native:[{id:'gpt-6.2-sol',name:'GPT-6.2 Sol',isDefault:true,supportedReasoningEfforts:['low','medium','high','xhigh','ultra'].map(reasoningEffort=>({reasoningEffort}))}],profiles:[]};
@@ -682,18 +687,108 @@ else {
       window.remoteQA.switch("a");
     });
     const concierge = page.getByRole("button", { name: "Lumo 统一管家", exact: true });
-    await concierge.click();
+    await page.evaluate(() => window.remoteQA.offline("a"));
+    await concierge.locator("img.lumo-entry-icon").waitFor();
+    const originalTheme = await page.evaluate(async () => {
+      const { useTheme } = await import("/src/lib/theme.ts");
+      return useTheme.getState().settings;
+    });
+    const setTheme = (settings) =>
+      page.evaluate(async (patch) => {
+        const { useTheme } = await import("/src/lib/theme.ts");
+        useTheme.getState().set(patch);
+      }, settings);
+    const entryStyle = (entry) =>
+      entry.evaluate((element) => {
+        const computed = getComputedStyle(element);
+        return {
+          opacity: computed.opacity,
+          color: computed.color,
+          cursor: computed.cursor,
+        };
+      });
+    const newChat = page.getByRole("button", { name: "新聊天", exact: true });
+    for (const mode of ["light", "dark"]) {
+      await setTheme({ mode });
+      await concierge.hover();
+      assert.deepEqual(await entryStyle(concierge), await entryStyle(newChat));
+      assert.equal((await entryStyle(concierge)).opacity, "1");
+    }
+    await setTheme(originalTheme);
+    await concierge.press("Enter");
     const manager = page.locator(".workbench > .computer-remote-conversation");
-    await manager.getByText("已由电脑 a 上的管家安排工作。", { exact: true }).waitFor();
+    const managerReply = manager.getByText("已由电脑 a 上的管家安排工作。", { exact: true });
+    await managerReply.waitFor();
+    await manager.getByRole("button", { name: "重新连接", exact: true }).waitFor();
+    assert(await manager.getByRole("button", { name: "发送任务", exact: true }).isDisabled());
+
+    const originalSnapshot = await page.evaluate(async () => {
+      const { devices } = await import("/src/lib/devices.ts");
+      const { snapshot } = window.remoteQA.connections.a;
+      window.remoteQA.switch("a");
+      devices.updateSnapshotFor("a", {
+        ...snapshot,
+        sessions: snapshot.sessions.filter((session) => session.kind !== "lumo"),
+        capabilities: snapshot.capabilities.filter((capability) => capability !== "lumo"),
+      });
+      return snapshot;
+    });
+    await concierge.click();
+    await page.getByText("工作 Mac 暂时无法连接，请恢复连接后重试。", { exact: true }).waitFor();
+    await page.evaluate(() => window.remoteQA.restore("a"));
+    await concierge.click();
+    await page.getByText("请更新 工作 Mac 上的 Lumo", { exact: true }).waitFor();
+    assert((await page.evaluate(() => window.remoteQA.closeShortcutState())).active === "a");
+    assert.equal(
+      await page.evaluate(() => window.remoteQA.log.some((row) => row.method === "lumo_open")),
+      false,
+    );
+    await page.evaluate(async (snapshot) => {
+      const { devices } = await import("/src/lib/devices.ts");
+      devices.updateSnapshotFor("a", snapshot);
+    }, originalSnapshot);
+    assert(await concierge.isEnabled());
+    checks.push(
+      "the Assistant entry stays legible in both themes, opens cached history offline, and explains connection or version requirements",
+    );
+    await concierge.click();
+    await managerReply.waitFor();
     assert.equal(await manager.getByText("</think:6124c78e>", { exact: false }).count(), 0);
     const queue = manager.locator(".composer-wrap .queue-tray");
     await queue.getByText("远程排队消息 a", { exact: true }).waitFor();
-    await queue.getByRole("button", { name: "编辑任务", exact: true }).click();
+    const pluginQueueItem = queue.locator("article").filter({ hasText: "插件待处理事件" });
+    await pluginQueueItem.waitFor();
+    assert.equal(
+      await pluginQueueItem.getByRole("button", { name: "编辑任务" }).isDisabled(),
+      true,
+    );
+    assert.equal(
+      await pluginQueueItem.getByRole("button", { name: "移除", exact: true }).isEnabled(),
+      true,
+    );
+    checks.push("remote plugin queue events are read-only and can still be removed");
+    await queue
+      .locator("article")
+      .filter({ hasText: "远程排队消息 a" })
+      .getByRole("button", { name: "编辑任务", exact: true })
+      .click();
     assert.equal(
       await page.getByRole("textbox", { name: "队列任务内容" }).inputValue(),
       "远程排队消息 a",
     );
-    await page.keyboard.press("Escape");
+    const queueEditor = page.getByRole("dialog", { name: "编辑队列任务" });
+    const queueInput = queueEditor.getByRole("textbox", { name: "队列任务内容" });
+    await queueInput.fill("编辑后的队列草稿");
+    await page.evaluate(() => (window.remoteQA.conflictQueueEdit = true));
+    await queueEditor.getByRole("button", { name: "保存修改", exact: true }).click();
+    await queueEditor.getByText("任务正文已被更新，请核对最新内容后再编辑").waitFor();
+    assert.equal(await queueInput.inputValue(), "编辑后的队列草稿");
+    await page.evaluate(() => (window.remoteQA.conflictQueueEdit = false));
+    await queueEditor.getByRole("button", { name: "保存修改", exact: true }).click();
+    await queueEditor.waitFor({ state: "hidden" });
+    checks.push(
+      "remote queue edit uses the revision and content version from the host read and preserves the draft on conflict",
+    );
     await manager
       .locator(".lumo-message-work")
       .getByRole("button", { name: /核对远程项目 a/ })
@@ -720,6 +815,23 @@ else {
     checks.push(
       "remote concierge, delegated side-chat, thought tags, and composer queue stay bound to the selected computer",
     );
+    const pairedComputers = await page.evaluate(async () => {
+      const { useComputerWorkspace } = await import("/src/lib/computer-workspace.ts");
+      const { computers } = useComputerWorkspace.getState();
+      useComputerWorkspace.setState({ computers: [] });
+      return computers;
+    });
+    await concierge.click();
+    await page.getByRole("heading", { name: "交给 Lumo 来安排" }).waitFor();
+    assert.equal(
+      (await page.evaluate(() => window.remoteQA.closeShortcutState())).active,
+      undefined,
+    );
+    await page.evaluate(async (computers) => {
+      const { useComputerWorkspace } = await import("/src/lib/computer-workspace.ts");
+      useComputerWorkspace.setState({ computers });
+    }, pairedComputers);
+    checks.push("a removed computer's open chat does not block the local Assistant entry");
 
     await page.evaluate(() => {
       window.remoteQA.prepareReview("a");

@@ -14,7 +14,7 @@ import { diagnostic } from "./diagnostics";
 import { recordFeatureUsage } from "./usage";
 import { requestsTeam, TEAM_MENTION } from "./team-mention";
 import { createScheduledSave } from "./save-coordinator";
-import { availableRoles, callableRoles } from "./role-mode";
+import { availableRoles, callableRoles, MANUAL_ROLE_MENTION_PREFIX } from "./role-mode";
 import { emptyRoleRecords, proposeAcceptedRoleMemories, roleForConversation } from "./role-records";
 import { wantsSessionTitle } from "./session-title";
 import { taskGuidance } from "./task-guidance";
@@ -55,6 +55,7 @@ import {
   projectQueue,
   hydrateQueue,
   nativeQueueAvailable,
+  type QueueEditSource,
   type QueueEntry,
   type QueueSnapshot,
 } from "./host-queue";
@@ -403,7 +404,7 @@ function prepareDurableQueue(sessionId: string, messageId: string) {
   return job;
 }
 function continueQueuePreparation(sessionId: string, messageId: string) {
-  void prepareDurableQueue(sessionId, messageId).catch((error) => {
+  void prepareDurableQueue(sessionId, messageId).catch(async (error) => {
     const hub = useHub.getState();
     if (
       hub.sessions.some(
@@ -413,8 +414,15 @@ function continueQueuePreparation(sessionId: string, messageId: string) {
             (message) => message.id === messageId && message.queuePreparing,
           ),
       )
-    )
+    ) {
+      // A take or edit may have committed before its event reaches the renderer.
+      const current = await call<QueueEditSource | null>("host_queue_read", {
+        sessionId,
+        messageId,
+      }).catch(() => undefined);
+      if (current !== undefined && !current?.entry.preparing) return;
       hub.notify("消息已入队，准备执行失败，可在队列中重试：" + errorText(error));
+    }
   });
 }
 export const { patchSession, transcript, handleEvent, publishPet, currentDirectory } = runtime;
@@ -529,8 +537,6 @@ export function setSessionMode(id: string, mode: Session["mode"], roleIds?: stri
     runtime.workflowJobs.has(id)
   )
     throw Error("请先停止任务再切换模式");
-  if (mode === "team" && !availableRoles(state.roles, state.detections).length)
-    throw Error("请先配置至少一个可用角色");
   patchSession(id, (current) => ({
     ...current,
     roleIds: roleIds ?? current.roleIds,
@@ -1206,10 +1212,25 @@ export const useHub = create<Hub>((set, get) => ({
     let s = get();
     let attachments = suppliedAttachments ?? [];
     const rawText = text;
+    if (options.mentionIds?.some((id) => id.startsWith(MANUAL_ROLE_MENTION_PREFIX))) {
+      options = {
+        ...options,
+        directRoleAssignment: true,
+        mentionIds: options.mentionIds.map((id) =>
+          id.startsWith(MANUAL_ROLE_MENTION_PREFIX)
+            ? id.slice(MANUAL_ROLE_MENTION_PREFIX.length)
+            : id,
+        ),
+      };
+    }
     const selectedMentionNames = new Set<string>();
     text = text.replace(/\[@ [^\]]+\]/g, (token) => {
       const { id, label } = readMentionShortcode(token);
-      const name = id === TEAM_MENTION ? "team" : s.roles.find((r) => r.id === id)?.name || label;
+      const roleId = id?.startsWith(MANUAL_ROLE_MENTION_PREFIX)
+        ? id.slice(MANUAL_ROLE_MENTION_PREFIX.length)
+        : id;
+      const name =
+        id === TEAM_MENTION ? "team" : s.roles.find((r) => r.id === roleId)?.name || label;
       if (name) selectedMentionNames.add(name);
       return `@${name || id || ""}`;
     });
@@ -1361,19 +1382,24 @@ export const useHub = create<Hub>((set, get) => ({
         await crypto.subtle.digest("SHA-256", new TextEncoder().encode(contextIdentity)),
       );
       const signature = [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-      const consumed = session.messages
-        .slice(session.roleContext?.fromMessage || 0)
-        .reduce(
-          (sum, message) =>
-            sum +
-            message.blocks.reduce(
-              (count, block) => count + (block.type === "text" ? block.text.length : 0),
-              0,
-            ),
-          0,
-        );
+      const sessionId = session.id;
+      s = get();
+      session = s.sessions.find((item) => item.id === sessionId);
+      if (!session || session.archivedAt) throw Error("会话已移除或归档");
+      let consumed = 0;
+      if (session.roleContext?.signature === signature) {
+        // Only the threshold matters. Read the recent end first so a large
+        // role conversation does not decode old history on the send path.
+        const start = Math.max(0, session.roleContext.fromMessage || 0);
+        for (let i = session.messages.length - 1; i >= start; i--) {
+          for (const block of session.messages[i].blocks) {
+            if (block.type === "text") consumed += block.text.length;
+            if (consumed >= 24000) break;
+          }
+          if (consumed >= 24000) break;
+        }
+      }
       if (session.roleContext?.signature !== signature || consumed >= 24000) {
-        const sessionId = session.id;
         patchSession(sessionId, (current) => ({
           ...current,
           nativeIds: {},
@@ -1562,6 +1588,8 @@ export const useHub = create<Hub>((set, get) => ({
       !attachments.length &&
       !options.mentionIds?.some((id) => id.startsWith("design:"))
     ) {
+      if (options.directRoleAssignment)
+        throw Error("请等待当前任务结束后，再开始手动指派的角色任务");
       await get().respondTeam(
         session.id,
         question.id,
@@ -1648,6 +1676,16 @@ export const useHub = create<Hub>((set, get) => ({
     }
     const mentionIds = [...new Set(options.mentionIds || [])].filter((id) => id !== TEAM_MENTION);
     const addressedRoles = s.roles.filter((role) => mentionIds.includes(role.id));
+    const directRoleIds =
+      session.mode === "team" &&
+      addressedRoles.length &&
+      (options.directRoleAssignment || original?.directRoleIds?.length)
+        ? addressedRoles.map((role) => role.id)
+        : undefined;
+    if (directRoleIds && (steering || executionCommand || session.execution?.status === "active"))
+      throw Error("请等待当前任务结束后，再开始手动指派的角色任务");
+    if (directRoleIds && mentionIds.some((id) => id.startsWith("device:")))
+      throw Error("请分别发送角色指派和电脑派发");
     const directRole = session.mode === "single" && addressedRoles.length > 0;
     if (directRole) {
       if (addressedRoles.length > 1)
@@ -1698,6 +1736,17 @@ export const useHub = create<Hub>((set, get) => ({
       s.notify("被指派的角色不可用，请检查角色的 Agent 配置");
       return;
     }
+    if (
+      session.mode === "team" &&
+      !steering &&
+      !session.deviceTask?.execution?.isolated &&
+      !availableRoles(s.roles, s.detections, mentionIds).length
+    ) {
+      const message = "请先创建角色并配置可用的 Agent，或手动指派角色";
+      if (options.clientMessageId) throw Error(message);
+      s.notify(message);
+      return;
+    }
     const id = session.id;
     const priorUser =
       busy && !retry && !executionCommand
@@ -1716,6 +1765,7 @@ export const useHub = create<Hub>((set, get) => ({
       attachments,
       mentionIds,
       mentionNames,
+      directRoleIds,
       contextIds: options.contextIds || session.contextIds || [],
       commands: options.commands,
       guidanceObjective:
@@ -2202,6 +2252,30 @@ export const useHub = create<Hub>((set, get) => ({
     accept();
     publishPet();
     try {
+      if (
+        desktop &&
+        options.onAccepted &&
+        session.mode === "single" &&
+        !executionCommand &&
+        !retryExecution &&
+        session.execution?.status !== "active" &&
+        get().activeSession === id &&
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible"
+      ) {
+        // Give the appended turn a paint before encoding the history for launch.
+        await new Promise<void>((resolve) => {
+          const frame = requestAnimationFrame(() => {
+            clearTimeout(timeout);
+            setTimeout(resolve, 0);
+          });
+          const timeout = setTimeout(() => {
+            cancelAnimationFrame(frame);
+            resolve();
+          }, 50);
+        });
+        if (cancellations.has(id)) return;
+      }
       if (get().sessions.find((t) => t.id === id)?.execution?.status === "active") {
         await runExecution(id);
         return;
@@ -2377,6 +2451,7 @@ export const useHub = create<Hub>((set, get) => ({
       await get().send(messageBody(message), message.attachments, {
         sessionId,
         mentionIds: message.mentionIds,
+        directRoleAssignment: !!message.directRoleIds?.length,
         contextIds: message.contextIds,
         commands: message.commands,
         textReferences: messageReferences(message),
@@ -2391,9 +2466,11 @@ export const useHub = create<Hub>((set, get) => ({
     const message = get()
       .sessions.find((t) => t.id === sessionId)
       ?.queuedMessages?.find((m) => m.id === messageId);
+    if (message?.queuePending) return;
     if (
       message &&
       !message.hostQueued &&
+      !message.teamRequested &&
       nativeQueueAvailable() &&
       get().sessions.find((s) => s.id === sessionId)?.mode === "single"
     )
@@ -2426,19 +2503,19 @@ export const useHub = create<Hub>((set, get) => ({
       .catch((e) => get().notify(errorText(e)));
   },
   async takeQueued(sessionId, messageId) {
-    const read = () =>
-      get()
-        .sessions.find((s) => s.id === sessionId)
-        ?.queuedMessages?.find((m) => m.id === messageId);
-    // A durably accepted draft can be removed before it has a job to lease.
-    const admitted = read();
-    if (admitted?.queuePreparing && nativeQueueAvailable()) {
+    const session = get().sessions.find((s) => s.id === sessionId);
+    const message = session?.queuedMessages?.find((m) => m.id === messageId);
+    if (message?.queuePending) return;
+    if (
+      nativeQueueAvailable() &&
+      (message?.hostQueued || (message && session?.mode === "single" && !message.teamRequested))
+    ) {
       try {
-        const entry = await call<QueueEntry>("host_queue_remove", {
+        if (!message.hostQueued) await ensureQueueMigration(sessionId);
+        const entry = await call<QueueEntry>("host_queue_take", {
           commandId: uid(),
           sessionId,
           messageId,
-          revision: admitted.queueRevision,
         });
         get().update({
           sessions: projectQueue(get().sessions, {
@@ -2447,52 +2524,32 @@ export const useHub = create<Hub>((set, get) => ({
             data: { entry },
           }),
         });
-        return admitted;
+        return entry.message;
       } catch (error) {
-        const latest = read();
-        if (
-          !latest ||
-          latest.queuePreparing ||
-          latest.queueRevision !== (admitted.queueRevision ?? 0) + 1
-        ) {
-          get().notify(errorText(error));
-          return;
-        }
-        // Preparation won the transaction. Fall through to the normal lease.
+        get().notify(errorText(error));
+        return;
       }
+    }
+    if (!message) {
+      get().notify("消息已开始执行或已移除");
+      return;
     }
     if (!(await get().setQueueEditing(sessionId, messageId, true))) return;
     try {
-      const message = read();
-      if (!message) throw Error("消息已开始执行或已移除");
-      if (message.hostQueued && nativeQueueAvailable()) {
-        const entry = await call<QueueEntry>("host_queue_remove", {
-          commandId: uid(),
-          sessionId,
-          messageId,
-          revision: message.queueRevision,
-        });
-        get().update({
-          sessions: projectQueue(get().sessions, {
-            kind: "queue.removed",
-            sessionId,
-            data: { entry },
-          }),
-        });
-      } else {
-        const previous = get().sessions.find((s) => s.id === sessionId)?.queuedMessages;
-        patchSession(sessionId, (t) => ({
-          ...t,
-          queuedMessages: t.queuedMessages?.filter((m) => m.id !== messageId),
-        }));
-        try {
-          await get().save();
-        } catch (error) {
-          patchSession(sessionId, (t) => ({ ...t, queuedMessages: previous }));
-          throw error;
-        }
+      const previous = get().sessions.find((s) => s.id === sessionId)?.queuedMessages;
+      const current = previous?.find((m) => m.id === messageId);
+      if (!current) throw Error("消息已开始执行或已移除");
+      patchSession(sessionId, (t) => ({
+        ...t,
+        queuedMessages: t.queuedMessages?.filter((m) => m.id !== messageId),
+      }));
+      try {
+        await get().save();
+      } catch (error) {
+        patchSession(sessionId, (t) => ({ ...t, queuedMessages: previous }));
+        throw error;
       }
-      return message;
+      return current;
     } catch (error) {
       get().notify(errorText(error));
     } finally {
@@ -2541,10 +2598,10 @@ export const useHub = create<Hub>((set, get) => ({
       get().notify(errorText(error));
     }
   },
-  editQueued(sessionId, messageId, text): boolean | Promise<boolean> {
+  editQueued(sessionId, messageId, text, base): boolean | Promise<boolean> {
     const session = get().sessions.find((t) => t.id === sessionId);
-    const message = session?.queuedMessages?.find((m) => m.id === messageId);
-    if (!message) {
+    const message = base?.message ?? session?.queuedMessages?.find((m) => m.id === messageId);
+    if (!session || !message) {
       get().notify("消息已开始执行或已移除，无法修改");
       return false;
     }
@@ -2568,24 +2625,30 @@ export const useHub = create<Hub>((set, get) => ({
           };
           const prepared = await runtime.prepareMember(
             sessionId,
-            session!.agentId,
-            session!.profileId,
+            session.agentId,
+            session.profileId,
             undefined,
             undefined,
             false,
             user,
           );
-          const predecessor = [...get().sessions.find((t) => t.id === sessionId)!.messages]
-            .reverse()
-            .find(
-              (m) =>
-                m.runId && !m.segmentClosed && ["thinking", "approval"].includes(m.status || ""),
-            )?.runId;
+          const previous = get().sessions.find((t) => t.id === sessionId)?.messages || [];
+          const predecessor = message.queuePreparing
+            ? message.queuePreparation?.predecessor
+            : [...previous]
+                .reverse()
+                .find(
+                  (m) =>
+                    m.runId &&
+                    !m.segmentClosed &&
+                    ["thinking", "approval"].includes(m.status || ""),
+                )?.runId;
           const entry = await call<QueueEntry>("host_queue_edit", {
             commandId: uid(),
             sessionId,
             messageId,
-            revision: message.queueRevision,
+            revision: base?.revision ?? message.queueRevision,
+            contentVersion: base?.contentVersion,
             text,
             spec: {
               request: prepared.request,
@@ -2593,6 +2656,10 @@ export const useHub = create<Hub>((set, get) => ({
               resumePrompt: prepared.resumePrompt,
               contextRuns: prepared.contextRuns,
               predecessor,
+              immediate: message.queuePreparing ? message.queuePreparation?.immediate : undefined,
+              allowFailure: message.queuePreparing
+                ? message.queuePreparation?.immediate
+                : undefined,
             },
           });
           get().update({
@@ -2604,6 +2671,7 @@ export const useHub = create<Hub>((set, get) => ({
           });
           return true;
         } catch (error) {
+          if (base) throw error;
           get().notify(errorText(error));
           return false;
         }
@@ -2635,6 +2703,8 @@ export const useHub = create<Hub>((set, get) => ({
       editing &&
       message &&
       !message.hostQueued &&
+      !message.teamRequested &&
+      !message.queuePending &&
       nativeQueueAvailable() &&
       get().sessions.find((s) => s.id === sessionId)?.mode === "single"
     )

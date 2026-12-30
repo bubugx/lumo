@@ -19,7 +19,9 @@ import { useVoiceInput } from "./use-voice-input";
 import { useNewConversationPreferences } from "./use-new-conversation-preferences";
 import { ComposerSuggestions, useComposerCatalog } from "./ComposerSuggestions";
 import { composerToken } from "./composer-catalog";
-import { ModelOptions, useModelCatalog } from "./ModelOptions";
+import { ModelOptions, RefreshModels, useModelCatalog } from "./ModelOptions";
+import { actionSheetRowInset, MobileActionSheetPanel } from "./MobileActionSheet";
+import { compactControl } from "./mobile-control-size";
 import { reasoningEffortLabel, selectedReasoningModel } from "./model-catalog";
 import { usesCursorModelVariants } from "@lumo/protocol/reasoning-effort";
 import { ProjectGit } from "./ProjectGit";
@@ -39,7 +41,13 @@ import { LinearGradient } from "expo-linear-gradient";
 import { SessionList, SessionFilters, filterSessions, type SessionFilter } from "./SessionList";
 import { Glass, GlassMaterial, Action, Pressable, SwitchFace } from "./MobileControls";
 import { FieldInput } from "./MobileFormControls";
-import { ComposerAttachment, ComposerDock, ComposerInput, ComposerSend } from "./MobileComposer";
+import {
+  ComposerAttachment,
+  ComposerDock,
+  ComposerInput,
+  ComposerProject,
+  ComposerSend,
+} from "./MobileComposer";
 import { ApprovalRemote } from "./ApprovalRemote";
 import { TaskQueue } from "./TaskQueue";
 import { useTaskIndicators } from "./TaskIndicator";
@@ -117,7 +125,7 @@ import {
   type NativeScrollEvent,
   type ViewStyle,
 } from "react-native";
-import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "./MobileIcon";
 import { StatusBar } from "expo-status-bar";
 import PairingScanner from "./PairingScanner";
@@ -202,6 +210,33 @@ function ConversationMessageRow({
   );
   // Keep the row's Yoga layout while letting the native scroller anchor to text views.
   return Platform.OS === "web" ? row : <View style={{ display: "contents" }}>{row}</View>;
+}
+
+function RetainedTab({ visible, children }: { visible: boolean; children: React.ReactNode }) {
+  const [visited, setVisited] = useState(visible);
+  if (visible && !visited) setVisited(true);
+  const view = useRef<View>(null);
+  useLayoutEffect(() => {
+    if (Platform.OS !== "web") return;
+    const element = view.current as unknown as HTMLElement | null;
+    if (element) {
+      element.inert = !visible;
+      element.style.visibility = visible ? "" : "hidden";
+    }
+  }, [visible]);
+  if (!visible && !visited) return null;
+  return (
+    <View
+      ref={view}
+      // Keep the native scroll view laid out while taking the tab out of the page flow.
+      style={visible ? { flex: 1, minHeight: 0 } : [StyleSheet.absoluteFill, { opacity: 0 }]}
+      pointerEvents={visible ? "auto" : "none"}
+      aria-hidden={!visible}
+      importantForAccessibility={visible ? "auto" : "no-hide-descendants"}
+    >
+      {children}
+    </View>
+  );
 }
 
 function Mobile({ locale }: { locale: Locale }) {
@@ -290,6 +325,9 @@ function Mobile({ locale }: { locale: Locale }) {
   if (picker !== null) lastPicker.current = picker;
   const presentedPicker = picker ?? lastPicker.current;
   const floatingMenu = presentedPicker === "more" || presentedPicker === "deviceMore";
+  const bottomPicker =
+    !floatingMenu && presentedPicker !== "device" && !(wide && presentedPicker === "manage");
+  const PickerSurface = bottomPicker ? MobileActionSheetPanel : View;
   const manageOrigin = useRef<"sessions" | "search" | null>(null);
   const drawerOpen =
     picker === "sessions" || (picker === "manage" && manageOrigin.current !== null);
@@ -315,6 +353,25 @@ function Mobile({ locale }: { locale: Locale }) {
       : configurationFromOverview.current && picker !== "composer"
         ? "composer"
         : null;
+  const pickerSideMargin = (width - appWidth) / 2;
+  const pickerSafeLeft = Math.max(0, inset.left - pickerSideMargin);
+  const pickerSafeRight = Math.max(0, inset.right - pickerSideMargin);
+  const pickerPaddingLeft = Math.max(styles.pickerSheet.paddingHorizontal, pickerSafeLeft);
+  const pickerBackGutter = configurationParent ? pickerPaddingLeft - pickerSafeLeft : 0;
+  const pickerRowInset =
+    (
+      {
+        model: actionSheetRowInset,
+        effort: actionSheetRowInset,
+        mode: styles.modeOption.padding,
+        projects: 0,
+        members: 0,
+        availability: 0,
+        device: 0,
+      } as Partial<Record<NonNullable<typeof picker>, number>>
+    )[presentedPicker ?? "agent"] ?? styles.sheetOption.padding;
+  // The 20-point Ionicons chevron starts 6.25 points inside its text box.
+  const pickerBackIconMargin = pickerBackGutter + pickerRowInset - 6.25;
   const finishConfiguration = () => {
     const next = configurationFromOverview.current ? "composer" : null;
     setPickerState((previous) => (previous === picker ? next : previous));
@@ -370,9 +427,23 @@ function Mobile({ locale }: { locale: Locale }) {
   const previousTab = useRef(tab === "search" ? "new" : tab);
   if (tab !== "search") previousTab.current = tab;
   const remoteApprovalOnly = state.snapshot.capabilities?.includes("approval_only_v1");
+  const lastConversation = useRef({ deviceId: state.activeDeviceId, sessionId: "" });
+  useLayoutEffect(() => {
+    if (
+      lastConversation.current.deviceId !== state.activeDeviceId ||
+      state.authorization === "revoked" ||
+      remoteApprovalOnly
+    ) {
+      lastConversation.current = { deviceId: state.activeDeviceId, sessionId: "" };
+    }
+    if (tab === "new" && state.authorization !== "revoked" && !remoteApprovalOnly) {
+      lastConversation.current.sessionId = routeSessionId;
+    }
+  }, [tab, routeSessionId, state.activeDeviceId, state.authorization, remoteApprovalOnly]);
   const contentTab = tab === "search" ? previousTab.current : tab;
   const lumoPage = contentTab === "lumo";
   const teamChatPage = contentTab === "team";
+  const activeBottomTab = teamChatPage ? "new" : contentTab;
   const teamDevice =
     state.authorization !== "revoked" &&
     !remoteApprovalOnly &&
@@ -759,6 +830,13 @@ function Mobile({ locale }: { locale: Locale }) {
   // Loading a linked chat selects it on the host. Keep the source view from reselecting itself.
   const openingLinkedSession = activeLumoLinkRead?.kind === "session" && !activeLumoLinkRead.error;
   useEffect(() => setLumoLinkRead(undefined), [lumoLinkScope]);
+  useEffect(() => {
+    if (!activeLumoLinkRead?.error) return;
+    const timer = setTimeout(() => {
+      setLumoLinkRead((current) => (current === activeLumoLinkRead ? undefined : current));
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [activeLumoLinkRead]);
   useLayoutEffect(() => () => nativeHistoryCommit.current?.settle(), [scrollViewScope, syncScope]);
   const [historyRead, setHistoryRead] = useState<{ scope: string; busy: boolean }>();
   const historyBusy = historyRead?.scope === syncScope && historyRead.busy;
@@ -1338,9 +1416,8 @@ function Mobile({ locale }: { locale: Locale }) {
     availableAgents.find((item) => item.id === preferences.agentId) || availableAgents[0];
   const agentId = current?.agentId || draftAgent?.id;
   const workspaceId = current?.workspaceId ?? projectWorkspace ?? workspace;
-  const workspaceName =
-    availableWorkspaces.find((item) => item.id === workspaceId)?.name ||
-    localize("无项目", "No project");
+  const selectedWorkspaceName = availableWorkspaces.find((item) => item.id === workspaceId)?.name;
+  const workspaceName = selectedWorkspaceName || localize("无项目", "No project");
   const agentName =
     availableAgents.find((item) => item.id === agentId)?.name ||
     localize("选择 Agent", "Choose an Agent");
@@ -2076,14 +2153,16 @@ function Mobile({ locale }: { locale: Locale }) {
   };
   const openLumoSession = (id: string) => void openLumoLink({ kind: "session", id });
   const openLumoTask = (id: string) => void openLumoLink({ kind: "task", id });
-  const lumoLinkFeedback = activeLumoLinkRead && (
+  const lumoLinkToast = activeLumoLinkRead && (
     <View
-      style={styles.lumoLinkFeedback}
+      testID="mobile-lumo-link-toast"
+      pointerEvents="none"
+      style={[styles.lumoLinkToast, { top: messageTool || lumoPanel ? 76 : inset.top + 104 }]}
       role={activeLumoLinkRead.error ? "alert" : "status"}
       accessibilityLiveRegion="polite"
     >
       {!activeLumoLinkRead.error && <ActivityIndicator size="small" color={nav.accent} />}
-      <Text style={[styles.smallMuted, { flex: 1 }]}>
+      <Text style={styles.lumoLinkToastText}>
         {activeLumoLinkRead.error || localize("正在打开…", "Opening…")}
       </Text>
     </View>
@@ -2162,6 +2241,7 @@ function Mobile({ locale }: { locale: Locale }) {
               warn(error.message),
             );
         }}
+        userActions={!inPanel && renderFailedMessageActions(message)}
         onOpenWork={connected ? openLumoWork : undefined}
         links={{ canOpen: canOpenLumoLink, open: (target) => void openLumoLink(target) }}
       />
@@ -2219,6 +2299,34 @@ function Mobile({ locale }: { locale: Locale }) {
         composerInput.current?.focus();
       }
     });
+  const renderFailedMessageActions = (message: MobileSession["messages"][number]) => {
+    if (message.role !== "user" || !message.failed) return null;
+    const disabled = busy || !!current?.busy || !!current?.archivedAt || !connected;
+    return (
+      <>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={localize("编辑消息", "Edit message")}
+          disabled={disabled}
+          onPress={() => messageAction(message, false)}
+        >
+          <Text numberOfLines={1} style={styles.smallMuted}>
+            {localize("编辑", "Edit")}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={localize("重试消息", "Retry message")}
+          disabled={disabled}
+          onPress={() => messageAction(message, true)}
+        >
+          <Text numberOfLines={1} style={styles.smallMuted}>
+            {localize("重试", "Retry")}
+          </Text>
+        </Pressable>
+      </>
+    );
+  };
   const openRemoteDesktop = (id: string) => {
     const target = connection.snapshotFor(id);
     if (!canControlDesktop(target)) {
@@ -2240,6 +2348,7 @@ function Mobile({ locale }: { locale: Locale }) {
   const connectionsContent = (
     <DevicePage
       state={state}
+      visible={tab === "device" && foreground}
       connected={connected}
       busy={busy}
       uploading={!!uploading}
@@ -2271,31 +2380,31 @@ function Mobile({ locale }: { locale: Locale }) {
   const settingsContent = (
     <View>
       <Text style={styles.utilitySection}>{localize("通用", "General")}</Text>
-      <LanguageSettings />
-      <AppearanceSettings />
-      {deviceId && state.snapshot.capabilities?.includes(memberTeamTasksCapability) && (
-        <MemberTeamSettings
-          key={deviceId}
-          deviceId={deviceId}
-          deviceName={deviceNameLabel}
-          enabled={state.snapshot.teamCollaborationEnabled === true}
-          connected={connected && state.authorization !== "revoked"}
-        />
-      )}
-      <Glass style={[styles.settingsCard, { marginBottom: 16 }]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={localize("分享管理", "Manage shares")}
-          style={styles.settingsRow}
-          onPress={() => setTab("shares")}
-        >
-          <Ionicons name="link-outline" size={21} color={colors.secondary} />
-          <Text style={[styles.sheetOptionText, { flex: 1 }]}>
-            {localize("分享管理", "Manage shares")}
-          </Text>
-          <Ionicons name="chevron-forward" size={16} color={colors.muted} />
-        </Pressable>
-      </Glass>
+      <View style={[styles.settingsGroup, { marginBottom: 16 }]}>
+        <LanguageSettings />
+        <AppearanceSettings />
+        {deviceId && state.snapshot.capabilities?.includes(memberTeamTasksCapability) && (
+          <MemberTeamSettings
+            key={deviceId}
+            deviceId={deviceId}
+            deviceName={deviceNameLabel}
+            enabled={state.snapshot.teamCollaborationEnabled === true}
+            connected={connected && state.authorization !== "revoked"}
+          />
+        )}
+        <Glass style={styles.settingsCard}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={localize("分享管理", "Manage shares")}
+            style={styles.settingsRow}
+            onPress={() => setTab("shares")}
+          >
+            <Ionicons name="link-outline" size={18} color={colors.secondary} />
+            <Text style={styles.settingsLabel}>{localize("分享管理", "Manage shares")}</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+        </Glass>
+      </View>
       <Text style={styles.utilitySection}>{localize("隐私", "Privacy")}</Text>
       <Glass style={styles.settingsCard}>
         <Pressable
@@ -2306,9 +2415,9 @@ function Mobile({ locale }: { locale: Locale }) {
           onPress={() => void usage.setEnabled(!usage.enabled)}
           style={styles.settingsRow}
         >
-          <Ionicons name="analytics-outline" size={21} color={colors.accent} />
+          <Ionicons name="analytics-outline" size={18} color={colors.accent} />
           <View style={{ flex: 1, gap: 4 }}>
-            <Text style={styles.sheetOptionText}>
+            <Text style={styles.settingsLabel}>
               {localize("匿名使用统计", "Anonymous usage statistics")}
             </Text>
             <Text style={styles.smallMuted}>
@@ -2352,7 +2461,9 @@ function Mobile({ locale }: { locale: Locale }) {
   const headerOwnedByContent =
     !!shareDeviceId ||
     (!remoteApprovalOnly &&
-      (contentTab === "tasks" || !!activeShare || (teamChatPage && !!activeTeam)));
+      ((contentTab === "tasks" && state.authorization !== "revoked") ||
+        !!activeShare ||
+        (teamChatPage && !!activeTeam)));
   const pageHeader = (
     <MobilePageHeader
       title={
@@ -2441,7 +2552,7 @@ function Mobile({ locale }: { locale: Locale }) {
     <KeyboardAvoidingView
       testID="mobile-app-viewport"
       accessibilityLanguage={locale}
-      behavior={Platform.OS === "android" ? "padding" : undefined}
+      behavior={Platform.OS === "android" && nativeKeyboardVisible ? "padding" : undefined}
       style={[
         styles.root,
         (!utilityPage || teamChatPage || contentTab === "tasks") && {
@@ -2485,17 +2596,19 @@ function Mobile({ locale }: { locale: Locale }) {
                     onPress={() => setLumoPanel("work")}
                     style={styles.lumoWorkEntry}
                   >
-                    {history.length ? (
-                      <LumoAvatar
-                        appearance={lumo.appearance}
-                        state={connected ? lumo.motion : "paused"}
-                        reducedMotion={reduceMotion}
-                        size={30}
-                        testID="mobile-lumo-work-avatar"
-                      />
-                    ) : (
-                      <Ionicons name="list-outline" size={20} color={nav.accent} />
-                    )}
+                    <View style={styles.iconButton}>
+                      {history.length ? (
+                        <LumoAvatar
+                          appearance={lumo.appearance}
+                          state={connected ? lumo.motion : "paused"}
+                          reducedMotion={reduceMotion}
+                          size={30}
+                          testID="mobile-lumo-work-avatar"
+                        />
+                      ) : (
+                        <Ionicons name="list-outline" size={20} color={nav.accent} />
+                      )}
+                    </View>
                     <Text style={styles.lumoToolbarText}>
                       {localize("已安排 {1} 项工作", "Scheduled work: {1}", lumo.work.length)}
                     </Text>
@@ -2521,7 +2634,9 @@ function Mobile({ locale }: { locale: Locale }) {
                   onPress={enterLumo}
                   style={styles.lumoWorkEntry}
                 >
-                  <Ionicons name="sparkles-outline" size={16} color={nav.accent} />
+                  <View style={styles.iconButton}>
+                    <Ionicons name="sparkles-outline" size={16} color={nav.accent} />
+                  </View>
                   <Text style={styles.lumoToolbarText}>
                     {localize("由 Lumo 管家安排", "Scheduled by Lumo Assistant")}
                   </Text>
@@ -2533,7 +2648,35 @@ function Mobile({ locale }: { locale: Locale }) {
               )}
             </View>
           )}
-        {!messageTool && !lumoPanel && lumoLinkFeedback}
+        {state.authorization !== "revoked" && !remoteApprovalOnly && (
+          <RetainedTab key={deviceId} visible={contentTab === "tasks"}>
+            <TaskCenter
+              active={tab === "tasks"}
+              foreground={foreground}
+              connectionEpoch={state.connectionEpoch}
+              indicators={indicators}
+              visibleTeamTasks={visibleTeamTasks}
+              deviceId={deviceId || ""}
+              snapshot={state.snapshot}
+              connected={connected}
+              target={
+                taskCenterTarget?.deviceId === deviceId ? taskCenterTarget?.target : undefined
+              }
+              onTargetOpened={() => setTaskCenterTarget(undefined)}
+              onOpenSession={openLumoSession}
+              onBack={back}
+            />
+          </RetainedTab>
+        )}
+        <RetainedTab visible={contentTab === "device"}>
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={styles.utilityContent}
+            keyboardShouldPersistTaps="handled"
+          >
+            {connectionsContent}
+          </ScrollView>
+        </RetainedTab>
         {remoteApprovalOnly &&
         contentTab !== "device" &&
         contentTab !== "settings" &&
@@ -2603,21 +2746,8 @@ function Mobile({ locale }: { locale: Locale }) {
               </Text>
             </View>
           )
-        ) : contentTab === "tasks" ? (
-          <TaskCenter
-            key={deviceId}
-            indicators={indicators}
-            visibleTeamTasks={visibleTeamTasks}
-            deviceId={deviceId || ""}
-            snapshot={state.snapshot}
-            connected={connected}
-            authorized={state.authorization !== "revoked"}
-            target={taskCenterTarget?.deviceId === deviceId ? taskCenterTarget?.target : undefined}
-            onTargetOpened={() => setTaskCenterTarget(undefined)}
-            onOpenSession={openLumoSession}
-            onBack={back}
-          />
-        ) : shareDeviceId ? (
+        ) : contentTab === "device" ||
+          (contentTab === "tasks" && state.authorization !== "revoked") ? null : shareDeviceId ? (
           <ConversationShareManager key={shareDeviceId} deviceId={shareDeviceId} onBack={back} />
         ) : utilityPage ? (
           <ScrollView
@@ -2625,8 +2755,13 @@ function Mobile({ locale }: { locale: Locale }) {
             contentContainerStyle={styles.utilityContent}
             keyboardShouldPersistTaps="handled"
           >
-            {contentTab === "device" ? (
-              connectionsContent
+            {contentTab === "tasks" ? (
+              <Text style={styles.smallMuted}>
+                {localize(
+                  "电脑连接授权已失效，请重新连接设备。",
+                  "Connection authorization has expired. Pair the device again.",
+                )}
+              </Text>
             ) : contentTab === "shares" ? (
               <Text style={styles.smallMuted}>
                 {connected && deviceId
@@ -2948,80 +3083,35 @@ function Mobile({ locale }: { locale: Locale }) {
                               <MessageAttachments message={m} sessionId={current.id} />
                             </View>
                           )}
-                          {m.role === "user" && (!lumoConversation || m.failed) && (
+                          {m.role === "user" && !lumoConversation && (
                             <View
                               style={{
                                 flexDirection: "row",
+                                flexWrap: "nowrap",
                                 alignItems: "center",
                                 justifyContent: "flex-end",
                                 gap: 12,
                                 marginTop: 8,
                               }}
                             >
-                              {!lumoConversation && (
-                                <Text style={styles.smallMuted}>
-                                  {new Date(m.time).toLocaleTimeString(locale, {
-                                    hour: "2-digit",
-                                    minute: "2-digit",
-                                    hour12: false,
-                                  })}
-                                </Text>
+                              <Text numberOfLines={1} style={styles.smallMuted}>
+                                {new Date(m.time).toLocaleTimeString(locale, {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                  hour12: false,
+                                })}
+                              </Text>
+                              {current.messages.some((message) => message.id === m.id) && (
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel={localize("复制消息", "Copy message")}
+                                  hitSlop={8}
+                                  onPress={() => copyMessage(current.id, m.id, false)}
+                                >
+                                  <Ionicons name="copy-outline" size={15} color={colors.muted} />
+                                </Pressable>
                               )}
-                              {!lumoConversation &&
-                                current?.messages.some((message) => message.id === m.id) && (
-                                  <Pressable
-                                    accessibilityRole="button"
-                                    accessibilityLabel={localize("复制消息", "Copy message")}
-                                    hitSlop={8}
-                                    onPress={() =>
-                                      copyMessage(current.id, m.id, m.role === "assistant")
-                                    }
-                                  >
-                                    <Ionicons name="copy-outline" size={15} color={colors.muted} />
-                                  </Pressable>
-                                )}
-                              {m.failed && (
-                                <>
-                                  <Pressable
-                                    accessibilityRole="button"
-                                    accessibilityLabel={localize("编辑消息", "Edit message")}
-                                    disabled={
-                                      busy || current.busy || !!current.archivedAt || !connected
-                                    }
-                                    onPress={() => messageAction(m, false)}
-                                  >
-                                    <Text
-                                      style={[
-                                        styles.smallMuted,
-                                        (busy || current.busy || !connected) && {
-                                          opacity: 0.4,
-                                        },
-                                      ]}
-                                    >
-                                      {localize("编辑", "Edit")}
-                                    </Text>
-                                  </Pressable>
-                                  <Pressable
-                                    accessibilityRole="button"
-                                    accessibilityLabel={localize("重试消息", "Retry message")}
-                                    disabled={
-                                      busy || current.busy || !!current.archivedAt || !connected
-                                    }
-                                    onPress={() => messageAction(m, true)}
-                                  >
-                                    <Text
-                                      style={[
-                                        styles.smallMuted,
-                                        (busy || current.busy || !connected) && {
-                                          opacity: 0.4,
-                                        },
-                                      ]}
-                                    >
-                                      {localize("重试", "Retry")}
-                                    </Text>
-                                  </Pressable>
-                                </>
-                              )}
+                              {renderFailedMessageActions(m)}
                             </View>
                           )}
                         </ConversationMessageRow>
@@ -3359,7 +3449,33 @@ function Mobile({ locale }: { locale: Locale }) {
                       · {current.execution.objective}
                     </Text>
                   )}
+                  {selectedMode === "team" && (
+                    <View style={styles.composerContext}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={localize("查看角色目录", "View team roles")}
+                        onPress={() => setPicker("members")}
+                        style={styles.contextButton}
+                      >
+                        <Ionicons name="at-outline" size={15} color={colors.accent} />
+                        <Text numberOfLines={1} style={styles.contextText}>
+                          {localize("角色 ·", "Roles ·")} {roles.length}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  )}
                   <View style={styles.composerContext}>
+                    {!lumoPage && !!selectedWorkspaceName && (
+                      <ComposerProject
+                        key={selectedWorkspaceName}
+                        name={selectedWorkspaceName}
+                        showFolder={appWidth >= 360}
+                        onSelect={
+                          !current && connected && !busy ? () => setPicker("workspace") : undefined
+                        }
+                        viewportTop={viewportTop}
+                      />
+                    )}
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={
@@ -3369,11 +3485,7 @@ function Mobile({ locale }: { locale: Locale }) {
                       }
                       disabled={busy || !connected}
                       onPress={() => (lumoPage ? setLumoPanel("settings") : setPicker("mode"))}
-                      style={[
-                        styles.contextButton,
-                        styles.contextFlexible,
-                        { gap: 4, paddingHorizontal: 4 },
-                      ]}
+                      style={[styles.contextButton, styles.composerMode]}
                     >
                       <Ionicons
                         name={
@@ -3451,38 +3563,6 @@ function Mobile({ locale }: { locale: Locale }) {
                       <Ionicons name="options-outline" size={17} color={colors.secondary} />
                     </Pressable>
                   </View>
-                  {(selectedMode === "team" || !current) && (
-                    <View style={styles.composerContext}>
-                      {selectedMode === "team" ? (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={localize("查看角色目录", "View team roles")}
-                          onPress={() => setPicker("members")}
-                          style={[styles.contextButton, styles.contextFlexible]}
-                        >
-                          <Ionicons name="at-outline" size={15} color={colors.accent} />
-                          <Text numberOfLines={1} style={styles.contextText}>
-                            {localize("角色 ·", "Roles ·")} {roles.length}
-                          </Text>
-                        </Pressable>
-                      ) : (
-                        !current && (
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={localize("选择项目", "Choose a project")}
-                            disabled={!connected || busy}
-                            onPress={() => setPicker("workspace")}
-                            style={[styles.contextButton, styles.contextFlexible]}
-                          >
-                            <Ionicons name="folder-outline" size={16} color={colors.secondary} />
-                            <Text numberOfLines={1} style={styles.contextText}>
-                              {workspaceName}
-                            </Text>
-                          </Pressable>
-                        )
-                      )}
-                    </View>
-                  )}
                   {!!files.length && (
                     <ScrollView
                       horizontal
@@ -3552,7 +3632,7 @@ function Mobile({ locale }: { locale: Locale }) {
                       {uploading}
                     </Text>
                   )}
-                  <View style={styles.composerLine}>
+                  <View>
                     <ComposerInput
                       ref={composerInput}
                       value={draft}
@@ -3584,56 +3664,66 @@ function Mobile({ locale }: { locale: Locale }) {
                       editable={!current?.archivedAt && !sending}
                       maxLength={100000}
                       accessibilityLabel={localize("任务消息", "Task message")}
+                      style={styles.composerMessageInput}
                     />
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        mobileVoice.recording
-                          ? localize("结束语音输入", "Finish dictation")
-                          : localize("语音输入", "Dictate")
-                      }
-                      accessibilityHint={localize(
-                        "语音直接进入当前输入框，停顿后说确认发送可提交。",
-                        "Speech goes into the composer. Pause and say “Lumo send” to submit.",
-                      )}
-                      accessibilityState={{
-                        disabled: busy || sending || !!uploading || mobileVoice.pending,
-                        selected: mobileVoice.recording,
-                      }}
-                      disabled={busy || sending || !!uploading || mobileVoice.pending}
-                      onPress={mobileVoice.toggle}
-                      style={styles.voiceButton}
-                    >
-                      <View
-                        style={[
-                          styles.voiceFace,
-                          mobileVoice.recording && styles.voiceButtonActive,
-                        ]}
+                    <View style={styles.composerLine}>
+                      <Pressable
+                        accessible={false}
+                        focusable={false}
+                        disabled={sending}
+                        onPress={() => composerInput.current?.focus()}
+                        style={styles.composerFocusArea}
+                      />
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          mobileVoice.recording
+                            ? localize("结束语音输入", "Finish dictation")
+                            : localize("语音输入", "Dictate")
+                        }
+                        accessibilityHint={localize(
+                          "语音直接进入当前输入框，停顿后说确认发送可提交。",
+                          "Speech goes into the composer. Pause and say “Lumo send” to submit.",
+                        )}
+                        accessibilityState={{
+                          disabled: busy || sending || !!uploading || mobileVoice.pending,
+                          selected: mobileVoice.recording,
+                        }}
+                        disabled={busy || sending || !!uploading || mobileVoice.pending}
+                        onPress={mobileVoice.toggle}
+                        style={styles.voiceButton}
                       >
-                        <Ionicons
-                          name={mobileVoice.recording ? "stop" : "mic-outline"}
-                          size={21}
-                          color={mobileVoice.recording ? nav.accent : nav.secondary}
-                        />
-                      </View>
-                    </Pressable>
-                    <ComposerSend
-                      label={localize("发送消息", "Send message")}
-                      pending={sending}
-                      disabled={
-                        busy ||
-                        waitingForPreferences ||
-                        (!draft.trim() && !files.length) ||
-                        (selectedMode === "team" && !roles.length && !current?.busy) ||
-                        !connected ||
-                        (!agentId && !mentions.length) ||
-                        !!activeSuggestion ||
-                        (!!mentions.length &&
-                          (!draft.trim() || !!files.length || !!current?.busy)) ||
-                        !!current?.archivedAt
-                      }
-                      onPress={submit}
-                    />
+                        <View
+                          style={[
+                            styles.voiceFace,
+                            mobileVoice.recording && styles.voiceButtonActive,
+                          ]}
+                        >
+                          <Ionicons
+                            name={mobileVoice.recording ? "stop" : "mic-outline"}
+                            size={21}
+                            color={mobileVoice.recording ? nav.accent : nav.secondary}
+                          />
+                        </View>
+                      </Pressable>
+                      <ComposerSend
+                        label={localize("发送消息", "Send message")}
+                        pending={sending}
+                        disabled={
+                          busy ||
+                          waitingForPreferences ||
+                          (!draft.trim() && !files.length) ||
+                          (selectedMode === "team" && !roles.length && !current?.busy) ||
+                          !connected ||
+                          (!agentId && !mentions.length) ||
+                          !!activeSuggestion ||
+                          (!!mentions.length &&
+                            (!draft.trim() || !!files.length || !!current?.busy)) ||
+                          !!current?.archivedAt
+                        }
+                        onPress={submit}
+                      />
+                    </View>
                   </View>
                 </View>
               </ComposerDock>
@@ -3664,16 +3754,18 @@ function Mobile({ locale }: { locale: Locale }) {
             {sharePreview && <ConversationShare share={share} />}
           </KeyboardAvoidingView>
         )}
+        {!messageTool && !lumoPanel && lumoLinkToast}
       </View>
-      <View
+      <SafeAreaView
         testID="mobile-bottom-navigation"
+        edges={["left", "right", "bottom"]}
         style={{
           display: keyboardVisible ? "none" : "flex",
           flexDirection: "row",
           justifyContent: "space-around",
           borderTopWidth: StyleSheet.hairlineWidth,
           borderTopColor: colors.border,
-          paddingBottom: Math.max(6, bottomInset),
+          paddingBottom: 6,
           backgroundColor: colors.surface,
         }}
       >
@@ -3707,14 +3799,20 @@ function Mobile({ locale }: { locale: Locale }) {
                 : entry.title
             }
             accessibilityState={{
-              selected: contentTab === entry.page || (teamChatPage && entry.page === "new"),
+              selected: activeBottomTab === entry.page,
             }}
             onPress={() => {
               setPicker(null);
               if (entry.page === "lumo") enterLumo();
-              else if (entry.page === "new" && (current?.kind === "lumo" || teamChatPage))
-                newConversation();
-              else if (teamChatPage) navigate(entry.page, "");
+              else if (
+                entry.page === "new" &&
+                (lumoPage || teamChatPage || routeSessionId !== lastConversation.current.sessionId)
+              ) {
+                if (requestInFlight.current) return;
+                clearFiles();
+                setDraft("");
+                navigate("new", lastConversation.current.sessionId);
+              } else if (teamChatPage) navigate(entry.page, "");
               else setTab(entry.page);
             }}
             style={styles.bottomTab}
@@ -3741,7 +3839,7 @@ function Mobile({ locale }: { locale: Locale }) {
                   <Ionicons
                     name={entry.icon as never}
                     size={18}
-                    color={contentTab === entry.page ? nav.accent : colors.muted}
+                    color={activeBottomTab === entry.page ? colors.strong : colors.muted}
                   />
                 )}
                 {entry.page === "lumo" && lumo.activity && (
@@ -3749,14 +3847,11 @@ function Mobile({ locale }: { locale: Locale }) {
                     testID="lumo-activity-badge"
                     aria-hidden
                     style={[
+                      styles.bottomTabBadge,
                       styles.lumoTabBadge,
-                      {
+                      lumo.activity.state !== "approval" && {
                         backgroundColor:
-                          lumo.activity.state === "approval"
-                            ? colors.warning
-                            : lumo.activity.state === "running"
-                              ? nav.accent
-                              : colors.muted,
+                          lumo.activity.state === "running" ? nav.accent : colors.muted,
                       },
                     ]}
                   />
@@ -3770,29 +3865,9 @@ function Mobile({ locale }: { locale: Locale }) {
                       "Pending tasks: {1}",
                       state.snapshot.taskInboxCounts.pending,
                     )}
-                    style={{
-                      position: "absolute",
-                      top: -4,
-                      right: -9,
-                      minWidth: 16,
-                      height: 16,
-                      paddingHorizontal: 3,
-                      borderRadius: 8,
-                      backgroundColor: nav.accent,
-                      borderWidth: 1.5,
-                      borderColor: colors.surface,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
+                    style={[styles.bottomTabBadge, styles.taskTabBadge]}
                   >
-                    <Text
-                      style={{
-                        fontSize: 9,
-                        fontWeight: "600",
-                        color: colors.onAccent,
-                        lineHeight: 12,
-                      }}
-                    >
+                    <Text style={styles.taskTabBadgeText}>
                       {state.snapshot.taskInboxCounts.pending > 99
                         ? "99+"
                         : state.snapshot.taskInboxCounts.pending}
@@ -3805,7 +3880,8 @@ function Mobile({ locale }: { locale: Locale }) {
                   fontSize: 10,
                   lineHeight: 12,
                   includeFontPadding: false,
-                  color: contentTab === entry.page ? nav.accent : colors.muted,
+                  color: activeBottomTab === entry.page ? colors.strong : colors.muted,
+                  fontWeight: activeBottomTab === entry.page ? "600" : "400",
                 }}
               >
                 {entry.title}
@@ -3813,11 +3889,10 @@ function Mobile({ locale }: { locale: Locale }) {
             </View>
           </Pressable>
         ))}
-      </View>
+      </SafeAreaView>
       <LumoPanel
         key={deviceId}
         panel={messageTool?.kind ?? lumoPanel}
-        reduceMotion={reduceMotion}
         onPanel={(panel) => {
           setLumoMessageTool(undefined);
           setLumoPanel(panel);
@@ -3828,7 +3903,7 @@ function Mobile({ locale }: { locale: Locale }) {
         onRefresh={lumo.refresh}
         onOpenSession={openLumoSession}
         onOpenTask={openLumoTask}
-        navigationFeedback={lumoLinkFeedback}
+        navigationFeedback={lumoLinkToast}
         messageKey={messageTool && `${messageTool.kind}:${messageTool.messageId}`}
         onBackToDiscussion={
           messageTool?.discussionId
@@ -4116,7 +4191,7 @@ function Mobile({ locale }: { locale: Locale }) {
                   behavior={Platform.OS === "web" ? undefined : "padding"}
                   style={[
                     styles.sheetOverlay,
-                    { paddingHorizontal: Math.max(0, (width - appWidth) / 2) },
+                    { paddingHorizontal: pickerSideMargin },
                     Platform.OS === "web" && {
                       position: "absolute",
                       top: viewportTop,
@@ -4137,7 +4212,9 @@ function Mobile({ locale }: { locale: Locale }) {
                     style={StyleSheet.absoluteFill}
                     onPress={closePicker}
                   />
-                  <Animated.View
+                  <PickerSurface
+                    key={bottomPicker ? presentedPicker : undefined}
+                    {...(bottomPicker && { onClose: closePicker, busy })}
                     accessibilityViewIsModal
                     role={Platform.OS === "web" ? "dialog" : undefined}
                     accessibilityLabel={
@@ -4154,17 +4231,27 @@ function Mobile({ locale }: { locale: Locale }) {
                                 : localize("选择面板", "Selection")
                     }
                     style={[
-                      styles.sheet,
-                      (presentedPicker === "manage" || floatingMenu) && styles.floatingSurface,
+                      bottomPicker ? styles.pickerSheet : styles.sheet,
+                      bottomPicker && {
+                        paddingLeft: pickerPaddingLeft,
+                        paddingRight: Math.max(
+                          styles.pickerSheet.paddingHorizontal,
+                          pickerSafeRight,
+                        ),
+                      },
+                      !bottomPicker &&
+                        (presentedPicker === "manage" || floatingMenu) &&
+                        styles.floatingSurface,
                       {
-                        paddingBottom: bottomInset + 20,
+                        paddingBottom: bottomInset + (bottomPicker ? 10 : 20),
                         maxHeight: height - inset.top - bottomInset - 24,
                       },
-                      presentedPicker === "manage" && [
-                        styles.sessionActionSheet,
-                        { paddingBottom: Math.max(16, bottomInset + 10) },
-                        wide && { borderRadius: 28, paddingBottom: 22 },
-                      ],
+                      presentedPicker === "manage" &&
+                        !bottomPicker && [
+                          styles.sessionActionSheet,
+                          { paddingBottom: Math.max(16, bottomInset + 10) },
+                          wide && { borderRadius: 28, paddingBottom: 22 },
+                        ],
                       floatingMenu && {
                         position: "absolute",
                         top: morePosition?.top ?? inset.top + 56,
@@ -4184,9 +4271,19 @@ function Mobile({ locale }: { locale: Locale }) {
                       ],
                     ]}
                   >
-                    {(floatingMenu || presentedPicker === "manage") && <GlassMaterial />}
+                    {!bottomPicker && (floatingMenu || presentedPicker === "manage") && (
+                      <GlassMaterial />
+                    )}
                     {!floatingMenu && presentedPicker !== "manage" && (
-                      <View style={styles.sheetHeader}>
+                      <View
+                        style={[
+                          styles.sheetHeader,
+                          {
+                            marginLeft: -pickerBackGutter,
+                            paddingLeft: configurationParent ? 0 : pickerRowInset,
+                          },
+                        ]}
+                      >
                         {configurationParent && (
                           <Pressable
                             accessibilityLabel={
@@ -4195,13 +4292,22 @@ function Mobile({ locale }: { locale: Locale }) {
                                 : localize("返回任务配置", "Back to task configuration")
                             }
                             accessibilityRole="button"
-                            style={styles.iconButton}
+                            style={styles.sheetBackButton}
                             onPress={() => setPicker(configurationParent)}
                           >
-                            <Ionicons name="chevron-back" size={20} color={colors.accent} />
+                            <Ionicons
+                              name="chevron-back"
+                              size={20}
+                              color={colors.accent}
+                              style={{ marginLeft: pickerBackIconMargin }}
+                            />
                           </Pressable>
                         )}
-                        <Text accessibilityRole="header" style={[styles.sectionTitle, { flex: 1 }]}>
+                        <Text
+                          accessibilityRole="header"
+                          numberOfLines={2}
+                          style={styles.pickerHeading}
+                        >
                           {
                             {
                               agent: localize("选择 Agent", "Choose an Agent"),
@@ -4225,6 +4331,12 @@ function Mobile({ locale }: { locale: Locale }) {
                             }[presentedPicker || "agent"]
                           }
                         </Text>
+                        {(presentedPicker === "model" || presentedPicker === "effort") && (
+                          <RefreshModels
+                            disabled={agentSettingsDisabled || modelLoading}
+                            onPress={refreshModels}
+                          />
+                        )}
                         <Pressable
                           accessibilityLabel={localize("关闭选择", "Close selection")}
                           accessibilityRole="button"
@@ -4236,7 +4348,17 @@ function Mobile({ locale }: { locale: Locale }) {
                       </View>
                     )}
                     {presentedPicker === "manage" && (
-                      <View ref={manageHeading} tabIndex={-1} style={styles.sessionSheetHeader}>
+                      <View
+                        ref={manageHeading}
+                        tabIndex={-1}
+                        style={[
+                          styles.sessionSheetHeader,
+                          manageStep === "actions" &&
+                            !!managed && {
+                              paddingLeft: styles.sessionAction.paddingHorizontal,
+                            },
+                        ]}
+                      >
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <Text accessibilityRole="header" style={styles.sessionSheetTitle}>
                             {manageStep === "rename"
@@ -5113,7 +5235,6 @@ function Mobile({ locale }: { locale: Locale }) {
                           onEffort={(value) =>
                             selectAgentSettings(agentId, accountId, selectedModel, value)
                           }
-                          onRefresh={refreshModels}
                         />
                       ) : presentedPicker === "agent" ? (
                         availableAgents.length ? (
@@ -5177,7 +5298,7 @@ function Mobile({ locale }: { locale: Locale }) {
                         </>
                       )}
                     </ScrollView>
-                  </Animated.View>
+                  </PickerSurface>
                 </KeyboardAvoidingView>
               )}
               {searchMounted.current && (

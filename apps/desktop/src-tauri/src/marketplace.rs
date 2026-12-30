@@ -8,7 +8,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha512};
 use std::{
     fs,
-    io::Read,
     path::{Component, Path},
 };
 use tauri::State;
@@ -437,11 +436,12 @@ fn extract(bytes: &[u8], target: &Path) -> Result<(), String> {
         } else {
             fs::create_dir_all(destination.parent().ok_or("路径无效")?)
                 .map_err(|e| e.to_string())?;
-            let mut contents = Vec::new();
-            entry
-                .read_to_end(&mut contents)
-                .map_err(|e| e.to_string())?;
-            fs::write(destination, contents).map_err(|e| e.to_string())?;
+            let mut output = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(destination)
+                .map_err(|e| format!("无法解压插件文件：{e}"))?;
+            std::io::copy(&mut entry, &mut output).map_err(|e| e.to_string())?;
         }
     }
     Ok(())
@@ -449,6 +449,30 @@ fn extract(bytes: &[u8], target: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn archive_cannot_overwrite_a_previously_extracted_executable() {
+        let temp = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&temp).unwrap();
+        let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::default(),
+        ));
+        for bytes in [b"original".as_slice(), b"replacement"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o600);
+            archive
+                .append_data(&mut header, "package/worker", bytes)
+                .unwrap();
+        }
+        let bytes = archive.into_inner().unwrap().finish().unwrap();
+        let result = extract(&bytes, &temp);
+        let extracted = fs::read(temp.join("worker")).unwrap();
+        fs::remove_dir_all(temp).unwrap();
+        assert!(result.unwrap_err().contains("无法解压插件文件"));
+        assert_eq!(extracted, b"original");
+    }
+
     #[test]
     fn requires_secure_server_and_npm_layout() {
         assert!(server_url("https://lumo.example").is_ok());

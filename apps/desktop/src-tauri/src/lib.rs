@@ -122,6 +122,10 @@ mod pet_preferences;
 #[cfg(windows)]
 mod windows_pet;
 mod plugin_api;
+mod plugin_background;
+mod plugin_badges;
+#[cfg(unix)]
+mod plugin_agent;
 mod composer_references;
 mod plugin_authorization;
 mod plugin_contract;
@@ -555,6 +559,8 @@ async fn save_workspace(
         let result = saved.map(|projection| {
             let projection_started = std::time::Instant::now();
             let snapshot = projection.as_ref().unwrap_or(&snapshot);
+            app.state::<plugin_background::Processes>().reconcile(snapshot);
+            app.state::<plugin_badges::Badges>().reconcile(&app, snapshot);
             let projections = host_team::role_policy::publish(&host, snapshot)
                 .and_then(|_| task_inbox::execution_sessions_changed(&app, snapshot))
                 .and_then(|_| host.execution_reconcile_completed(snapshot));
@@ -2693,6 +2699,7 @@ fn close_native_runtime(app: &AppHandle) {
     app.state::<diagnostics::Diagnostics>()
         .phase("native_exit", std::time::Instant::now());
     provider_connections::close_all();
+    app.state::<plugin_background::Processes>().shutdown();
     editor_extensions::close_all(app);
     let state = app.state::<Hub>();
     if let Ok(mut terms) = state.terminals.lock() {
@@ -2815,6 +2822,8 @@ pub fn run() {
         .manage(html_preview::Previews::default())
         .manage(editor_extensions::Hosts::default())
         .manage(plugin_api::Grants::default())
+        .manage(plugin_background::Processes::default())
+        .manage(plugin_badges::Badges::default())
         .manage(plugin_surface::Surfaces::default())
         .manage(remote::access::restore(&destination))
         .manage(device_controller::ControllerSockets::default())
@@ -3169,6 +3178,7 @@ pub fn run() {
             host_execution::host_execution_control,
             host_execution::host_execution_guide,
             host_queue::host_queue_list,
+            host_queue::host_queue_read,
             team_collaboration::chat::team_chat_state,
             team_collaboration::chat::team_chat_send,
             team_collaboration::chat::team_chat_read,
@@ -3214,6 +3224,7 @@ pub fn run() {
             host_queue_runtime::host_queue_lease,
             host_queue_runtime::host_queue_snapshot,
             host_queue::host_queue_edit,
+            host_queue::host_queue_take,
             host_queue::host_queue_remove,
             host_queue::host_queue_reorder,
             host_event_head,
@@ -3282,6 +3293,10 @@ pub fn run() {
             plugin_surface::plugin_surface_close,
             plugin_surface::plugin_surface_diagnostic,
             plugin_execution::plugin_execution,
+            plugin_background::plugin_background_process,
+            plugin_background::plugin_background_target,
+            plugin_badges::plugin_sidebar_set_badge,
+            plugin_badges::plugin_sidebar_badges,
             plugin_tool_runtime::plugin_tool_runtime,
             plugin_tool_runtime::plugin_tool_pending,
             figma::plugin_figma,

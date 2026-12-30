@@ -1,7 +1,53 @@
 import type { Root, RootContent } from "hast";
-import { splitMessageMentions } from "@lumo/protocol/message-text";
+import {
+  escapeMentionAttribute,
+  readMentionShortcode,
+  splitMessageMentions,
+} from "@lumo/protocol/message-text";
 import { A2A_MENTION } from "./a2a";
 import type { Message, Snapshot } from "./types";
+
+export function mentionShortcode(id: string, name: string) {
+  return `[@ id="${escapeMentionAttribute(id)}" label="${escapeMentionAttribute(name)}" escaped="true"]`;
+}
+
+export function restoreMentionShortcodes(
+  text: string,
+  ids: string[],
+  candidates: { id: string; name: string }[],
+) {
+  const restored = new Set<string>();
+  const byName = new Map<string, string[]>();
+  for (const id of ids) {
+    const name = candidates.find((item) => item.id === id)?.name;
+    if (name) byName.set(name, [...(byName.get(name) || []), id]);
+  }
+  const names = [...byName.keys()]
+    .filter((name) => byName.get(name)?.length === 1)
+    .sort((a, b) => b.length - a.length)
+    .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const shorts = String.raw`\[@ [^\]]+\]`;
+  const pattern = names.length
+    ? new RegExp(
+        `${shorts}|(^|[\\s(（])@(${names.join("|")})(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}])`,
+        "gu",
+      )
+    : new RegExp(shorts, "g");
+  const value = text.replace(
+    pattern,
+    (match, prefix: string | undefined, name: string | undefined) => {
+      if (!name) {
+        const { id } = readMentionShortcode(match);
+        if (id) restored.add(id);
+        return match;
+      }
+      const [id] = byName.get(name)!;
+      restored.add(id);
+      return `${prefix ?? ""}${mentionShortcode(id, name)}`;
+    },
+  );
+  return { value, unplaced: ids.filter((id) => !restored.has(id)), ids: [...restored] };
+}
 
 export function messageMentionNames(
   message: Pick<Message, "mentionNames" | "mentionIds" | "blocks">,

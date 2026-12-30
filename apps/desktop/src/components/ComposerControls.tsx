@@ -1,9 +1,9 @@
 import { t as translate } from "../lib/i18n";
 import { workspaceResourceFilter } from "../lib/resource-scope";
 import { useShallow } from "zustand/react/shallow";
-import { Button as UiButton, Input as UiInput } from "@lumo/ui";
+import { Button as UiButton, Checkbox, Input as UiInput } from "@lumo/ui";
 import { shouldShowSelectSearch } from "@lumo/ui/select";
-import { useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import {
   Check,
   Hand,
@@ -24,8 +24,14 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Popover } from "./Popover";
 import { Avatar } from "./Avatar";
 import { useHub } from "../lib/store";
-import { availableRoles, roleReadiness } from "../lib/role-mode";
+import {
+  availableRoles,
+  callableRoles,
+  MANUAL_ROLE_MENTION_PREFIX,
+  roleReadiness,
+} from "../lib/role-mode";
 import { call, errorText } from "../lib/bridge";
+import type { useComposerDraft } from "../lib/composer-draft";
 import type { PermissionMode, Resource, Role, Session } from "../lib/types";
 import { openRoleConversation } from "../lib/role-record-actions";
 import { resolveTeamConcurrency, useNextTeamConcurrency } from "../lib/team-concurrency";
@@ -139,10 +145,14 @@ export function PermissionPicker({
 }
 export function RoleDirectory({
   session,
+  draft,
+  onAssign,
   onEdit,
   disabled,
 }: {
   session: Session;
+  draft: ReturnType<typeof useComposerDraft>;
+  onAssign: (roles: Role[]) => void;
   onEdit: (role?: Role) => void;
   disabled?: boolean;
 }) {
@@ -155,14 +165,32 @@ export function RoleDirectory({
     })),
   );
   const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
   const [showConcurrency, setShowConcurrency] = useState(false);
   const pending = useNextTeamConcurrency((s) => s.get(session.id));
   const [open, setOpen] = useState(false);
+  const assigning = useRef(false);
+  const assigned = useSyncExternalStore(draft.subscribe, () =>
+    draft
+      .getDraft()
+      .mentionIds.filter((id) => id.startsWith(MANUAL_ROLE_MENTION_PREFIX))
+      .join("\n"),
+  )
+    .split("\n")
+    .filter(Boolean);
+  const assignedIds = new Set(assigned.map((id) => id.slice(MANUAL_ROLE_MENTION_PREFIX.length)));
   const available = s.roles.filter((r) => !r.archivedAt);
+  const callable = new Set(callableRoles(s.roles, s.detections).map((role) => role.id));
   const automatic = availableRoles(s.roles, s.detections);
   const participants = new Set(session.teamRun?.tasks.map((task) => task.roleId));
   const active = available.filter((role) => participants.has(role.id));
-  const previews = (active.length ? active : available).slice(0, 2);
+  const assignedRoles = available.filter((role) => assignedIds.has(role.id));
+  const previews = (
+    assignedRoles.length ? assignedRoles : active.length ? active : available
+  ).slice(0, 2);
+  const toAssign = available.filter(
+    (role) => selected.includes(role.id) && callable.has(role.id) && !assignedIds.has(role.id),
+  );
   const searchable = shouldShowSelectSearch(available.length);
   const roles = available.filter(
     (role) => !searchable || role.name.toLowerCase().includes(query.toLowerCase()),
@@ -173,17 +201,39 @@ export function RoleDirectory({
       className="role-directory-popover"
       align="end"
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => {
+        if (next) {
+          setQuery("");
+          setSelected([]);
+        }
+        setOpen(next);
+      }}
+      onCloseAutoFocus={(event) => {
+        if (assigning.current) {
+          assigning.current = false;
+          event.preventDefault();
+        }
+      }}
       trigger={
         <UiButton
           type="button"
           className="plain role-directory-trigger"
-          aria-label={translate(
-            "查看角色目录，{0} 个角色可自动调用{1}",
-            "View role directory, {0} characters can be automatically called {1}",
-            automatic.length,
-            pending ? translate("，下轮并发{0}", "Next round, {0}", concurrencyLabel(pending)) : "",
-          )}
+          aria-label={
+            assigned.length
+              ? translate(
+                  "查看角色目录，已指派 {0} 个角色",
+                  "View role directory, {0} roles assigned",
+                  assigned.length,
+                )
+              : translate(
+                  "查看角色目录，{0} 个角色可自动调用{1}",
+                  "View role directory, {0} characters can be automatically called {1}",
+                  automatic.length,
+                  pending
+                    ? translate("，下轮并发{0}", "Next round, {0}", concurrencyLabel(pending))
+                    : "",
+                )
+          }
           title={translate(
             "查看角色目录与并发设置",
             "View role directory and send parallel settings",
@@ -201,35 +251,36 @@ export function RoleDirectory({
             <Sparkles size={14} aria-hidden="true" />
           )}
           <span className="role-directory-label">
-            {pending
-              ? translate(
-                  "下轮并发 · {0}",
-                  "Next Round of Concurrency · {0}",
-                  pending.mode === "custom" ? pending.limit : concurrencyLabel(pending),
-                )
-              : translate("自动协作", "AutoCoordination")}
+            {assigned.length
+              ? translate("手动指派", "Manual assignment")
+              : pending
+                ? translate(
+                    "下轮并发 · {0}",
+                    "Next Round of Concurrency · {0}",
+                    pending.mode === "custom" ? pending.limit : concurrencyLabel(pending),
+                  )
+                : translate("自动协作", "AutoCoordination")}
           </span>
-          {!pending && (
+          {(!pending || assigned.length > 0) && (
             <span className="role-directory-count" aria-hidden="true">
-              {automatic.length}
+              {assigned.length || automatic.length}
             </span>
           )}
         </UiButton>
       }
     >
       <div className="popover-heading">
-        {translate("角色目录", "Role directory")}{" "}
+        {translate("角色目录", "Role directory")}
         <UiButton
           type="button"
-          className="icon-button"
-          title={translate("新建角色", "New role")}
-          disabled={disabled}
+          className="plain role-directory-create"
           onClick={() => {
             setOpen(false);
             onEdit();
           }}
         >
           <Plus size={15} />
+          {translate("新建角色", "New role")}
         </UiButton>
       </div>
       <div className="role-directory-summary">
@@ -272,29 +323,47 @@ export function RoleDirectory({
       <div className="popover-list">
         {roles.map((r) => (
           <div key={r.id} className="role-directory-row">
-            <Avatar avatar={r.avatar} name={r.name} size={28} />
-            <span className="role-directory-identity">
-              <strong>{r.name}</strong>
-              <small>
-                {s.agents.find((a) => a.id === r.agentId)?.name} · {roleReadiness(r, s.detections)}
-              </small>
-              <small>
-                {session.teamRun?.tasks.filter(
-                  (task) => task.roleId === r.id && task.status === "running",
-                ).length || 0}{" "}
-                {translate("项执行中 ·", " running ·")}{" "}
-                {r.execution?.allowedDeviceIds === undefined
-                  ? translate("沿用会话电脑", "Use the session’s computer")
-                  : translate(
-                      "允许 {0} 台协作电脑",
-                      "{0} computers are allowed to collaborate.",
-                      r.execution.allowedDeviceIds.length,
-                    )}
-              </small>
-            </span>
-            {participants.has(r.id) && (
-              <span className="role-directory-status">{translate("已参与", "Participation")}</span>
-            )}
+            <label className="role-directory-select">
+              <Checkbox
+                aria-label={translate("选择角色 {0}", "Select role {0}", r.name)}
+                checked={assignedIds.has(r.id) || selected.includes(r.id)}
+                disabled={disabled || !callable.has(r.id) || assignedIds.has(r.id)}
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  setSelected((ids) =>
+                    checked ? [...ids, r.id] : ids.filter((id) => id !== r.id),
+                  );
+                }}
+              />
+              <Avatar avatar={r.avatar} name={r.name} size={24} />
+              <span className="role-directory-identity">
+                <strong>{r.name}</strong>
+                <small>
+                  {s.agents.find((a) => a.id === r.agentId)?.name} ·{" "}
+                  {roleReadiness(r, s.detections)}
+                </small>
+                <small>
+                  {session.teamRun?.tasks.filter(
+                    (task) => task.roleId === r.id && task.status === "running",
+                  ).length || 0}{" "}
+                  {translate("项执行中 ·", " running ·")}{" "}
+                  {r.execution?.allowedDeviceIds === undefined
+                    ? translate("沿用会话电脑", "Use the session’s computer")
+                    : translate(
+                        "允许 {0} 台协作电脑",
+                        "{0} computers are allowed to collaborate.",
+                        r.execution.allowedDeviceIds.length,
+                      )}
+                </small>
+                {(assignedIds.has(r.id) || participants.has(r.id)) && (
+                  <small>
+                    {assignedIds.has(r.id)
+                      ? translate("已添加到任务", "Added to the task")
+                      : translate("已参与", "Participating")}
+                  </small>
+                )}
+              </span>
+            </label>
             <UiButton
               type="button"
               className="icon-button"
@@ -362,12 +431,30 @@ export function RoleDirectory({
           </p>
         )}
       </div>
-      <small className="popover-footnote">
-        {translate(
-          "Agent 自动调用角色；输入 @ 可直接指派。",
-          "Agent automatically calls the role; enter @ that can be assigned directly.",
-        )}
-      </small>
+      <div className="popover-footer role-directory-footer">
+        <small>
+          {disabled
+            ? translate(
+                "当前任务结束后可手动指派",
+                "Manual assignment is available after the current task",
+              )
+            : translate("勾选角色可手动指派", "Select roles to assign them manually")}
+        </small>
+        <UiButton
+          type="button"
+          className="primary"
+          disabled={disabled || !toAssign.length}
+          onClick={() => {
+            assigning.current = true;
+            setOpen(false);
+            onAssign(toAssign);
+          }}
+        >
+          {toAssign.length
+            ? translate("添加 {0} 个角色", "Add {0} roles", toAssign.length)
+            : translate("添加到任务", "Add to task")}
+        </UiButton>
+      </div>
     </Popover>
   );
   return (

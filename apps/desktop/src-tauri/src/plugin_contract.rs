@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 pub(crate) struct Contract {
     pub api_version: u64,
     pub permissions: Vec<String>,
+    #[cfg(feature = "desktop")]
+    pub process_targets: Vec<String>,
     pub limits: Limits,
 }
 
@@ -23,7 +25,20 @@ pub(crate) struct Limits {
 pub(crate) fn contract() -> &'static Contract {
     static CONTRACT: OnceLock<Contract> = OnceLock::new();
     CONTRACT.get_or_init(|| {
-        serde_json::from_str(include_str!("../../../../packages/protocol/plugin-contract.json"))
-            .expect("bundled plugin contract must be valid")
+        serde_json::from_str(include_str!(
+            "../../../../packages/protocol/plugin-contract.json"
+        ))
+        .expect("bundled plugin contract must be valid")
     })
+}
+
+pub(crate) fn process_asset(name: &str) -> bool {
+    name.strip_prefix("process-")
+        .and_then(|suffix| {
+            suffix
+                .parse::<usize>()
+                .ok()
+                .filter(|index| index.to_string() == suffix)
+        })
+        .is_some()
 }

@@ -35,7 +35,7 @@ const useNavigationOrder = create<{
 
 export function useMainNavigation() {
   const locale = useLocale();
-  const hasTeams = useTeamManagementScopes().length > 0;
+  const canOpenTeamManagement = useTeamManagementScopes().length > 0;
   const plugins = useHub(useShallow((state) => state.plugins));
   const order = useNavigationOrder((state) => state.order);
   const entries = [
@@ -47,7 +47,7 @@ export function useMainNavigation() {
       page: "teams",
       label: t("团队管理", "Team management"),
       icon: UsersRound,
-      hidden: !desktop || !hasTeams,
+      hidden: !desktop || !canOpenTeamManagement,
     },
     { id: "tools", page: "tools", label: t("工具配置", "Tools setup"), icon: SlidersHorizontal },
   ] as const;

@@ -25,6 +25,12 @@ pub struct QueueEntry {
     #[serde(default)]
     pub preparing: bool,
 }
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueEditSource {
+    pub entry: QueueEntry,
+    pub content_version: String,
+}
 pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -235,12 +241,17 @@ pub(crate) enum Mutation {
     Edit {
         message_id: String,
         revision: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        content_version: Option<String>,
         text: String,
         spec: Option<crate::host_queue_runtime::PreparedTurn>,
     },
     Remove {
         message_id: String,
         revision: u64,
+    },
+    Take {
+        message_id: String,
     },
 }
 impl Mutation {
@@ -250,6 +261,7 @@ impl Mutation {
             Self::Schedule { .. } => "queue.schedule",
             Self::Edit { .. } => "queue.edit",
             Self::Remove { .. } => "queue.remove",
+            Self::Take { .. } => "queue.take",
         }
     }
     fn id(&self) -> Result<&str, String> {
@@ -257,7 +269,9 @@ impl Mutation {
             Self::Enqueue { message } | Self::Schedule { message, .. } => message["id"]
                 .as_str()
                 .ok_or_else(|| "队列消息缺少标识".into()),
-            Self::Edit { message_id, .. } | Self::Remove { message_id, .. } => Ok(message_id),
+            Self::Edit { message_id, .. }
+            | Self::Remove { message_id, .. }
+            | Self::Take { message_id } => Ok(message_id),
         }
     }
 }
@@ -350,7 +364,7 @@ pub(crate) fn mutate_on(
                 (message.clone(), "queued", 0, Some("queue.enqueued"))
             }
         }
-        Mutation::Edit { revision, .. } | Mutation::Remove { revision, .. } => {
+        Mutation::Edit { .. } | Mutation::Remove { .. } | Mutation::Take { .. } => {
             let entry = before.as_ref().ok_or("队列消息不存在")?;
             if entry.session_id != session {
                 return Err("队列消息不属于当前会话".into());
@@ -358,11 +372,22 @@ pub(crate) fn mutate_on(
             if entry.status != "queued" {
                 return Err("消息已开始执行或已移除，无法修改".into());
             }
-            if entry.revision != *revision {
-                return Err("队列消息已被其他窗口修改，请重新打开后操作".into());
-            }
-            let mut message = entry.message.clone();
-            if let Mutation::Edit { text, .. } = &mutation {
+            if let Mutation::Edit {
+                text,
+                revision,
+                content_version,
+                ..
+            } = &mutation
+            {
+                // Preparation and reordering can advance the queue revision without editing the message.
+                let unchanged = match content_version {
+                    Some(version) => *version == fingerprint(&entry.message),
+                    None => entry.revision == *revision,
+                };
+                if !unchanged {
+                    return Err("任务正文已被更新，请核对最新内容后再编辑".into());
+                }
+                let mut message = entry.message.clone();
                 if message["pluginPush"].is_object() {
                     return Err("插件事件保留原始内容，可以从队列移除".into());
                 }
@@ -373,8 +398,27 @@ pub(crate) fn mutate_on(
                 validate_message(&message, id)?;
                 (message, "queued", entry.revision + 1, Some("queue.updated"))
             } else {
+                if let Mutation::Remove { revision, .. } = &mutation {
+                    if entry.revision != *revision {
+                        return Err("队列消息已被其他窗口修改，请重新打开后操作".into());
+                    }
+                } else {
+                    if entry.message["pluginPush"].is_object() {
+                        return Err("插件事件保留原始内容，可以从队列移除".into());
+                    }
+                    let leased: bool = tx
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM host_queue_jobs WHERE message_id=?1 AND lease_until>?2)",
+                            params![id, time as i64],
+                            |r| r.get(0),
+                        )
+                        .map_err(database)?;
+                    if leased {
+                        return Err("其他窗口正在编辑此任务".into());
+                    }
+                }
                 (
-                    message,
+                    entry.message.clone(),
                     "removed",
                     entry.revision + 1,
                     Some("queue.removed"),
@@ -457,28 +501,55 @@ pub(crate) fn mutate_on(
         }
     }
     if let Mutation::Edit { spec, .. } = &mutation {
-        let scheduled: bool = tx
+        let scheduled: Option<String> = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM host_queue_jobs WHERE message_id=?1)",
+                "SELECT document FROM host_queue_jobs WHERE message_id=?1",
                 [id],
                 |r| r.get(0),
             )
+            .optional()
             .map_err(database)?;
-        if scheduled {
-            let spec = spec
-                .as_ref()
+        let preparing = before.as_ref().is_some_and(|entry| entry.preparing);
+        if scheduled.is_some() || (preparing && spec.is_some()) {
+            let mut spec = spec
+                .clone()
                 .ok_or("此消息已由宿主管理，需要同时更新执行配置")?;
+            if let Some(document) = &scheduled {
+                // Editing the message keeps the dispatch policy already committed by the host.
+                let previous: crate::host_queue_runtime::PreparedTurn =
+                    serde_json::from_str(document).map_err(database)?;
+                spec.immediate = previous.immediate;
+                spec.allow_failure = previous.allow_failure;
+            }
             let used:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_commands WHERE command_id=?1) OR EXISTS(SELECT 1 FROM host_queue_jobs WHERE message_id<>?2 AND json_extract(document,'$.request.runId')=?1)",params![spec.request.run_id,id],|r|r.get(0)).map_err(database)?;
             if used {
                 return Err("此运行标识已存在，请重新准备任务".into());
             }
-            let changed=tx.execute(
-                "UPDATE host_queue_jobs SET document=?2 WHERE message_id=?1 AND state='pending'",
-                params![id, serde_json::to_string(spec).map_err(database)?],
-            )
-            .map_err(database)?;
+            let changed = tx
+                .execute(
+                    "INSERT INTO host_queue_jobs(message_id,document,priority) VALUES(?1,?2,?3)
+                    ON CONFLICT(message_id) DO UPDATE SET document=excluded.document WHERE state='pending'",
+                    params![id, serde_json::to_string(&spec).map_err(database)?, i64::from(spec.immediate)],
+                )
+                .map_err(database)?;
             if changed != 1 {
                 return Err("任务已开始执行，无法修改".into());
+            }
+            if scheduled.is_none() {
+                tx.execute(
+                    "INSERT INTO host_queue_sessions(session_id,paused) VALUES(?1,0) ON CONFLICT(session_id) DO NOTHING",
+                    [session],
+                ).map_err(database)?;
+                if spec.immediate {
+                    tx.execute(
+                        "UPDATE host_queue_sessions SET paused=0,reason=NULL WHERE session_id=?1",
+                        [session],
+                    )
+                    .map_err(database)?;
+                    records.push(event(
+                        tx, command, session, "queue.resumed", json!({"paused":false}), time,
+                    )?);
+                }
             }
         }
     }
@@ -547,6 +618,34 @@ pub async fn host_queue_list(state: State<'_, crate::Hub>) -> Result<Vec<QueueEn
         .await
         .map_err(database)?
 }
+pub(crate) fn read_edit_source(
+    store: &HostStore,
+    session: &str,
+    id: &str,
+) -> Result<Option<QueueEditSource>, String> {
+    valid(session, "会话标识")?;
+    valid(id, "队列消息标识")?;
+    let mut db = store.connection()?;
+    let tx = db.transaction().map_err(database)?;
+    Ok(entry_query(&tx, id)?
+        .filter(|entry| entry.session_id == session && entry.status == "queued")
+        .map(|entry| QueueEditSource {
+            content_version: fingerprint(&entry.message),
+            entry,
+        }))
+}
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn host_queue_read(
+    state: State<'_, crate::Hub>,
+    session_id: String,
+    message_id: String,
+) -> Result<Option<QueueEditSource>, String> {
+    let store = state.host.clone();
+    tauri::async_runtime::spawn_blocking(move || read_edit_source(&store, &session_id, &message_id))
+        .await
+        .map_err(database)?
+}
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub async fn host_queue_enqueue(
@@ -595,22 +694,46 @@ pub async fn host_queue_edit(
     session_id: String,
     message_id: String,
     revision: u64,
+    content_version: Option<String>,
     text: String,
     spec: Option<crate::host_queue_runtime::PreparedTurn>,
 ) -> Result<QueueEntry, String> {
-    execute(
-        app,
+    let entry = execute(
+        app.clone(),
         state,
         command_id,
-        session_id,
+        session_id.clone(),
         Mutation::Edit {
             message_id,
             revision,
+            content_version,
             text,
             spec,
         },
     )
-    .await
+    .await?;
+    crate::host_queue_runtime::start(app, session_id);
+    Ok(entry)
+}
+#[cfg(feature = "desktop")]
+#[tauri::command]
+pub async fn host_queue_take(
+    app: AppHandle,
+    state: State<'_, crate::Hub>,
+    command_id: String,
+    session_id: String,
+    message_id: String,
+) -> Result<QueueEntry, String> {
+    let entry = execute(
+        app.clone(),
+        state,
+        command_id,
+        session_id.clone(),
+        Mutation::Take { message_id },
+    )
+    .await?;
+    crate::host_queue_runtime::start(app, session_id);
+    Ok(entry)
 }
 #[cfg(feature = "desktop")]
 #[tauri::command]
@@ -748,6 +871,7 @@ mod tests {
             Mutation::Edit {
                 message_id: id.into(),
                 revision,
+                content_version: None,
                 text: text.into(),
                 spec: None,
             },

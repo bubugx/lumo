@@ -16,7 +16,8 @@ import {
 } from "@lumo/protocol/team-collaboration";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
 import { connection } from "./connection";
-import { Action, Pressable, ThemedTextInput } from "./MobileControls";
+import { Action, Pressable } from "./MobileControls";
+import { FieldInput } from "./MobileFormControls";
 import Ionicons from "./MobileIcon";
 import { connectionMessage, localize } from "./mobile-copy";
 import { createThemedStyles, useMobileTheme } from "./mobile-theme";
@@ -139,6 +140,7 @@ function DeliveryArtifact({
 export function MemberTeamTasks({
   deviceId,
   connected,
+  visible,
   deliveryAvailable,
   version,
   personalTask,
@@ -148,6 +150,7 @@ export function MemberTeamTasks({
 }: {
   deviceId: string;
   connected: boolean;
+  visible: boolean;
   deliveryAvailable: boolean;
   version?: number;
   personalTask?: TaskInboxItem;
@@ -217,20 +220,25 @@ export function MemberTeamTasks({
       if (teamId && teamId !== next.team?.id) setTeamId(next.team?.id || "");
       if (refresh && taskId) setChange((value) => value + 1);
     } catch (error) {
-      if (active.current && sequence === readSequence.current)
+      if (
+        active.current &&
+        sequence === readSequence.current &&
+        (refresh || !page || switchingTeam || loadedScope !== scope)
+      )
         setError(connectionMessage((error as Error).message));
     } finally {
       if (active.current && sequence === readSequence.current) setInitialLoading(false);
     }
   }
   useEffect(() => {
+    if (!visible) return;
     void load();
     return () => {
       readSequence.current++;
     };
-  }, [connected, deviceId, teamId, offset, filter, version, change]);
+  }, [visible, connected, deviceId, teamId, offset, filter, version, change]);
   useEffect(() => {
-    if (!taskId || !connected) return;
+    if (!visible || !taskId || !connected) return;
     let current = true;
     void connection
       .requestToDevice<RemoteCollaborationTask>(deviceId, "member_team_task_get", { id: taskId })
@@ -244,8 +252,7 @@ export function MemberTeamTasks({
       })
       .catch((error: Error) => {
         if (!current) return;
-        setDetail(undefined);
-        setError(connectionMessage(error.message));
+        if (detail?.task.id !== taskId) setError(connectionMessage(error.message));
       })
       .finally(() => {
         if (current) setTaskLoading(false);
@@ -253,7 +260,7 @@ export function MemberTeamTasks({
     return () => {
       current = false;
     };
-  }, [connected, deviceId, taskId, version, change]);
+  }, [visible, connected, deviceId, taskId, version, change]);
 
   useEffect(() => {
     if (Platform.OS === "web" && form) {
@@ -605,7 +612,7 @@ export function MemberTeamTasks({
               {field.label}
               {field.optional && <Text style={s.muted}>{localize("（可选）", " (optional)")}</Text>}
             </Text>
-            <ThemedTextInput
+            <FieldInput
               accessibilityLabel={field.label}
               placeholder={
                 field.key === "code" ? localize("粘贴邀请码", "Paste invitation code") : undefined

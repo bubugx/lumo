@@ -4,15 +4,28 @@
   .mention-tag();
 }
 
+.rich-editor {
+  outline: none !important;
+  box-shadow: none !important;
+}
 .rich-editor .tiptap {
   min-height: 76px;
   max-height: 250px;
   overflow: auto;
   padding: 13px 10px 10px;
-  outline: none;
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.rich-editor .tiptap:focus,
+.rich-editor .tiptap:focus-visible,
+.rich-editor .tiptap.ProseMirror-focused {
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
 }
 .rich-editor .tiptap p {
   margin: 0 0 6px;

@@ -31,8 +31,17 @@ export const composer: typeof Contract.composer = {
 export const notifications: typeof Contract.notifications = {
   send: (args) => request("notifications.send", args),
 };
+export const sidebar: typeof Contract.sidebar = {
+  setBadge: (count) => request("sidebar.setBadge", { count }),
+};
 export const concierge: typeof Contract.concierge = {
   push: (args) => request("concierge.push", args),
+};
+export const backgroundProcess: typeof Contract.backgroundProcess = {
+  start: () => request("process.start"),
+  status: () => request("process.status"),
+  stop: () => request("process.stop"),
+  write: (text) => request("process.write", { text }),
 };
 export const figma: typeof Contract.figma = {
   status: () => request("figma.status"),

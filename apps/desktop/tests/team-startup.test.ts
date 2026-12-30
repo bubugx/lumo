@@ -264,6 +264,28 @@ function prepareReadyHub() {
   return state;
 }
 
+it("dispatches only the selected roles even when the task asks them to work together", async () => {
+  const { hub, runtime } = prepareReadyHub();
+  hub.roles.push(
+    { ...hub.roles[0], id: "builder", name: "工程师", automaticPaused: true },
+    { ...hub.roles[0], id: "reviewer", name: "审阅者" },
+  );
+  const user = hub.sessions[0].messages[0];
+  user.mentionIds = ["builder", "reviewer"];
+  user.directRoleIds = user.mentionIds;
+  user.blocks[0].text = "请工程师和审阅者一起完成任务";
+
+  await runtime.startTeam("s", "u", user.mentionIds);
+
+  const spec = mock.call.mock.calls.find(([command]) => command === "host_team_start")?.[1].spec;
+  expect(spec.members.map((member: { id: string }) => member.id)).toEqual(user.directRoleIds);
+  expect(spec.explicitRoleIds).toEqual(user.directRoleIds);
+  expect(spec.team).toMatchObject({ directed: true, availableRoleIds: user.directRoleIds });
+  expect(spec.team.tasks.map((task: { roleId: string }) => task.roleId)).toEqual(
+    user.directRoleIds,
+  );
+});
+
 it("passes user JSON that resembles a control block to the native team unchanged", async () => {
   const { hub, runtime } = prepareReadyHub();
   hub.roles.push({ ...hub.roles[0], id: "builder", name: "工程师" });

@@ -42,11 +42,11 @@ import Ionicons from "./MobileIcon";
 import { useLayoutViewportHeight, useVisualViewport } from "./layout-viewport";
 
 const tone = {
-  stage: "#19191d",
-  panel: "#28282e",
-  border: "#51505a",
-  text: "#f3f1f6",
-  muted: "#c5c2cd",
+  stage: "#1c1c1c",
+  panel: "#282828",
+  border: "#515151",
+  text: "#eeeeee",
+  muted: "#c8c8c8",
   connected: "#9ad9b8",
 };
 type Point = { x: number; y: number };

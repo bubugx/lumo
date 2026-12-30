@@ -254,7 +254,13 @@ export function ComputerConversation({
   const historyTop = useRef<HTMLDivElement>(null);
   const historyRequest = useRef<Promise<boolean> | undefined>(undefined);
   const [loading, setLoading] = useState(!!target.sessionId);
-  const [queueEdit, setQueueEdit] = useState<{ id: string; revision: number; text: string }>();
+  const [queueEdit, setQueueEdit] = useState<{
+    id: string;
+    revision: number;
+    contentVersion?: string;
+    text: string;
+  }>();
+  const [queueEditError, setQueueEditError] = useState("");
   const operating = useRef(false);
   const layout = useConversationScroll(
     computerObjectId(deviceId, target.sessionId),
@@ -1127,17 +1133,23 @@ export function ComputerConversation({
                   editTitle={translate("编辑队列任务", "Edit Queue Task")}
                   onEdit={(item) =>
                     void perform("queue-read", async () => {
-                      const result = await computerRequest<{ text: string }>(
-                        deviceId,
-                        "manage_queue",
-                        {
-                          sessionId: target.sessionId,
-                          messageId: item.id,
-                          revision: item.revision,
-                          action: "read",
-                        },
-                      );
-                      setQueueEdit({ id: item.id, revision: item.revision, text: result.text });
+                      const result = await computerRequest<{
+                        text: string;
+                        revision?: number;
+                        contentVersion?: string;
+                      }>(deviceId, "manage_queue", {
+                        sessionId: target.sessionId,
+                        messageId: item.id,
+                        revision: item.revision,
+                        action: "read",
+                      });
+                      setQueueEdit({
+                        id: item.id,
+                        revision: result.revision ?? item.revision,
+                        contentVersion: result.contentVersion,
+                        text: result.text,
+                      });
+                      setQueueEditError("");
                     })
                   }
                   onSend={(item) =>
@@ -1429,6 +1441,7 @@ export function ComputerConversation({
                 value={queueEdit.text}
                 onChange={(event) => setQueueEdit({ ...queueEdit, text: event.target.value })}
               />
+              {queueEditError && <MessageFeedback>{queueEditError}</MessageFeedback>}
               <div className="modal-actions">
                 <Button className="secondary" onClick={() => setQueueEdit(undefined)}>
                   {translate("取消", "Cancel")}
@@ -1438,13 +1451,20 @@ export function ComputerConversation({
                   disabled={!online || !!pending || !queueEdit.text.trim()}
                   onClick={() =>
                     void perform("queue-edit", async () => {
-                      await computerRequest(deviceId, "manage_queue", {
-                        sessionId: target.sessionId,
-                        messageId: queueEdit.id,
-                        revision: queueEdit.revision,
-                        text: queueEdit.text,
-                        action: "edit",
-                      });
+                      setQueueEditError("");
+                      try {
+                        await computerRequest(deviceId, "manage_queue", {
+                          sessionId: target.sessionId,
+                          messageId: queueEdit.id,
+                          revision: queueEdit.revision,
+                          contentVersion: queueEdit.contentVersion,
+                          text: queueEdit.text,
+                          action: "edit",
+                        });
+                      } catch (error) {
+                        setQueueEditError(errorText(error));
+                        return;
+                      }
                       setQueueEdit(undefined);
                       await update();
                     })

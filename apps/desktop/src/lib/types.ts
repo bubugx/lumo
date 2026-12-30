@@ -214,6 +214,7 @@ export interface SendOptions {
   commands?: import("./commands").AgentCommand[];
   sessionId?: string;
   mentionIds?: string[];
+  directRoleAssignment?: boolean;
   contextIds?: string[];
 }
 export interface ScheduledTask {
@@ -338,6 +339,7 @@ export interface Message {
   teamTaskTitle?: string;
   mentionNames?: string[];
   mentionIds?: string[];
+  directRoleIds?: string[];
   sessionAssignment?: {
     sourceSessionId: string;
     sessionIds: string[];
@@ -472,6 +474,7 @@ export interface Plugin {
   path: string;
   enabled: boolean;
   settings?: {
+    allowBackgroundProcess?: boolean;
     backgroundOnly?: boolean;
     backgroundOnlyRevision?: string;
   };
@@ -483,6 +486,7 @@ export interface Plugin {
     minimumClientVersion?: string;
     description: string;
     permissions: string[];
+    backgroundProcess?: Record<string, string>;
     icon?: string;
     panel?: string;
     entry?: string;

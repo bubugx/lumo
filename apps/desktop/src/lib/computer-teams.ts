@@ -12,7 +12,7 @@ import { computerReference } from "./computer-identity";
 import { computerRequest, useComputerConnection, useComputerWorkspace } from "./computer-workspace";
 import { devices } from "./devices";
 import { t } from "./i18n";
-import { teamsWithAccess, useTeamCollaboration } from "./team-collaboration";
+import { useTeamCollaboration } from "./team-collaboration";
 
 export const TeamComputer = createContext<string | undefined>(undefined);
 export const useTeamComputer = () => useContext(TeamComputer);
@@ -130,7 +130,7 @@ export function useComputerTeam(deviceId?: string, watch = true) {
 }
 
 export function useTeamManagementScopes() {
-  const local = useTeamCollaboration((state) => teamsWithAccess(state.snapshot).length > 0);
+  const localEnabled = useTeamCollaboration((state) => state.snapshot.enabled);
   const computers = useComputerWorkspace((state) => state.computers);
   const remote = useSyncExternalStore(devices.subscribe, () =>
     JSON.stringify(
@@ -149,7 +149,7 @@ export function useTeamManagementScopes() {
     ),
   );
   const ids: string[] = JSON.parse(remote);
-  return local ? ["local", ...ids] : ids;
+  return localEnabled ? ["local", ...ids] : ids;
 }
 
 export function sourceTeamTaskId(id: string | undefined, deviceId?: string) {

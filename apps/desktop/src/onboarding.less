@@ -811,11 +811,33 @@
   color: var(--text-secondary);
   margin: 10px 0;
 }
-.import-result > p {
+.import-result-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.import-result > p,
+.import-result-row > p {
   display: flex;
   align-items: center;
   gap: 5px;
   margin: 5px 0;
+}
+.import-result-row > p {
+  min-width: 0;
+}
+.import-result-row > p > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.import-result-row > p > svg,
+.import-result-row > button {
+  flex-shrink: 0;
+}
+.import-result-row > button {
+  white-space: nowrap;
 }
 .settings-tabs > .import-agent-entry {
   margin-top: 22px;

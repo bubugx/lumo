@@ -42,10 +42,161 @@ export async function verifyMobileComposerInteractions({
   };
   const digest = (buffer) => createHash("sha256").update(buffer).digest("hex");
   try {
+    const project = page.getByTestId("mobile-composer-project");
+    const projectLabel = project.getByTestId("mobile-composer-project-name");
+    const projectTooltip = page.getByRole("tooltip");
+    const projectName = useHub
+      .getState()
+      .workspaces.find((item) => item.id === "composer-long-project").name;
+    const settings = button("任务配置");
+    const menu = page.getByRole("dialog", { name: "选择面板", exact: true });
+    const toolbarButtons = [
+      "会话模式",
+      "添加文件或图片",
+      "引用内容或电脑",
+      "插入命令",
+      "任务配置",
+    ].map(button);
+    const toolbarBounds = () => Promise.all(toolbarButtons.map((item) => item.boundingBox()));
+    const showProjectTooltip = async () => {
+      await button(`查看完整名称：${projectName}`).tap();
+      await projectTooltip.getByText(projectName, { exact: true }).waitFor();
+      const { width, height } = page.viewportSize();
+      const box = await projectTooltip.boundingBox();
+      assert(box && box.x >= 0 && box.y >= 0);
+      assert(box.x + box.width <= width && box.y + box.height <= height);
+      await page
+        .getByTestId("mobile-composer-project-tooltip-backdrop")
+        .tap({ position: { x: 4, y: 4 } });
+      await projectTooltip.waitFor({ state: "detached" });
+      await menu.waitFor({ state: "hidden" });
+    };
+    const viewports = [
+      { width: 320, height: 852 },
+      { width: 393, height: 852 },
+      { width: 844, height: 390 },
+    ];
+    await menu.waitFor({ state: "hidden" });
+    await toolbarButtons[0].waitFor();
+    await project.waitFor({ state: "detached" });
+    assert.equal(await dock.getByText("无项目", { exact: true }).count(), 0);
+    await shot("composer-no-project");
+    const toolbarWithoutProject = [];
+    for (const viewport of viewports) {
+      await page.setViewportSize(viewport);
+      toolbarWithoutProject.push(await toolbarBounds());
+    }
+    await page.setViewportSize(viewports[1]);
+    await settings.click();
+    await menu.getByRole("button", { name: "选择项目", exact: true }).click();
+    await menu.getByText(projectName, { exact: true }).click();
+    await menu.getByRole("button", { name: "关闭选择", exact: true }).click();
+    await menu.waitFor({ state: "hidden" });
+    for (const [index, viewport] of viewports.entries()) {
+      await page.setViewportSize(viewport);
+      const bounds = await dock.boundingBox();
+      const chosen = await project.boundingBox();
+      const toolbar = await toolbarBounds();
+      assert(chosen.x + chosen.width <= toolbar[0].x && chosen.width <= 96);
+      for (const [i, item] of toolbar.entries()) {
+        assert(Math.abs(item.width - toolbarWithoutProject[index][i].width) < 1);
+        assert(item.x + item.width <= bounds.x + bounds.width);
+      }
+      assert(
+        await projectLabel.evaluate((node) => {
+          const css = getComputedStyle(node);
+          return (
+            css.textOverflow === "ellipsis" &&
+            node.clientWidth >= 24 &&
+            node.scrollWidth > node.clientWidth
+          );
+        }),
+      );
+      await shot(`composer-long-project-${viewport.width}`);
+      await showProjectTooltip();
+    }
+    await page.setViewportSize(viewports[1]);
+    await button(`选择项目：${projectName}`).tap();
+    await menu.getByText("QA", { exact: true }).tap();
+    await menu.waitFor({ state: "hidden" });
+    await button("选择项目：QA").tap();
+    assert.equal(await projectTooltip.count(), 0);
+    await menu.getByText("无项目", { exact: true }).click();
+    await menu.waitFor({ state: "hidden" });
+    await project.waitFor({ state: "detached" });
+    pass(
+      "320、393 和 844 像素下首行项目名称省略时可轻触查看全名，文件夹可打开选择器，短名称直接打开选择器",
+    );
+
+    await button("切换会话").click();
+    await button("打开会话：会话 A 结构缓存").click();
+    await button("关闭会话列表").waitFor({ state: "detached" });
+    await showProjectTooltip();
+    assert.equal(await button(`选择项目：${projectName}`).count(), 0);
+    pass("已有会话也可轻触省略的名称查看完整项目名");
+
     await button("切换会话").click();
     await button("打开会话：会话 B 独立内容").click();
     await page.getByText("会话 B 的独立答复", { exact: true }).waitFor();
     await button("关闭会话列表").waitFor({ state: "detached" });
+    for (const [width, colorScheme] of [
+      [320, "dark"],
+      [393, "light"],
+    ]) {
+      await page.setViewportSize({ width, height: 852 });
+      await page.emulateMedia({ colorScheme });
+      await input.fill("核对发布记录");
+      const small = await input.boundingBox();
+      const measured = await input.evaluate((node) => {
+        const style = getComputedStyle(node);
+        const field = node.getBoundingClientRect();
+        const parent = node.parentElement.getBoundingClientRect();
+        return {
+          border: style.borderTopWidth,
+          outline: style.outlineStyle,
+          shadow: style.boxShadow,
+          background: style.backgroundColor,
+          overflow: style.overflowY,
+          offset: field.left - parent.left,
+          remaining: parent.right - field.right,
+        };
+      });
+      assert.deepEqual(measured, {
+        border: "0px",
+        outline: "none",
+        shadow: "none",
+        background: "rgba(0, 0, 0, 0)",
+        overflow: "hidden",
+        offset: 0,
+        remaining: 0,
+      });
+      assert.equal(small.height, 44);
+      const voice = await button("语音输入").boundingBox();
+      const send = await button("发送消息").boundingBox();
+      assert(voice.y >= small.y + small.height && voice.x + voice.width <= send.x);
+      assert.equal(send.x + send.width, small.x + small.width);
+      assert.equal(voice.y + voice.height, send.y + send.height);
+      await input.blur();
+      await page.mouse.click(small.x + 12, voice.y + voice.height / 2);
+      assert(await input.evaluate((node) => document.activeElement === node));
+      await input.fill("核对发布记录\n确认相关任务\n汇总修改结果");
+      assert((await input.boundingBox()).height > small.height);
+      assert((await input.boundingBox()).height < 132);
+      await input.fill("核对发布记录并确认相关任务。\n".repeat(15));
+      assert.equal((await input.boundingBox()).height, 132);
+      assert(
+        await input.evaluate((node) => {
+          node.scrollTop = node.scrollHeight;
+          const canScroll = getComputedStyle(node).overflowY === "auto" && node.scrollTop > 0;
+          node.scrollTop = 0;
+          return canScroll;
+        }),
+      );
+      await shot(`composer-max-height-${width}`);
+      await input.fill("");
+      assert.equal((await input.boundingBox()).height, small.height);
+    }
+    pass("正文占满整行，右下角按钮与正文分行，左侧空白可聚焦，输入区 44–132 像素自适应");
     const baseline = await dock.boundingBox();
     await input.fill("@");
     await panel.waitFor();

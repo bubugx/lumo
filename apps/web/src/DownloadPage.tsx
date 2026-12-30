@@ -469,8 +469,8 @@ export default function DownloadPage({ mobileOnly = false }) {
                 </li>
                 <li>
                   {t(
-                    "在手机上点「连接电脑 → 扫码连接」，允许使用相机并扫描电脑上的二维码。",
-                    "Tap Connect a computer, choose Scan to connect, allow camera access and scan the code on your computer.",
+                    "在手机上打开「设备」，点「扫码连接」并允许使用相机，然后扫描电脑上的二维码。已配对过其他电脑时，点「添加设备」。",
+                    "On your phone, open Devices, tap Scan to connect, and allow camera access to scan the code. If you have already paired a computer, tap Add device.",
                   )}
                 </li>
                 <li>

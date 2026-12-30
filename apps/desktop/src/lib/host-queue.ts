@@ -22,6 +22,8 @@ export type QueueEntry = {
   updatedAt: number;
   preparing?: boolean;
 };
+export type QueueEditSource = { entry: QueueEntry; contentVersion: string };
+export type QueueEditBase = { message: Message; revision: number; contentVersion?: string };
 export type QueueSnapshot = {
   cursor: number;
   entries: QueueEntry[];

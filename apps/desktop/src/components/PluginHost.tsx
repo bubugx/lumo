@@ -607,6 +607,7 @@ export const PluginHost = memo(function PluginHost({
     plugin.panelHtml,
     plugin.assetsDeferred,
     plugin.manifest.version,
+    plugin.settings?.allowBackgroundProcess,
     plugin.enabled,
     runtimeOnly,
     runtimeGeneration,

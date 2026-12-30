@@ -613,11 +613,24 @@ pub(crate) async fn plugin_concierge_push(
     plugin_id: String,
     request: PushRequest,
 ) -> Result<PushReceipt, String> {
+    push_desktop(app, plugin_id, request, None).await
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) async fn push_desktop(
+    app: AppHandle,
+    plugin_id: String,
+    request: PushRequest,
+    background_process: Option<String>,
+) -> Result<PushReceipt, String> {
     let next = app.clone();
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let hub = next.state::<crate::Hub>();
         let _lock = hub.save_lock.blocking_lock();
         let snapshot = crate::host_snapshot::load_compact(&hub.file, &hub.host)?;
+        if let Some(release) = background_process {
+            crate::plugin_background::authorize_origin(&snapshot, &plugin_id, &release)?;
+        }
         let hub_file = hub.file.clone();
         let root = hub_file.parent().ok_or("应用目录不可用")?;
         execute(&hub.host, snapshot, &plugin_id, request, root, |id| {

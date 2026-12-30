@@ -22,7 +22,7 @@ import {
   sessionMentionName,
   sessionMentionSource,
 } from "../lib/session-mentions";
-import { callableRoles } from "../lib/role-mode";
+import { callableRoles, MANUAL_ROLE_MENTION_PREFIX } from "../lib/role-mode";
 import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
 import {
   listWorkflows,
@@ -94,7 +94,13 @@ import {
 import { devices } from "../lib/devices";
 import { projectTeam, type TeamView } from "../lib/host-team";
 import { referenceBlock } from "../lib/text-references";
+import { diagnostic } from "../lib/diagnostics";
 const RoleForm = lazyView(() => import("./Management").then((m) => ({ default: m.RoleForm })));
+const manualRoleTokens = new RegExp(`\\[@ id="${MANUAL_ROLE_MENTION_PREFIX}[^\\]]+\\]`, "g");
+
+function hasTaskText(text: string) {
+  return !!text.replace(manualRoleTokens, "").trim();
+}
 
 function ConversationDraftEditor({
   draft,
@@ -157,7 +163,7 @@ function ConversationDraftAction({
   onStop: () => void;
   onSubmit: () => void;
 }) {
-  const hasText = useSyncExternalStore(draft.subscribe, () => !!draft.getDraft().text.trim());
+  const hasText = useSyncExternalStore(draft.subscribe, () => hasTaskText(draft.getDraft().text));
   const canSubmit = (hasText || hasOtherInput) && !submitting && !blocked;
   const showStop = busy && !canSubmit && !submitting;
   const label = showStop
@@ -600,11 +606,12 @@ export const Conversation = memo(function Conversation({
   };
   const submitDraft = async (override?: string, voiceSubmission = false) => {
     if (sendingDrafts.current.has(draftOwner)) return;
+    const submittedAt = performance.now();
     const draft = getDraft();
     const input = override ?? draft.text;
     const { mentionIds } = draft;
     if (
-      (!input.trim() && !hasAttachments && !references.length) ||
+      (!hasTaskText(input) && !hasAttachments && !references.length) ||
       importing ||
       pendingDesignReferences.length
     )
@@ -802,6 +809,28 @@ export const Conversation = memo(function Conversation({
             textReferences: references,
             onAccepted: () => {
               accepted = true;
+              const current = useHub.getState();
+              if (
+                !currentView.current.hidden &&
+                (embedded || current.activeSession === target.id) &&
+                current.sessions.find((item) => item.id === target.id)?.messages.at(-1)?.id ===
+                  clientMessageId
+              ) {
+                if (!layout.atBottom && session?.id === target.id) layout.bottom();
+                if (desktop)
+                  requestAnimationFrame(() => {
+                    if (
+                      conversationRef.current?.querySelector(
+                        `article.message[data-message-id="${CSS.escape(clientMessageId)}"]`,
+                      )
+                    )
+                      diagnostic(
+                        "native_ok",
+                        "composer_send_row_ready",
+                        performance.now() - submittedAt,
+                      );
+                  });
+              }
               if (collaborationTarget) clearCollaborationTarget(target.id);
               updateDraft((current) =>
                 current === draft ? { text: "", mentionIds: [] } : current,
@@ -1199,14 +1228,28 @@ export const Conversation = memo(function Conversation({
                   team={
                     session?.mode === "team" ? (
                       <RoleDirectory
+                        key={session.id}
                         session={session}
-                        disabled={busy}
+                        draft={draftStore}
+                        disabled={busy || canSteer || submitting}
+                        onAssign={(roles) => {
+                          for (const role of roles) {
+                            editorRef.current?.insertMention(
+                              MANUAL_ROLE_MENTION_PREFIX + role.id,
+                              role.name,
+                              "end",
+                            );
+                          }
+                        }}
                         onEdit={(r) =>
                           setEditing(
                             r || {
                               id: uid(),
                               name: "",
-                              agentId: agent?.id || "",
+                              agentId:
+                                installed.find((item) => item.id === agent?.id)?.id ||
+                                installed[0]?.id ||
+                                "",
                               profileId: "",
                               identity: "",
                               color: "#7b7b7b",

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { PNG } from "pngjs";
 
 export async function verifyMobileModelSettings({ page, useHub, smoke, output, send }) {
   const evidence = { passed: false, checks: [], screenshots: [] };
@@ -17,10 +18,7 @@ export async function verifyMobileModelSettings({ page, useHub, smoke, output, s
     const drawer = page.getByRole("dialog", { name: "会话列表", exact: true });
     await drawer.getByRole("button", { name: `在项目 ${name} 中新建会话`, exact: true }).click();
     await drawer.waitFor({ state: "hidden" });
-    await page
-      .getByRole("button", { name: "选择项目", exact: true })
-      .getByText(name, { exact: true })
-      .waitFor();
+    await page.getByTestId("mobile-composer-project-name").filter({ hasText: name }).waitFor();
   };
   const capture = async (name) => {
     await page.waitForTimeout(250);
@@ -132,6 +130,63 @@ export async function verifyMobileModelSettings({ page, useHub, smoke, output, s
       .waitFor();
     await capture("mobile-reasoning-selected");
     await click("访问权限");
+    const backButton = settings.getByRole("button", { name: "返回任务配置", exact: true });
+    const permissionLabels = [
+      "请求批准",
+      "按 Agent 的严格审批模式执行",
+      "自动审批",
+      "常规项目操作自动通过，越界操作请求批准",
+      "完全访问",
+      "允许 Agent 自主操作文件和网络",
+    ];
+    for (const viewport of [
+      { width: 320, height: 740 },
+      { width: 393, height: 852 },
+      { width: 844, height: 390 },
+    ]) {
+      await page.setViewportSize(viewport);
+      const [title, backTarget, closeButton, arrowColor, ...labels] = await Promise.all([
+        settings.getByRole("heading", { name: "访问权限", exact: true }).boundingBox(),
+        backButton.boundingBox(),
+        settings.getByRole("button", { name: "关闭选择", exact: true }).boundingBox(),
+        backButton.evaluate(async (button) => {
+          const icon = button.firstElementChild;
+          const { color, fontSize, fontFamily } = getComputedStyle(icon);
+          await document.fonts.load(`${fontSize} ${fontFamily}`, icon.textContent);
+          return color.match(/\d+/g).slice(0, 3).map(Number);
+        }),
+        ...permissionLabels.map((label) =>
+          settings.getByText(label, { exact: true }).boundingBox(),
+        ),
+      ]);
+      assert(title && backTarget && closeButton);
+      const arrow = PNG.sync.read(await backButton.screenshot());
+      let firstArrowPixel = Infinity;
+      for (let index = 0; index < arrow.data.length; index += 4) {
+        if (
+          arrowColor.every((channel, offset) => Math.abs(arrow.data[index + offset] - channel) < 20)
+        ) {
+          firstArrowPixel = Math.min(firstArrowPixel, (index / 4) % arrow.width);
+        }
+      }
+      const arrowLeft = backTarget.x + (firstArrowPixel * backTarget.width) / arrow.width;
+      assert(
+        labels.every((label) => label && Math.abs(arrowLeft - label.x) <= 1),
+        `Permission alignment at ${viewport.width}px: arrow ${arrowLeft}, labels ${labels.map((label) => label?.x).join(", ")}`,
+      );
+      assert(
+        backTarget.width >= 44 &&
+          backTarget.height >= 44 &&
+          backTarget.x >= 0 &&
+          backTarget.x + backTarget.width <= title.x + 1,
+      );
+      assert(closeButton.x + closeButton.width <= viewport.width);
+      await capture(`mobile-permission-alignment-${viewport.width}`);
+    }
+    await page.setViewportSize({ width: 393, height: 852 });
+    await backButton.click({ position: { x: 4, y: 22 } });
+    await click("访问权限");
+    pass("访问权限弹窗在窄屏、竖屏和横屏保持返回箭头、选项和说明左对齐，返回按钮边缘可点击");
     await settings.getByText("自动审批", { exact: true }).click();
     await page.mouse.click(8, 65);
     await newInProject("移动测试项目 A");

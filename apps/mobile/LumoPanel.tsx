@@ -1,17 +1,9 @@
 import { NavigationModal } from "./NavigationModal";
 import { localize } from "./mobile-copy";
-import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-  Animated,
-  KeyboardAvoidingView,
-  PanResponder,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-  type ViewStyle,
-} from "react-native";
+import React, { useState } from "react";
+import { MobileActionSheetPanel } from "./MobileActionSheet";
+import { compactControl, mobilePanelText } from "./mobile-control-size";
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   lumoWorkNeedsAttention,
@@ -32,7 +24,6 @@ export type LumoMessagePanel = "discussion" | "execution";
 export function LumoPanel({
   panel,
   onPanel,
-  reduceMotion,
   state,
   work,
   error,
@@ -46,7 +37,6 @@ export function LumoPanel({
 }: {
   panel?: "work" | "settings" | LumoMessagePanel;
   onPanel: (value?: "work" | "settings") => void;
-  reduceMotion: boolean;
   state: ConnectionState;
   work: LumoWork[];
   error: string;
@@ -62,69 +52,15 @@ export function LumoPanel({
   const s = useStyles();
   const inset = useSafeAreaInsets();
   const [filter, setFilter] = useState<"all" | "active">("all");
-  const translateY = useRef(new Animated.Value(0)).current;
-  const sheetHeight = useRef(0);
-  const closing = useRef(false);
-  const direction = useRef<"pending" | "down" | "ignored">("ignored");
-  const gestureOptions = useRef({ onPanel, reduceMotion });
-  gestureOptions.current = { onPanel, reduceMotion };
-
-  useLayoutEffect(() => {
-    closing.current = false;
-    translateY.setValue(0);
-    return () => {
-      direction.current = "ignored";
-      translateY.stopAnimation();
-    };
-  }, [panel, messageKey, translateY]);
-
-  const drag = useMemo(() => {
-    const settle = (dismiss: boolean, distance = 0) => {
-      closing.current = dismiss;
-      Animated.timing(translateY, {
-        toValue: dismiss ? Math.max(sheetHeight.current, distance) : 0,
-        duration: gestureOptions.current.reduceMotion ? 0 : dismiss ? 180 : 160,
-        useNativeDriver: Platform.OS !== "web",
-      }).start(({ finished }) => {
-        if (finished && dismiss) gestureOptions.current.onPanel();
-      });
-    };
-    const cancel = () => {
-      if (direction.current === "down") settle(false);
-      direction.current = "ignored";
-    };
-    return PanResponder.create({
-      onStartShouldSetPanResponder: (event) =>
-        !closing.current && event.nativeEvent.touches.length === 1,
-      onPanResponderGrant: () => {
-        direction.current = "pending";
-        translateY.setValue(0);
-      },
-      onPanResponderStart: (_, gesture) => {
-        if (gesture.numberActiveTouches > 1) cancel();
-      },
-      onPanResponderMove: (_, { dx, dy, numberActiveTouches }) => {
-        if (numberActiveTouches !== 1) {
-          cancel();
-          return;
-        }
-        if (direction.current === "pending" && Math.max(Math.abs(dx), Math.abs(dy)) >= 8) {
-          direction.current = dy > Math.abs(dx) ? "down" : "ignored";
-        }
-        if (direction.current === "down") translateY.setValue(Math.max(0, dy));
-      },
-      onPanResponderRelease: (_, { dy }) => {
-        if (direction.current === "down") settle(dy >= 96, dy);
-        direction.current = "ignored";
-      },
-      onPanResponderTerminate: cancel,
-    });
-  }, [translateY]);
-
   const connected = state.status === "connected" && state.authorization !== "revoked";
   const active = work.filter(lumoWorkActive);
   const shown = filter === "active" ? active : work;
   const showingMessages = panel === "discussion" || panel === "execution";
+  const contentInset = showingMessages ? 14 : 20;
+  const paddingLeft = onBackToDiscussion
+    ? inset.left + compactControl.targetSize + 4
+    : Math.max(contentInset, inset.left);
+  const paddingRight = Math.max(contentInset, inset.right);
   const title =
     panel === "settings"
       ? localize("管家设置", "Assistant settings")
@@ -152,32 +88,24 @@ export function LumoPanel({
           onPress={() => onPanel()}
           style={StyleSheet.absoluteFill}
         />
-        <Animated.View
-          accessibilityViewIsModal
+        <MobileActionSheetPanel
+          key={panel}
+          onClose={() => onPanel()}
+          handleTestID="mobile-lumo-sheet-handle"
           testID={showingMessages ? "mobile-lumo-message-panel" : undefined}
-          onLayout={(event) => {
-            sheetHeight.current = event.nativeEvent.layout.height;
-          }}
           style={[
             s.sheet,
             showingMessages && s.messageSheet,
-            {
-              paddingBottom: Math.max(inset.bottom, 16),
-              marginTop: inset.top + 12,
-              transform: [{ translateY }],
-            },
+            { paddingBottom: Math.max(inset.bottom, 16), marginTop: inset.top + 12 },
           ]}
         >
-          <View testID="mobile-lumo-sheet-handle" style={s.handleArea} {...drag.panHandlers}>
-            <View pointerEvents="none" style={s.handle} />
-          </View>
-          <View style={s.header}>
+          <View style={[s.header, { paddingLeft, paddingRight }]}>
             {onBackToDiscussion && (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={localize("返回相关对话", "Back to related conversations")}
                 onPress={onBackToDiscussion}
-                style={s.icon}
+                style={[s.icon, s.back, { left: inset.left }]}
               >
                 <Ionicons name="chevron-back" size={19} color={nav.secondary} />
               </Pressable>
@@ -193,6 +121,17 @@ export function LumoPanel({
                 style={s.icon}
               >
                 <Ionicons name="options-outline" size={20} color={nav.secondary} />
+              </Pressable>
+            )}
+            {panel === "work" && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={localize("刷新", "Refresh")}
+                disabled={!connected}
+                onPress={onRefresh}
+                style={s.icon}
+              >
+                <Ionicons name="refresh-outline" size={19} color={nav.secondary} />
               </Pressable>
             )}
             {panel === "settings" && (
@@ -214,11 +153,10 @@ export function LumoPanel({
               <Ionicons name="close" size={21} color={nav.secondary} />
             </Pressable>
           </View>
-          {navigationFeedback}
           <ScrollView
             key={showingMessages ? messageKey : undefined}
             keyboardShouldPersistTaps="handled"
-            contentContainerStyle={[s.content, showingMessages && s.messageContent]}
+            contentContainerStyle={[s.content, { paddingLeft, paddingRight }]}
           >
             {showingMessages ? (
               messageContent
@@ -226,33 +164,22 @@ export function LumoPanel({
               <LumoSettingsForm key={state.activeDeviceId} state={state} />
             ) : (
               <>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                  <MobileTabs
-                    id="lumo-work-status"
-                    label={localize("工作状态", "Work status")}
-                    tabs={
-                      [
-                        { value: "all", label: localize("全部 {1}", "All {1}", work.length) },
-                        {
-                          value: "active",
-                          label: localize("进行中 {1}", "In progress {1}", active.length),
-                        },
-                      ] as const
-                    }
-                    value={filter}
-                    onChange={setFilter}
-                    variant="segmented"
-                  />
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={localize("刷新", "Refresh")}
-                    disabled={!connected}
-                    onPress={onRefresh}
-                    style={s.icon}
-                  >
-                    <Ionicons name="refresh-outline" size={19} color={nav.secondary} />
-                  </Pressable>
-                </View>
+                <MobileTabs
+                  id="lumo-work-status"
+                  label={localize("工作状态", "Work status")}
+                  tabs={
+                    [
+                      { value: "all", label: localize("全部 {1}", "All {1}", work.length) },
+                      {
+                        value: "active",
+                        label: localize("进行中 {1}", "In progress {1}", active.length),
+                      },
+                    ] as const
+                  }
+                  value={filter}
+                  onChange={setFilter}
+                  variant="segmented"
+                />
                 {!connected && (
                   <Text accessibilityLiveRegion="polite" style={s.hint}>
                     {localize(
@@ -290,20 +217,24 @@ export function LumoPanel({
                       style={s.work}
                     >
                       <View style={s.workHeading}>
-                        <Ionicons
-                          name={
-                            item.kind === "task"
-                              ? "checkbox-outline"
-                              : item.teamId
-                                ? "people-outline"
-                                : "chatbubble-outline"
-                          }
-                          size={18}
-                          color={nav.accent}
-                        />
+                        <View style={s.workIcon}>
+                          <Ionicons
+                            name={
+                              item.kind === "task"
+                                ? "calendar-outline"
+                                : item.teamId
+                                  ? "people-outline"
+                                  : "chatbubble-outline"
+                            }
+                            size={18}
+                            color={nav.accent}
+                          />
+                        </View>
                         <Text style={s.workTitle}>{item.title}</Text>
                         {item.status !== "deleted" && (
-                          <Ionicons name="chevron-forward" size={16} color={nav.secondary} />
+                          <View style={s.workIcon}>
+                            <Ionicons name="chevron-forward" size={16} color={nav.secondary} />
+                          </View>
                         )}
                       </View>
                       <Text style={s.meta}>
@@ -390,7 +321,8 @@ export function LumoPanel({
               </>
             )}
           </ScrollView>
-        </Animated.View>
+          {navigationFeedback}
+        </MobileActionSheetPanel>
       </KeyboardAvoidingView>
     </NavigationModal>
   );
@@ -403,38 +335,22 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     overflow: "hidden",
     backgroundColor: colors.softScrim,
   },
-  sheet: {
-    width: "100%",
-    maxWidth: 720,
-    alignSelf: "center",
-    maxHeight: "94%",
-    flexShrink: 1,
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-  },
+  sheet: { maxHeight: "94%" },
   messageSheet: { height: "90%" },
-  handleArea: {
-    flexShrink: 0,
-    height: 28,
-    paddingTop: 8,
+  header: { flexDirection: "row", alignItems: "center", gap: 4 },
+  back: { position: "absolute" },
+  title: { ...mobilePanelText, flex: 1, color: colors.text, fontWeight: "600" },
+  icon: {
+    minWidth: compactControl.targetSize,
+    minHeight: compactControl.targetSize,
     alignItems: "center",
-    ...(Platform.OS === "web" ? ({ touchAction: "none" } as ViewStyle) : {}),
+    justifyContent: "center",
   },
-  handle: {
-    width: 32,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.border,
-  },
-  header: { paddingHorizontal: 18, flexDirection: "row", alignItems: "center", gap: 2 },
-  title: { flex: 1, color: colors.text, fontSize: 18, fontWeight: "600" },
-  icon: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
-  content: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 16, gap: 14 },
-  messageContent: { paddingHorizontal: 14 },
+  content: { paddingTop: 10, paddingBottom: 16, gap: 14 },
   card: { borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: 14 },
   work: { padding: 14, gap: 9 },
   workHeading: { flexDirection: "row", alignItems: "flex-start", gap: 9 },
+  workIcon: { height: 23, justifyContent: "center" },
   workTitle: { flex: 1, fontSize: 15, fontWeight: "600", lineHeight: 23, color: colors.text },
   meta: { fontSize: 12, lineHeight: 20, color: nav.secondary },
   hint: { fontSize: 13, lineHeight: 21, color: nav.secondary },

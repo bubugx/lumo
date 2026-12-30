@@ -174,7 +174,10 @@ pnpm run desktop
 「**允许 Lumo 远程连接**」默认关闭，关闭时已授权的远程桌面仍可使用。在目标电脑开启后，可从手机「管家」交办工作，或在另一台电脑继续原会话、发送附件、处理审批、管理任务与计划。还可向多台电脑派发任务并汇总结果。项目、执行器和工具留在各自电脑，项目文件不会自动跨设备同步。[设备连接指南](docs/user-guide.md#设备连接与多电脑协作) · [移动端指南](docs/mobile.md#配对)
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/user-guide/mobile-lumo.webp" alt="在已配对的手机上使用 Lumo 管家跟进任务" width="224" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/user-guide/mobile-lumo-zh-CN-dark.webp" />
+    <img src="docs/assets/user-guide/mobile-lumo.webp" alt="已配对手机上的 Lumo 管家「已安排的工作」面板" width="224" />
+  </picture>
 </p>
 
 ## 插件，把专业工具带进同一项工作

@@ -62,6 +62,66 @@ function fixture(runtimeOnly = false, readOnly?: boolean, pluginId = "test.plugi
 }
 
 describe("plugin application service", () => {
+  test("a sidebar badge is scoped to the caller and accepts an unread count or zero", async () => {
+    const f = fixture();
+    await expect(f.dispatcher.invoke("sidebar.setBadge", { count: 1 })).rejects.toThrow(
+      "sidebar.badge",
+    );
+    f.state().plugins[0].manifest.permissions.push("sidebar.badge");
+    await expect(f.dispatcher.invoke("sidebar.setBadge", { count: -1 })).rejects.toThrow("徽标");
+    expect(f.call).not.toHaveBeenCalled();
+    for (const count of [1, 24, 0]) {
+      await f.dispatcher.invoke("sidebar.setBadge", { count, pluginId: "another.plugin" });
+      expect(f.call).toHaveBeenLastCalledWith("plugin_sidebar_set_badge", {
+        pluginId: "test.plugin",
+        count,
+      });
+    }
+  });
+
+  test("native background processes require a separate opt-in and use the caller's identity", async () => {
+    const f = fixture();
+    await expect(f.dispatcher.invoke("process.start")).rejects.toThrow("process.background");
+    f.state().plugins[0].manifest.permissions.push("process.background");
+    await expect(f.dispatcher.invoke("process.start")).rejects.toThrow("后台进程");
+    expect(f.call).not.toHaveBeenCalled();
+    f.state().plugins[0].settings = { allowBackgroundProcess: true };
+    await f.dispatcher.invoke("process.write", {
+      text: "hello\n",
+      pluginId: "other.plugin",
+      command: "ignored",
+    });
+    expect(f.call).toHaveBeenCalledExactlyOnceWith("plugin_background_process", {
+      pluginId: "test.plugin",
+      request: { action: "write", text: "hello\n" },
+    });
+  });
+
+  test("agent tool runtimes cannot control the native background process", async () => {
+    const f = fixture(true, false);
+    f.state().plugins[0].manifest.permissions.push("process.background");
+    f.state().plugins[0].settings = { allowBackgroundProcess: true };
+    await expect(f.dispatcher.invoke("process.start")).rejects.toThrow("交互");
+    expect(f.call).not.toHaveBeenCalled();
+  });
+
+  test("a background process is bound to the host-selected session at launch", async () => {
+    const f = fixture();
+    f.state().plugins[0].manifest.permissions.push("process.background");
+    f.state().plugins[0].settings = { allowBackgroundProcess: true };
+    await f.dispatcher.invoke("process.start", { sessionId: "other-session" });
+    expect(f.call).toHaveBeenLastCalledWith("plugin_background_process", {
+      pluginId: "test.plugin",
+      request: { action: "start", sessionId: "session" },
+    });
+    f.state().activeSession = "";
+    await f.dispatcher.invoke("process.start");
+    expect(f.call).toHaveBeenLastCalledWith("plugin_background_process", {
+      pluginId: "test.plugin",
+      request: { action: "start", sessionId: "" },
+    });
+  });
+
   test("old tool registrations surface an upgrade instruction", () => {
     expect(
       pluginCompatibilityIssue({

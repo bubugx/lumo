@@ -240,6 +240,9 @@ export async function verifyMobileLanguages({
       await paired.getByRole("tab", { name: "Devices", exact: true }).click();
       await paired.getByText("Computer connected", { exact: true }).waitFor();
       await capture(paired, `en-device-${viewport.width}`);
+      await paired.getByRole("tab", { name: "Tasks", exact: true }).click();
+      await paired.getByRole("heading", { name: "Task details", exact: true }).waitFor();
+      await paired.getByRole("button", { name: "Back to list", exact: true }).click();
     }
 
     await paired.setViewportSize(narrow);

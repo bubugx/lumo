@@ -13,7 +13,6 @@ import {
   type ViewStyle,
 } from "react-native";
 import { BlurView } from "expo-blur";
-import { LinearGradient } from "expo-linear-gradient";
 import Ionicons from "./MobileIcon";
 import { createThemedStyles, useMobileTheme } from "./mobile-theme";
 import { useMobileStyles } from "./mobile-styles";
@@ -44,58 +43,24 @@ export function Glass({ children, style }: { children: React.ReactNode; style?: 
 }
 
 export function ThemedTextInput({
-  variant = "field",
+  variant = "unstyled",
   style,
-  containerStyle,
-  onFocus,
-  onBlur,
-  multiline,
   ...props
-}: React.ComponentPropsWithRef<typeof TextInput> & {
-  variant?: "field" | "inline" | "unstyled";
-  containerStyle?: StyleProp<ViewStyle>;
-}) {
+}: React.ComponentPropsWithRef<typeof TextInput> & { variant?: "inline" | "unstyled" }) {
   const { colors, scheme } = useMobileTheme();
   const s = useControlStyles();
-  const [focused, setFocused] = useState(false);
-  const isField = variant === "field";
-  const input = (
+  return (
     <TextInput
       keyboardAppearance={scheme}
       placeholderTextColor={colors.muted}
       underlineColorAndroid="transparent"
-      multiline={multiline}
       {...props}
-      onFocus={(event) => {
-        if (isField) setFocused(true);
-        onFocus?.(event);
-      }}
-      onBlur={(event) => {
-        if (isField) setFocused(false);
-        onBlur?.(event);
-      }}
-      style={[
-        variant !== "unstyled" && s.input,
-        isField && s.fieldInput,
-        isField && (multiline ? s.multiline : s.singleLine),
-        style,
-        isField && Platform.OS === "web" && webFieldOutlineReset,
-      ]}
+      style={[variant === "inline" && s.input, style]}
     />
-  );
-  if (!isField) return input;
-  return (
-    <View style={[s.field, containerStyle]}>
-      <View
-        pointerEvents="none"
-        style={[s.fieldFace, !multiline && s.singleLineFace, focused && s.focused]}
-      />
-      {input}
-    </View>
   );
 }
 
-export function GlassMaterial() {
+export function GlassMaterial({ composer = false }: { composer?: boolean } = {}) {
   const { colors, scheme } = useMobileTheme();
   const styles = useMobileStyles();
   const [appearance, setAppearance] = useState<"regular" | "opaque" | "contrast">("opaque");
@@ -152,22 +117,12 @@ export function GlassMaterial() {
       style={[
         StyleSheet.absoluteFill,
         translucent ? Platform.OS === "web" && styles.webGlassBlur : styles.opaqueGlass,
+        translucent && { backgroundColor: composer ? colors.composerGlass : colors.menuGlass },
         appearance === "contrast" && styles.highContrastGlass,
       ]}
     >
-      {translucent && (
-        <>
-          {Platform.OS === "ios" && (
-            <BlurView intensity={56} tint={scheme} style={StyleSheet.absoluteFill} />
-          )}
-          <LinearGradient
-            colors={colors.glassGradient}
-            locations={[0, 0.47, 1]}
-            start={{ x: 0.15, y: 0 }}
-            end={{ x: 0.85, y: 1 }}
-            style={StyleSheet.absoluteFill}
-          />
-        </>
+      {translucent && Platform.OS === "ios" && (
+        <BlurView intensity={56} tint={scheme} style={StyleSheet.absoluteFill} />
       )}
     </View>
   );
@@ -277,11 +232,17 @@ export function ChoiceChip({
   );
 }
 
-export function SwitchFace({ value }: { value: boolean }) {
+export function SwitchFace({ value, fullSize }: { value: boolean; fullSize?: boolean }) {
   const styles = useMobileStyles();
+  const s = useControlStyles();
   return (
-    <View pointerEvents="none" style={[styles.switchTrack, value && styles.switchEnabled]}>
-      <View style={[styles.switchThumb, value && styles.switchThumbEnabled]} />
+    <View
+      pointerEvents="none"
+      style={[styles.switchTrack, fullSize && s.switchTrack, value && styles.switchEnabled]}
+    >
+      <View
+        style={[styles.switchThumb, fullSize && s.switchThumb, value && styles.switchThumbEnabled]}
+      />
     </View>
   );
 }
@@ -290,13 +251,16 @@ export function ControlSwitch({
   accessibilityLabel,
   value,
   disabled,
+  fullSize,
   onValueChange,
 }: {
   accessibilityLabel: string;
   value: boolean;
   disabled?: boolean;
+  fullSize?: boolean;
   onValueChange: (next: boolean) => void;
 }) {
+  const s = useControlStyles();
   return (
     <Pressable
       accessibilityRole="switch"
@@ -304,7 +268,7 @@ export function ControlSwitch({
       accessibilityState={{ checked: value, disabled }}
       aria-checked={value}
       disabled={disabled}
-      hitSlop={{ top: compactControl.inset, bottom: compactControl.inset }}
+      style={s.switchTarget}
       onPress={() => onValueChange(!value)}
       {...(Platform.OS === "web" && {
         onKeyDown: (event: React.KeyboardEvent) => {
@@ -314,49 +278,7 @@ export function ControlSwitch({
         },
       })}
     >
-      <SwitchFace value={value} />
-    </Pressable>
-  );
-}
-
-export function SelectTrigger({
-  label,
-  fieldName,
-  icon,
-  expanded,
-  language,
-  ...props
-}: Omit<React.ComponentProps<typeof NativePressable>, "children" | "style"> & {
-  label: string;
-  fieldName?: string;
-  icon?: React.ComponentProps<typeof Ionicons>["name"];
-  expanded?: boolean;
-  language?: string;
-}) {
-  const { colors } = useMobileTheme();
-  const s = useControlStyles();
-  return (
-    <Pressable accessibilityRole="button" {...props} style={s.actionTarget}>
-      <View style={s.selectFace}>
-        {icon && <Ionicons name={icon} size={14} color={colors.secondary} />}
-        {fieldName && (
-          <Text numberOfLines={1} style={s.selectLabel}>
-            {fieldName}
-          </Text>
-        )}
-        <Text
-          numberOfLines={1}
-          accessibilityLanguage={language}
-          style={fieldName ? s.selectValue : s.selectLabel}
-        >
-          {label}
-        </Text>
-        <Ionicons
-          name={expanded ? "chevron-up" : "chevron-down"}
-          size={14}
-          color={colors.secondary}
-        />
-      </View>
+      <SwitchFace value={value} fullSize={fullSize} />
     </Pressable>
   );
 }
@@ -377,40 +299,31 @@ const useControlStyles = createThemedStyles(({ colors }) => ({
     justifyContent: "center",
     gap: 5,
   },
-  default: { backgroundColor: colors.canvas },
+  default: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.floatingBorder,
+    paddingVertical: compactControl.face.paddingVertical - 1,
+  },
   primary: { backgroundColor: colors.strong },
   accent: { backgroundColor: colors.accent },
   quiet: { backgroundColor: "transparent" },
   iconOnly: { width: compactControl.face.minHeight, paddingHorizontal: 0, alignSelf: "center" },
   actionLabel: { ...compactControl.label, fontWeight: "600", flexShrink: 1, textAlign: "center" },
+  switchTarget: {
+    minHeight: compactControl.targetSize,
+    minWidth: compactControl.targetSize,
+    flexShrink: 0,
+    justifyContent: "center",
+    alignItems: "flex-end",
+  },
   switchTrack: {
     width: 52,
     height: compactControl.face.minHeight,
     borderRadius: compactControl.face.minHeight / 2,
     padding: 4,
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: colors.rail,
   },
-  switchOn: { justifyContent: "flex-end", backgroundColor: colors.accent },
-  switchThumb: { width: 24, height: 24, borderRadius: 12, backgroundColor: colors.muted },
-  switchThumbOn: { backgroundColor: colors.onAccent },
-  selectFace: {
-    ...compactControl.face,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    backgroundColor: colors.canvas,
-  },
-  selectLabel: { ...compactControl.label, flex: 1, minWidth: 0, color: colors.text },
-  selectValue: {
-    ...compactControl.label,
-    flexShrink: 1,
-    maxWidth: "55%",
-    minWidth: 0,
-    color: colors.secondary,
-    textAlign: "right",
-  },
+  switchThumb: { width: 24, height: 24, borderRadius: 12 },
   input: {
     minHeight: compactControl.targetSize,
     color: colors.text,
@@ -419,35 +332,4 @@ const useControlStyles = createThemedStyles(({ colors }) => ({
     lineHeight: 22,
     paddingVertical: 8,
   },
-  field: { minWidth: 0 },
-  fieldFace: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: colors.canvas,
-    borderColor: "transparent",
-    borderWidth: 1,
-    borderRadius: compactControl.face.borderRadius,
-  },
-  singleLineFace: {
-    top: compactControl.inset,
-    bottom: compactControl.inset,
-  },
-  fieldInput: {
-    position: "relative",
-    zIndex: 1,
-    backgroundColor: "transparent",
-    paddingHorizontal: compactControl.face.paddingHorizontal,
-  },
-  singleLine: {
-    paddingVertical: 0,
-    lineHeight: 20,
-    // Use a compact type scale on native and keep 16px on web for Safari keyboard focus.
-    fontSize: Platform.OS === "web" ? 16 : compactControl.label.fontSize,
-    includeFontPadding: false,
-    textAlignVertical: "center",
-  },
-  multiline: {
-    minHeight: 76,
-    textAlignVertical: "top",
-  },
-  focused: { borderColor: colors.accent },
 }));

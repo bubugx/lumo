@@ -5,7 +5,10 @@ use tauri::{AppHandle, State};
 #[derive(Default)]
 pub struct Grants(pub Mutex<HashMap<String, Vec<PathBuf>>>);
 pub(crate) fn authorize(state: &Hub, id: &str, permission: &str) -> Result<Value, String> {
-    let data = crate::plugin_authorization::read(&state.file)?;
+    authorize_file(&state.file, id, permission)
+}
+fn authorize_file(file: &std::path::Path, id: &str, permission: &str) -> Result<Value, String> {
+    let data = crate::plugin_authorization::read(file)?;
     let plugin = data["plugins"]
         .as_array()
         .and_then(|ps| ps.iter().find(|p| p["id"] == id && p["enabled"] == true))
@@ -48,25 +51,42 @@ pub async fn plugin_storage(
 }
 #[tauri::command]
 pub async fn plugin_database(state:State<'_,Hub>,plugin_id:String,action:String,args:Value)->Result<Value,String>{
-    authorize(&state,&plugin_id,"storage")?;
-    let root=state.file.parent().ok_or("应用目录不存在")?.to_path_buf();
+    database(&state.file, &state.save_lock, plugin_id, action, args, None).await
+}
+pub(crate) async fn database(
+    file: &std::path::Path,
+    save_lock: &std::sync::Arc<tokio::sync::Mutex<()>>,
+    plugin_id: String,
+    action: String,
+    args: Value,
+    background_process: Option<&str>,
+) -> Result<Value, String> {
+    let root=file.parent().ok_or("应用目录不存在")?.to_path_buf();
     let writes_workflows = match action.as_str() {
         "set" | "delete" => args["collection"] == "workflows",
         "batch" => args["operations"].as_array().is_some_and(|operations|
             operations.iter().any(|operation| operation["collection"] == "workflows")),
         _ => false,
     };
-    if plugin_id == "lumo.workflow-studio" && writes_workflows {
-        let lock = state.save_lock.clone().lock_owned().await;
-        // Recheck the current enabled state after serializing with catalog writes.
-        authorize(&state,&plugin_id,"storage")?;
-        return tokio::task::spawn_blocking(move || {
-            let _lock = lock;
+    let validate_workflows = plugin_id == "lumo.workflow-studio" && writes_workflows;
+    let lock = if validate_workflows || background_process.is_some() {
+        Some(save_lock.clone().lock_owned().await)
+    } else {
+        None
+    };
+    let snapshot = authorize_file(file, &plugin_id, "storage")?;
+    if let Some(release) = background_process {
+        crate::plugin_background::authorize_origin(&snapshot, &plugin_id, release)?;
+    }
+    tokio::task::spawn_blocking(move || {
+        let _lock = lock;
+        if validate_workflows {
             crate::client_storage::records_checked(&root,&plugin_id,&action,&args,|db|
                 crate::management_tools::native::workflows::validate_committed_graph(db,&action,&args))
-        }).await.map_err(|e|e.to_string())?;
-    }
-    tokio::task::spawn_blocking(move || crate::client_storage::records(&root,&plugin_id,&action,&args)).await.map_err(|e|e.to_string())?
+        } else {
+            crate::client_storage::records(&root, &plugin_id, &action, &args)
+        }
+    }).await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]

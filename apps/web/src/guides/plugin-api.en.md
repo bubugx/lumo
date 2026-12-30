@@ -108,6 +108,7 @@ If the plugin asks you to open a conversation first, return to the chat area and
 | `version` | String | Plugin release version, preferably semantic versioning |
 | `description` | String | User-facing explanation |
 | `permissions` | String array | Capabilities the plugin uses, or `[]` for no host calls |
+| `backgroundProcess` | Optional object | Platform keys mapped to executable paths in the package. Requires `process.background`. |
 | `panel` | Optional string | Relative path to visible HTML |
 | `entry` | Optional string | Relative path to JavaScript, required for background-only plugins |
 | `icon` | Optional string | Relative path to an SVG, PNG, JPEG or WebP icon, up to 128 KiB |
@@ -180,6 +181,53 @@ const unsubscribe = lumo.on('knowledge.changed', async () => {
 ```
 
 `context.read` supplies the current session’s identity, name, and surface. With `session.read`, an interactive panel can also read public information about the current role-based run via `collaboration.snapshot`.
+
+### Run a bundled background program
+
+Add `process.background` to the manifest's permissions and map each supported platform to its packaged executable. Use `macos-aarch64`, `macos-x86_64`, `linux-aarch64`, or `linux-x86_64`. Keep the existing `entry` or `panel`. Each program should be self-contained and run in the foreground so Lumo can manage its process group.
+
+```json
+{
+  "permissions": ["process.background"],
+  "backgroundProcess": { "macos-aarch64": "bin/worker-macos-arm64" }
+}
+```
+
+Enable the plugin and select **Allow background process** in its permissions. This permission is off by default. The program runs outside the Lumo sandbox with your operating-system account's access.
+
+Use the SDK's `backgroundProcess.start()`, `status()`, `stop()`, and `write(text)`, or the matching `process.start`, `process.status`, `process.stop`, and `process.write` methods on `lumo.invoke`. Starting a running program returns its existing status. Write passes up to 16 KiB to standard input per call. Status returns `state`, `pid`, `exitCode`, `outputBase64`, and `outputOffset`. The output contains the last 64 KiB of combined standard output and standard error, along with its starting byte offset. `LUMO_PLUGIN_DATA_DIR` is the plugin's persistent data directory.
+
+The program continues when the plugin panel closes or the main window is hidden. Lumo stops the process group when you revoke the permission, disable or remove the plugin, switch the enabled plugin version, or quit Lumo normally. The API is available to plugin panels and standalone logic plugins on supported desktop clients.
+
+#### Call Lumo from the background program
+
+The executable inherits a private bidirectional file descriptor identified by the `LUMO_PLUGIN_RPC_FD` environment variable. Send UTF-8 JSON followed by a newline and read one JSON reply per request. Standard input, output, and error remain available for your own protocol and logs.
+
+```json
+{"id":1,"method":"storage.get","args":{"key":"cursor"}}
+```
+
+The reply carries the same `id` with either `result` or `error`. Requests are limited to 64 KiB and replies to 1 MiB. Each background process can run one `agent.run` at a time. Badge and other requests can continue while it runs, so match replies by `id`.
+
+The channel supports `storage.get/set/list/delete/batch/stats`, `notifications.send`, `concierge.push`, and `tools.search/load/read/call/graph`. Each method uses its existing manifest permission and parameter format. For `tools.read` and `tools.call`, keep the same `commandId` when checking or retrying an operation.
+
+Lumo binds the plugin identity and any active session at launch. A program launched without a session can still use plugin storage, notifications, concierge push, and global tools such as `project_list`. Tools that require a session, a selected reference, or an active Agent run retain those requirements.
+
+#### Run an Agent without opening a chat
+
+Declare `agent.run`. Use `agent.list` to discover configured Codex and Claude Code agents, their accounts, and saved model profile IDs. Call `agent.run` with an `agentId` and `prompt`. Pass either `profileId` for a saved custom model profile or `nativeModel` for a model supported by the Agent. An optional `providerInstanceId` selects a configured account.
+
+```json
+{"id":2,"method":"agent.run","args":{"agentId":"codex","profileId":"hy4-profile-id","prompt":"Analyze these diagnostic details."}}
+```
+
+The result contains `runId`, `agentId`, `model`, and `text`. It does not create or switch a chat. A request can include `workspaceId` with the `workspace.read` permission for read-only Codex diagnostics in a registered project. Otherwise the Agent runs in a temporary directory. Codex file tools can read only the approved directory and required system files. Lumo checks the active permission profile before sending the task, so update Codex if it cannot confirm the profile. Stopping the owning process cancels an in-progress Agent request.
+
+### Update your sidebar badge
+
+Declare `contributes.sidebar` and the `sidebar.badge` permission. Call `sidebar.setBadge(count)` in the SDK, `lumo.invoke("sidebar.setBadge", { count })` from JavaScript, or send the same method and arguments over the background process channel.
+
+A count of zero clears the badge. One shows a dot, and larger counts show the number up to `99+`. Each plugin can update only its own entry, including while its panel is closed.
 
 ### Submit a task inbox proposal
 

@@ -38,7 +38,7 @@
     "web": {
       "bundler": "metro",
       "output": "single",
-      "name": "Lumo Companion"
+      "name": "Lumo"
     },
     "locales": {
       "zh-Hans": {

@@ -83,6 +83,9 @@ export function createMobileTaskStateFixture({ useHub, useTaskInbox }) {
     });
   const native = fixture.native;
   fixture.native = async (command, args = {}) => {
+    if (command === "task_inbox_list" && args.limit === 30 && args.offset === 0) {
+      await fixture.beforeMobileList?.();
+    }
     if (
       command === "task_inbox_action" ||
       (command === "task_inbox_update" && args.action === "restore")
@@ -150,14 +153,64 @@ export async function verifyMobileTaskStates({ page, fixture, useTaskInbox, outp
     await row("failed").getByTestId("task-indicator-error").waitFor();
     assert.equal(await row("stopped").getByTestId("task-indicator-error").count(), 0);
     await capture("mobile-all-statuses");
+    const devices = page.getByRole("tab", { name: "设备", exact: true });
+    const tasks = page.getByRole("tab", { name: "任务", exact: true });
+    const list = page.getByTestId("mobile-task-list");
+    await list.evaluate((element) => {
+      element.scrollTop = 420;
+    });
+    await devices.click();
+    await tasks.click();
+    assert.equal(await list.evaluate((element) => element.scrollTop), 420);
     checks.push(
-      "Complete paginated task records produce seven real status filters, accurate counts and separate archived records",
+      "Complete paginated task records produce seven real status filters, accurate counts and separate archived records. Returning to Tasks preserves the list scroll position",
     );
     await page
       .getByRole("textbox", { name: "搜索任务", exact: true })
       .fill(" paginated_qa_search ");
     await row("page-30").waitFor();
     assert.equal(await page.getByTestId(/^task-item-/).count(), 1);
+    const taskSearch = page.getByRole("textbox", { name: "搜索任务", exact: true });
+    await taskSearch.blur();
+    await devices.click();
+    assert.equal(await taskSearch.count(), 0);
+    const readStarted = Promise.withResolvers();
+    const releaseRead = Promise.withResolvers();
+    let refreshRequests = 0;
+    fixture.beforeMobileList = () => {
+      refreshRequests++;
+      readStarted.resolve();
+      return releaseRead.promise;
+    };
+    const cachedTask = fixture.items.find((item) => item.id === "page-30");
+    const originalTitle = cachedTask.title;
+    const syncedTitle = "已静默同步的项目检查";
+    try {
+      cachedTask.title = syncedTitle;
+      await tasks.click();
+      await row("page-30").getByText(originalTitle, { exact: true }).waitFor();
+      assert.equal(await taskSearch.inputValue(), " paginated_qa_search ");
+      await Promise.race([
+        readStarted.promise,
+        page.waitForTimeout(5000).then(() => {
+          assert(refreshRequests, "returning to Tasks should start a background read");
+        }),
+      ]);
+      assert.equal(await page.getByTestId("mobile-task-list-loading").count(), 0);
+      await devices.click();
+      await tasks.click();
+      await row("page-30").getByText(originalTitle, { exact: true }).waitFor();
+      releaseRead.resolve();
+      await row("page-30").getByText(syncedTitle, { exact: true }).waitFor();
+      assert.equal(refreshRequests, 1);
+    } finally {
+      releaseRead.resolve();
+      fixture.beforeMobileList = undefined;
+      cachedTask.title = originalTitle;
+    }
+    checks.push(
+      "Returning to Tasks preserves the filtered list during a delayed refresh, updates it in place and reuses an in-flight read",
+    );
     await page.getByRole("textbox", { name: "搜索任务", exact: true }).fill("不存在的任务");
     await page.getByText("没有匹配的任务", { exact: true }).waitFor();
     await click("清除搜索");
@@ -183,7 +236,14 @@ export async function verifyMobileTaskStates({ page, fixture, useTaskInbox, outp
     const rows = await Promise.all(
       [viewAction, stopAction, cancelAction].map((row) => row.boundingBox()),
     );
-    assert(bounds && rows.every((row) => row && row.height >= 48 && row.width === bounds.width));
+    assert(bounds && rows.every((row) => row && row.height === 44 && row.width === bounds.width));
+    const [heading, actionLabel, cancelLabel] = await Promise.all([
+      sheet.getByRole("heading", { name: "整理需求验收记录", exact: true }).boundingBox(),
+      viewAction.getByText("查看执行会话", { exact: true }).boundingBox(),
+      cancelAction.getByText("取消", { exact: true }).boundingBox(),
+    ]);
+    assert(heading && actionLabel && cancelLabel);
+    assert(Math.abs(heading.x - actionLabel.x) < 1 && Math.abs(heading.x - cancelLabel.x) < 1);
     assert.equal(
       await stopAction.evaluate((node) => getComputedStyle(node).borderTopStyle),
       "solid",

@@ -12,7 +12,7 @@ import { useMobileStyles } from "./mobile-styles";
 import Ionicons from "./MobileIcon";
 import type { OutgoingMessage } from "./outgoing-message";
 type Item = NonNullable<MobileSession["queuedMessages"]>[number];
-type Editor = { item: Item; owner: string; text: string };
+type Editor = { item: Item; owner: string; text: string; contentVersion?: string };
 export function TaskQueue({
   session,
   connected,
@@ -73,7 +73,12 @@ export function TaskQueue({
     if (editor && !items.some((m) => m.id === editor.item.id)) setEditor(null);
   }, [items, editor?.item.id]);
   const request = (action: string, item: Item, extra = {}) =>
-    connection.requestToDevice<{ ok: boolean; text?: string }>(deviceId, "manage_queue", {
+    connection.requestToDevice<{
+      ok: boolean;
+      text?: string;
+      revision?: number;
+      contentVersion?: string;
+    }>(deviceId, "manage_queue", {
       sessionId: session!.id,
       action,
       messageId: item.id,
@@ -153,7 +158,12 @@ export function TaskQueue({
         return;
       }
       setLeaseLost(false);
-      setEditor({ item, owner, text: data.text || "" });
+      setEditor({
+        item: { ...item, revision: data.revision ?? item.revision },
+        owner,
+        text: data.text || "",
+        contentVersion: data.contentVersion,
+      });
     } catch (error) {
       void connection
         .requestToDevice(deviceId, "manage_queue", {
@@ -177,7 +187,11 @@ export function TaskQueue({
     setNotice("");
     setBusy(true);
     try {
-      await request(action, item, action === "edit" ? { text: editor?.text } : {});
+      await request(
+        action,
+        item,
+        action === "edit" ? { text: editor?.text, contentVersion: editor?.contentVersion } : {},
+      );
       if (
         action === "edit" &&
         currentScope.current === scope &&
@@ -311,9 +325,11 @@ export function TaskQueue({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={
-                    localize("编辑待执行任务：", "Edit queued task:") + item.text.slice(0, 60)
+                    (item.pluginPush
+                      ? localize("插件事件：", "Plugin event:")
+                      : localize("编辑待执行任务：", "Edit queued task:")) + item.text.slice(0, 60)
                   }
-                  disabled={busy || !connected}
+                  disabled={busy || !connected || !!item.pluginPush}
                   onPress={() => void begin(item)}
                   style={{ flex: 1, minWidth: 0, paddingHorizontal: 6, paddingVertical: 8 }}
                 >

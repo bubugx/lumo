@@ -10,8 +10,10 @@ export async function verifyMobileAppearance({ page, address, screenshots, engin
   async function expectScheme(scheme) {
     await page.waitForFunction((expected) => {
       const root = document.documentElement;
-      const rgb = getComputedStyle(root).backgroundColor.match(/\d+/g).map(Number);
-      return root.style.colorScheme === expected && rgb[0] < 70 === (expected === "dark");
+      const canvas = expected === "dark" ? "rgb(32, 32, 32)" : "rgb(250, 250, 250)";
+      return (
+        root.style.colorScheme === expected && getComputedStyle(root).backgroundColor === canvas
+      );
     }, scheme);
   }
 
@@ -63,7 +65,7 @@ export async function verifyMobileAppearance({ page, address, screenshots, engin
     ["跟随系统", "浅色", "深色"],
   );
   const popupBackground = await menu.evaluate((node) => getComputedStyle(node).backgroundColor);
-  assert.match(popupBackground, /^rgb\((?:[0-5]?\d),/);
+  assert.equal(popupBackground, "rgb(36, 36, 36)");
   await page.screenshot({ path: join(screenshots, `mobile-appearance-settings-${engine}.png`) });
   await page.keyboard.press("Escape");
   await menu.waitFor({ state: "detached" });
@@ -101,8 +103,12 @@ export async function verifyMobileAppearance({ page, address, screenshots, engin
   assert.notEqual(await codeTokenColor(propertyToken), darkString);
   const composer = page.getByRole("textbox", { name: "任务消息", exact: true });
   await composer.fill("切换外观后保留的草稿");
+  const sendFaceColor = () =>
+    button("发送消息").evaluate((node) => getComputedStyle(node.firstElementChild).backgroundColor);
+  assert.equal(await sendFaceColor(), "rgb(233, 233, 233)");
   await page.emulateMedia({ colorScheme: "light" });
   await expectScheme("light");
+  assert.equal(await sendFaceColor(), "rgb(41, 41, 41)");
   assert.notEqual(await codeTokenColor(stringToken), darkString);
   await codeTokenColor(propertyToken);
   assert.equal(await composer.inputValue(), "切换外观后保留的草稿");
@@ -131,7 +137,33 @@ export async function verifyMobileAppearance({ page, address, screenshots, engin
   await button("关闭文件差异").click();
   await diff.waitFor({ state: "hidden" });
   assert.equal(await composer.inputValue(), "切换外观后保留的草稿");
+
+  await page.getByRole("tab", { name: "设备", exact: true }).click();
+  await button("让另一台电脑连接这台电脑").click();
+  const toggle = page.getByRole("switch", { name: "允许「验收电脑」控屏", exact: true });
+  for (const width of [320, 393]) {
+    await page.setViewportSize({ width, height: 852 });
+    for (const control of [toggle, button("生成 5 分钟连接邀请"), button("添加设备")]) {
+      assert.deepEqual(
+        await control.evaluate((node) => [
+          node.firstElementChild.getBoundingClientRect().height,
+          node.getBoundingClientRect().height,
+        ]),
+        [32, 44],
+        await control.getAttribute("aria-label"),
+      );
+    }
+    const title = await page.getByText("已配对电脑", { exact: true }).boundingBox();
+    const refresh = await button("刷新已配对电脑").boundingBox();
+    assert(
+      refresh.x > title.x &&
+        Math.abs(refresh.y + refresh.height / 2 - title.y - title.height / 2) < 1,
+    );
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: join(screenshots, `mobile-devices-${width}-${engine}.png`) });
+  }
+  console.log("PASS 设备页连接按钮与控屏开关均为 32 px，触控区域为 44 px，刷新按钮与分组标题同行");
   console.log(
-    "PASS mobile appearance: system changes, manual overrides, persistence, code contrast, and draft and file preview preservation",
+    "PASS mobile appearance: neutral surfaces and send button, system and manual themes, code contrast, and draft and file preview preservation",
   );
 }

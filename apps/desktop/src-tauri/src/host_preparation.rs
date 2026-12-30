@@ -749,6 +749,7 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
         logical_turn: reference(messages, user, &input.assistant_id, &key, input.queued, root)?,
         goal: None,
         state_root: None,
+        plugin_read_scope: false,
     };
     // The library is a lookup source. Only the resolved data is sent or queued.
     if serde_json::to_vec(&request).map_err(|_| "任务执行数据格式无效")?.len() > 16 * 1024 * 1024 {
@@ -817,18 +818,39 @@ fn prepare_bound(
     mut input: SingleTurnPreparation,
 ) -> Result<SingleTurnPlan, String> {
     let hub = app.state::<crate::Hub>();
-    let events = {
-        let _lock = hub.save_lock.blocking_lock();
-        let events = crate::task_inbox::relocation::reconcile(
-            &hub.host,
-            &hub.file,
-            string(&input.session, "id"),
-        )?;
-        crate::task_inbox::automation::bind_preparation(&hub.host, &mut input)?;
-        events
-    };
-    crate::host_execution::publish(app, events);
-    prepare_with_history(input, hub.file.parent())
+    // Ordinary chats have no task worktree or task settings to reconcile here.
+    // The launch path still verifies the durable projection before execution.
+    if crate::task_inbox::automation::preparation_owner(
+        &hub.host.connection()?,
+        input.session["id"].as_str(),
+    )?
+    .is_some()
+    {
+        let waiting = std::time::Instant::now();
+        let (events, wait) = {
+            let _lock = hub.save_lock.blocking_lock();
+            let wait = waiting.elapsed();
+            let events = crate::task_inbox::relocation::reconcile(
+                &hub.host,
+                &hub.file,
+                string(&input.session, "id"),
+            )?;
+            crate::task_inbox::automation::bind_preparation(&hub.host, &mut input)?;
+            (events, wait)
+        };
+        if wait >= std::time::Duration::from_millis(250) {
+            app.state::<crate::diagnostics::Diagnostics>()
+                .duration("agent_prepare_save_wait", wait, true);
+        }
+        crate::host_execution::publish(app, events);
+    }
+    let started = std::time::Instant::now();
+    let result = prepare_with_history(input, hub.file.parent());
+    if started.elapsed() >= std::time::Duration::from_millis(250) {
+        app.state::<crate::diagnostics::Diagnostics>()
+            .outcome("agent_prepare_plan", started, result.is_ok());
+    }
+    result
 }
 
 #[cfg(feature = "desktop")]

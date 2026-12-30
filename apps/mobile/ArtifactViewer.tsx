@@ -581,6 +581,7 @@ export function ArtifactScope({
                   placeholder={localize("搜索产物或本轮需求…", "Search artifacts or requests…")}
                   value={search}
                   onChangeText={setSearch}
+                  onClear={search ? () => setSearch("") : undefined}
                 />
                 {orderedGroups
                   .map((group) => ({

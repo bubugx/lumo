@@ -1,6 +1,10 @@
 import { NavigationModal } from "./NavigationModal";
-import { MobileActionSheet, MobileActionSheetItem } from "./MobileActionSheet";
-import { MobilePageHeader } from "./MobilePageHeader";
+import {
+  MobileActionSheet,
+  MobileActionSheetItem,
+  MobileActionSheetPanel,
+} from "./MobileActionSheet";
+import { MobileHeaderButton, MobilePageHeader } from "./MobilePageHeader";
 import { useBrowserOverlayBack } from "./navigation";
 import { connectionMessage, localize, mobileLanguage } from "./mobile-copy";
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -42,7 +46,8 @@ import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import Ionicons from "./MobileIcon";
 import { TaskInboxGuide } from "./TaskInboxGuide";
 import { TaskIndicator, type TaskIndicators } from "./TaskIndicator";
-import { compactControl } from "./mobile-control-size";
+import { compactControl, mobilePanelText } from "./mobile-control-size";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { TaskModelSettings } from "./TaskModelSettings";
 import { MemberTeamTasks } from "./MemberTeamTasks";
 import { MobileTabs } from "./MobileTabs";
@@ -71,6 +76,9 @@ const noPage: TaskInboxPage = {
   total: 0,
   counts: { pending: 0, started: 0, dismissed: 0 },
 };
+type ScheduleList = { items: RemoteSchedule[]; total: number };
+type ListSection = "inbox" | "schedules";
+type ListRead = { version: string; append: boolean; promise: Promise<void> };
 const date = (value: number) =>
   value
     ? new Date(value).toLocaleString(mobileLanguage.getLocale(), {
@@ -122,6 +130,11 @@ const scheduleText = (task: RemoteSchedule) =>
   `${frequencies.find((f) => f.value === task.frequency)?.label || ""}${task.frequency === "interval" ? localize(" · {1} 分钟", " · {1} min", task.intervalMinutes) : ` · ${task.time}`}`;
 export type TaskCenterTarget =
   { kind: "task"; item?: TaskInboxItem } | { kind: "schedule"; item?: RemoteSchedule };
+type ScheduleRunsPage = {
+  items: RemoteSchedule["runs"];
+  total: number;
+  viewRevision?: string;
+};
 
 async function readTask(deviceId: string, id: string) {
   const item = await connection.requestToDevice<TaskInboxItem>(deviceId, "task_inbox_get", { id });
@@ -160,6 +173,9 @@ export async function readTaskCenterTarget(
 }
 
 export function TaskCenter({
+  active,
+  foreground,
+  connectionEpoch,
   snapshot,
   indicators,
   visibleTeamTasks,
@@ -171,6 +187,9 @@ export function TaskCenter({
   target,
   onTargetOpened,
 }: {
+  active: boolean;
+  foreground: boolean;
+  connectionEpoch?: number;
   snapshot: Snapshot;
   indicators: TaskIndicators;
   visibleTeamTasks?: ReadonlySet<string>;
@@ -184,6 +203,7 @@ export function TaskCenter({
 }) {
   const { colors } = useMobileTheme();
   const s = useStyles();
+  const inset = useSafeAreaInsets();
   const [section, setSection] = useState<"inbox" | "schedules" | "teams">("inbox"),
     [state, setState] = useState<TaskFilter>("all");
   const [visibleCount, setVisibleCount] = useState(30);
@@ -197,24 +217,34 @@ export function TaskCenter({
   const [reviewTask, setReviewTask] = useState<TaskInboxItem>();
   const submittingRecordedReview = reviewTask?.recordedStage === "running";
   const [reviewNote, setReviewNote] = useState("");
-  const [page, setPage] = useState(noPage),
-    [schedules, setSchedules] = useState<RemoteSchedule[]>([]),
-    [scheduleTotal, setScheduleTotal] = useState(0);
+  const [inbox, setInbox] = useState<TaskInboxPage>();
+  const [scheduleList, setScheduleList] = useState<ScheduleList>();
+  const page = inbox ?? noPage;
+  const schedules = scheduleList?.items ?? [];
+  const scheduleTotal = scheduleList?.total ?? 0;
   const [item, setItem] = useState<TaskInboxItem>(),
     [draft, setDraft] = useState<TaskInboxDraft>(),
     [schedule, setSchedule] = useState<RemoteSchedule>(),
     [plan, setPlan] = useState<ScheduleSettings & { revision?: string }>();
+  const [schedulePage, setSchedulePage] = useState<"edit" | "runs">("edit");
+  const [runs, setRuns] = useState<RemoteSchedule["runs"]>([]);
+  const [runsTotal, setRunsTotal] = useState(0);
+  const [runsRevision, setRunsRevision] = useState<string>();
+  const [runsLoading, setRunsLoading] = useState(false);
+  const [runsLoadingMore, setRunsLoadingMore] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
   const [choice, setChoice] = useState<Choice>(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
+    [toast, setToast] = useState(""),
     [undo, setUndo] = useState<TaskInboxItem>();
-  const [loading, setLoading] = useState(false),
+  const [loadingMoreSchedules, setLoadingMoreSchedules] = useState(false),
     [settings, setSettings] = useState(false),
     [evidence, setEvidence] = useState(false),
     [query, setQuery] = useState(""),
     [deleteConfirm, setDeleteConfirm] = useState(false);
+  const [listErrors, setListErrors] = useState<Partial<Record<ListSection, string>>>({});
   const [guide, setGuide] = useState(false);
   const [result, setResult] = useState<{
     title: string;
@@ -226,20 +256,39 @@ export function TaskCenter({
   }>();
   const mounted = useRef(true),
     lock = useRef(false),
-    generation = useRef(0);
-  useEffect(() => {
-    if (!connected || !authorized) generation.current++;
-  }, [connected, authorized]);
+    runsRead = useRef<{ extend: boolean } | undefined>(undefined),
+    toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pendingLists = useRef<Partial<Record<ListSection, ListRead>>>({});
+  const showToast = useCallback((message: string) => {
+    if (!message) return;
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToast(message);
+    toastTimer.current = setTimeout(() => {
+      if (mounted.current) setToast("");
+    }, 2600);
+  }, []);
   const creationKey = useRef(Crypto.randomUUID()),
     planCreationKey = useRef(Crypto.randomUUID());
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      generation.current++;
+      pendingLists.current = {};
+      if (toastTimer.current) clearTimeout(toastTimer.current);
     };
   }, []);
   const supported = snapshot.capabilities?.includes("task_center");
+  const cachedList = section === "inbox" ? inbox : scheduleList;
+  const listErrorMessage = section === "teams" ? undefined : listErrors[section];
+  const displayedError = error || listErrorMessage;
+  const loading =
+    section !== "teams" &&
+    active &&
+    foreground &&
+    connected &&
+    authorized &&
+    supported &&
+    ((section === "schedules" && loadingMoreSchedules) || (!cachedList && !displayedError));
   const teamsEnabled =
     snapshot.capabilities?.includes(memberTeamTasksCapability) &&
     snapshot.teamCollaborationEnabled === true;
@@ -249,7 +298,7 @@ export function TaskCenter({
     setPersonalAssignment(undefined);
   }, [teamsEnabled, authorized]);
   const request = <T,>(method: string, args: Record<string, unknown> = {}) =>
-    connection.request<T>(method, args);
+    connection.requestToDevice<T>(deviceId, method, args);
   const refreshSchedule = async (entry: RemoteSchedule) => {
     const next = await readSchedule(deviceId, entry.id);
     if (mounted.current)
@@ -257,55 +306,148 @@ export function TaskCenter({
         current?.id === entry.id && current.revision === entry.revision ? next : current,
       );
   };
-  const load = async (append = false) => {
-    if (!connected || !authorized || !supported || section === "teams") return;
-    const token = ++generation.current;
-    setLoading(true);
-    try {
-      if (section === "inbox") {
-        // Fetch every page before classifying: a stage can span legacy states
-        // and a first page alone cannot provide trustworthy filters or counts.
-        const items = new Map<string, TaskInboxItem>();
-        let offset = 0;
-        let next: TaskInboxPage;
-        do {
-          next = await request<TaskInboxPage>("task_inbox_list", { offset });
-          if (!mounted.current || generation.current !== token) return;
-          for (const entry of next.items) items.set(entry.id, entry);
-          offset += next.items.length;
-        } while (next.items.length && offset < next.total);
-        setPage({ ...next, items: [...items.values()], total: items.size });
-      } else {
-        const next = await request<{ items: RemoteSchedule[]; total: number }>("schedule_list", {
-          offset: append ? schedules.length : 0,
-        });
-        if (mounted.current && generation.current === token) {
-          setSchedules((p) => (append ? [...p, ...next.items] : next.items));
-          setScheduleTotal(next.total);
-        }
-      }
-    } catch (e) {
-      if (mounted.current && generation.current === token) setError((e as Error).message);
-    } finally {
-      if (mounted.current && generation.current === token) setLoading(false);
-    }
-  };
-  useEffect(() => {
-    void load();
-  }, [
-    connected,
-    authorized,
-    section,
-    deviceId,
+  const listVersion = JSON.stringify([
+    connectionEpoch,
+    snapshot.taskCenterVersion,
     snapshot.taskInboxCounts?.pending,
     snapshot.taskInboxCounts?.started,
     snapshot.taskInboxCounts?.dismissed,
     snapshot.scheduleCount,
   ]);
+  const load = (append = false, force = false) => {
+    if (!connected || !authorized || !supported || section === "teams") return;
+    const pending = pendingLists.current[section];
+    if (!force && pending?.version === listVersion && (!append || pending.append))
+      return pending.promise;
+    const ownsRead = () =>
+      pendingLists.current[section] === read &&
+      connection.state.activeDeviceId === deviceId &&
+      connection.state.connectionEpoch === connectionEpoch &&
+      connection.state.authorization !== "revoked" &&
+      !!connection.state.snapshot.capabilities?.includes("task_center");
+    const clearListError = () =>
+      setListErrors((current) =>
+        current[section] ? { ...current, [section]: undefined } : current,
+      );
+    const extending = append || pending?.append === true;
+    if (section === "schedules") setLoadingMoreSchedules(extending);
+    clearListError();
+    const promise = Promise.resolve().then(async () => {
+      try {
+        if (!ownsRead()) return;
+        if (section === "inbox") {
+          // Filters and counts need the complete inbox, including legacy task states.
+          const items = new Map<string, TaskInboxItem>();
+          let offset = 0;
+          let next: TaskInboxPage;
+          do {
+            next = await request<TaskInboxPage>("task_inbox_list", { offset });
+            if (!ownsRead()) return;
+            for (const entry of next.items) items.set(entry.id, entry);
+            offset += next.items.length;
+          } while (next.items.length && offset < next.total);
+          setInbox({ ...next, items: [...items.values()], total: items.size });
+        } else {
+          // Refresh the whole visible window so insertions or deletions cannot shift page offsets.
+          const limit = schedules.length + (extending ? 1 : 0);
+          const items = new Map<string, RemoteSchedule>();
+          let offset = 0;
+          let next: ScheduleList;
+          do {
+            next = await request<ScheduleList>("schedule_list", { offset });
+            if (!ownsRead()) return;
+            for (const entry of next.items) items.set(entry.id, entry);
+            offset += next.items.length;
+          } while (next.items.length && offset < next.total && offset < limit);
+          setScheduleList({ items: [...items.values()], total: next.total });
+        }
+      } catch (e) {
+        if (ownsRead() && (!cachedList || extending || force))
+          setListErrors((current) => ({ ...current, [section]: (e as Error).message }));
+      } finally {
+        if (pendingLists.current[section] === read) {
+          delete pendingLists.current[section];
+          if (section === "schedules") setLoadingMoreSchedules(false);
+        }
+      }
+    });
+    const read = { version: listVersion, append: extending, promise };
+    pendingLists.current[section] = read;
+    return promise;
+  };
+  const loadRuns = async (reset: boolean, background = false) => {
+    if (!schedule || !connected || !authorized) return;
+    if (!reset && (runsRead.current || runs.length >= runsTotal)) return;
+    const read = { extend: !reset || (background && runsRead.current?.extend === true) };
+    const limit = !reset || background ? runs.length + Number(read.extend) : 0;
+    runsRead.current = read;
+    const ownsRead = () =>
+      mounted.current &&
+      runsRead.current === read &&
+      connection.state.activeDeviceId === deviceId &&
+      connection.state.connectionEpoch === connectionEpoch &&
+      connection.state.authorization !== "revoked";
+    const fetchPage = (offset: number) =>
+      request<ScheduleRunsPage>("schedule_runs", { id: schedule.id, offset });
+    if (reset) setRunsLoading(!background || !runs.length);
+    setRunsLoadingMore(read.extend);
+    try {
+      let previous = reset ? [] : runs;
+      let next = await fetchPage(previous.length);
+      if (!ownsRead()) return;
+      if (!reset && runsRevision && next.viewRevision && next.viewRevision !== runsRevision) {
+        previous = [];
+        next = await fetchPage(0);
+      }
+      const revision = next.viewRevision;
+      const items = new Map(previous.map((run) => [run.id, run]));
+      let offset = previous.length;
+      for (;;) {
+        if (!ownsRead()) return;
+        if (revision && next.viewRevision && revision !== next.viewRevision)
+          throw Error(localize("执行记录已更新，请刷新。", "The run history changed. Refresh it."));
+        for (const run of next.items) items.set(run.id, run);
+        offset += next.items.length;
+        if (!next.items.length || offset >= Math.min(next.total, limit)) break;
+        next = await fetchPage(offset);
+      }
+      setRuns([...items.values()]);
+      setRunsTotal(next.total);
+      setRunsRevision(revision);
+    } catch (e) {
+      if (ownsRead() && (!background || !runs.length)) setError((e as Error).message);
+    } finally {
+      if (mounted.current && runsRead.current === read) {
+        runsRead.current = undefined;
+        setRunsLoading(false);
+        setRunsLoadingMore(false);
+      }
+    }
+  };
+  const clearRuns = useCallback((total = 0) => {
+    runsRead.current = undefined;
+    setRuns([]);
+    setRunsTotal(total);
+    setRunsRevision(undefined);
+    setRunsLoading(false);
+    setRunsLoadingMore(false);
+  }, []);
+  const openScheduleRuns = () => {
+    if (!schedule) return;
+    setSchedulePage("runs");
+    clearRuns(schedule.runsTotal ?? schedule.runs.length);
+    setError("");
+    setNotice("");
+    void loadRuns(true);
+  };
   useEffect(() => {
-    void load();
-    if (schedule && connected) void refreshSchedule(schedule).catch(() => {});
-    if (item && connected)
+    if (active && foreground) void load();
+  }, [active, foreground, connected, authorized, supported, section, listVersion]);
+  useEffect(() => {
+    if (!active || !foreground || !connected || !authorized || !supported) return;
+    if (schedule) void refreshSchedule(schedule).catch(() => {});
+    if (schedule && schedulePage === "runs") void loadRuns(true, true);
+    if (item)
       void readTask(deviceId, item.id)
         .then((next) => {
           if (mounted.current)
@@ -314,7 +456,15 @@ export function TaskCenter({
             );
         })
         .catch(() => {});
-  }, [snapshot.taskCenterVersion]);
+  }, [
+    active,
+    foreground,
+    connected,
+    authorized,
+    supported,
+    connectionEpoch,
+    snapshot.taskCenterVersion,
+  ]);
   const perform = async (fn: () => Promise<void>, refresh = true) => {
     if (lock.current || !connected || !authorized) return;
     lock.current = true;
@@ -322,7 +472,7 @@ export function TaskCenter({
     setError("");
     try {
       await fn();
-      if (refresh && mounted.current) await load();
+      if (refresh && mounted.current) await load(false, true);
     } catch (e) {
       if (mounted.current) setError((e as Error).message);
     } finally {
@@ -373,6 +523,8 @@ export function TaskCenter({
     setDraft(task ? taskDraft(task) : undefined);
     setSchedule(plan);
     setPlan(plan);
+    setSchedulePage("edit");
+    clearRuns();
     setEvidence(false);
     setDeleteConfirm(false);
     setSettings(false);
@@ -405,13 +557,13 @@ export function TaskCenter({
       if (mounted.current) showTarget({ kind: "schedule", item });
     });
   useLayoutEffect(() => {
-    if (!target || !authorized || !supported) return;
+    if (!active || !target || !authorized || !supported) return;
     setGuide(false);
     setResult(undefined);
     setError("");
     showTarget(target);
     onTargetOpened?.();
-  }, [target, authorized, supported]);
+  }, [active, target, authorized, supported]);
   const showItem = canViewTask(item, section === "teams");
   const showManagedTask = canViewTask(managedTask);
   const showConfirmation = canViewTask(confirmation?.item);
@@ -568,6 +720,8 @@ export function TaskCenter({
   const newSchedule = () => {
     planCreationKey.current = Crypto.randomUUID();
     setSchedule(undefined);
+    setSchedulePage("edit");
+    clearRuns();
     setPlan({
       name: "",
       prompt: "",
@@ -634,6 +788,8 @@ export function TaskCenter({
       if (action === "delete") {
         setSchedule(undefined);
         setPlan(undefined);
+        setSchedulePage("edit");
+        clearRuns();
         setNotice(localize("定时计划已删除。", "Schedule deleted."));
       } else {
         setSchedule(next);
@@ -689,6 +845,15 @@ export function TaskCenter({
   const planConflict = !!(schedule && plan && plan.revision !== schedule.revision);
   const taskDetail = !!draft && showItem;
   const showingResult = !!result;
+  const showingRuns = !!(
+    supported &&
+    schedule &&
+    plan &&
+    schedulePage === "runs" &&
+    !guide &&
+    !result &&
+    !taskDetail
+  );
   const detail = !!supported && (guide || taskDetail || !!plan || !!result);
   const title = !detail
     ? localize("任务中心", "Task Center")
@@ -700,31 +865,39 @@ export function TaskCenter({
           ? item
             ? localize("任务详情", "Task details")
             : localize("新建任务", "New task")
-          : schedule
-            ? localize("定时计划", "Schedule")
-            : localize("新建定时计划", "New schedule");
+          : showingRuns
+            ? localize("执行记录", "Execution history")
+            : schedule
+              ? localize("定时计划", "Schedule")
+              : localize("新建定时计划", "New schedule");
   const closeDetail = useCallback(() => {
     if (busy) return;
     if (guide) setGuide(false);
     else if (showingResult) setResult(undefined);
-    else {
+    else if (schedulePage === "runs") {
+      setSchedulePage("edit");
+      clearRuns();
+      if (schedule && connected) void refreshSchedule(schedule).catch(() => {});
+    } else {
       setDraft(undefined);
       setItem(undefined);
       setPlan(undefined);
       setSchedule(undefined);
+      setSchedulePage("edit");
+      clearRuns();
     }
     setNotice("");
     setError("");
-  }, [busy, guide, showingResult]);
-  useBrowserOverlayBack(detail, closeDetail, showingResult || busy);
+  }, [busy, guide, showingResult, schedulePage, schedule, connected, clearRuns]);
+  useBrowserOverlayBack(active && detail, closeDetail, showingResult || busy);
   useEffect(() => {
-    if (!detail || Platform.OS !== "android") return;
+    if (!active || !detail || Platform.OS !== "android") return;
     const listener = BackHandler.addEventListener("hardwareBackPress", () => {
       closeDetail();
       return true;
     });
     return () => listener.remove();
-  }, [detail, closeDetail]);
+  }, [active, detail, closeDetail]);
   const visibleItems = page.items.filter((entry) => canViewTask(entry));
   const counts = taskFilterCounts(visibleItems);
   const filtered = visibleItems.filter((entry) => taskMatches(entry, state, query));
@@ -740,13 +913,28 @@ export function TaskCenter({
           label: !detail
             ? localize("返回", "Back")
             : result
-              ? localize("返回定时计划", "Back to schedule")
-              : localize("返回列表", "Back to list"),
+              ? schedulePage === "runs"
+                ? localize("返回执行记录", "Back to execution history")
+                : localize("返回定时计划", "Back to schedule")
+              : schedulePage === "runs"
+                ? localize("返回定时计划", "Back to schedule")
+                : localize("返回列表", "Back to list"),
           onPress: detail ? closeDetail : onBack,
           disabled: detail && busy,
         }}
         actions={
-          detail && plan && schedule && !guide && !showingResult ? (
+          showingRuns ? (
+            <MobileHeaderButton
+              icon="refresh-outline"
+              label={localize("刷新", "Refresh")}
+              disabled={disabled || runsLoading}
+              onPress={() => {
+                setError("");
+                if (schedule) void refreshSchedule(schedule).catch(() => {});
+                void loadRuns(true);
+              }}
+            />
+          ) : detail && plan && schedule && !guide && !showingResult ? (
             <Text style={s.status}>
               {schedule.enabled ? localize("已启用", "Enabled") : localize("已暂停", "Paused")}
             </Text>
@@ -830,17 +1018,18 @@ export function TaskCenter({
               </Text>
             </View>
           )}
-          {!!error && (
+          {!!displayedError && (
             <View accessibilityRole="alert" style={s.notice}>
               <Text style={[s.noticeText, { color: colors.danger }]}>
-                {connectionMessage(error)}
+                {connectionMessage(displayedError)}
               </Text>
               <Action
                 plain
                 title={localize("刷新", "Refresh")}
                 onPress={() => {
                   setError("");
-                  void load();
+                  if (showingRuns) void loadRuns(true);
+                  else void load(false, true);
                 }}
                 disabled={busy}
               />
@@ -879,9 +1068,20 @@ export function TaskCenter({
           )}
           <ScrollView
             ref={scrollRef}
+            testID="mobile-task-list"
             style={{ flex: 1 }}
             contentContainerStyle={[s.content, detail && s.detailContent]}
             keyboardShouldPersistTaps="handled"
+            scrollEventThrottle={showingRuns ? 16 : undefined}
+            onScroll={
+              showingRuns
+                ? ({ nativeEvent }) => {
+                    const { layoutMeasurement, contentOffset, contentSize } = nativeEvent;
+                    if (layoutMeasurement.height + contentOffset.y >= contentSize.height - 180)
+                      void loadRuns(false);
+                  }
+                : undefined
+            }
           >
             {guide ? (
               <TaskInboxGuide />
@@ -1021,6 +1221,7 @@ export function TaskCenter({
                       value={draft.instruction}
                       onChangeText={(v) => updateDraft("instruction", v)}
                       multiline
+                      style={s.taskInstructions}
                       disabled={disabled}
                     />
                     <FormRow>
@@ -1193,6 +1394,62 @@ export function TaskCenter({
                       </View>
                     )}
                   </>
+                )}
+              </View>
+            ) : showingRuns ? (
+              <View style={s.form}>
+                <Text style={s.description}>
+                  {runsTotal
+                    ? localize(
+                        "共 {1} 条执行记录，向下滚动加载更多。",
+                        "{1} runs. Scroll down to load more.",
+                        runsTotal,
+                      )
+                    : localize("暂无执行记录", "No execution history yet")}
+                </Text>
+                {!runs.length && !runsLoading && (
+                  <Text style={s.description}>
+                    {localize("尚未运行，下一次：", "No previous runs. Next:")}
+                    {date(schedule!.nextRun)}
+                  </Text>
+                )}
+                {runs.map((run) => (
+                  <View key={run.id} style={s.runRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.body}>{date(run.started)}</Text>
+                      <Text style={s.description}>
+                        {(
+                          {
+                            thinking: localize("执行中", "Running"),
+                            completed: localize("已完成", "Completed"),
+                            approval: localize("等待审批", "Awaiting approval"),
+                            error: localize("执行失败", "Execution failed"),
+                            cancelled: localize("已停止", "Stopped"),
+                            idle: localize("待执行", "Ready to run"),
+                          } as Record<string, string>
+                        )[run.status] || run.status}
+                        {run.dispatchState === "unknown"
+                          ? localize(" · 发起结果待核对", " · Run unconfirmed")
+                          : ""}
+                      </Text>
+                    </View>
+                    <Action
+                      plain
+                      title={localize("查看交付", "View deliverables")}
+                      icon="document-text-outline"
+                      disabled={disabled}
+                      onPress={() => void showResult(run)}
+                    />
+                  </View>
+                ))}
+                {runsLoading && <ActivityIndicator color={colors.muted} style={{ padding: 16 }} />}
+                {runsLoadingMore && (
+                  <ActivityIndicator color={colors.muted} style={{ padding: 8 }} />
+                )}
+                {!!runs.length && runs.length < runsTotal && !runsLoadingMore && (
+                  <Text style={s.description}>
+                    {localize("继续向下滚动加载更多", "Scroll down to load more")}
+                  </Text>
                 )}
               </View>
             ) : plan ? (
@@ -1424,73 +1681,29 @@ export function TaskCenter({
                         onPress={() => void planAction("run")}
                       />
                     </View>
-                    <View style={s.sectionHeading}>
-                      <Text style={s.label}>{localize("执行记录", "Execution history")}</Text>
-                      <Action
-                        plain
-                        title={localize("刷新", "Refresh")}
-                        icon="refresh-outline"
-                        disabled={disabled}
-                        onPress={() => void perform(() => refreshSchedule(schedule))}
-                      />
-                    </View>
-                    {!schedule.runs.length && (
-                      <Text style={s.description}>
-                        {localize("尚未运行，下一次：", "No previous runs. Next:")}
-                        {date(schedule.nextRun)}
-                      </Text>
-                    )}
-                    {schedule.runs.map((run) => (
-                      <View key={run.id} style={s.runRow}>
-                        <View style={{ flex: 1 }}>
-                          <Text style={s.body}>{date(run.started)}</Text>
-                          <Text style={s.description}>
-                            {(
-                              {
-                                thinking: localize("执行中", "Running"),
-                                completed: localize("已完成", "Completed"),
-                                approval: localize("等待审批", "Awaiting approval"),
-                                error: localize("执行失败", "Execution failed"),
-                                cancelled: localize("已停止", "Stopped"),
-                                idle: localize("待执行", "Ready to run"),
-                              } as Record<string, string>
-                            )[run.status] || run.status}
-                            {run.dispatchState === "unknown"
-                              ? localize(" · 发起结果待核对", " · Run unconfirmed")
-                              : ""}
-                          </Text>
-                        </View>
-                        <Action
-                          plain
-                          title={localize("查看交付", "View deliverables")}
-                          icon="document-text-outline"
-                          disabled={disabled}
-                          onPress={() => void showResult(run)}
-                        />
-                      </View>
-                    ))}
-                    <View style={s.deleteArea}>
-                      <Action
-                        plain
-                        title={
-                          deleteConfirm
-                            ? localize("确认删除计划", "Confirm schedule deletion")
-                            : localize("删除计划", "Delete schedule")
-                        }
-                        destructive
-                        disabled={disabled || schedule.busy || planConflict}
-                        onPress={() =>
-                          deleteConfirm ? void planAction("delete") : setDeleteConfirm(true)
-                        }
-                      />
-                      {deleteConfirm && (
-                        <Action
-                          plain
-                          title={localize("取消", "Cancel")}
-                          onPress={() => setDeleteConfirm(false)}
-                        />
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={localize(
+                        "查看执行记录：{1} 条",
+                        "View execution history: {1} runs",
+                        schedule.runsTotal ?? schedule.runs.length,
                       )}
-                    </View>
+                      disabled={disabled}
+                      onPress={openScheduleRuns}
+                      style={s.historyLink}
+                    >
+                      <View style={s.historyLinkText}>
+                        <Text style={s.label}>{localize("执行记录", "Execution history")}</Text>
+                        <Text style={s.description}>
+                          {localize(
+                            "{1} 条执行记录",
+                            "{1} runs",
+                            schedule.runsTotal ?? schedule.runs.length,
+                          )}
+                        </Text>
+                      </View>
+                      <Ionicons name="chevron-forward" size={15} color={colors.muted} />
+                    </Pressable>
                   </>
                 )}
               </View>
@@ -1500,6 +1713,7 @@ export function TaskCenter({
                 <MemberTeamTasks
                   deviceId={deviceId}
                   connected={connected}
+                  visible={active && foreground}
                   deliveryAvailable={
                     snapshot.capabilities?.includes(memberTeamDeliveryCapability) === true
                   }
@@ -1536,15 +1750,22 @@ export function TaskCenter({
                     placeholder={localize("搜索任务", "Search tasks")}
                     containerStyle={s.searchField}
                   />
-                  <Action
-                    plain
-                    title={localize("刷新", "Refresh")}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={localize("刷新", "Refresh")}
+                    accessibilityState={{ disabled }}
                     disabled={disabled}
+                    hitSlop={6}
                     onPress={() => {
                       setError("");
                       void load();
                     }}
-                  />
+                    style={s.searchRefreshTarget}
+                  >
+                    <View style={[s.searchRefreshFace, disabled && s.searchRefreshDisabled]}>
+                      <Ionicons name="refresh-outline" size={20} color={colors.secondary} />
+                    </View>
+                  </Pressable>
                 </View>
                 {filtered.slice(0, visibleCount).map((entry) => {
                   const missing = taskInboxMissing(entry, localize);
@@ -1831,23 +2052,22 @@ export function TaskCenter({
                   <Action
                     plain
                     title={localize("加载更多计划", "Load more schedules")}
-                    disabled={disabled}
+                    disabled={disabled || loading}
                     onPress={() => void load(true)}
                   />
                 )}
               </>
             )}
-            {loading && <ActivityIndicator color={colors.muted} style={{ padding: 16 }} />}
+            {loading && (
+              <ActivityIndicator
+                testID="mobile-task-list-loading"
+                color={colors.muted}
+                style={{ padding: 16 }}
+              />
+            )}
           </ScrollView>
           {draft && editable && (
             <View style={s.footer}>
-              <Text style={s.footerHint}>
-                {missing ||
-                  localize(
-                    "确认后在电脑新建会话执行",
-                    "Confirm to run in a new conversation on the computer",
-                  )}
-              </Text>
               <View style={s.footerActions}>
                 {item && (
                   <Action
@@ -1864,42 +2084,52 @@ export function TaskCenter({
                     }
                   />
                 )}
+                <View style={{ flex: 1 }} />
                 <Action
                   secondary
                   title={localize("保存", "Save")}
-                  disabled={disabled || !draft.title.trim()}
-                  onPress={saveTask}
+                  disabled={disabled}
+                  onPress={() => {
+                    if (!draft.title.trim()) {
+                      showToast(missing || localize("请填写任务名称", "Enter a task name"));
+                      return;
+                    }
+                    saveTask();
+                  }}
                 />
-                <View style={{ flex: 1 }} />
                 <Action
                   title={busy ? localize("正在处理…", "Working…") : localize("开始执行", "Start")}
                   icon="play-outline"
-                  disabled={disabled || !!missing}
-                  onPress={() =>
-                    item
-                      ? void start(item, draft)
-                      : void perform(async () => {
-                          const created = await request<TaskInboxItem>("task_inbox_submit", {
-                            draft,
-                            idempotencyKey: creationKey.current,
-                          });
-                          if (!mounted.current) return;
-                          const saved = taskDraft(created);
-                          setItem(created);
-                          setDraft(saved);
-                          const started = await taskAction(created, "start", saved);
-                          if (mounted.current) {
-                            setItem(started);
-                            setDraft(taskDraft(started));
-                            setNotice(localize("执行已发起。", "Execution started."));
-                          }
-                        })
-                  }
+                  disabled={disabled}
+                  onPress={() => {
+                    if (missing) {
+                      showToast(missing);
+                      return;
+                    }
+                    if (item) void start(item, draft);
+                    else
+                      void perform(async () => {
+                        const created = await request<TaskInboxItem>("task_inbox_submit", {
+                          draft,
+                          idempotencyKey: creationKey.current,
+                        });
+                        if (!mounted.current) return;
+                        const saved = taskDraft(created);
+                        setItem(created);
+                        setDraft(saved);
+                        const started = await taskAction(created, "start", saved);
+                        if (mounted.current) {
+                          setItem(started);
+                          setDraft(taskDraft(started));
+                          setNotice(localize("执行已发起。", "Execution started."));
+                        }
+                      });
+                  }}
                 />
               </View>
             </View>
           )}
-          {plan && !result && (
+          {plan && !result && !showingRuns && (
             <View style={s.footer}>
               <View style={s.footerActions}>
                 <Text style={[s.footerHint, { flex: 1 }]}>
@@ -1914,6 +2144,30 @@ export function TaskCenter({
                         "After you save, the computer will run this task on schedule",
                       )}
                 </Text>
+                {schedule && (
+                  <View style={s.deleteArea}>
+                    <Action
+                      plain
+                      title={
+                        deleteConfirm
+                          ? localize("确认删除计划", "Confirm schedule deletion")
+                          : localize("删除计划", "Delete schedule")
+                      }
+                      destructive
+                      disabled={disabled || schedule.busy || planConflict}
+                      onPress={() =>
+                        deleteConfirm ? void planAction("delete") : setDeleteConfirm(true)
+                      }
+                    />
+                    {deleteConfirm && (
+                      <Action
+                        plain
+                        title={localize("取消", "Cancel")}
+                        onPress={() => setDeleteConfirm(false)}
+                      />
+                    )}
+                  </View>
+                )}
                 <Action
                   title={
                     busy ? localize("正在处理…", "Working…") : localize("保存计划", "Save schedule")
@@ -1932,7 +2186,7 @@ export function TaskCenter({
           )}
         </>
       )}
-      {showManagedTask && managedTask && (
+      {active && showManagedTask && managedTask && (
         <MobileActionSheet
           title={managedTask.title}
           busy={busy}
@@ -2012,7 +2266,7 @@ export function TaskCenter({
           )}
         </MobileActionSheet>
       )}
-      {showConfirmation && confirmation && (
+      {active && showConfirmation && confirmation && (
         <NavigationModal
           visible
           transparent
@@ -2020,51 +2274,66 @@ export function TaskCenter({
           onRequestClose={() => !busy && setConfirmation(undefined)}
         >
           <View style={s.overlay}>
-            <View accessibilityViewIsModal style={s.sheet}>
-              <Text style={s.sheetTitle}>{confirmation?.title}</Text>
-              <Text style={s.body}>{confirmation?.item.title}</Text>
-              <Text style={s.description}>
-                {confirmation?.action === "stop"
-                  ? localize(
-                      "保留已完成的工作，收到停止回执后可继续执行",
-                      "Completed work is preserved. You can continue after the computer confirms it has stopped.",
-                    )
-                  : localize(
-                      "保留任务和成果，可从归档中恢复",
-                      "The task and its results are kept. You can restore it from the archive.",
-                    )}
-              </Text>
-              {!!error && (
-                <Text accessibilityRole="alert" style={[s.body, { color: colors.danger }]}>
-                  {connectionMessage(error)}
+            <MobileActionSheetPanel busy={busy} onClose={() => setConfirmation(undefined)}>
+              <ScrollView
+                keyboardShouldPersistTaps="handled"
+                style={s.sheetScroll}
+                contentContainerStyle={[
+                  s.sheetContent,
+                  {
+                    paddingBottom: 16 + inset.bottom,
+                    paddingLeft: 16 + inset.left,
+                    paddingRight: 16 + inset.right,
+                  },
+                ]}
+              >
+                <Text accessibilityRole="header" style={s.sheetTitle}>
+                  {confirmation?.title}
                 </Text>
-              )}
-              <View style={s.footerActions}>
-                <Action
-                  secondary
-                  title={localize("取消", "Cancel")}
-                  disabled={busy}
-                  onPress={() => setConfirmation(undefined)}
-                />
-                <Action
-                  title={
-                    confirmation?.action === "stop"
-                      ? localize("确认停止", "Confirm stop")
-                      : localize("确认归档", "Confirm archive")
-                  }
-                  destructive={confirmation?.action === "stop"}
-                  disabled={disabled}
-                  onPress={() =>
-                    confirmation &&
-                    void perform(() => manageTask(confirmation.item, confirmation.action))
-                  }
-                />
-              </View>
-            </View>
+                <Text style={s.body}>{confirmation?.item.title}</Text>
+                <Text style={s.description}>
+                  {confirmation?.action === "stop"
+                    ? localize(
+                        "保留已完成的工作，收到停止回执后可继续执行",
+                        "Completed work is preserved. You can continue after the computer confirms it has stopped.",
+                      )
+                    : localize(
+                        "保留任务和成果，可从归档中恢复",
+                        "The task and its results are kept. You can restore it from the archive.",
+                      )}
+                </Text>
+                {!!error && (
+                  <Text accessibilityRole="alert" style={[s.body, { color: colors.danger }]}>
+                    {connectionMessage(error)}
+                  </Text>
+                )}
+                <View style={s.footerActions}>
+                  <Action
+                    secondary
+                    title={localize("取消", "Cancel")}
+                    disabled={busy}
+                    onPress={() => setConfirmation(undefined)}
+                  />
+                  <Action
+                    title={
+                      confirmation?.action === "stop"
+                        ? localize("确认停止", "Confirm stop")
+                        : localize("确认归档", "Confirm archive")
+                    }
+                    destructive={confirmation?.action === "stop"}
+                    disabled={disabled}
+                    onPress={() =>
+                      confirmation &&
+                      void perform(() => manageTask(confirmation.item, confirmation.action))
+                    }
+                  />
+                </View>
+              </ScrollView>
+            </MobileActionSheetPanel>
           </View>
         </NavigationModal>
       )}
-      {showReviewTask && reviewTask && (
+      {active && showReviewTask && reviewTask && (
         <NavigationModal
           visible
           transparent
@@ -2075,76 +2344,89 @@ export function TaskCenter({
             style={s.overlay}
             behavior={Platform.OS === "web" ? undefined : "padding"}
           >
-            <View accessibilityViewIsModal style={s.sheet}>
-              <Text style={s.sheetTitle}>
-                {submittingRecordedReview
-                  ? localize("提交审核", "Submit for review")
-                  : localize("提出修改", "Request changes")}
-              </Text>
-              <Text style={s.body}>{reviewTask?.title}</Text>
-              <FormInput
-                label={
-                  submittingRecordedReview
-                    ? localize("交付依据", "Delivery evidence")
-                    : localize("修改要求", "Requested changes")
-                }
-                value={reviewNote}
-                onChangeText={setReviewNote}
-                multiline
-                disabled={disabled}
-                placeholder={
-                  submittingRecordedReview
-                    ? localize("填写结果说明或依据", "Describe the result or provide evidence")
-                    : localize("写明需要调整的内容", "Describe what needs to change")
-                }
-              />
-              {!!error && (
-                <Text accessibilityRole="alert" style={[s.body, { color: colors.danger }]}>
-                  {connectionMessage(error)}
+            <MobileActionSheetPanel busy={busy} onClose={() => setReviewTask(undefined)}>
+              <ScrollView
+                keyboardShouldPersistTaps="handled"
+                style={s.sheetScroll}
+                contentContainerStyle={[
+                  s.sheetContent,
+                  {
+                    paddingBottom: 16 + inset.bottom,
+                    paddingLeft: 16 + inset.left,
+                    paddingRight: 16 + inset.right,
+                  },
+                ]}
+              >
+                <Text accessibilityRole="header" style={s.sheetTitle}>
+                  {submittingRecordedReview
+                    ? localize("提交审核", "Submit for review")
+                    : localize("提出修改", "Request changes")}
                 </Text>
-              )}
-              <View style={s.footerActions}>
-                <Action
-                  secondary
-                  title={localize("取消", "Cancel")}
-                  disabled={busy}
-                  onPress={() => setReviewTask(undefined)}
-                />
-                <Action
-                  title={
+                <Text style={s.body}>{reviewTask?.title}</Text>
+                <FormInput
+                  label={
                     submittingRecordedReview
-                      ? localize("提交审核", "Submit for review")
-                      : localize("提交并继续执行", "Submit and resume")
+                      ? localize("交付依据", "Delivery evidence")
+                      : localize("修改要求", "Requested changes")
                   }
-                  disabled={disabled || !reviewNote.trim()}
-                  onPress={() =>
-                    reviewTask &&
-                    void perform(async () => {
-                      await manageTask(
-                        reviewTask,
-                        submittingRecordedReview ? "record-review" : "rework",
-                        reviewNote.trim(),
-                      );
-                      if (mounted.current) {
-                        setReviewTask(undefined);
-                        setNotice(
-                          submittingRecordedReview
-                            ? localize("已提交审核", "Submitted for review")
-                            : localize(
-                                "已提交修改，等待电脑继续执行",
-                                "Changes submitted. Waiting for the computer to resume.",
-                              ),
-                        );
-                      }
-                    })
+                  value={reviewNote}
+                  onChangeText={setReviewNote}
+                  multiline
+                  disabled={disabled}
+                  placeholder={
+                    submittingRecordedReview
+                      ? localize("填写结果说明或依据", "Describe the result or provide evidence")
+                      : localize("写明需要调整的内容", "Describe what needs to change")
                   }
                 />
-              </View>
-            </View>
+                {!!error && (
+                  <Text accessibilityRole="alert" style={[s.body, { color: colors.danger }]}>
+                    {connectionMessage(error)}
+                  </Text>
+                )}
+                <View style={s.footerActions}>
+                  <Action
+                    secondary
+                    title={localize("取消", "Cancel")}
+                    disabled={busy}
+                    onPress={() => setReviewTask(undefined)}
+                  />
+                  <Action
+                    title={
+                      submittingRecordedReview
+                        ? localize("提交审核", "Submit for review")
+                        : localize("提交并继续执行", "Submit and resume")
+                    }
+                    disabled={disabled || !reviewNote.trim()}
+                    onPress={() =>
+                      reviewTask &&
+                      void perform(async () => {
+                        await manageTask(
+                          reviewTask,
+                          submittingRecordedReview ? "record-review" : "rework",
+                          reviewNote.trim(),
+                        );
+                        if (mounted.current) {
+                          setReviewTask(undefined);
+                          setNotice(
+                            submittingRecordedReview
+                              ? localize("已提交审核", "Submitted for review")
+                              : localize(
+                                  "已提交修改，等待电脑继续执行",
+                                  "Changes submitted. Waiting for the computer to resume.",
+                                ),
+                          );
+                        }
+                      })
+                    }
+                  />
+                </View>
+              </ScrollView>
+            </MobileActionSheetPanel>
           </KeyboardAvoidingView>
         </NavigationModal>
       )}
-      {choice && (
+      {active && choice && (
         <MobileActionSheet title={choice.title} onClose={() => setChoice(undefined)} selection>
           {choice.options.map((option) => (
             <MobileActionSheetItem
@@ -2158,6 +2440,11 @@ export function TaskCenter({
             />
           ))}
         </MobileActionSheet>
+      )}
+      {!!toast && (
+        <View pointerEvents="none" accessibilityLiveRegion="polite" style={s.toast}>
+          <Text style={s.toastText}>{toast}</Text>
+        </View>
       )}
     </View>
   );
@@ -2184,6 +2471,23 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     paddingVertical: compactControl.inset,
   },
   searchField: { flex: 1 },
+  searchRefreshTarget: {
+    width: compactControl.face.minHeight,
+    height: compactControl.face.minHeight,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  searchRefreshFace: {
+    width: compactControl.face.minHeight,
+    height: compactControl.face.minHeight,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: nav.separator,
+    backgroundColor: nav.grouped,
+    borderRadius: compactControl.face.borderRadius,
+  },
+  searchRefreshDisabled: { opacity: 0.55 },
   row: {
     paddingVertical: 16,
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -2213,6 +2517,7 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   iconTarget: { minHeight: 44, minWidth: 32, alignItems: "center", justifyContent: "center" },
   detailContent: { paddingTop: 16 },
   form: { gap: 12, paddingBottom: 14 },
+  taskInstructions: { minHeight: 72 },
   taskHeading: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   eyebrow: { fontSize: 11, color: colors.muted },
   title: { fontSize: 18, fontWeight: "600", color: colors.text, lineHeight: 27 },
@@ -2246,6 +2551,29 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   },
   footerHint: { fontSize: 11, color: colors.muted, lineHeight: 18 },
   footerActions: { flexDirection: "row", flexWrap: "wrap", gap: 5, alignItems: "center" },
+  toast: {
+    position: "absolute",
+    left: 20,
+    right: 20,
+    bottom: 88,
+    alignItems: "center",
+    zIndex: 20,
+  },
+  toastText: {
+    maxWidth: "100%",
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: nav.separator,
+    color: colors.text,
+    fontSize: 12,
+    lineHeight: 18,
+    textAlign: "center",
+    overflow: "hidden",
+    boxShadow: `0 4px 16px ${colors.shadow}24`,
+  },
   notice: {
     flexDirection: "row",
     alignItems: "center",
@@ -2287,6 +2615,18 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     borderTopColor: colors.border,
     paddingTop: 12,
   },
+  historyLink: {
+    minHeight: 52,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    paddingVertical: 10,
+  },
+  historyLinkText: { gap: 3 },
   runRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -2296,18 +2636,11 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     borderBottomColor: colors.border,
   },
   resultText: { fontSize: 13, lineHeight: 23, color: colors.text },
-  deleteArea: { flexDirection: "row", gap: 10, marginTop: 6 },
+  deleteArea: { flexDirection: "row", alignItems: "center", gap: 5 },
   days: { flexDirection: "row", gap: 4 },
   day: { flex: 1, paddingHorizontal: 0 },
   overlay: { flex: 1, justifyContent: "flex-end", backgroundColor: colors.softScrim },
-  sheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: 17,
-    borderTopRightRadius: 17,
-    padding: 20,
-    paddingBottom: 28,
-    maxHeight: "75%",
-    gap: 12,
-  },
-  sheetTitle: { fontSize: 16, fontWeight: "600", color: colors.text },
+  sheetScroll: { flexGrow: 0, flexShrink: 1 },
+  sheetContent: { gap: 12, paddingTop: 4 },
+  sheetTitle: { ...mobilePanelText, fontWeight: "600", color: colors.text },
 }));

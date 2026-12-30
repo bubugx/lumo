@@ -1,7 +1,7 @@
 // Stateful stdio peer. Each native thread owns its own transcript; returning
 // that transcript makes context contamination visible to the Rust integration.
 import { createInterface } from "node:readline";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const notify = (method, params) => send({ jsonrpc: "2.0", method, params });
 const log = (value) =>
@@ -81,7 +81,19 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "session/new": {
       if (previous) stale(previous);
       const id = newSession();
-      reply(value.method === "thread/start" ? { thread: { id } } : { sessionId: id });
+      reply(
+        value.method === "thread/start"
+          ? {
+              thread: { id },
+              ...(value.params.permissions && !process.env.LUMO_TEST_IGNORE_PERMISSION_PROFILE
+                ? {
+                    activePermissionProfile: { id: value.params.permissions, extends: null },
+                    sandbox: { type: "readOnly", networkAccess: false },
+                  }
+                : {}),
+            }
+          : { sessionId: id },
+      );
       break;
     }
     case "thread/resume":
@@ -118,6 +130,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         reply({ turn: { id: turnId } });
         notify("turn/started", { threadId: id, turn: { id: turnId } });
       }
+      const gate = process.env.LUMO_TEST_DRAFT_GATE;
+      while (gate && !existsSync(gate)) await new Promise((done) => setTimeout(done, 20));
       const text = JSON.stringify({ title: prompt, instruction: JSON.stringify(sessions.get(id)) });
       if (codex)
         notify("item/agentMessage/delta", { threadId: id, turnId, itemId: turnId, delta: text });

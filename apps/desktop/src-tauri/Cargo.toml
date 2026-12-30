@@ -18,6 +18,7 @@ desktop = [
     "dep:tauri-plugin-opener",
     "dep:tauri-plugin-updater",
 ]
+desktop-test = ["desktop", "tauri/test"]
 windows-cli = ["dep:winreg", "windows-sys/Win32_System_Environment"]
 
 [[bin]]

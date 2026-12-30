@@ -18,6 +18,8 @@ pub(crate) struct Lineage {
     pub path: Vec<String>,
     pub plugins: Vec<String>,
     pub read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_process: Option<String>,
 }
 #[derive(Clone)]
 pub(crate) struct Context {
@@ -44,6 +46,12 @@ impl Context {
         })
         .await
         .map_err(|e| e.to_string())?
+    }
+    fn graph(&self, root: &Path, args: &Value) -> Result<Value, String> {
+        let session = &self.lineage.session_id;
+        let caller = (session.is_empty() && self.lineage.background_process.is_some())
+            .then_some(self.caller.as_str());
+        graph(root, session, args, caller)
     }
     async fn authorize_tool(&self, module: &str, write: bool) -> Result<(), String> {
         #[cfg(unix)]
@@ -84,7 +92,7 @@ impl Context {
         Ok(run)
     }
 }
-fn session<'a>(data: &'a Value, id: &str) -> Result<&'a Value, String> {
+pub(crate) fn session<'a>(data: &'a Value, id: &str) -> Result<&'a Value, String> {
     data["sessions"]
         .as_array()
         .into_iter()
@@ -96,7 +104,13 @@ fn read_only(spec: &Value) -> bool {
     spec["annotations"]["readOnlyHint"] == true && spec["annotations"]["destructiveHint"] != true
 }
 fn permissions(data: &Value, lineage: &Lineage, write: bool) -> Result<(), String> {
-    session(data, &lineage.session_id)?;
+    if let Some(release) = &lineage.background_process {
+        let owner = lineage.plugins.first().ok_or("后台进程缺少插件身份")?;
+        crate::plugin_background::authorize_origin(data, owner, release)?;
+    }
+    if lineage.background_process.is_none() || !lineage.session_id.is_empty() {
+        session(data, &lineage.session_id)?;
+    }
     if write && lineage.read_only {
         return Err("只读调用链不能调用写工具".into());
     }
@@ -345,7 +359,7 @@ pub(crate) fn execute<'a>(
         }
         context.authorize_tool(module, write).await?;
         if context.lineage.run_id.is_some() {context.run().await?;}
-        if module=="gateway" {return Ok(crate::browser_tools::tool_result(graph(&root,&context.lineage.session_id,args)?));}
+        if module=="gateway" {return Ok(crate::browser_tools::tool_result(context.graph(&root,args)?));}
         if crate::personal_tools::handles(module) {
             let value = crate::personal_tools::dispatch(&next,module,name,args,write).await?;
             return Ok(tool_result(value));
@@ -551,20 +565,20 @@ fn finish(
         .map_err(|e| e.to_string())?;
     Ok(())
 }
-fn graph(root: &Path, session: &str, args: &Value) -> Result<Value, String> {
+fn graph(root: &Path, session: &str, args: &Value, caller: Option<&str>) -> Result<Value, String> {
     let db = db(root)?;
     let trace = args["traceId"].as_str().unwrap_or("");
     let offset = args["offset"].as_u64().unwrap_or(0);
     let limit = args["limit"].as_u64().unwrap_or(30).min(100);
     let total: i64 = db
         .query_row(
-            "SELECT COUNT(*) FROM tool_gateway_calls WHERE session=?1 AND (?2='' OR trace=?2)",
-            rusqlite::params![session, trace],
+            "SELECT COUNT(*) FROM tool_gateway_calls WHERE session=?1 AND (?2='' OR trace=?2) AND (?3 IS NULL OR caller=?3)",
+            rusqlite::params![session, trace, caller],
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
-    let mut q=db.prepare("SELECT id,trace,parent,caller,provider,module,tool,state,started,finished FROM tool_gateway_calls WHERE session=?1 AND (?2='' OR trace=?2) ORDER BY started DESC,id LIMIT ?3 OFFSET ?4").map_err(|e|e.to_string())?;
-    let rows=q.query_map(rusqlite::params![session,trace,limit as i64,offset as i64],|r|{let start:i64=r.get(8)?;let end:Option<i64>=r.get(9)?;Ok(json!({"id":r.get::<_,String>(0)?,"traceId":r.get::<_,String>(1)?,"parentId":r.get::<_,Option<String>>(2)?,"caller":r.get::<_,String>(3)?,"provider":r.get::<_,String>(4)?,"module":r.get::<_,String>(5)?,"tool":r.get::<_,String>(6)?,"status":r.get::<_,String>(7)?,"startedAt":start,"durationMs":end.map(|end|end-start)}))}).map_err(|e|e.to_string())?;
+    let mut q=db.prepare("SELECT id,trace,parent,caller,provider,module,tool,state,started,finished FROM tool_gateway_calls WHERE session=?1 AND (?2='' OR trace=?2) AND (?3 IS NULL OR caller=?3) ORDER BY started DESC,id LIMIT ?4 OFFSET ?5").map_err(|e|e.to_string())?;
+    let rows=q.query_map(rusqlite::params![session,trace,caller,limit as i64,offset as i64],|r|{let start:i64=r.get(8)?;let end:Option<i64>=r.get(9)?;Ok(json!({"id":r.get::<_,String>(0)?,"traceId":r.get::<_,String>(1)?,"parentId":r.get::<_,Option<String>>(2)?,"caller":r.get::<_,String>(3)?,"provider":r.get::<_,String>(4)?,"module":r.get::<_,String>(5)?,"tool":r.get::<_,String>(6)?,"status":r.get::<_,String>(7)?,"startedAt":start,"durationMs":end.map(|end|end-start)}))}).map_err(|e|e.to_string())?;
     let items = rows
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
@@ -684,6 +698,50 @@ mod tests {
         )
         .is_err());
     }
+    #[cfg(unix)]
+    #[test]
+    fn background_gateway_accepts_global_reads_and_rechecks_process_and_tool_grants() {
+        let target = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        let release = format!("releases/{}/process-0", uuid::Uuid::new_v4());
+        let mut snapshot = json!({"plugins":[{
+            "id":"worker",
+            "enabled":true,
+            "manifest":{"permissions":["process.background","tools.read"],"backgroundProcess":{target.as_str():&release}},
+            "settings":{"allowBackgroundProcess":true}
+        }]});
+        let mut lineage = Lineage {
+            plugins: vec!["worker".into()],
+            background_process: Some(release.clone()),
+            ..Default::default()
+        };
+        assert!(permissions(&snapshot, &lineage, false).is_ok());
+        assert!(permissions(&snapshot, &lineage, true).unwrap_err().contains("tools.call"));
+        lineage.session_id = "missing".into();
+        assert!(permissions(&snapshot, &lineage, false).unwrap_err().contains("来源会话"));
+        lineage.session_id.clear();
+        snapshot["plugins"][0]["manifest"]["backgroundProcess"][target] = json!(
+            format!("releases/{}/process-0", uuid::Uuid::new_v4())
+        );
+        assert!(permissions(&snapshot, &lineage, false).unwrap_err().contains("版本"));
+        snapshot["plugins"][0]["settings"]["allowBackgroundProcess"] = json!(false);
+        assert!(permissions(&snapshot, &lineage, false).unwrap_err().contains("允许后台进程"));
+    }
+
+    #[test]
+    fn sessionless_graph_exposes_only_the_callers_history() {
+        let root = std::env::temp_dir().join(format!("lumo-gateway-graph-{}", uuid::Uuid::new_v4()));
+        for caller in ["plugin:one", "plugin:two"] {
+            begin(
+                &root, caller, caller, &Lineage::default(), "client", "projects",
+                "project_list", &json!({}), false,
+            ).unwrap();
+        }
+        let result = graph(&root, "", &json!({}), Some("plugin:one")).unwrap();
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["items"][0]["caller"], "plugin:one");
+        assert_eq!(graph(&root, "", &json!({}), Some("plugin:missing")).unwrap()["total"], 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn call_chain_keeps_parent_and_trace_and_rejects_cycles_and_excessive_depth() {
         let first = Lineage {
@@ -780,7 +838,7 @@ mod tests {
         )
         .unwrap();
         finish(&root, "child", &Err("private error".into()), false).unwrap();
-        let graph = graph(&root, "s", &json!({"traceId":"trace"})).unwrap();
+        let graph = graph(&root, "s", &json!({"traceId":"trace"}), None).unwrap();
         assert_eq!(graph["total"], 2);
         assert!(!graph.to_string().contains("private"));
         assert!(graph["items"]
@@ -789,7 +847,7 @@ mod tests {
             .iter()
             .any(|r| r["parentId"] == "root" && r["status"] == "failed"));
         assert_eq!(
-            super::graph(&root, "other", &json!({})).unwrap()["total"],
+            super::graph(&root, "other", &json!({}), None).unwrap()["total"],
             0
         );
         std::fs::remove_dir_all(root).unwrap();
@@ -808,7 +866,7 @@ pub(crate) async fn plugin_tool_gateway(
     if view.label() != "main" {
         return Err("工具网关仅接受宿主认证的插件调用".into());
     }
-    plugin_request(&app, &plugin_id, &session_id, &method, &args, job.as_ref()).await
+    plugin_request(&app, &plugin_id, &session_id, &method, &args, job.as_ref(), None).await
 }
 pub(crate) async fn plugin_request(
     app: &AppHandle,
@@ -817,6 +875,7 @@ pub(crate) async fn plugin_request(
     method: &str,
     args: &Value,
     job: Option<&Value>,
+    background_process: Option<&str>,
 ) -> Result<Value, String> {
     if ![
         "tools_search",
@@ -838,6 +897,7 @@ pub(crate) async fn plugin_request(
     let mut lineage = Lineage {
         session_id: session_id.into(),
         trace_id: uuid::Uuid::new_v4().to_string(),
+        background_process: background_process.map(str::to_owned),
         ..Default::default()
     };
     if let Some(job) = job {
@@ -862,17 +922,21 @@ pub(crate) async fn plugin_request(
         lineage,
     };
     let data = context.snapshot().await?;
-    permissions(&data, &context.lineage, false)?;
+    permissions(
+        &data,
+        &context.lineage,
+        context.lineage.background_process.is_some() && method == "tools_call",
+    )?;
     if context.lineage.run_id.is_some() {
         context.run().await?;
     }
     if method == "tools_graph" {
         crate::plugin_tools::validate_input(&tools()[0]["inputSchema"], args, 0)?;
-        return graph(&root, session_id, args);
+        return context.graph(&root, args);
     }
     let key = format!(
         "{plugin_id}:{session_id}:{}",
-        job.and_then(|j| j["commandId"].as_str()).unwrap_or("panel")
+        job.and_then(|j| j["commandId"].as_str()).unwrap_or(if background_process.is_some() { "process" } else { "panel" })
     );
     let catalog = if context.lineage.run_id.is_some() {
         let run = context.run().await?;

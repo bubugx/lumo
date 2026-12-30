@@ -16,6 +16,7 @@ export function useLumo(state: ConnectionState, visible: boolean) {
   const [receipt, setReceipt] = useState<{ scope: string; items: LumoWork[] }>();
   const [issue, setIssue] = useState<{ scope: string; message: string }>();
   const [retry, setRetry] = useState(0);
+  const refreshWork = useRef<() => Promise<void>>(undefined);
   const [appearances, setAppearances] = useState(() => new Map<string, LumoAppearanceView>());
   const connected = state.status === "connected" && state.authorization !== "revoked";
   const supported = !!state.snapshot.capabilities?.includes("lumo");
@@ -132,6 +133,7 @@ export function useLumo(state: ConnectionState, visible: boolean) {
         busy = false;
       }
     };
+    refreshWork.current = refresh;
     void refresh();
     const timer = setInterval(() => void refresh(), 2500);
     const foreground = AppState.addEventListener("change", (next) => {
@@ -139,10 +141,14 @@ export function useLumo(state: ConnectionState, visible: boolean) {
     });
     return () => {
       disposed = true;
+      refreshWork.current = undefined;
       clearInterval(timer);
       foreground.remove();
     };
   }, [scope, state.connectionEpoch, connected, supported, retry]);
+  useEffect(() => {
+    if (visible) void refreshWork.current?.();
+  }, [visible]);
   const work = useMemo(
     () =>
       mobileLumoWork(

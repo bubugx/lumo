@@ -1,5 +1,5 @@
 .team-chat-navigation {
-  margin: 0 8px 4px;
+  min-width: 0;
 }
 
 .team-chat-entry.plain {
@@ -7,6 +7,7 @@
   width: 100%;
   min-width: 0;
   min-height: 31px;
+  align-items: center;
   justify-content: flex-start;
   gap: 6px;
   padding: 4px 8px;
@@ -24,11 +25,12 @@
   color: var(--text);
   background: var(--hover);
 }
-.team-chat-entry .expanded {
-  transform: rotate(90deg);
+.team-chat-entry.plain:focus-visible {
+  box-shadow: none;
 }
-.team-chat-entry.team-chat-room {
-  padding-inline-start: 22px;
+.team-chat-entry.plain:focus-visible > span:first-of-type {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
 }
 .team-chat.conversation {
   min-width: 0;

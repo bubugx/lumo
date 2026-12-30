@@ -20,7 +20,15 @@ import { errorText } from "../lib/bridge";
 import { useHub } from "../lib/store";
 import "./LumoTasks.less";
 
-export function LumoEntry({ active, deviceId }: { active: boolean; deviceId?: string }) {
+export function LumoEntry({
+  active,
+  deviceId,
+  onSelect,
+}: {
+  active: boolean;
+  deviceId?: string;
+  onSelect: () => void;
+}) {
   const session = useHub((state) =>
     state.sessions.find((item) => item.kind === "lumo" && !item.archivedAt),
   );
@@ -31,23 +39,43 @@ export function LumoEntry({ active, deviceId }: { active: boolean; deviceId?: st
     [session?.id, deviceId],
   );
   return deviceId ? (
-    <RemoteLumoEntry key={deviceId} deviceId={deviceId} />
+    <RemoteLumoEntry key={deviceId} deviceId={deviceId} onSelect={onSelect} />
   ) : (
     <Entry
       active={active}
       activity={localLumoActivity(session, work)}
-      onOpen={openLumo}
+      onOpen={() => {
+        onSelect();
+        openLumo();
+      }}
       appearance={appearance}
     />
   );
 }
 
-function RemoteLumoEntry({ deviceId }: { deviceId: string }) {
+function RemoteLumoEntry({ deviceId, onSelect }: { deviceId: string; onSelect: () => void }) {
   const connection = useComputerConnection(deviceId);
   const target = useComputerWorkspace((state) => state.active);
   const [opening, setOpening] = useState(false);
-  const snapshot = connection?.authorization !== "revoked" ? connection?.snapshot : undefined;
+  const revoked = connection?.authorization === "revoked";
+  const online = !revoked && connection?.status === "connected";
+  const snapshot = revoked ? undefined : connection?.snapshot;
   const parent = snapshot?.sessions.find((item) => item.kind === "lumo" && !item.archivedAt);
+  const name = computerName(deviceId);
+  const unavailable = revoked
+    ? translate(
+        "电脑连接已移除或授权已失效。",
+        "The computer was disconnected or its authorization expired.",
+      )
+    : !online
+      ? translate(
+          "{0} 暂时无法连接，请恢复连接后重试。",
+          "{0} is offline. Reconnect and try again.",
+          name,
+        )
+      : !snapshot?.capabilities?.includes("lumo")
+        ? translate("请更新 {0} 上的 Lumo", "Please update Lumo on {0}", name)
+        : undefined;
   const activity = lumoActivity(
     parent,
     (snapshot?.sessions || [])
@@ -58,6 +86,16 @@ function RemoteLumoEntry({ deviceId }: { deviceId: string }) {
   );
   const open = async () => {
     if (opening) return;
+    if (!online && parent) {
+      onSelect();
+      openComputerSession(deviceId, parent.id);
+      return;
+    }
+    if (unavailable) {
+      useHub.getState().notify(unavailable);
+      return;
+    }
+    onSelect();
     const before = useComputerWorkspace.getState();
     setOpening(true);
     try {
@@ -75,19 +113,15 @@ function RemoteLumoEntry({ deviceId }: { deviceId: string }) {
       setOpening(false);
     }
   };
-  const supported = snapshot?.capabilities?.includes("lumo");
   return (
     <Entry
-      active={!!parent && target?.sessionId === parent.id}
+      active={!!parent && target?.deviceId === deviceId && target.sessionId === parent.id}
       activity={activity}
       busy={opening}
-      disabled={connection?.status !== "connected" || !supported}
       title={
-        connection?.status !== "connected"
-          ? translate("{0} 暂时无法连接", "{0} temporarily cannot connect", computerName(deviceId))
-          : supported
-            ? translate("打开 {0} 的 Lumo 管家", "Open {0}'s Lumo manager.", computerName(deviceId))
-            : translate("请更新 {0} 上的 Lumo", "Please update Lumo on {0}", computerName(deviceId))
+        !online && parent
+          ? translate("查看 {0} 的 Lumo 管家记录", "View {0}'s Lumo Assistant history", name)
+          : unavailable || translate("打开 {0} 的 Lumo 管家", "Open {0}'s Lumo Assistant", name)
       }
       onOpen={() => void open()}
     />
@@ -98,7 +132,6 @@ function Entry({
   active,
   activity,
   onOpen,
-  disabled,
   busy,
   title,
   appearance,
@@ -106,7 +139,6 @@ function Entry({
   active: boolean;
   activity: ReturnType<typeof lumoActivity>;
   onOpen: () => void;
-  disabled?: boolean;
   busy?: boolean;
   title?: string;
   appearance?: string;
@@ -123,11 +155,11 @@ function Entry({
     <Button
       className={`lumo-entry${active ? " active" : ""}`}
       aria-label={translate("Lumo 统一管家", "Lumo Assistant")}
+      aria-current={active ? "page" : undefined}
       title={
         [title, activity?.description].filter(Boolean).join(" · ") ||
         translate("Lumo 统一管家", "Lumo Assistant")
       }
-      disabled={disabled}
       loading={busy}
       onClick={onOpen}
     >

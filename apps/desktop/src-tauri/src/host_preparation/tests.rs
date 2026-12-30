@@ -1,4 +1,26 @@
 use super::*;
+
+#[test]
+fn only_linked_task_sessions_require_preparation_reconciliation() {
+    use crate::task_inbox::automation::preparation_owner;
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    assert_eq!(preparation_owner(&db, Some("ordinary")).unwrap(), None);
+    db.execute_batch(
+        r#"
+        CREATE TABLE task_inbox(id TEXT, document TEXT, state TEXT);
+        INSERT INTO task_inbox VALUES
+            ('task','{"sessionId":"linked"}','started'),
+            ('old','{"sessionId":"removed"}','dismissed');
+        "#,
+    )
+    .unwrap();
+    assert_eq!(preparation_owner(&db, Some("ordinary")).unwrap(), None);
+    assert_eq!(preparation_owner(&db, Some("removed")).unwrap(), None);
+    assert_eq!(
+        preparation_owner(&db, Some("linked")).unwrap().as_deref(),
+        Some("task")
+    );
+}
 fn fixture() -> Value {
     let source =
         include_str!("../../../../../packages/protocol/fixtures/single-turn-preparation-v1.json");

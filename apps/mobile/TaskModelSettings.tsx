@@ -1,10 +1,9 @@
-import { NavigationModal } from "./NavigationModal";
+import { MobileActionSheet } from "./MobileActionSheet";
 import { localize } from "./mobile-copy";
 import { useEffect, useState } from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import type { Snapshot } from "./connection";
-import { ModelOptions, useModelCatalog } from "./ModelOptions";
-import { Action, Pressable } from "./MobileControls";
+import { ModelOptions, RefreshModels, useModelCatalog } from "./ModelOptions";
 import { FormRow, FormSelect } from "./MobileFormControls";
 import { createThemedStyles } from "./mobile-theme";
 import { reasoningEffortLabel, selectedReasoningModel } from "./model-catalog";
@@ -93,55 +92,38 @@ export function TaskModelSettings({
           {error} {localize("打开模型选择可刷新。", "Open model selection to refresh.")}
         </Text>
       )}
-      <NavigationModal
-        visible={!!picker}
-        transparent
-        animationType="none"
-        onRequestClose={() => setPicker(undefined)}
-      >
-        <View style={s.overlay}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            accessibilityRole="button"
-            accessibilityLabel={localize("关闭模型选择", "Close model selection")}
-            onPress={() => setPicker(undefined)}
+      {picker && (
+        <MobileActionSheet
+          title={
+            picker === "effort"
+              ? localize("思考深度", "Reasoning effort")
+              : localize("选择模型", "Choose a model")
+          }
+          onClose={() => setPicker(undefined)}
+          headerAction={<RefreshModels disabled={disabled || loading} onPress={refresh} />}
+          cancelLabel={localize("完成", "Done")}
+          cancelAccessibilityLabel={localize("完成模型选择", "Confirm model selection")}
+        >
+          <ModelOptions
+            kind={picker}
+            catalog={catalog}
+            customModels={customModels}
+            value={selected}
+            effort={value.reasoningEffort || ""}
+            loading={loading}
+            error={error}
+            disabled={disabled}
+            onModel={(next) => {
+              onChange(taskModelPatch(next));
+              setPicker(undefined);
+            }}
+            onEffort={(next) => {
+              onChange({ reasoningEffort: next || undefined });
+              setPicker(undefined);
+            }}
           />
-          <View accessibilityViewIsModal style={s.sheet}>
-            <Text style={s.sheetTitle}>
-              {picker === "effort"
-                ? localize("思考深度", "Reasoning effort")
-                : localize("选择模型", "Choose a model")}
-            </Text>
-            <ScrollView>
-              <ModelOptions
-                kind={picker || "model"}
-                catalog={catalog}
-                customModels={customModels}
-                value={selected}
-                effort={value.reasoningEffort || ""}
-                loading={loading}
-                error={error}
-                disabled={disabled}
-                onModel={(next) => {
-                  onChange(taskModelPatch(next));
-                  setPicker(undefined);
-                }}
-                onEffort={(next) => {
-                  onChange({ reasoningEffort: next || undefined });
-                  setPicker(undefined);
-                }}
-                onRefresh={refresh}
-              />
-            </ScrollView>
-            <Action
-              title={localize("完成", "Done")}
-              accessibilityLabel={localize("完成模型选择", "Confirm model selection")}
-              secondary
-              onPress={() => setPicker(undefined)}
-            />
-          </View>
-        </View>
-      </NavigationModal>
+        </MobileActionSheet>
+      )}
     </View>
   );
 }
@@ -149,22 +131,4 @@ export function TaskModelSettings({
 const useStyles = createThemedStyles(({ colors }) => ({
   root: { gap: 7 },
   hint: { fontSize: 11, color: colors.secondary, lineHeight: 18 },
-  overlay: {
-    flex: 1,
-    justifyContent: "flex-end",
-    backgroundColor: colors.softScrim,
-  },
-  sheet: {
-    width: "100%",
-    maxWidth: 720,
-    alignSelf: "center",
-    maxHeight: "85%",
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: 14,
-    borderTopRightRadius: 14,
-    padding: 20,
-    paddingBottom: 30,
-    gap: 8,
-  },
-  sheetTitle: { fontSize: 16, fontWeight: "600", color: colors.text, marginBottom: 4 },
 }));

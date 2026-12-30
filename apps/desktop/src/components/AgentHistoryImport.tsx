@@ -75,6 +75,16 @@ export function AgentHistoryImport({
     preview?.items.filter((item) => `${item.title} ${item.cwd}`.toLowerCase().includes(term)) || [];
   const available = items.filter((item) => !item.alreadyImported);
   const allSelected = available.length > 0 && available.every((item) => selected.includes(item.id));
+  const resultLabel = result
+    ? result.skipped
+      ? translate(
+          "已导入 {0} 个会话，略过 {1} 个已有会话",
+          "Sessions imported: {0} · Existing sessions skipped: {1}",
+          result.imported.length,
+          result.skipped,
+        )
+      : translate("已导入 {0} 个会话", "Sessions imported: {0}", result.imported.length)
+    : "";
   const importSelected = async () => {
     if (!current || importing) return;
     setImporting(true);
@@ -326,40 +336,35 @@ export function AgentHistoryImport({
       )}
       {error && <MessageFeedback>{agentStatusText(error)}</MessageFeedback>}
       {result && (
-        <div role="status" className="import-result">
-          <p>
-            <Check size={14} />
-            {result.skipped
-              ? translate(
-                  "已导入 {0} 个会话，略过 {1} 个已有会话",
-                  "Sessions imported: {0} · Existing sessions skipped: {1}",
-                  result.imported.length,
-                  result.skipped,
-                )
-              : translate("已导入 {0} 个会话", "Sessions imported: {0}", result.imported.length)}
-          </p>
+        <div className="import-result">
+          <div className="import-result-row">
+            <p role="status">
+              <Check size={14} aria-hidden="true" />
+              <span title={resultLabel}>{resultLabel}</span>
+            </p>
+            {!!result.imported.length && (
+              <Button
+                className="secondary"
+                onClick={() => {
+                  const id = result.imported[0];
+                  const session = useHub.getState().sessions.find((s) => s.id === id);
+                  if (session) {
+                    useHub.getState().update({
+                      activeSession: id,
+                      activeWorkspace: session.workspaceId,
+                      page: "workbench",
+                    });
+                    onOpenSession?.();
+                  }
+                }}
+              >
+                {translate("打开导入会话", "Open import session")}
+              </Button>
+            )}
+          </div>
           {result.errors.map((text, i) => (
             <MessageFeedback key={i}>{text}</MessageFeedback>
           ))}
-          {!!result.imported.length && (
-            <Button
-              className="secondary"
-              onClick={() => {
-                const id = result.imported[0];
-                const session = useHub.getState().sessions.find((s) => s.id === id);
-                if (session) {
-                  useHub.getState().update({
-                    activeSession: id,
-                    activeWorkspace: session.workspaceId,
-                    page: "workbench",
-                  });
-                  onOpenSession?.();
-                }
-              }}
-            >
-              {translate("打开导入会话", "Open import session")}
-            </Button>
-          )}
         </div>
       )}
       <div className="import-footer">

@@ -930,6 +930,61 @@ test("mobile receives ordered tool/thought blocks and can read long assistant ou
   ).rejects.toThrow("只能编辑用户消息");
 });
 
+test.each([false, true])(
+  "snapshot projection yields inside a tool trace (access replaced: %s)",
+  async (replaceAccess) => {
+    const first = useHub.getState().newSession()!;
+    const second = useHub.getState().newSession()!;
+    let now = 0;
+    let concurrent: ReturnType<typeof request> | undefined;
+    let scheduled = false;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      patchSession(first.id, (session) => ({
+        ...session,
+        messages: [
+          {
+            id: "trace",
+            role: "assistant",
+            name: "Agent",
+            time: 1,
+            blocks: Array.from({ length: 12 }, (_, index) => ({
+              id: "tool-" + index,
+              type: "tool" as const,
+              get text() {
+                if (!scheduled) {
+                  scheduled = true;
+                  setTimeout(() => {
+                    if (replaceAccess)
+                      useRemoteAccess.setState({ access: { id: "replacement", accepting: true } });
+                    else concurrent = request("snapshot", { sessionId: second.id });
+                  }, 0);
+                  now += 10;
+                }
+                return '{"type":"commandExecution","command":"pwd"}';
+              },
+            })),
+          },
+        ],
+      }));
+      const pending = request("snapshot", { sessionId: first.id });
+      if (replaceAccess) {
+        await expect(pending).rejects.toThrow("连接权限已变化");
+        return;
+      }
+      const original = await pending;
+      expect(concurrent).toBeDefined();
+      expect(original.selectedSessionId).toBe(first.id);
+      expect(
+        original.sessions[0].messages[0].blocks.map((block: { id: string }) => block.id),
+      ).toEqual(Array.from({ length: 12 }, (_, index) => "tool-" + index));
+      expect((await concurrent!).selectedSessionId).toBe(second.id);
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
+
 test("mobile execution snapshots keep compact summaries and changes; image pages require recorded references and consent", async () => {
   const { id } = await request("new_session", { agentId: "codex" });
   const original = JSON.stringify({
@@ -1061,6 +1116,16 @@ test("mobile sends during an active single-agent task and receives the same host
     attachments: undefined,
   });
   expect(snapshot.sessions[0].queuePaused).toBe(true);
+  const pluginPush = { pluginId: "fixture", pluginName: "验收插件", mode: "wake" } as const;
+  patchSession(id, (session) => ({
+    ...session,
+    queuedMessages: session.queuedMessages?.map((message) => ({ ...message, pluginPush })),
+  }));
+  expect(
+    (await request("snapshot", { sessionId: id })).sessions[0].queuedMessages[0],
+  ).toMatchObject({
+    pluginPush,
+  });
   await request("manage_queue", {
     sessionId: id,
     messageId: "queued",

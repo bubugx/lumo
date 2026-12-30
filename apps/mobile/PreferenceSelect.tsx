@@ -2,7 +2,7 @@ import { NavigationModal } from "./NavigationModal";
 import { useEffect, useRef, useState } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Pressable } from "./MobileControls";
+import { Glass, Pressable } from "./MobileControls";
 import { SelectTrigger } from "./MobileFormControls";
 import Ionicons from "./MobileIcon";
 import { useMobileStyles } from "./mobile-styles";
@@ -87,23 +87,37 @@ export function PreferenceSelect<T extends string>({
   };
   return (
     <>
-      <View ref={row} collapsable={false} style={dropdown.card}>
-        <SelectTrigger
-          nativeID={triggerId}
-          testID={triggerId}
-          accessibilityLabel={`${label}, ${selected.label}`}
-          aria-expanded={!!anchor}
-          {...(web && {
-            "aria-haspopup": "dialog" as const,
-            "aria-controls": anchor ? popupId : undefined,
-          })}
-          onPress={open}
-          icon={icon}
-          fieldName={label}
-          value={selected.label}
-          language={selected.language}
-          expanded={!!anchor}
-        />
+      <View ref={row} collapsable={false}>
+        {compact ? (
+          <SelectTrigger
+            {...trigger}
+            value={selected.label}
+            icon={icon}
+            language={selected.language}
+            expanded={!!anchor}
+          />
+        ) : (
+          <Glass style={styles.settingsCard}>
+            <Pressable {...trigger} accessibilityRole="button" style={styles.settingsRow}>
+              <Ionicons name={icon} size={18} color={colors.secondary} />
+              <Text numberOfLines={1} style={styles.settingsLabel}>
+                {label}
+              </Text>
+              <Text
+                numberOfLines={1}
+                accessibilityLanguage={selected.language}
+                style={styles.settingsValue}
+              >
+                {selected.label}
+              </Text>
+              <Ionicons
+                name={anchor ? "chevron-up" : "chevron-down"}
+                size={16}
+                color={colors.muted}
+              />
+            </Pressable>
+          </Glass>
+        )}
       </View>
       {anchor && (
         <NavigationModal
@@ -197,7 +211,7 @@ export function PreferenceSelect<T extends string>({
                       style={[dropdown.option, checked && dropdown.checked]}
                       onPress={choose}
                     >
-                      <Text style={styles.sheetOptionText}>{label}</Text>
+                      <Text style={styles.settingsLabel}>{label}</Text>
                       {checked && <Ionicons name="checkmark" size={18} color={colors.accent} />}
                     </Pressable>
                   );
@@ -212,7 +226,6 @@ export function PreferenceSelect<T extends string>({
 }
 
 const useStyles = createThemedStyles(({ colors }) => ({
-  card: { marginBottom: 8, paddingVertical: 4 },
   menu: {
     position: "absolute",
     backgroundColor: colors.surface,

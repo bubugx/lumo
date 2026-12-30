@@ -1166,6 +1166,32 @@ function Plugins({ target }: { target?: SettingsTarget }) {
             <PluginPermissions
               plugin={s.plugins.find((p) => p.id === permissionPlugin)!}
               onClose={() => setPermissionPlugin("")}
+              onChangeBackgroundProcess={async (allowBackgroundProcess) => {
+                const state = useHub.getState();
+                const previous = state.plugins.find((p) => p.id === permissionPlugin)?.settings
+                  ?.allowBackgroundProcess;
+                state.update({
+                  plugins: state.plugins.map((p) =>
+                    p.id === permissionPlugin
+                      ? { ...p, settings: { ...p.settings, allowBackgroundProcess } }
+                      : p,
+                  ),
+                });
+                try {
+                  await state.save();
+                } catch (error) {
+                  const latest = useHub.getState();
+                  latest.update({
+                    plugins: latest.plugins.map((p) =>
+                      p.id === permissionPlugin &&
+                      p.settings?.allowBackgroundProcess === allowBackgroundProcess
+                        ? { ...p, settings: { ...p.settings, allowBackgroundProcess: previous } }
+                        : p,
+                    ),
+                  });
+                  latest.notify(errorText(error));
+                }
+              }}
               onChangeEnabled={(enabled) =>
                 s.update({
                   plugins: s.plugins.map((p) =>

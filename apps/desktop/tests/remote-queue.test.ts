@@ -26,6 +26,23 @@ const session: Session = {
   created: 1,
 };
 const actions = () => ({
+  read: vi.fn(async (id: string) =>
+    id === "q"
+      ? {
+          entry: {
+            message: session.queuedMessages![0],
+            messageId: "q",
+            sessionId: "s",
+            revision: 2,
+            status: "queued",
+            ordinal: 1,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+          contentVersion: "version-1",
+        }
+      : null,
+  ),
   edit: vi.fn(async () => true),
   remove: vi.fn(async () => {}),
   send: vi.fn(async () => {}),
@@ -37,6 +54,8 @@ it("allows mobile queue operations during an active task and returns full editab
   expect(await manageRemoteQueue(session, { ...args, action: "read" }, a)).toEqual({
     ok: true,
     text: "实际完整任务内容",
+    revision: 2,
+    contentVersion: "version-1",
   });
   await manageRemoteQueue(
     session,
@@ -45,11 +64,48 @@ it("allows mobile queue operations during an active task and returns full editab
   );
   expect(a.lease).toHaveBeenCalledWith("q", "mobile:editor", true);
   await manageRemoteQueue(session, { ...args, action: "edit", text: "新内容" }, a);
-  expect(a.edit).toHaveBeenCalledWith("q", "新内容");
+  expect(a.edit).toHaveBeenCalledWith("q", "新内容", expect.objectContaining({ revision: 2 }));
   await manageRemoteQueue(session, { ...args, action: "send" }, a);
   expect(a.send).toHaveBeenCalledWith("q");
   await manageRemoteQueue(session, { ...args, action: "remove" }, a);
   expect(a.remove).toHaveBeenCalledWith("q");
+});
+it("opens from the host despite a stale queue projection and saves through preparation without overwriting a changed body", async () => {
+  const a = actions();
+  const stale = { ...session, queuedMessages: [] };
+  const result = await manageRemoteQueue(stale, { action: "read", messageId: "q", revision: 0 }, a);
+  expect(result).toEqual({
+    ok: true,
+    text: "实际完整任务内容",
+    revision: 2,
+    contentVersion: "version-1",
+  });
+  const source = (await a.read("q"))!;
+  a.read.mockResolvedValue({
+    ...source,
+    entry: { ...source.entry, revision: 3, preparing: false },
+  });
+  const edit = {
+    action: "edit",
+    messageId: "q",
+    revision: 2,
+    contentVersion: "version-1",
+    text: "草稿",
+  };
+  await manageRemoteQueue(stale, edit, a);
+  expect(a.edit).toHaveBeenCalledWith(
+    "q",
+    "草稿",
+    expect.objectContaining({ revision: 2, contentVersion: "version-1" }),
+  );
+  a.edit.mockClear();
+  a.read.mockResolvedValue({ ...source, contentVersion: "version-2" });
+  await expect(manageRemoteQueue(stale, edit, a)).rejects.toThrow("任务正文已被更新");
+  expect(a.edit).not.toHaveBeenCalled();
+  a.read.mockResolvedValue(null);
+  await expect(manageRemoteQueue(stale, { action: "read", messageId: "q" }, a)).rejects.toThrow(
+    "任务已开始执行或已移除",
+  );
 });
 it("rejects stale revisions, other session tasks, invalid owners and empty edits without attachments", async () => {
   const a = actions();

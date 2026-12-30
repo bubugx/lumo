@@ -27,8 +27,12 @@
     "computer.control",
     "skydive.voice",
     "tools.read",
-    "tools.call"
+    "tools.call",
+    "process.background",
+    "agent.run",
+    "sidebar.badge"
   ],
+  "processTargets": ["macos-aarch64", "macos-x86_64", "linux-aarch64", "linux-x86_64"],
   "limits": {
     "assetBytes": 2097152,
     "iconBytes": 131072,

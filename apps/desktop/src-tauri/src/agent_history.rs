@@ -1,4 +1,5 @@
 //! External transcripts become independent Lumo conversations; import never dispatches a task.
+mod codex;
 mod databases;
 mod files;
 mod parse;
@@ -17,7 +18,7 @@ use tauri::{AppHandle, State};
 
 // Conversion fixes must permit a new copy without overwriting an earlier import.
 const IMPORT_FORMAT_VERSION: u32 = 2;
-const CODEX_ROLLOUT_FORMAT_VERSION: u32 = 3;
+const CODEX_FORMAT_VERSION: u32 = 6;
 
 fn hash(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
@@ -68,7 +69,7 @@ impl Candidate {
             Location::File(path.into()),
         );
         if is_codex_rollout {
-            candidate.format_version = CODEX_ROLLOUT_FORMAT_VERSION;
+            candidate.format_version = CODEX_FORMAT_VERSION;
         }
         candidate
     }
@@ -125,6 +126,10 @@ impl Candidate {
                 .into_owned(),
             _ => source.clone(),
         };
+        let format_version = match &location {
+            Location::Protocol(_) if agent.protocol == "codex" => CODEX_FORMAT_VERSION,
+            _ => IMPORT_FORMAT_VERSION,
+        };
         Self {
             id: hash(&format!("{}\0{namespace}\0{native}", agent.id)),
             title,
@@ -134,7 +139,7 @@ impl Candidate {
             source,
             already_imported: false,
             has_update: false,
-            format_version: IMPORT_FORMAT_VERSION,
+            format_version,
             location,
         }
     }
@@ -283,8 +288,13 @@ async fn read(
         let mut parser = parse::Transcript::new(&agent.name, item.created, Some(root));
         parser.cwd = item.cwd.clone();
         parser.title = item.title.clone();
+        let push = if agent.protocol == "codex" {
+            parse::Transcript::push_codex_protocol
+        } else {
+            parse::Transcript::push
+        };
         for row in rows {
-            parser.push(row)?;
+            push(&mut parser, row)?;
         }
         return parser.finish();
     }

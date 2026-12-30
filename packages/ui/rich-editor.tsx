@@ -743,13 +743,19 @@ export const RichEditor = forwardRef<
         },
         refreshReferences: () => refreshReferences.current?.(),
         insertMention: (id, label, position) => {
+          if (!editor?.isEditable) return;
           editor
-            ?.chain()
+            .chain()
             .focus(position)
-            .insertContent([
-              { type: "mention", attrs: { id, label } },
-              { type: "text", text: " " },
-            ])
+            .command(({ tr, commands }) => {
+              const { $from } = tr.selection;
+              const before = $from.parent.textBetween(0, $from.parentOffset, undefined, "\ufffc");
+              return commands.insertContent([
+                ...(position === "end" && /\S$/.test(before) ? [{ type: "text", text: " " }] : []),
+                { type: "mention", attrs: { id, label } },
+                { type: "text", text: " " },
+              ]);
+            })
             .run();
         },
       }),

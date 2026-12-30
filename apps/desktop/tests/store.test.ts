@@ -103,6 +103,88 @@ it("clears memory and stored model catalogs only after a successful Agent rechec
 function emptyReplay(cursor: unknown) {
   return { events: [], nextCursor: cursor, snapshotRequired: false, hasMore: false };
 }
+
+it("publishes the user turn before starting visible desktop preparation", async () => {
+  let frame: FrameRequestCallback | undefined;
+  vi.stubGlobal("document", { visibilityState: "visible" });
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frame = callback;
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  useHub.setState({ sessions: [session()] });
+  mock.call.mockImplementation(async (command, args) => {
+    if (command === "run_agent") complete(args.request);
+  });
+  try {
+    const accepted = vi.fn();
+    const sending = useHub.getState().send("显示正在发送的消息", undefined, {
+      clientMessageId: "visible-turn",
+      onAccepted: accepted,
+    });
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(useHub.getState().sessions[0].messages[0]).toMatchObject({
+      id: "visible-turn",
+      blocks: [expect.objectContaining({ text: "显示正在发送的消息" })],
+    });
+    expect(frame).toBeDefined();
+    expect(mock.call).not.toHaveBeenCalledWith("run_agent", expect.anything());
+    frame?.(0);
+    await sending;
+    expect(mock.call).toHaveBeenCalledWith("run_agent", expect.anything());
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("a full role context resets without opening older message bodies before acceptance", async () => {
+  const role = useHub.getState().roles.find(({ agentId }) => agentId === "codex")!;
+  expect(role).toBeDefined();
+  const input = new TextEncoder().encode(JSON.stringify({ role, memories: [] }));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
+  const signature = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const oldBlocks = vi.fn(() => [
+    { id: "before", type: "text" as const, text: "previous context" },
+  ]);
+  useHub.setState({
+    roleRecords: {
+      version: 1,
+      memories: [],
+      conversations: [{ sessionId: "task", workspaceId: "work", roleId: role.id, createdAt: 0 }],
+    },
+    sessions: [
+      {
+        ...session(),
+        roleContext: { signature, fromMessage: 0 },
+        messages: [
+          {
+            id: "old",
+            time: 1,
+            role: "assistant",
+            name: "Agent",
+            get blocks() {
+              return oldBlocks();
+            },
+          },
+          {
+            id: "recent",
+            time: 2,
+            role: "assistant",
+            name: "Agent",
+            blocks: [{ id: "full", type: "text", text: "x".repeat(24_000) }],
+          },
+        ],
+      },
+    ],
+  });
+  const accepted = vi.fn(() => {
+    expect(oldBlocks).not.toHaveBeenCalled();
+    expect(useHub.getState().sessions[0].roleContext?.fromMessage).toBe(2);
+  });
+  await useHub.getState().send("下一项", undefined, { onAccepted: accepted });
+  expect(accepted).toHaveBeenCalledOnce();
+});
+
 function session(mode: "single" | "team" = "single"): Session {
   return {
     id: "task",
@@ -1055,6 +1137,43 @@ describe("Agent execution lifecycle", () => {
     } finally {
       await olderSave;
     }
+  });
+  it("does not send a manual role assignment as the answer to a pending team question", async () => {
+    const respondTeam = vi.fn();
+    const accepted = vi.fn();
+    useHub.setState({
+      respondTeam,
+      sessions: [
+        {
+          ...session("team"),
+          teamRun: {
+            id: "team",
+            userMessageId: "original",
+            coordinatorId: "architect",
+            status: "waiting",
+            tasks: [],
+            hostManaged: true,
+            governance: {
+              kind: "delivery",
+              reviewerId: "reviewer",
+              reason: "",
+              artifacts: [],
+              finalArtifacts: [],
+              interaction: { id: "question", kind: "question", title: "如何调整？" },
+            },
+          },
+        },
+      ],
+    });
+    const send = useHub.getState().send;
+    await expect(
+      send('[@ id="role-assignment:architect" label="架构师"] 核对项目结构', [], {
+        mentionIds: ["role-assignment:architect"],
+        onAccepted: accepted,
+      }),
+    ).rejects.toThrow("请等待当前任务结束");
+    expect(respondTeam).not.toHaveBeenCalled();
+    expect(accepted).not.toHaveBeenCalled();
   });
   it("retains design mentions as team guidance while a question is pending", async () => {
     const respondTeam = vi.fn();
@@ -3977,5 +4096,71 @@ describe("@team and prompt queue acknowledgement", () => {
       expect(useHub.getState().sessions[0].queuedMessages?.[0]?.queuePreparing).toBe(false),
     );
     vi.unstubAllGlobals();
+  });
+  it("moves the authoritative queued task into the composer while preparation updates the projection", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    const waiting = {
+      id: "waiting-edit",
+      role: "user" as const,
+      name: "你",
+      time: 1,
+      blocks: [{ id: "body", type: "text" as const, text: "旧快照" }],
+      hostQueued: true,
+      queuePreparing: true,
+      queueRevision: 0,
+    };
+    useHub.setState({ sessions: [{ ...session(), queuedMessages: [waiting] }] });
+    mock.call.mockImplementation(async (command) => {
+      if (command === "host_queue_take")
+        return {
+          messageId: waiting.id,
+          sessionId: "task",
+          ordinal: 1,
+          revision: 2,
+          status: "removed",
+          message: { ...waiting, blocks: [{ ...waiting.blocks[0], text: "宿主中的任务正文" }] },
+        };
+      throw Error("Unexpected queue mutation: " + command);
+    });
+    try {
+      const extracted = await useHub.getState().takeQueued("task", waiting.id);
+      expect(extracted?.blocks[0].text).toBe("宿主中的任务正文");
+      expect(useHub.getState().sessions[0].queuedMessages).toEqual([]);
+      expect(mock.call).toHaveBeenCalledWith("host_queue_take", {
+        commandId: expect.any(String),
+        sessionId: "task",
+        messageId: waiting.id,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("removes a local team request without migrating it to the native single-agent queue", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    const waiting = {
+      id: "waiting-team",
+      role: "user" as const,
+      name: "你",
+      time: 1,
+      blocks: [{ id: "body", type: "text" as const, text: "@team 核对项目" }],
+      teamRequested: true,
+    };
+    const remove = useHub.getState().removeQueued;
+    const retry = vi.fn(() => {
+      throw Error("Unexpected retry for local queue item");
+    });
+    // Reject an accidental recursive retry without letting it loop indefinitely.
+    useHub.setState({
+      sessions: [{ ...session(), queuedMessages: [waiting] }],
+      removeQueued: retry,
+    });
+    try {
+      await remove("task", waiting.id);
+      expect(retry).not.toHaveBeenCalled();
+      expect(useHub.getState().sessions[0].queuedMessages).toEqual([]);
+      expect(mock.call).not.toHaveBeenCalledWith("host_queue_snapshot");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -6,10 +6,11 @@ import { usesCursorModelVariants } from "@lumo/protocol/reasoning-effort";
 import type { ConnectionState } from "./connection";
 import { connection } from "./connection";
 import { Action, ControlSwitch, Pressable } from "./MobileControls";
-import { FieldInput, SelectTrigger } from "./MobileFormControls";
+import { FieldInput, FormField, SelectTrigger } from "./MobileFormControls";
+import { MobileActionSheet, MobileActionSheetItem } from "./MobileActionSheet";
 import Ionicons from "./MobileIcon";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
-import { ModelOptions, useModelCatalog } from "./ModelOptions";
+import { ModelOptions, RefreshModels, useModelCatalog } from "./ModelOptions";
 import { reasoningEffortLabel, selectedReasoningModel } from "./model-catalog";
 import { taskModelPatch, taskModelValue } from "./task-model-settings";
 
@@ -123,45 +124,47 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
       }
     }
   };
-  const row = (key: string, label: string, value: string) => (
-    <SelectTrigger
-      fieldName={label}
-      value={value}
-      accessibilityLabel={label}
-      accessibilityHint={value}
-      expanded={choice === key}
-      disabled={disabled}
-      onPress={() => setChoice(choice === key ? "" : key)}
-    />
+  const labels = {
+    agent: localize("管家 Agent", "Assistant Agent"),
+    account: localize("账号实例", "Account"),
+    model: localize("管家模型", "Assistant model"),
+    effort: localize("管家思考深度", "Assistant reasoning effort"),
+    permission: localize("管家执行权限", "Assistant permissions"),
+  };
+  const row = (key: keyof typeof labels, value: string) => (
+    <FormField label={labels[key]}>
+      <SelectTrigger
+        value={value}
+        accessibilityLabel={labels[key]}
+        accessibilityHint={value}
+        aria-haspopup="dialog"
+        expanded={choice === key}
+        disabled={disabled}
+        onPress={() => setChoice(key)}
+      />
+    </FormField>
   );
+  const closeChoice = () => setChoice("");
   const options = (
+    kind: keyof typeof labels,
     entries: { id: string; name: string }[],
     value: string,
     select: (id: string) => void,
   ) => (
-    <View style={s.options}>
+    <MobileActionSheet title={labels[kind]} onClose={closeChoice} selection>
       {entries.map((entry) => (
-        <Pressable
+        <MobileActionSheetItem
           key={entry.id}
-          accessibilityRole="radio"
-          accessibilityState={{ checked: entry.id === value }}
+          label={entry.name}
+          selected={entry.id === value}
           disabled={disabled}
-          accessibilityLabel={entry.name}
           onPress={() => {
             select(entry.id);
-            setChoice("");
+            closeChoice();
           }}
-          style={s.option}
-        >
-          <Text style={s.optionText}>{entry.name}</Text>
-          <Ionicons
-            name={entry.id === value ? "radio-button-on" : "radio-button-off"}
-            size={19}
-            color={entry.id === value ? nav.accent : nav.secondary}
-          />
-        </Pressable>
+        />
       ))}
-    </View>
+    </MobileActionSheet>
   );
   return (
     <View style={s.form}>
@@ -199,12 +202,11 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
           <View style={s.group}>
             {row(
               "agent",
-              localize("管家 Agent", "Assistant Agent"),
               agents.find((agent) => agent.id === form.agentId)?.name ||
                 localize("请选择", "Choose an option"),
             )}
             {choice === "agent" &&
-              options(agents, form.agentId || "", (id) =>
+              options("agent", agents, form.agentId || "", (id) =>
                 patch({
                   agentId: id,
                   providerInstanceId: undefined,
@@ -215,12 +217,12 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
               )}
             {row(
               "account",
-              localize("账号实例", "Account"),
               state.snapshot.providerInstances?.find((a) => a.id === form.providerInstanceId)
                 ?.name || localize("默认账号", "Default account"),
             )}
             {choice === "account" &&
               options(
+                "account",
                 [
                   { id: "", name: localize("默认账号", "Default account") },
                   ...(state.snapshot.providerInstances || []).filter(
@@ -238,7 +240,6 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
               )}
             {row(
               "model",
-              localize("管家模型", "Assistant model"),
               form.profileId
                 ? catalog?.profiles.find((p) => p.id === form.profileId)?.name ||
                     localize("自定义模型", "Custom model")
@@ -246,56 +247,19 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
                   ? model?.name || form.nativeModel
                   : localize("跟随 CLI 默认", "Use CLI default"),
             )}
-            {choice === "model" && (
-              <ModelOptions
-                kind="model"
-                catalog={catalog}
-                value={selected}
-                effort={form.reasoningEffort || ""}
-                loading={modelLoading}
-                error={modelError}
-                disabled={disabled}
-                customModels={agents.find((a) => a.id === form.agentId)?.customModels !== false}
-                onModel={(value) => {
-                  patch(taskModelPatch(value));
-                  setChoice("");
-                }}
-                onEffort={() => {}}
-                onRefresh={refresh}
-              />
-            )}
             {!cursorModelVariants &&
               (!!model?.supportedReasoningEfforts?.length || !!form.reasoningEffort) && (
                 <>
                   {row(
                     "effort",
-                    localize("管家思考深度", "Assistant reasoning effort"),
                     form.reasoningEffort
                       ? reasoningEffortLabel(form.reasoningEffort, model?.supportedReasoningEfforts)
                       : localize("自动", "Automatic"),
-                  )}
-                  {choice === "effort" && (
-                    <ModelOptions
-                      kind="effort"
-                      catalog={catalog}
-                      value={selected}
-                      effort={form.reasoningEffort || ""}
-                      loading={modelLoading}
-                      error={modelError}
-                      disabled={disabled}
-                      onModel={() => {}}
-                      onEffort={(value) => {
-                        patch({ reasoningEffort: value || undefined });
-                        setChoice("");
-                      }}
-                      onRefresh={refresh}
-                    />
                   )}
                 </>
               )}
             {row(
               "permission",
-              localize("管家执行权限", "Assistant permissions"),
               form.permissionMode === "ask"
                 ? localize("逐次询问", "Ask each time")
                 : form.permissionMode === "full"
@@ -304,6 +268,7 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
             )}
             {choice === "permission" &&
               options(
+                "permission",
                 [
                   { id: "auto", name: localize("自动审批", "Auto-approve") },
                   { id: "ask", name: localize("逐次询问", "Ask each time") },
@@ -324,6 +289,32 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
               />
             </View>
           </View>
+          {(choice === "model" || choice === "effort") && (
+            <MobileActionSheet
+              title={labels[choice]}
+              onClose={closeChoice}
+              headerAction={<RefreshModels disabled={disabled || modelLoading} onPress={refresh} />}
+            >
+              <ModelOptions
+                kind={choice}
+                catalog={catalog}
+                value={selected}
+                effort={form.reasoningEffort || ""}
+                loading={modelLoading}
+                error={modelError}
+                disabled={disabled}
+                customModels={agents.find((a) => a.id === form.agentId)?.customModels !== false}
+                onModel={(value) => {
+                  patch(taskModelPatch(value));
+                  closeChoice();
+                }}
+                onEffort={(value) => {
+                  patch({ reasoningEffort: value || undefined });
+                  closeChoice();
+                }}
+              />
+            </MobileActionSheet>
+          )}
           <View style={s.section}>
             <Text style={s.sectionTitle}>{localize("工作偏好", "Work preferences")}</Text>
             <FieldInput
@@ -411,12 +402,11 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
 
 const useStyles = createThemedStyles(({ colors, nav }) => ({
   form: { gap: 20 },
-  group: { gap: 2 },
+  group: { gap: 12 },
   section: { gap: 10 },
   sectionTitle: { fontSize: 14, fontWeight: "600", color: colors.text },
   row: { minHeight: 50, flexDirection: "row", alignItems: "center", gap: 10 },
   label: { fontSize: 14, color: colors.text },
-  options: { borderRadius: 10, backgroundColor: nav.grouped, paddingHorizontal: 12 },
   option: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 12 },
   optionText: { flex: 1, color: colors.text, fontSize: 14 },
   hint: { color: nav.secondary, fontSize: 13, lineHeight: 21 },

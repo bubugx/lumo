@@ -79,14 +79,14 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
   );
 }
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: "#18131d" },
+  root: { flex: 1, backgroundColor: "#1c1c1c" },
   guide: {
     position: "absolute",
     left: 24,
     right: 24,
     bottom: 48,
     gap: 16,
-    backgroundColor: "#18131ddd",
+    backgroundColor: "#1c1c1cdd",
     padding: 24,
     borderRadius: 20,
   },

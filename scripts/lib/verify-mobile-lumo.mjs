@@ -102,12 +102,12 @@ export function createMobileLumoFixture({ useHub, useTaskInbox }) {
     source: { ...running.source, eventId: "lumo-review" },
   };
   fixture.items.splice(0, fixture.items.length, running, queued, review);
-  const publish = () =>
+  const publish = (pending = 1) =>
     useTaskInbox.setState({
       page: {
         items: structuredClone(fixture.items),
         total: fixture.items.length,
-        counts: { pending: 1, started: 2, dismissed: 0 },
+        counts: { pending, started: 2, dismissed: 0 },
       },
     });
   fixture.publish = publish;
@@ -504,6 +504,18 @@ export async function verifyMobileLumo({
   const button = (name) => page.getByRole("button", { name, exact: true });
   const tab = () => page.getByRole("tab", { name: /^Lumo 管家/ });
   const badge = () => tab().getByTestId("lumo-activity-badge");
+  const assertWorkEntryAlignment = async (name, label) => {
+    const header = page.getByTestId("mobile-page-header");
+    const [heading, leading, text, icon] = await Promise.all([
+      header.getByRole("heading").boundingBox(),
+      header.getByRole("button", { name: "切换会话", exact: true }).boundingBox(),
+      button(name).getByText(label).boundingBox(),
+      button(name).locator(":scope > :first-child").boundingBox(),
+    ]);
+    assert(heading && leading && text && icon);
+    assert(Math.abs(heading.x - text.x) <= 1, "工作入口文字与页面标题左对齐");
+    assert(Math.abs(leading.x + leading.width / 2 - icon.x - icon.width / 2) <= 1);
+  };
   const showActivity = async (label) => {
     await page.getByRole("tab", { name: `Lumo 管家，${label}`, exact: true }).waitFor();
     await badge().waitFor();
@@ -577,15 +589,61 @@ export async function verifyMobileLumo({
       ["view_session"],
     );
     pass("按下时替换形象仍能打开管家；加载图标居中，已有管家只需一次读取");
-    const attentionColor = await badge().evaluate((node) => getComputedStyle(node).backgroundColor);
+    const pendingBadge = page.getByTestId("task-pending-badge");
+    await pendingBadge.waitFor();
+    assert.equal(await pendingBadge.textContent(), "1");
+    const badgeStyles = (locator) =>
+      locator.evaluate((node) => {
+        const bounds = node.getBoundingClientRect();
+        const parent = node.parentElement.getBoundingClientRect();
+        return {
+          background: getComputedStyle(node).backgroundColor,
+          right: parent.right - bounds.right + bounds.width / 2,
+          top: bounds.top - parent.top + bounds.height / 2,
+        };
+      });
+    const verifyPendingBadges = async () => {
+      const [assistant, tasks] = await Promise.all([
+        badgeStyles(badge()),
+        badgeStyles(pendingBadge),
+      ]);
+      assert.equal(assistant.background, "rgb(199, 53, 61)");
+      assert.deepEqual(tasks, assistant);
+      assert.equal(
+        await pendingBadge.locator(":scope > *").evaluate((node) => getComputedStyle(node).color),
+        "rgb(255, 255, 255)",
+      );
+    };
+    await verifyPendingBadges();
     assert.equal(
       await page.getByTestId("mobile-lumo-work-avatar").count(),
       0,
       "空会话不显示左上角管家形象",
     );
     await capture("badge");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForFunction(
+      () =>
+        getComputedStyle(document.querySelector('[data-testid="mobile-bottom-navigation"]'))
+          .backgroundColor === "rgb(36, 36, 36)",
+    );
+    await verifyPendingBadges();
+    await capture("badge-dark");
+    await page.emulateMedia({ colorScheme: "light" });
+    pass("管家待处理圆点与任务待处理数字在亮暗主题中使用相同的红色和右上角位置");
+    fixture.publish(100);
+    await pendingBadge.getByText("99+", { exact: true }).waitFor();
+    assert.equal(await pendingBadge.getAttribute("aria-label"), "100 项待处理任务");
+    assert.equal((await badgeStyles(pendingBadge)).background, "rgb(199, 53, 61)");
+    await capture("badge-overflow");
+    fixture.publish(0);
+    await pendingBadge.waitFor({ state: "detached" });
+    fixture.publish();
+    await pendingBadge.getByText("1", { exact: true }).waitFor();
+    pass("待处理数量达到 100 时显示 99+ 并保留完整读屏标签，归零后隐藏角标");
     const welcomeViewport = page.viewportSize();
     await page.setViewportSize({ width: 320, height: 568 });
+    await assertWorkEntryAlignment("已安排的工作", /^已安排 \d+ 项工作$/);
     assert(
       await welcomePrompt.evaluate(
         (node) => node.offsetHeight <= Number.parseFloat(getComputedStyle(node).lineHeight) + 1,
@@ -609,10 +667,8 @@ export async function verifyMobileLumo({
     assert.equal(globalThis.__mobileSmoke.sent.sessionId, fixture.parentId);
     assert.equal(useHub.getState().sessions.filter((s) => s.kind === "lumo").length, 1);
     await showActivity("执行中");
-    assert.notEqual(
-      await badge().evaluate((node) => getComputedStyle(node).backgroundColor),
-      attentionColor,
-    );
+    await assertWorkEntryAlignment("已安排的工作", /^已安排 \d+ 项工作$/);
+    assert.equal((await badgeStyles(badge())).background, "rgb(85, 85, 85)");
     pass("底部管家固定单行文案，右上角徽标区分待处理与执行状态");
     const avatar = page.getByTestId("mobile-lumo-tab-avatar");
     const transform = () =>
@@ -711,13 +767,18 @@ export async function verifyMobileLumo({
     await button("已安排的工作").click();
     await button("查看执行：修复 Lumo 移动端管家入口").waitFor();
     await button("管理任务：补充手机布局验证").waitFor();
-    await page.getByText("验收项目", { exact: false }).first().waitFor();
+    await page.getByText("验收项目", { exact: false }).filter({ visible: true }).first().waitFor();
     assert.equal(await button("查看执行：修复 Lumo 移动端管家入口").count(), 1);
     await capture("work");
     pass("工作面板合并持久回执与项目会话，去重并包含尚未创建执行会话的排队任务");
     for (const width of [320, 393, 768]) {
       await page.setViewportSize({ width, height: 852 });
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      const [workTitle, workTabs] = await Promise.all([
+        page.getByRole("heading", { name: "已安排的工作", exact: true }).boundingBox(),
+        page.getByRole("tablist", { name: "工作状态", exact: true }).boundingBox(),
+      ]);
+      assert(workTitle && workTabs && Math.abs(workTitle.x - workTabs.x) < 1);
       if (width === 320) await capture("work-320");
     }
     await page.setViewportSize({ width: 393, height: 852 });
@@ -727,6 +788,7 @@ export async function verifyMobileLumo({
     await workCard.click();
     await page.getByText("正在检查移动端入口与执行状态。", { exact: true }).waitFor();
     await button("返回 Lumo 管家").waitFor();
+    await assertWorkEntryAlignment("返回 Lumo 管家", "由 Lumo 管家安排");
     await showActivity("执行中");
     await capture("execution");
     pass("从管家进入真实项目执行会话，离开管家后仍显示执行状态，提供返回管家入口");
@@ -771,19 +833,22 @@ export async function verifyMobileLumo({
     await button("管家思考深度").click();
     await button("思考深度：高").click();
     const confirmDispatch = page.getByRole("switch", { name: "每次派发前确认", exact: true });
-    await confirmDispatch.waitFor();
-    assert.deepEqual(
-      await confirmDispatch.evaluate((element) => [
-        element.firstElementChild.getBoundingClientRect().height,
-        element.getBoundingClientRect().height,
-      ]),
-      [32, 44],
-    );
+    const allRoles = page.getByRole("switch", { name: "使用全部可用角色", exact: true });
+    for (const control of [confirmDispatch, allRoles]) {
+      await control.waitFor();
+      const { face, target } = await control.evaluate((element) => ({
+        face: element.firstElementChild.getBoundingClientRect().toJSON(),
+        target: element.getBoundingClientRect().toJSON(),
+      }));
+      assert.deepEqual([face.width, face.height], [33, 22]);
+      assert.deepEqual([target.width, target.height], [44, 44]);
+      assert.equal(face.right, target.right);
+    }
     await confirmDispatch.press("Space");
     await page
       .getByRole("textbox", { name: "管家工作偏好", exact: true })
       .fill("完成后说明手机验收结果");
-    await page.getByRole("switch", { name: "使用全部可用角色", exact: true }).click();
+    await allRoles.tap({ position: { x: 3, y: 22 } });
     await page.getByRole("checkbox", { name: "写作成员", exact: true }).click();
     const save = button("保存管家设置");
     await save.scrollIntoViewIfNeeded();
@@ -877,7 +942,10 @@ export async function verifyMobileLumo({
     await capture("stopped-summary");
     assert.equal(await history.getByRole("link", { name: "查看结果", exact: true }).count(), 0);
     await workCard.tap();
-    await page.getByText("修复 Lumo 移动端管家入口", { exact: true }).waitFor();
+    await page
+      .getByText("修复 Lumo 移动端管家入口", { exact: true })
+      .filter({ visible: true })
+      .waitFor();
     await button("管理任务").waitFor();
     await tab().click();
     await stoppedSummary.waitFor();
@@ -941,6 +1009,7 @@ export async function verifyMobileLumo({
     const withDelayedTaskDetail = async (verify) => {
       const pendingDetail = Promise.withResolvers();
       const reads = fixture.taskReads.length;
+      const before = await history.boundingBox();
       fixture.holdTaskDetail = pendingDetail.promise;
       try {
         await lumoLink("任务归属").tap();
@@ -948,7 +1017,11 @@ export async function verifyMobileLumo({
           await page.waitForTimeout(25);
         assert.deepEqual(fixture.taskReads.slice(reads), ["lumo-review"]);
         assert(await reply.isVisible(), "任务详情还在读取时，应停留在管家会话");
-        await page.getByRole("status").filter({ hasText: "正在打开" }).waitFor();
+        const toast = page.getByTestId("mobile-lumo-link-toast");
+        await toast.filter({ hasText: "正在打开" }).waitFor();
+        assert.equal(await toast.evaluate((node) => getComputedStyle(node).position), "absolute");
+        assert.deepEqual(await history.boundingBox(), before);
+        await capture("opening-task-toast");
         await verify?.();
       } finally {
         fixture.holdTaskDetail = undefined;
@@ -958,6 +1031,7 @@ export async function verifyMobileLumo({
     await withDelayedTaskDetail();
     await page.getByText("验收管家任务归属", { exact: true }).waitFor();
     await button("管理任务").waitFor();
+    await page.getByTestId("mobile-lumo-link-toast").waitFor({ state: "detached" });
     await capture("task-link-detail");
     await tab().click();
     await reply.getByRole("button", { name: /查看相关对话/ }).tap();
@@ -1022,6 +1096,57 @@ export async function verifyMobileLumo({
       ["lumo_open"],
     );
     pass("首次创建管家时往返标签仍共用同一个请求，加载图标保持居中");
+    const failedText = "检查移动端消息操作";
+    useHub.setState({
+      sessions: useHub.getState().sessions.map((session) =>
+        session.kind !== "lumo"
+          ? session
+          : {
+              ...session,
+              status: "error",
+              messages: [
+                {
+                  id: "mobile-lumo-failed-user",
+                  role: "user",
+                  time: Date.now(),
+                  status: "error",
+                  blocks: [{ id: "failed-text", type: "text", text: failedText }],
+                },
+              ],
+            },
+      ),
+    });
+    const failed = history.locator("#conversation-message-mobile-lumo-failed-user");
+    const copy = failed.getByRole("button", { name: "复制消息", exact: true });
+    const edit = failed.getByRole("button", { name: "编辑消息", exact: true });
+    const retry = failed.getByRole("button", { name: "重试消息", exact: true });
+    await retry.waitFor();
+    const messageViewport = page.viewportSize();
+    for (const viewport of [{ width: 320, height: 568 }, messageViewport]) {
+      await page.setViewportSize(viewport);
+      const boxes = await Promise.all(
+        [failed.getByText(/^\d{2}:\d{2}$/), copy, edit, retry].map((item) => item.boundingBox()),
+      );
+      assert(boxes.every((box) => box && box.x >= 0 && box.x + box.width <= viewport.width));
+      const [time, ...actions] = boxes;
+      let right = time.x + time.width;
+      for (const action of actions) {
+        assert(action.x >= right);
+        assert(Math.abs(action.y + action.height / 2 - (time.y + time.height / 2)) <= 1);
+        right = action.x + action.width;
+      }
+    }
+    await capture("failed-message-actions");
+    const composer = page.getByRole("textbox", { name: "任务消息", exact: true });
+    await edit.tap();
+    await page.waitForFunction(
+      (text) => document.querySelector('[aria-label="任务消息"]')?.value === text,
+      failedText,
+    );
+    await composer.fill("");
+    await retry.tap();
+    await history.getByText(failedText, { exact: true }).nth(1).waitFor();
+    pass("管家失败消息的时间、复制、编辑和重试在窄屏保持同一行，编辑和重试可轻触操作");
     assert.deepEqual(errors, []);
     assert.deepEqual(alerts, []);
     evidence.passed = true;

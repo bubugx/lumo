@@ -102,6 +102,10 @@ jobs:
       - name: Verify desktop-only ZCode automatic role discovery
         working-directory: apps/desktop/src-tauri
         run: cargo test --locked --lib task_inbox::tests::desktop_only_zcode_is_an_automatic_role_candidate -- --exact
+      - name: Verify plugin background process lifecycle
+        if: runner.os == 'macOS'
+        working-directory: apps/desktop/src-tauri
+        run: "cargo test --locked --lib --features desktop-test -- plugin_background:: plugin_agent:: plugin_badges:: storage_maintenance:: tool_gateway::"
       - name: Verify task persistence
         run: node scripts/verify-native.mjs task_inbox::tests
       - name: Verify concierge plugin delivery and wake authorization

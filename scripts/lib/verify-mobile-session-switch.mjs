@@ -178,6 +178,14 @@ export async function verifyMobileSessionSwitch({
         warmBytes: warm.bytes,
       });
 
+      await page.getByRole("tab", { name: /^Lumo 管家/ }).click();
+      await page.getByRole("tab", { name: "设备", exact: true }).click();
+      await page.getByRole("tab", { name: "会话", exact: true }).click();
+      assert.match(page.url(), /#\/chat\/switch-a$/);
+      assert(await page.getByText("会话 A 已完整显示", { exact: true }).isVisible());
+      assert.equal(await group.getAttribute("aria-expanded"), "true");
+      pass("从管家经设备切回会话标签，恢复上次打开的会话和缓存内容");
+
       await open("会话 C 执行中");
       await page.getByText("会话 C 初始进展", { exact: true }).waitFor();
       await open("会话 B 独立内容");

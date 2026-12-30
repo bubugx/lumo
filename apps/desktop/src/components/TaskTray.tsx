@@ -16,6 +16,8 @@ import { useHub } from "../lib/store";
 import type { Message, Session } from "../lib/types";
 import { ExecutionBar } from "./ExecutionBar";
 import { errorText } from "../lib/bridge";
+import { mentionShortcode, restoreMentionShortcodes } from "../lib/message-mentions";
+import { MANUAL_ROLE_MENTION_PREFIX } from "../lib/role-mode";
 import { messageBody, messageReferences } from "../lib/text-references";
 import { isLumoReceiptMessage } from "@lumo/protocol/message-text";
 export function TaskTray({ session, embedded = false }: { session?: Session; embedded?: boolean }) {
@@ -29,6 +31,15 @@ export function TaskTray({ session, embedded = false }: { session?: Session; emb
     try {
       const extracted = await useHub.getState().takeQueued(session.id, message.id);
       if (extracted) {
+        const assignments = extracted.directRoleIds || [];
+        const roles = useHub.getState().roles;
+        const candidates = assignments.map((id) => ({
+          id: MANUAL_ROLE_MENTION_PREFIX + id,
+          name: roles.find((role) => role.id === id)?.name || id,
+        }));
+        const assignmentIds = candidates.map((candidate) => candidate.id);
+        const body = messageBody(extracted);
+        const restored = restoreMentionShortcodes(body, assignmentIds, candidates);
         // Restore to this conversation before delivering the draft; switching
         // conversations during IPC must not silently discard a removed task.
         if (!embedded)
@@ -40,11 +51,21 @@ export function TaskTray({ session, embedded = false }: { session?: Session; emb
         window.dispatchEvent(
           new CustomEvent("lumo:compose", {
             detail: {
-              text: messageBody(extracted),
+              text: [
+                restored.value,
+                ...candidates
+                  .filter(({ id }) => restored.unplaced.includes(id))
+                  .map(({ id, name }) => mentionShortcode(id, name)),
+              ]
+                .filter(Boolean)
+                .join(" "),
               mode: "append",
               sessionId: session.id,
               attachments: extracted.attachments || [],
-              mentionIds: extracted.mentionIds || [],
+              mentionIds: [
+                ...(extracted.mentionIds || []).filter((id) => !assignments.includes(id)),
+                ...assignmentIds,
+              ],
               textReferences: messageReferences(extracted),
             },
           }),

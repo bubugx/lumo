@@ -189,6 +189,11 @@
         "serde": ["#[serde(skip)]"]
       },
       {
+        "name": "plugin_read_scope",
+        "type": "bool",
+        "serde": ["#[serde(skip)]"]
+      },
+      {
         "name": "logical_turn",
         "type": "Option<LogicalTurn>",
         "serde": ["#[serde(default, skip_serializing_if = \"Option::is_none\")]"]

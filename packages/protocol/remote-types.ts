@@ -162,6 +162,7 @@ export type MobileSession = {
     id: string;
     text: string;
     revision: number;
+    pluginPush?: import("./lumo").LumoPluginSource;
     attachments?: MobileAttachment[];
   }[];
   teamRun?: {

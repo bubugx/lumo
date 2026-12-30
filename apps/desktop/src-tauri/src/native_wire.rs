@@ -89,6 +89,8 @@ pub struct RunRequest {
     pub reasoning_effort: Option<String>,
     #[serde(skip)]
     pub state_root: Option<String>,
+    #[serde(skip)]
+    pub plugin_read_scope: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logical_turn: Option<LogicalTurn>,
 }

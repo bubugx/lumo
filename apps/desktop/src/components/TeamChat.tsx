@@ -2,6 +2,7 @@ import { sendTeamChat, teamCall, useTeamComputer } from "../lib/computer-teams";
 import { Button } from "@lumo/ui";
 import {
   AtSign,
+  ChevronDown,
   ChevronRight,
   Hash,
   ListTodo,
@@ -75,6 +76,7 @@ export function TeamChatNavigation({
   const [open, setOpen] = useState(false);
   const id = useId();
   const count = teams.reduce((total, team) => total + (unread[team.id] ?? 0), 0);
+  const DisclosureIcon = open ? ChevronDown : ChevronRight;
   return (
     <div className="team-chat-navigation">
       <Button
@@ -83,9 +85,9 @@ export function TeamChatNavigation({
         aria-controls={id}
         onClick={() => setOpen(!open)}
       >
-        <ChevronRight className={open ? "expanded" : ""} size={14} />
         <span>{t("团队群聊", "Team chats")}</span>
         <UnreadBadge count={count} />
+        <DisclosureIcon size={14} aria-hidden="true" />
       </Button>
       <div id={id} hidden={!open}>
         {teams.map((team) => (

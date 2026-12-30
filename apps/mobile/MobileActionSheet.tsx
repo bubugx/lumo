@@ -1,11 +1,134 @@
-import type { ReactNode } from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  AccessibilityInfo,
+  Animated,
+  PanResponder,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { NavigationModal } from "./NavigationModal";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
 import { localize } from "./mobile-copy";
 import { createThemedStyles, useMobileTheme } from "./mobile-theme";
+import { compactControl, mobileFormControl, mobilePanelText } from "./mobile-control-size";
+
+export const actionSheetRowInset = 16;
+
+export function MobileActionSheetPanel({
+  children,
+  onClose,
+  busy,
+  style,
+  handleTestID = "mobile-action-sheet-handle",
+  ...props
+}: Pick<
+  React.ComponentProps<typeof View>,
+  "testID" | "accessibilityLabel" | "accessibilityViewIsModal" | "role"
+> & {
+  children: ReactNode;
+  onClose?: () => void;
+  busy?: boolean;
+  style?: StyleProp<ViewStyle>;
+  handleTestID?: string;
+}) {
+  const styles = useStyles();
+  const height = useRef(0);
+  const closing = useRef(false);
+  const direction = useRef<"pending" | "down" | "ignored">("ignored");
+  const reduced = useRef(false);
+  const translateY = useRef(new Animated.Value(0)).current;
+  const options = useRef({ onClose, busy });
+  options.current = { onClose, busy };
+
+  useEffect(() => {
+    if (Platform.OS === "web") {
+      const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+      const update = () => {
+        reduced.current = query.matches;
+      };
+      update();
+      query.addEventListener("change", update);
+      return () => query.removeEventListener("change", update);
+    }
+    void AccessibilityInfo.isReduceMotionEnabled().then((value) => {
+      reduced.current = value;
+    });
+    const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", (value) => {
+      reduced.current = value;
+    });
+    return () => subscription.remove();
+  }, []);
+  useEffect(() => () => translateY.stopAnimation(), [translateY]);
+
+  const drag = useMemo(() => {
+    const settle = (dismiss: boolean) => {
+      closing.current = dismiss;
+      Animated.timing(translateY, {
+        toValue: dismiss ? height.current : 0,
+        duration: reduced.current ? 0 : 160,
+        useNativeDriver: Platform.OS !== "web",
+      }).start(({ finished }) => {
+        if (!finished || !dismiss) return;
+        if (options.current.busy) settle(false);
+        else options.current.onClose?.();
+      });
+    };
+    const cancel = () => {
+      if (direction.current === "down") settle(false);
+      direction.current = "ignored";
+    };
+    return PanResponder.create({
+      onStartShouldSetPanResponder: (event) =>
+        !options.current.busy && !closing.current && event.nativeEvent.touches.length === 1,
+      onPanResponderGrant: () => {
+        translateY.stopAnimation();
+        translateY.setValue(0);
+        direction.current = "pending";
+      },
+      onPanResponderStart: (_, { numberActiveTouches }) => {
+        if (numberActiveTouches > 1) cancel();
+      },
+      onPanResponderMove: (_, { dx, dy, numberActiveTouches }) => {
+        if (numberActiveTouches !== 1) {
+          cancel();
+          return;
+        }
+        if (direction.current === "pending" && Math.max(Math.abs(dx), Math.abs(dy)) >= 8)
+          direction.current = dy > Math.abs(dx) ? "down" : "ignored";
+        if (direction.current === "down")
+          translateY.setValue(Math.min(height.current, Math.max(0, dy)));
+      },
+      onPanResponderRelease: (_, { dy }) => {
+        if (direction.current === "down") settle(!options.current.busy && dy >= 72);
+        direction.current = "ignored";
+      },
+      onPanResponderTerminate: cancel,
+    });
+  }, [translateY]);
+
+  return (
+    <Animated.View
+      accessibilityViewIsModal
+      {...props}
+      onLayout={(event) => {
+        height.current = event.nativeEvent.layout.height;
+      }}
+      style={[styles.sheet, style, { transform: [{ translateY }] }]}
+    >
+      <View testID={handleTestID} style={styles.handleArea} {...drag.panHandlers}>
+        <View pointerEvents="none" style={styles.handle} />
+      </View>
+      {children}
+    </Animated.View>
+  );
+}
 
 export function MobileActionSheet({
   title,
@@ -14,6 +137,9 @@ export function MobileActionSheet({
   error,
   busy,
   selection,
+  headerAction,
+  cancelLabel = localize("取消", "Cancel"),
+  cancelAccessibilityLabel = cancelLabel,
 }: {
   title: string;
   onClose: () => void;
@@ -21,6 +147,9 @@ export function MobileActionSheet({
   error?: string;
   busy?: boolean;
   selection?: boolean;
+  headerAction?: ReactNode;
+  cancelLabel?: string;
+  cancelAccessibilityLabel?: string;
 }) {
   const styles = useStyles();
   const inset = useSafeAreaInsets();
@@ -47,16 +176,22 @@ export function MobileActionSheet({
           disabled={busy}
           onPress={close}
         />
-        <View accessibilityViewIsModal testID="mobile-action-sheet" style={styles.sheet}>
+        <MobileActionSheetPanel onClose={close} busy={busy} testID="mobile-action-sheet">
           <View
             style={[
               styles.titleArea,
-              { paddingLeft: 24 + inset.left, paddingRight: 24 + inset.right },
+              {
+                paddingLeft: actionSheetRowInset + inset.left,
+                paddingRight: actionSheetRowInset + inset.right,
+              },
             ]}
           >
-            <Text accessibilityRole="header" style={styles.title} numberOfLines={2}>
-              {title}
-            </Text>
+            <View style={styles.heading}>
+              <Text accessibilityRole="header" style={styles.title} numberOfLines={2}>
+                {title}
+              </Text>
+              {headerAction}
+            </View>
             {!!error && (
               <Text accessibilityRole="alert" style={styles.error}>
                 {error}
@@ -68,21 +203,27 @@ export function MobileActionSheet({
             accessibilityLabel={selection ? title : undefined}
             keyboardShouldPersistTaps="handled"
             style={styles.actions}
+            contentContainerStyle={{ paddingLeft: inset.left, paddingRight: inset.right }}
           >
             {children}
           </ScrollView>
-          <View style={[styles.cancelGroup, { paddingBottom: inset.bottom }]}>
+          <View
+            style={[
+              styles.cancelGroup,
+              { paddingLeft: inset.left, paddingRight: inset.right, paddingBottom: inset.bottom },
+            ]}
+          >
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={localize("取消", "Cancel")}
+              accessibilityLabel={cancelAccessibilityLabel}
               disabled={busy}
               onPress={close}
               style={styles.row}
             >
-              <Text style={styles.label}>{localize("取消", "Cancel")}</Text>
+              <Text style={styles.label}>{cancelLabel}</Text>
             </Pressable>
           </View>
-        </View>
+        </MobileActionSheetPanel>
       </View>
     </NavigationModal>
   );
@@ -94,39 +235,40 @@ export function MobileActionSheetItem({
   disabled,
   danger,
   selected,
+  accessibilityLabel = label,
+  role = selected === undefined ? "button" : "radio",
 }: {
   label: string;
   onPress: () => void;
   disabled?: boolean;
   danger?: boolean;
   selected?: boolean;
+  accessibilityLabel?: string;
+  role?: "button" | "radio";
 }) {
   const styles = useStyles();
   const { nav } = useMobileTheme();
-  const inset = useSafeAreaInsets();
-  const selection = selected !== undefined;
-  const sidePadding = (selection ? 44 : 20) + Math.max(inset.left, inset.right);
   return (
     <Pressable
-      accessibilityRole={selection ? "radio" : "button"}
-      accessibilityLabel={label}
-      accessibilityState={selection ? { checked: selected } : undefined}
-      aria-checked={selected}
+      accessibilityRole={role}
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={role === "radio" ? { checked: selected } : { selected }}
+      aria-checked={role === "radio" ? selected : undefined}
       disabled={disabled}
       onPress={onPress}
       style={[
         styles.row,
         styles.divided,
         selected && styles.selected,
-        { paddingHorizontal: sidePadding },
+        selected !== undefined && styles.selectable,
       ]}
     >
       <Text style={[styles.label, danger && styles.destructive, selected && styles.selectedLabel]}>
         {label}
       </Text>
       {selected && (
-        <View pointerEvents="none" aria-hidden style={[styles.check, { right: 20 + inset.right }]}>
-          <Ionicons name="checkmark" size={18} color={nav.accent} />
+        <View pointerEvents="none" aria-hidden style={styles.check}>
+          <Ionicons name="checkmark" size={16} color={nav.accent} />
         </View>
       )}
     </Pressable>
@@ -144,27 +286,51 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     width: "100%",
     maxWidth: 720,
     maxHeight: "75%",
+    alignSelf: "center",
+    flexShrink: 1,
     borderTopLeftRadius: 16,
     borderTopRightRadius: 16,
     overflow: "hidden",
     backgroundColor: colors.surface,
   },
-  titleArea: { paddingVertical: 17, gap: 8 },
-  title: { fontSize: 14, lineHeight: 20, color: nav.secondary, textAlign: "center" },
-  error: { fontSize: 13, lineHeight: 19, color: nav.destructive, textAlign: "center" },
+  handleArea: {
+    flexShrink: 0,
+    height: 24,
+    paddingTop: 8,
+    alignItems: "center",
+    ...(Platform.OS === "web" ? ({ touchAction: "none" } as ViewStyle) : {}),
+  },
+  handle: { width: 32, height: 4, borderRadius: 2, backgroundColor: colors.border },
+  titleArea: { paddingBottom: 4 },
+  heading: {
+    minHeight: compactControl.targetSize,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  title: { ...mobilePanelText, flex: 1, fontWeight: "600", color: nav.text, textAlign: "center" },
+  error: { fontSize: 13, lineHeight: 19, color: nav.destructive, paddingBottom: 6 },
   actions: { flexGrow: 0, flexShrink: 1 },
   row: {
-    minHeight: 56,
-    alignItems: "center",
+    minHeight: compactControl.targetSize,
     justifyContent: "center",
-    paddingVertical: 14,
+    paddingHorizontal: actionSheetRowInset,
+    paddingVertical: 8,
     backgroundColor: colors.surface,
   },
   divided: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: nav.separator },
-  label: { fontSize: 17, lineHeight: 23, color: nav.text, textAlign: "center" },
+  label: { ...mobileFormControl, color: nav.text },
+  selectable: { paddingRight: 40 },
   destructive: { color: nav.destructive },
   selected: { backgroundColor: nav.selected },
   selectedLabel: { color: nav.accent },
-  check: { position: "absolute", top: 0, bottom: 0, justifyContent: "center" },
-  cancelGroup: { borderTopWidth: 8, borderTopColor: nav.grouped },
+  check: {
+    position: "absolute",
+    right: actionSheetRowInset,
+    top: 0,
+    bottom: 0,
+    justifyContent: "center",
+  },
+  cancelGroup: { borderTopWidth: 6, borderTopColor: nav.grouped },
 }));

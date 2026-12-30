@@ -3,7 +3,7 @@ import { Paperclip } from "lucide-react";
 import { Button } from "@lumo/ui";
 import { ComposerAttachmentList, useComposerFiles } from "@lumo/ui/composer";
 import { validateComposerFiles } from "@lumo/ui/composer-files";
-import { escapeMentionAttribute, readMentionShortcode } from "@lumo/protocol/message-text";
+import { restoreMentionShortcodes } from "../lib/message-mentions";
 import { ComposerSendButton, ComposerSurface } from "./ComposerSurface";
 import { RichEditor, type RichEditorHandle } from "./RichEditor";
 import { call, desktop, errorText, uid } from "../lib/bridge";
@@ -26,40 +26,6 @@ export type MessageEditDraft = {
   mentionIds?: string[];
   candidates?: MentionCandidate[];
 };
-
-function restoreMentions(text: string, ids: string[], candidates: MentionCandidate[]) {
-  const restored = new Set<string>();
-  const byName = new Map<string, string[]>();
-  for (const id of ids) {
-    const name = candidates.find((item) => item.id === id)?.name;
-    if (name) byName.set(name, [...(byName.get(name) || []), id]);
-  }
-  const names = [...byName.keys()]
-    .filter((name) => byName.get(name)?.length === 1)
-    .sort((a, b) => b.length - a.length)
-    .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const shorts = String.raw`\[@ [^\]]+\]`;
-  const pattern = names.length
-    ? new RegExp(
-        `${shorts}|(^|[\\s(（])@(${names.join("|")})(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}])`,
-        "gu",
-      )
-    : new RegExp(shorts, "g");
-  const value = text.replace(
-    pattern,
-    (match, prefix: string | undefined, name: string | undefined) => {
-      if (!name) {
-        const { id } = readMentionShortcode(match);
-        if (id) restored.add(id);
-        return match;
-      }
-      const [id] = byName.get(name)!;
-      restored.add(id);
-      return `${prefix ?? ""}[@ id="${escapeMentionAttribute(id)}" label="${escapeMentionAttribute(name)}" escaped="true"]`;
-    },
-  );
-  return { value, unplaced: ids.filter((id) => !restored.has(id)), ids: [...restored] };
-}
 
 export function MessageEditor({
   draft,
@@ -113,7 +79,7 @@ export function MessageEditor({
     ],
   );
   const [initial] = useState(() =>
-    restoreMentions(draft.text, draft.mentionIds ?? message.mentionIds ?? [], [
+    restoreMentionShortcodes(draft.text, draft.mentionIds ?? message.mentionIds ?? [], [
       ...resources,
       ...members,
       ...(!source

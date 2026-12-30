@@ -70,6 +70,7 @@ export type ConciergePushReceipt = {
   status: "delivered" | "queued";
 };
 export function invoke(method: "notifications.send", args: NotificationRequest): Promise<null>;
+export function invoke(method: "sidebar.setBadge", args: { count: number }): Promise<null>;
 export function invoke(
   method: "concierge.push",
   args: ConciergePushRequest,
@@ -138,9 +139,27 @@ export const notifications: {
   /** Submit a desktop system notification. Requires notifications.send permission. */
   send(args: NotificationRequest): Promise<null>;
 };
+export const sidebar: {
+  /** Update this plugin's sidebar badge. Zero clears it. Requires sidebar.badge permission. */
+  setBadge(count: number): Promise<null>;
+};
 export const concierge: {
   /** Push a message to Lumo concierge or wake concierge to process an event. Requires concierge.push permission. */
   push(args: ConciergePushRequest): Promise<ConciergePushReceipt>;
+};
+export interface BackgroundProcessStatus {
+  state: "running" | "stopped";
+  pid: number | null;
+  exitCode: number | null;
+  outputBase64: string;
+  outputOffset: number;
+}
+/** Manage the plugin's bundled program with the user's process.background grant. */
+export const backgroundProcess: {
+  start(): Promise<BackgroundProcessStatus>;
+  status(): Promise<BackgroundProcessStatus>;
+  stop(): Promise<BackgroundProcessStatus>;
+  write(text: string): Promise<null>;
 };
 export const figma: {
   status(): Promise<{ connected: boolean; name?: string }>;
@@ -167,6 +186,9 @@ export interface PluginManifest {
   version: string;
   description: string;
   permissions: string[];
+  backgroundProcess?: Partial<
+    Record<"macos-aarch64" | "macos-x86_64" | "linux-aarch64" | "linux-x86_64", string>
+  >;
   icon?: string;
   entry?: string;
   panel?: string;

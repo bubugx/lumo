@@ -795,11 +795,10 @@ fn claim_wait_reason_on(
     }
     Ok(capacity(&item, &execution_occupants_on(db)?, &settings_on(db)?).err())
 }
-pub(crate) fn bind_preparation(
-    store: &HostStore,
-    input: &mut crate::types::SingleTurnPreparation,
-) -> Result<(), String> {
-    let db = store.connection()?;
+pub(crate) fn preparation_owner(
+    db: &rusqlite::Connection,
+    session: Option<&str>,
+) -> Result<Option<String>, String> {
     let exists: bool = db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_inbox')",
@@ -808,9 +807,17 @@ pub(crate) fn bind_preparation(
         )
         .map_err(error)?;
     if !exists {
-        return Ok(());
+        return Ok(None);
     }
-    let owner: Option<String> = db.query_row("SELECT id FROM task_inbox WHERE json_extract(document,'$.sessionId')=?1 AND state!='dismissed' LIMIT 1", [input.session["id"].as_str()], |r| r.get(0)).optional().map_err(error)?;
+    db.query_row("SELECT id FROM task_inbox WHERE json_extract(document,'$.sessionId')=?1 AND state!='dismissed' LIMIT 1", [session], |r| r.get(0)).optional().map_err(error)
+}
+
+pub(crate) fn bind_preparation(
+    store: &HostStore,
+    input: &mut crate::types::SingleTurnPreparation,
+) -> Result<(), String> {
+    let db = store.connection()?;
+    let owner = preparation_owner(&db, input.session["id"].as_str())?;
     if let Some(owner) = owner {
         let item = get_on(&db, &owner)?;
         let mentions = rule_mentions(store, &input.configuration)?;

@@ -15,6 +15,7 @@ export function Popover({
   sideOffset = 9,
   align = "start",
   onOpenAutoFocus,
+  onCloseAutoFocus,
   tooltip,
   showArrow = false,
 }: {
@@ -28,6 +29,7 @@ export function Popover({
   sideOffset?: number;
   align?: "start" | "center" | "end";
   onOpenAutoFocus?: RPopover.PopoverContentProps["onOpenAutoFocus"];
+  onCloseAutoFocus?: RPopover.PopoverContentProps["onCloseAutoFocus"];
   tooltip?: string;
   showArrow?: boolean;
 }) {
@@ -43,6 +45,7 @@ export function Popover({
       <RPopover.Portal>
         <RPopover.Content
           onOpenAutoFocus={onOpenAutoFocus}
+          onCloseAutoFocus={onCloseAutoFocus}
           aria-label={label}
           className={`popover-content ${className}`}
           side={side}

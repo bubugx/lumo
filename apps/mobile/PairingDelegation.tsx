@@ -66,7 +66,13 @@ const at = (time: number) =>
 
 /** Delegation stays within the selected, already paired host. The code itself
  * grants no trust: a matching, current request still needs an explicit click. */
-export function PairingDelegation({ state }: { state: ConnectionState }) {
+export function PairingDelegation({
+  state,
+  visible = true,
+}: {
+  state: ConnectionState;
+  visible?: boolean;
+}) {
   const { colors } = useMobileTheme();
   const d = useDeviceLayout();
   const s = useStyles();
@@ -91,7 +97,9 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
   const pending = useRef(false);
   const generation = useRef(0);
   const alive = useRef(true);
-  const refreshRef = useRef<(readPermissions?: boolean) => Promise<void>>(async () => {});
+  const refreshRef = useRef<(readPermissions?: boolean, background?: boolean) => Promise<void>>(
+    async () => {},
+  );
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -149,18 +157,20 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
     assertHost();
     return response;
   };
-  const perform = async (label: string, work: () => Promise<void>) => {
+  const perform = async (label: string, work: () => Promise<void>, quiet = false) => {
     if (pending.current) return;
     const version = generation.current;
     pending.current = true;
     setBusy(label);
-    setError("");
-    setNotice("");
+    if (!quiet) {
+      setError("");
+      setNotice("");
+    }
     try {
       assertHost();
       await work();
     } catch (reason) {
-      if (alive.current && generation.current === version)
+      if (!quiet && alive.current && generation.current === version)
         setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       if (alive.current && generation.current === version) {
@@ -173,56 +183,61 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
     if (canManageScreen)
       setComputers(await requestHost<AssistedComputer[]>("pairing_assisted_list"));
   };
-  const refresh = async (readPermissions = false) => {
-    await perform("refresh", async () => {
-      if (readPermissions || (canManageScreen && !computers)) await readComputers();
-      const response = await requestHost<PairingStatusResponse>(
-        "pairing_invitation_status",
-        invitation ? { invitationId: invitation.id } : {},
-      );
-      if (response.state === "none") {
-        setInvitation(undefined);
-        setStatus(undefined);
-        invitations.delete(hostId);
-        setChecked(true);
-        setConfirming("");
-        setUnverified(false);
-        return;
-      }
-      const restored = response.invitation ? validateInvitation(response.invitation) : invitation;
-      if (!restored)
-        throw Error(
-          localize(
-            "当前邀请缺少可核对信息，请重新生成临时邀请。",
-            "This invitation is missing verification details. Create a new temporary invitation.",
-          ),
+  const refresh = async (readPermissions = false, background = false) => {
+    const quiet = background && checked;
+    await perform(
+      quiet ? "sync" : "refresh",
+      async () => {
+        if (readPermissions || (canManageScreen && !computers)) await readComputers();
+        const response = await requestHost<PairingStatusResponse>(
+          "pairing_invitation_status",
+          invitation ? { invitationId: invitation.id } : {},
         );
-      const value = validateInvitationStatus(response, restored.id);
-      if (!invitation) setInvitation(restored);
-      setStatus(value);
-      setUnverified(false);
-      setNow(Date.now());
-      setChecked(true);
-      if (value.state === "active") invitations.set(hostId, restored);
-      if (value.state !== "active") invitations.delete(hostId);
-    });
+        if (response.state === "none") {
+          setInvitation(undefined);
+          setStatus(undefined);
+          invitations.delete(hostId);
+          setChecked(true);
+          setConfirming("");
+          setUnverified(false);
+          return;
+        }
+        const restored = response.invitation ? validateInvitation(response.invitation) : invitation;
+        if (!restored)
+          throw Error(
+            localize(
+              "当前邀请缺少可核对信息，请重新生成临时邀请。",
+              "This invitation is missing verification details. Create a new temporary invitation.",
+            ),
+          );
+        const value = validateInvitationStatus(response, restored.id);
+        if (!invitation) setInvitation(restored);
+        setStatus(value);
+        setUnverified(false);
+        setNow(Date.now());
+        setChecked(true);
+        if (value.state === "active") invitations.set(hostId, restored);
+        if (value.state !== "active") invitations.delete(hostId);
+      },
+      quiet,
+    );
   };
   refreshRef.current = refresh;
   useEffect(() => {
-    if (!expanded || !connected || !supported) return;
-    void refreshRef.current(true);
+    if (!visible || !expanded || !connected || !supported) return;
+    void refreshRef.current(true, true);
     const timer = setInterval(() => {
       setNow(Date.now());
-      if (AppState.currentState === "active") void refreshRef.current();
+      if (AppState.currentState === "active") void refreshRef.current(false, true);
     }, 5000);
     const subscription = AppState.addEventListener("change", (next) => {
-      if (next === "active") void refreshRef.current(true);
+      if (next === "active") void refreshRef.current(true, true);
     });
     return () => {
       clearInterval(timer);
       subscription.remove();
     };
-  }, [expanded, invitation?.id, connected, supported, canManageScreen]);
+  }, [visible, expanded, invitation?.id, connected, supported, canManageScreen]);
   const setDesktopControl = (item: AssistedComputer, enabled: boolean) =>
     void perform("screen", async () => {
       setScreenConfirm(undefined);
@@ -350,7 +365,17 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
         <View style={s.content}>
           {canManageScreen && computers !== undefined && (
             <View style={s.authorized}>
-              <Text style={d.heading}>{localize("已配对电脑", "Paired computers")}</Text>
+              <View style={d.row}>
+                <Text style={d.heading}>{localize("已配对电脑", "Paired computers")}</Text>
+                <Action
+                  title={localize("刷新已配对电脑", "Refresh paired computers")}
+                  icon="refresh-outline"
+                  iconOnly
+                  plain
+                  disabled={!connected || !!busy}
+                  onPress={() => void perform("refresh", readComputers)}
+                />
+              </View>
               {computers.map((item) => (
                 <View key={item.channel} style={s.request}>
                   <View style={d.row}>
@@ -367,6 +392,7 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                       </Text>
                     </View>
                     <ControlSwitch
+                      fullSize
                       accessibilityLabel={localize(
                         "允许「{1}」控屏",
                         "Allow desktop control for “{1}”",
@@ -404,12 +430,6 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                   )}
                 </View>
               ))}
-              <Action
-                title={localize("刷新已配对电脑", "Refresh paired computers")}
-                secondary
-                disabled={!connected || !!busy}
-                onPress={() => void perform("refresh", readComputers)}
-              />
             </View>
           )}
           {!invitation ? (

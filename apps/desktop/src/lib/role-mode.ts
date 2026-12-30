@@ -1,6 +1,8 @@
 import type { Detection, Role } from "./types";
 import { t } from "./i18n";
 
+export const MANUAL_ROLE_MENTION_PREFIX = "role-assignment:";
+
 /** The role library is the dispatch pool. A conversation roster is only a
  * projection of participation, never an admission requirement. */
 export function callableRoles(roles: Role[], detections: Pick<Detection, "id" | "installed">[]) {

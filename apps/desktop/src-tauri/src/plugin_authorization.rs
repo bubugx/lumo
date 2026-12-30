@@ -47,13 +47,15 @@ struct Plugin {
     id: Value,
     enabled: Value,
     manifest: Value,
-    #[serde(deserialize_with = "computer_settings")]
+    #[serde(deserialize_with = "plugin_settings")]
     settings: Value,
 }
-fn computer_settings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
+fn plugin_settings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
     let mut value = Value::deserialize(deserializer)?;
     if let Value::Object(fields) = &mut value {
-        fields.retain(|key, _| key == "backgroundOnly" || key == "backgroundOnlyRevision");
+        fields.retain(|key, _| {
+            matches!(key.as_str(), "backgroundOnly" | "backgroundOnlyRevision" | "allowBackgroundProcess")
+        });
     }
     Ok(value)
 }
@@ -274,7 +276,7 @@ mod tests {
         let mut state = json!({"plugins":[{"id":"p","enabled":true,"manifest":{"permissions":["storage"]},"script":"private-js"}],"sessions":[{"id":"s","directory":"/project","messages":[{"text":"private-transcript"}],"archivedAt":42}],"workspaces":[{"path":"/project"}],"resources":[],"activeWorkspace":"w"});
         state["profiles"] = json!([{"id":"model","name":"Model","protocol":"openai","model":"configured","baseUrl":"https://example.com","apiKey":"private-key","headers":{"X-Account":"private-header"}}]);
         state["sessions"][0]["profileId"] = json!("model");
-        state["plugins"][0]["settings"] = json!({"backgroundOnly":true,"backgroundOnlyRevision":"revision","apiKey":"private-setting"});
+        state["plugins"][0]["settings"] = json!({"backgroundOnly":true,"backgroundOnlyRevision":"revision","allowBackgroundProcess":true,"apiKey":"private-setting"});
         crate::storage::save(&file, &state).unwrap();
         let first = read(&file).unwrap();
         assert!(!first.to_string().contains("private"));
@@ -285,7 +287,7 @@ mod tests {
         assert_eq!(first["plugins"][0]["enabled"], true);
         assert_eq!(
             first["plugins"][0]["settings"],
-            json!({"backgroundOnly":true,"backgroundOnlyRevision":"revision"})
+            json!({"backgroundOnly":true,"backgroundOnlyRevision":"revision","allowBackgroundProcess":true})
         );
         assert_eq!(read(&file).unwrap(), first);
         // Simulate an external/older process that cannot publish our cache.

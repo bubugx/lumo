@@ -22,66 +22,72 @@ const storageKey = "lumo.mobile.theme";
 
 const lightColors = {
   ...palette,
-  accent: palette.brand,
+  // Match the desktop's default workbench palette. Blue is reserved for links.
+  canvas: "#fafafa",
+  rail: "#f7f7f7",
+  hover: "#f5f5f5",
+  secondary: "#565656",
+  muted: "#666666",
+  brand: palette.messageLink,
+  brandSoft: "#f1f1f1",
+  accent: "#555555",
   onAccent: "#ffffff",
   onStrong: "#ffffff",
-  inputBorder: "#adadad",
+  inputBorder: "#858585",
+  selection: "#ebebeb",
   shadow: "#272727",
-  scrim: "#24182b50",
-  softScrim: "#24182b3d",
+  scrim: "#00000040",
+  softScrim: "#00000030",
   subtleScrim: "#00000018",
-  glassBorder: "#dedfe580",
-  floatingBorder: "#dcd7e6",
+  glassBorder: "#dedede80",
+  floatingBorder: "#dedede",
   composerGlass: "#ffffffb8",
   quietGlass: "#ffffff90",
   ambientGlass: "#ffffffb0",
   cardGlass: "#ffffffc0",
-  glassGradient: ["#fffffff5", "#fbfaffed", "#f3eefae6"] as const,
+  menuGlass: "#fffffff0",
   annotation: "#f8e4b9",
   annotationSelection: "#f5db9f",
   redaction: "#e4e4e4",
 };
 
-type Colors = {
-  [K in keyof typeof lightColors]: K extends "glassGradient"
-    ? readonly [string, string, string]
-    : string;
-};
+type Colors = Record<keyof typeof lightColors, string>;
 const darkColors: Colors = {
-  surface: "#242329",
-  canvas: "#1c1b21",
-  rail: "#18171d",
-  hover: "#302e37",
-  border: "#393742",
-  inputBorder: "#666273",
-  text: "#f0eef4",
-  secondary: "#c5c0cf",
-  muted: "#aaa4b6",
-  strong: "#ede9f5",
-  onStrong: "#242329",
-  messageLink: "#92c2ff",
-  brand: "#c4b5f5",
-  accent: "#c4b5f5",
-  onAccent: "#261d3d",
-  brandSoft: "#373046",
+  surface: "#242424",
+  canvas: "#202020",
+  rail: "#1c1c1c",
+  hover: "#303030",
+  border: "#3c3c3c",
+  inputBorder: "#919191",
+  selection: "#383838",
+  text: "#eeeeee",
+  secondary: "#c8c8c8",
+  muted: "#a5a5a5",
+  strong: "#e9e9e9",
+  onStrong: "#202020",
+  messageLink: "#8ac0ff",
+  brand: "#8ac0ff",
+  accent: "#e1e1e1",
+  onAccent: "#202020",
+  brandSoft: "#383838",
   mint: "#92ceb0",
   mintSoft: "#253a34",
   warning: "#e6bf82",
   danger: "#f1a19b",
-  shadow: "#08070c",
-  scrim: "#08070db3",
-  softScrim: "#08070d8c",
-  subtleScrim: "#08070d66",
-  glassBorder: "#56526280",
-  floatingBorder: "#514d5c",
-  composerGlass: "#2d2a34e8",
-  quietGlass: "#2d2a34b8",
-  ambientGlass: "#292731de",
-  cardGlass: "#2d2a34ec",
-  glassGradient: ["#2e2b36f5", "#282630ed", "#332b42e6"],
+  shadow: "#000000",
+  scrim: "#000000b3",
+  softScrim: "#0000008c",
+  subtleScrim: "#00000066",
+  glassBorder: "#55555580",
+  floatingBorder: "#4b4b4b",
+  composerGlass: "#2d2d2de8",
+  quietGlass: "#2d2d2db8",
+  ambientGlass: "#282828de",
+  cardGlass: "#2d2d2dec",
+  menuGlass: "#2c2c2cf0",
   annotation: "#4e3c25",
   annotationSelection: "#624b2c",
-  redaction: "#494653",
+  redaction: "#484848",
 };
 
 export const darkCodeColors: typeof import("@lumo/ui/code-highlight").codeColors = {
@@ -94,31 +100,24 @@ export const darkCodeColors: typeof import("@lumo/ui/code-highlight").codeColors
   removed: "#f1abae",
 };
 
+function createTheme(colors: Colors) {
+  return {
+    colors,
+    nav: {
+      text: colors.text,
+      secondary: colors.secondary,
+      accent: colors.accent,
+      selected: colors.selection,
+      grouped: colors.hover,
+      separator: colors.border,
+      destructive: colors.danger,
+    },
+  };
+}
+
 const themes = {
-  light: {
-    colors: lightColors as Colors,
-    nav: {
-      text: "#201d26",
-      secondary: "#615c6b",
-      accent: "#59448c",
-      selected: "#ede8f8",
-      grouped: "#f5f4f8",
-      separator: "#e8e5ed",
-      destructive: "#a82b3c",
-    },
-  },
-  dark: {
-    colors: darkColors,
-    nav: {
-      text: darkColors.text,
-      secondary: darkColors.secondary,
-      accent: darkColors.accent,
-      selected: darkColors.brandSoft,
-      grouped: "#292731",
-      separator: darkColors.border,
-      destructive: darkColors.danger,
-    },
-  },
+  light: createTheme(lightColors),
+  dark: createTheme(darkColors),
 };
 
 type Theme = (typeof themes)[Scheme];

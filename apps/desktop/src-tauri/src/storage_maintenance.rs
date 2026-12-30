@@ -487,12 +487,12 @@ fn prune_workspace_files(root: &Path, now: SystemTime, report: &mut Report) {
         };
         let mut keep = std::collections::HashSet::new();
         let mut retain = |manifest: &serde_json::Value| {
-            for key in ["entry", "panel", "icon"] {
-                if let Some(path) = manifest[key].as_str() {
-                    let p: Vec<_> = path.split('/').collect();
-                    if p.len() == 3 && p[0] == "releases" {
-                        keep.insert(p[1].to_owned());
-                    }
+            let assets = ["entry", "panel", "icon"].into_iter().map(|key| &manifest[key]);
+            let processes = manifest["backgroundProcess"].as_object().into_iter().flat_map(|paths| paths.values());
+            for path in assets.chain(processes).filter_map(serde_json::Value::as_str) {
+                let parts: Vec<_> = path.split('/').collect();
+                if let ["releases", generation, _] = parts.as_slice() {
+                    keep.insert((*generation).to_owned());
                 }
             }
         };
@@ -545,12 +545,13 @@ fn prune_workspace_files(root: &Path, now: SystemTime, report: &mut Report) {
                 continue;
             };
             let children: Vec<_> = children.flatten().collect();
+            let managed_generation = uuid::Uuid::parse_str(name).is_ok();
             if children.iter().any(|e| {
                 !e.file_type().is_ok_and(|t| t.is_file())
-                    || !matches!(
-                        e.file_name().to_str(),
-                        Some("index.js" | "panel.html" | "icon.svg" | "icon.png" | "icon.webp")
-                    )
+                    || !e.file_name().to_str().is_some_and(|name| {
+                        matches!(name, "index.js" | "panel.html" | "icon.svg" | "icon.png" | "icon.webp")
+                            || (managed_generation && crate::plugin_contract::process_asset(name))
+                    })
             }) {
                 continue;
             }
@@ -828,24 +829,36 @@ mod tests {
         let root = root();
         let now = SystemTime::now();
         let dir = root.join("plugins/p");
+        let worker_release = uuid::Uuid::new_v4().to_string();
+        let worker_reference = uuid::Uuid::new_v4().to_string();
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("lumo.plugin.json"),
             r#"{"id":"p","entry":"releases/current/index.js"}"#,
         )
         .unwrap();
-        fs::write(root.join("workspace.json"),r#"{"plugins":[{"id":"p","manifest":{"entry":"releases/referenced/index.js"}}],"sessions":[],"resources":[],"workspaces":[]}"#).unwrap();
+        fs::write(root.join("workspace.json"), serde_json::json!({
+            "plugins":[{"id":"p","manifest":{
+                "entry":"releases/referenced/index.js",
+                "backgroundProcess":{"macos-aarch64":format!("releases/{worker_reference}/process-0")}
+            }}],"sessions":[],"resources":[],"workspaces":[]
+        }).to_string()).unwrap();
         for (name, age) in [
             ("current", 0),
             ("previous", 2),
             ("referenced", 8),
             ("business", 8),
             ("obsolete", 8),
+            (worker_release.as_str(), 8),
+            (worker_reference.as_str(), 8),
         ] {
             let generation = dir.join("releases").join(name);
             write(&generation.join("index.js"), 10, now);
             if name == "business" {
                 write(&generation.join("important.design"), 10, now);
+            }
+            if name == worker_release || name == worker_reference {
+                write(&generation.join("process-0"), 10, now);
             }
             #[cfg(windows)]
             let directory = {
@@ -867,6 +880,8 @@ mod tests {
         }
         prune_workspace_files(&root, now, &mut Report::default());
         assert!(!dir.join("releases/obsolete").exists());
+        assert!(!dir.join("releases").join(&worker_release).exists());
+        assert!(dir.join("releases").join(&worker_reference).join("process-0").exists());
         for name in ["current", "previous", "referenced", "business"] {
             assert!(dir.join("releases").join(name).exists());
         }

@@ -1411,7 +1411,7 @@ mod tests {
     use super::*;
     #[path = "task_admission_tests.rs"]
     mod task_admission_tests;
-    use crate::host_queue::{list, mutate, schema, Mutation};
+    use crate::host_queue::{list, mutate, read_edit_source, schema, Mutation};
     struct Fixture {
         root: std::path::PathBuf,
         store: HostStore,
@@ -1499,6 +1499,7 @@ mod tests {
             let edited = mutate(&f.store, "edit-plugin", "s", Mutation::Edit {
                 message_id: "plugin".into(),
                 revision: 0,
+                content_version: None,
                 text: "修改来源内容".into(),
                 spec: None,
             });
@@ -2086,6 +2087,7 @@ mod tests {
             Mutation::Edit {
                 message_id: "one".into(),
                 revision: 0,
+                content_version: None,
                 text: "changed".into(),
                 spec: None
             }
@@ -2101,12 +2103,92 @@ mod tests {
             Mutation::Edit {
                 message_id: "one".into(),
                 revision: 0,
+                content_version: None,
                 text: "changed".into(),
                 spec: Some(changed),
             },
         )
         .unwrap();
         assert_eq!(claimed(&f.store).spec.request.prompt, "changed");
+    }
+
+    #[test]
+    fn queue_edit_source_survives_preparation_but_rejects_a_concurrent_change() {
+        let f = Fixture::new();
+        let message = json!({"id":"one","role":"user","blocks":[{"id":"body","type":"text","text":"original"}],"queuePreparation":{}});
+        mutate(&f.store, "admit", "s", Mutation::Enqueue { message: message.clone() }).unwrap();
+        let before = read_edit_source(&f.store, "s", "one").unwrap().unwrap();
+        let prepared = mutate(&f.store, "prepare", "s", Mutation::Schedule { message, spec: spec("one") }).unwrap().0;
+        assert!(before.entry.preparing && !prepared.preparing);
+        assert_eq!(prepared.revision, before.entry.revision + 1);
+        assert!(read_edit_source(&f.store, "other-session", "one").unwrap().is_none());
+        let edit = |text: &str| {
+            let mut config = spec("one");
+            config.request.prompt = text.into();
+            Mutation::Edit {
+                message_id: "one".into(), revision: before.entry.revision,
+                content_version: Some(before.content_version.clone()),
+                text: text.into(), spec: Some(config),
+            }
+        };
+        mutate(&f.store, "save", "s", edit("new draft")).unwrap();
+        assert!(mutate(&f.store, "stale-editor", "s", edit("stale draft"))
+            .unwrap_err().contains("任务正文已被更新"));
+        let job = claimed(&f.store);
+        assert_eq!(job.entry.message["blocks"][0]["text"], "new draft");
+        assert_eq!(job.spec.request.prompt, "new draft");
+        assert!(read_edit_source(&f.store, "s", "one").unwrap().is_none());
+    }
+
+    #[test]
+    fn editing_a_prepared_immediate_send_keeps_its_failure_policy() {
+        let f = Fixture::new();
+        add(&f.store, "current", spec("current"));
+        claimed(&f.store);
+        let mut guide = spec("guide");
+        guide.immediate = true;
+        guide.allow_failure = true;
+        let pending = add(&f.store, "guide", guide);
+        let source = read_edit_source(&f.store, "s", "guide").unwrap().unwrap();
+
+        mutate(&f.store, "edit-guide", "s", Mutation::Edit {
+            message_id: "guide".into(),
+            revision: pending.revision,
+            content_version: Some(source.content_version),
+            text: "updated guidance".into(),
+            spec: Some(spec("edited-guide")),
+        }).unwrap();
+        finish(&f.store, "current", outcome("cancelled", "interrupted")).unwrap();
+
+        let launched = claimed(&f.store);
+        assert_eq!(launched.entry.message_id, "guide");
+        assert_eq!(launched.entry.message["blocks"][0]["text"], "updated guidance");
+        assert_eq!(launched.spec.request.run_id, "run-edited-guide");
+    }
+
+    #[test]
+    fn taking_the_task_uses_the_committed_body_and_respects_edit_leases() {
+        let f = Fixture::new();
+        let message = json!({"id":"one","role":"user","blocks":[{"id":"body","type":"text","text":"original"}],"queuePreparation":{}});
+        mutate(&f.store, "admit", "s", Mutation::Enqueue { message: message.clone() }).unwrap();
+        let before = read_edit_source(&f.store, "s", "one").unwrap().unwrap();
+        let mut config = spec("one");
+        config.request.prompt = "updated".into();
+        let edited = mutate(&f.store, "edit-before-prepare", "s", Mutation::Edit {
+            message_id: "one".into(), revision: before.entry.revision,
+            content_version: Some(before.content_version), text: "updated".into(), spec: Some(config),
+        }).unwrap().0;
+        assert!(!edited.preparing);
+        assert!(mutate(&f.store, "old-preparation", "s", Mutation::Schedule { message, spec: spec("one") }).is_err());
+        let take = || Mutation::Take { message_id: "one".into() };
+        lease(&f.store, "s", "one", "editor", true).unwrap();
+        assert!(mutate(&f.store, "blocked-take", "s", take()).unwrap_err().contains("其他窗口"));
+        lease(&f.store, "s", "one", "editor", false).unwrap();
+        let removed = mutate(&f.store, "take", "s", take()).unwrap().0;
+        assert_eq!(removed.status, "removed");
+        assert_eq!(removed.message["blocks"][0]["text"], "updated");
+        assert_eq!(mutate(&f.store, "take", "s", take()).unwrap().0, removed);
+        assert!(matches!(claim_next(&f.store, "s").unwrap(), Step::Idle));
     }
 
     #[test]
@@ -2128,6 +2210,7 @@ mod tests {
             Mutation::Edit {
                 message_id: "one".into(),
                 revision: 0,
+                content_version: None,
                 text: "edited".into(),
                 spec: Some(changed),
             },
@@ -2267,6 +2350,7 @@ mod tests {
             Mutation::Edit {
                 message_id: "one".into(),
                 revision: 0,
+                content_version: None,
                 text: "new".into(),
                 spec: Some(changed.clone())
             }
@@ -2284,6 +2368,7 @@ mod tests {
             Mutation::Edit {
                 message_id: "one".into(),
                 revision: 0,
+                content_version: None,
                 text: "new".into(),
                 spec: Some(changed)
             }
