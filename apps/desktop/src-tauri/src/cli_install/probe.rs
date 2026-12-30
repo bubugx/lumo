@@ -92,9 +92,209 @@ async fn verify_with_deadline(
 /// Check the actual launch arguments, including ACP flags and bundled entry points.
 /// An initialize request does not create a session or access a model.
 pub(crate) async fn verify_acp(agent: &crate::types::Agent, path: &str) -> Result<String, String> {
-    let mut command = Command::new(&agent.command);
+    verify_acp_at(&agent.command, agent, path).await
+}
+
+/// The resolved executable can be a managed entry outside the inherited PATH.
+pub(crate) async fn verify_acp_at(
+    program: &str,
+    agent: &crate::types::Agent,
+    path: &str,
+) -> Result<String, String> {
+    let mut command = Command::new(program);
     command.args(&agent.args).env("PATH", path).envs(&agent.env);
     run(command, &Probe::Acp, None, Duration::from_secs(20)).await
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn pi_probe_uses_resolved_entry_and_configured_arguments() {
+    let path = std::env::var("PATH").unwrap();
+    let node = crate::resolve_command("node", &path).unwrap();
+    let wrapper = r#"
+        const input = require("node:readline").createInterface({input:process.stdin});
+        input.once("line", line => {
+            const req = JSON.parse(line);
+            if (req.method !== "initialize" || process.argv[1] !== "acp" ||
+                process.argv[2] !== process.env.LUMO_TEST_ARG) process.exit(3);
+            console.log(JSON.stringify({jsonrpc:"2.0",id:req.id,
+              result:{protocolVersion:1,agentInfo:{version:"1.2.3"}}}));
+        });
+    "#;
+    let mut agent: crate::types::Agent = serde_json::from_value(json!({
+        "id":"pi","name":"Pi","command":"unused-entry","protocol":"acp",
+        "args":["-e", wrapper, "acp", "custom value"],"env":{"LUMO_TEST_ARG":"custom value"}
+    }))
+    .unwrap();
+    assert_eq!(verify_acp_at(&node, &agent, &path).await.unwrap(), "1.2.3");
+    agent.args[2] = "other".into();
+    assert!(verify_acp_at(&node, &agent, &path).await.is_err());
+}
+
+// On Linux another concurrent fork can briefly inherit a writer for a
+// freshly installed executable. Only retry a failed exec, never a running CLI.
+#[cfg(any(target_os = "linux", test))]
+async fn start_install_probe<T>(
+    mut spawn: impl FnMut() -> std::io::Result<T>,
+    mut cancel: Context,
+    timeout: Duration,
+) -> Result<(T, tokio::time::Instant), String> {
+    use tokio::time::{sleep, sleep_until, Instant};
+
+    let end = Instant::now() + timeout;
+    let mut delays = [10, 20, 40, 80].into_iter();
+    loop {
+        if cancel.cancelled() {
+            return Err(CANCEL_ERROR.into());
+        }
+        if Instant::now() >= end {
+            return Err(TIMEOUT_ERROR.into());
+        }
+        let error = match spawn() {
+            Ok(child) => return Ok((child, end)),
+            Err(error) => error,
+        };
+        let Some(delay) = delays
+            .next()
+            .filter(|_| error.kind() == std::io::ErrorKind::ExecutableFileBusy)
+        else {
+            return Err(launch_error(error));
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.wait_cancelled() => return Err(CANCEL_ERROR.into()),
+            _ = sleep_until(end) => return Err(TIMEOUT_ERROR.into()),
+            _ = sleep(Duration::from_millis(delay)) => {}
+        }
+    }
+}
+
+const CANCEL_ERROR: &str = "安装校验已取消，已保留旧版本。";
+
+fn launch_error(error: std::io::Error) -> String {
+    format!("CLI 安装后无法启动：{error}；已保留旧版本。")
+}
+
+#[cfg(test)]
+mod install_start_tests {
+    use super::*;
+    use crate::installations::{Begin, Installations, Target, TargetKind};
+    use std::io::ErrorKind;
+
+    #[tokio::test]
+    async fn only_busy_exec_retries_within_one_cancellable_budget() {
+        let root = crate::data_paths::scratch(&format!("probe-{}", uuid::Uuid::new_v4())).unwrap();
+        let manager = Installations::open(root.path()).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let Begin::New(lease) = manager
+            .begin(
+                &id,
+                Target {
+                    kind: TargetKind::Cli,
+                    id: "pi".into(),
+                },
+                &json!({}),
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        let budget = Duration::from_secs(5);
+        let mut attempts = 0;
+        let (value, end) = start_install_probe(
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(ErrorKind::ExecutableFileBusy.into())
+                } else {
+                    Ok(42)
+                }
+            },
+            lease.context(),
+            budget,
+        )
+        .await
+        .unwrap();
+        assert_eq!((value, attempts), (42, 2));
+        assert!(end.saturating_duration_since(tokio::time::Instant::now()) < budget);
+
+        for (kind, expected) in [
+            (ErrorKind::PermissionDenied, 1),
+            (ErrorKind::NotFound, 1),
+            (ErrorKind::ExecutableFileBusy, 5),
+        ] {
+            let mut attempts = 0;
+            let result = start_install_probe(
+                || {
+                    attempts += 1;
+                    Err::<(), _>(kind.into())
+                },
+                lease.context(),
+                budget,
+            )
+            .await;
+            assert_eq!(result.unwrap_err(), launch_error(kind.into()));
+            assert_eq!(attempts, expected);
+        }
+        let attempts = std::cell::Cell::new(0);
+        let busy = || {
+            attempts.set(attempts.get() + 1);
+            Err::<(), _>(ErrorKind::ExecutableFileBusy.into())
+        };
+        let result = start_install_probe(busy, lease.context(), Duration::from_millis(2)).await;
+        assert_eq!(result.unwrap_err(), TIMEOUT_ERROR);
+        // A preempted task may already be out of time before the first attempt.
+        assert!(attempts.get() <= 1);
+
+        attempts.set(0);
+        let (result, _) = tokio::join!(biased;
+            start_install_probe(busy, lease.context(), budget),
+            async { manager.cancel(&id).unwrap(); }
+        );
+        assert_eq!(result.unwrap_err(), CANCEL_ERROR);
+        assert_eq!(attempts.get(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_open_writer_delays_the_install_probe_without_replaying_it() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = crate::data_paths::scratch(&format!("probe-{}", uuid::Uuid::new_v4())).unwrap();
+        let script = root.path().join("probe.sh");
+        fs::write(&script, "#!/bin/sh\necho ran >> \"$0.runs\"\necho 1.2.3\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let writer = fs::OpenOptions::new().write(true).open(&script).unwrap();
+        assert_eq!(
+            Command::new(&script).spawn().unwrap_err().raw_os_error(),
+            Some(libc::ETXTBSY)
+        );
+        let manager = Installations::open(root.path()).unwrap();
+        let Begin::New(lease) = manager
+            .begin(
+                &uuid::Uuid::new_v4().to_string(),
+                Target {
+                    kind: TargetKind::Cli,
+                    id: "pi".into(),
+                },
+                &json!({}),
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        let context = lease.context();
+        let environment = HashMap::new();
+        let (answer, _) = tokio::join!(biased;
+            verify(script.to_str().unwrap(), "/usr/bin:/bin", &Probe::Version, &environment, Some(&context)),
+            async { drop(writer) }
+        );
+        assert_eq!(answer.as_deref(), Ok("1.2.3"));
+        assert_eq!(
+            fs::read_to_string(root.path().join("probe.sh.runs")).unwrap(),
+            "ran\n"
+        );
+        lease.complete(answer.map(|_| ())).await.unwrap();
+    }
 }
 
 async fn run(
@@ -128,9 +328,16 @@ async fn run(
     }
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("CLI 安装后无法启动：{e}；已保留旧版本。"))?;
+    #[cfg(target_os = "linux")]
+    let (mut child, deadline) = match context {
+        Some(context) => start_install_probe(|| command.spawn(), context.clone(), deadline).await?,
+        None => (
+            command.spawn().map_err(launch_error)?,
+            tokio::time::Instant::now() + deadline,
+        ),
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut child = command.spawn().map_err(launch_error)?;
     let process_id = child.id();
     if let Some(lease) = &_generation {
         lease.bind_child(process_id);
@@ -206,9 +413,13 @@ async fn run(
             }
         }
     };
+    #[cfg(target_os = "linux")]
+    let timeout = tokio::time::sleep_until(deadline);
+    #[cfg(not(target_os = "linux"))]
+    let timeout = tokio::time::sleep(deadline);
     let result = tokio::select! { biased;
-        _ = async { match &mut cancel { Some(context) => context.wait_cancelled().await, None => std::future::pending().await } } => Err("安装校验已取消，已保留旧版本。".into()),
-        _ = tokio::time::sleep(deadline) => Err(TIMEOUT_ERROR.into()),
+        _ = async { match &mut cancel { Some(context) => context.wait_cancelled().await, None => std::future::pending().await } } => Err(CANCEL_ERROR.into()),
+        _ = timeout => Err(TIMEOUT_ERROR.into()),
         value = action => value,
     };
     // ACP initialize is sufficient; never create a session or leave the probe

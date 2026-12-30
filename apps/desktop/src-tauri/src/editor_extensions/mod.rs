@@ -479,12 +479,7 @@ async fn start(
                 libc::kill(-(pid as i32), libc::SIGKILL);
             }
             #[cfg(windows)]
-            {
-                let _ = tokio::process::Command::new("taskkill.exe")
-                    .args(["/PID", &pid.to_string(), "/T", "/F"])
-                    .output()
-                    .await;
-            }
+            crate::cli_process::stop_windows_tree(&mut child).await;
             let _ = child.kill().await;
             let _ = child.wait().await;
         }

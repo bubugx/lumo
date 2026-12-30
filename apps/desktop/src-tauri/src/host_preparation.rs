@@ -520,10 +520,22 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
             }
         }
     }
+    // Headless can open a pre-upgrade workspace without the desktop migration.
+    // Legacy CLI IDs belong to Code; retain the native key as a continuation
+    // alias so queue outcomes and later headless turns still use the same thread.
+    // Use the saved connection (including env), not another Code account.
+    let saved_thread = optional(&session["nativeIds"], &key);
+    if agent.id == "kimi"
+        && crate::desktop_agents::default_agent(&agent)
+        && saved_thread.as_deref().is_some_and(|id| !id.starts_with("kimi-desktop:"))
+    {
+        agent.id = "kimi-code".into();
+        agent.name = "Kimi Code".into();
+    }
     let resume_id = if input.retry || lumo || !resume_allowed {
         None
     } else {
-        optional(&session["nativeIds"], &key)
+        saved_thread
     };
     let project_file = workspace
         .and_then(|w| optional(w, "filePath"))

@@ -1377,6 +1377,10 @@ pub async fn host_queue_snapshot(state: State<'_, crate::Hub>) -> Result<Value, 
     }).await.map_err(database)?
 }
 
+#[cfg(test)]
+#[path = "host_queue_runtime/tests/kimi_headless_tests.rs"]
+mod kimi_headless_tests;
+
 #[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;

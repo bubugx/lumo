@@ -610,6 +610,9 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
             if a.protocol == "a2a" {
                 return a2a::detection(root.parent().expect("Agent state root"), &a).await;
             }
+            if a.id == "kimi" && desktop_agents::default_agent(&a) {
+                return desktop_agents::detect(&a, &path).await;
+            }
             if desktop_agents::pi_roam_cli::native_agent(&a) {
                 return desktop_agents::pi_roam_cli::detect(&a, &path).await;
             }
@@ -638,7 +641,7 @@ async fn detect_agents(state: State<'_, Hub>, agents: Vec<Agent>) -> Result<Vec<
             // Pi's ACP adapter intentionally has no --version command. Only
             // initialize the protocol; never create a session or infer login.
             if a.id == "pi" {
-                return match cli_install::probe::verify(&command, &path, &cli_catalog::Probe::Acp, &a.env, None).await {
+                return match cli_install::probe::verify_acp_at(&command, &a, &path).await {
                     Ok(version) => json!({"id":a.id,"installed":true,"path":command,"version":version,"readiness":"unknown","detail":"已验证 ACP 入口；模型凭据由 Pi 管理，首次任务会检查可用状态。"}),
                     Err(error) => json!({"id":a.id,"installed":true,"path":command,"readiness":"unknown","detail":format!("已找到 Pi，但 ACP 初始化检查失败：{error}")}),
                 };
@@ -871,6 +874,9 @@ async fn provider_account_login(
     sign_out: Option<bool>,
     restart: Option<bool>,
 ) -> Result<Value, String> {
+    if agent.id == "kimi" && desktop_agents::default_agent(&agent) {
+        return Err("此连接沿用 Kimi 聊天桌面版的登录。请在 Kimi 应用中切换账号，再回到 Lumo 重新检测和刷新模型。".into());
+    }
     agent_storage::validate_instance(&agent)?;
     let usage = state.installations.use_cli(&agent.id)?;
     let root = state.file.parent().ok_or("应用目录不存在")?;

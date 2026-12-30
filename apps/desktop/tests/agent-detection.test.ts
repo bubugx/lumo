@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   agentDetectionKey,
+  agentConnectionStatus,
   createAgentDetector,
   currentAgentDetections,
 } from "../src/lib/agent-detection";
-import type { Agent, Detection } from "../src/lib/types";
+import { setLanguagePreference } from "../src/lib/i18n";
+import type { Agent, Detection, Message, Session } from "../src/lib/types";
 
 const codex: Agent = {
   id: "codex",
@@ -160,5 +162,127 @@ describe("CLI discovery", () => {
         detections,
       ),
     ).toEqual([detections[0]]);
+  });
+});
+
+describe("connection status after a native conversation", () => {
+  const detection: Detection = {
+    id: "cline",
+    installed: true,
+    readiness: "unknown",
+    detail: "首次对话将验证模型访问。",
+  };
+  function history(patch: Partial<Message> = {}): Session[] {
+    return [
+      {
+        id: "history",
+        name: "Native conversation",
+        workspaceId: "",
+        agentId: "cline",
+        profileId: "",
+        mode: "single",
+        roleIds: [],
+        nativeIds: {},
+        created: 1,
+        status: "completed",
+        messages: [
+          {
+            id: "reply",
+            role: "assistant",
+            name: "Cline",
+            agentId: "cline",
+            runId: "native-run",
+            nativeKey: "cline//",
+            profileId: "",
+            blocks: [{ id: "answer", type: "text", text: "Native answer" }],
+            status: "completed",
+            time: 1,
+            finishedAt: 2,
+            ...patch,
+          },
+        ],
+      },
+    ];
+  }
+
+  it("uses saved successful conversations after refresh and restart without changing native auth results", () => {
+    const sessions = JSON.parse(JSON.stringify(history())) as Session[];
+    for (const result of [{ ...detection }, { ...detection, version: "updated" }]) {
+      expect(agentConnectionStatus("cline", result, sessions)).toMatchObject({
+        state: "verified",
+        detail: expect.stringContaining("成功完成对话"),
+      });
+      expect(result.readiness).toBe("unknown");
+    }
+  });
+
+  it.each([
+    { status: "thinking" },
+    { status: "cancelled" },
+    { status: "error" },
+    { blocks: [] },
+    { runId: undefined },
+    { nativeKey: undefined },
+    { role: "user" },
+    { agentId: "kimi" },
+    { profileId: "custom-api", nativeKey: "cline/custom-api/" },
+    { providerInstanceId: "other-account", nativeKey: "cline/instance:other-account//" },
+    { sendError: "Connection closed" },
+    { segmentClosed: true },
+  ] satisfies Partial<Message>[])(
+    "does not verify from an unrelated or unsuccessful record %j",
+    (patch) => {
+      expect(agentConnectionStatus("cline", detection, history(patch))).toEqual({
+        state: "unknown",
+        detail: detection.detail,
+      });
+    },
+  );
+
+  it.each(["login_required", "unavailable", "ready"] as const)(
+    "preserves a current %s result over previous success",
+    (readiness) => {
+      const current = { ...detection, readiness, detail: "Current native result" };
+      expect(agentConnectionStatus("cline", current, history())).toEqual({
+        state: readiness,
+        detail: current.detail,
+      });
+    },
+  );
+
+  it("does not turn a missing installation into a usable connection", () => {
+    expect(
+      agentConnectionStatus("cline", { ...detection, installed: false }, history()).state,
+    ).toBe("unknown");
+  });
+
+  it("uses durable visible-progress evidence without decompressing archived message bodies", () => {
+    const sessions = history({ agentVisibleProgressAt: 2 });
+    Object.defineProperty(sessions[0].messages[0], "blocks", {
+      get() {
+        throw Error("Archived body must remain deferred");
+      },
+    });
+    expect(agentConnectionStatus("cline", detection, sessions).state).toBe("verified");
+  });
+
+  it("keeps an untested connection pending", () => {
+    expect(agentConnectionStatus("cline", detection, [])).toEqual({
+      state: "unknown",
+      detail: detection.detail,
+    });
+  });
+
+  it("explains successful native conversations in English", async () => {
+    vi.stubGlobal("localStorage", { setItem() {} });
+    await setLanguagePreference("en");
+    try {
+      expect(agentConnectionStatus("cline", detection, history()).detail).toBe(
+        "A conversation completed successfully in Lumo. The native client manages account and model settings.",
+      );
+    } finally {
+      await setLanguagePreference("system");
+      vi.unstubAllGlobals();
+    }
   });
 });

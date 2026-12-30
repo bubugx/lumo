@@ -237,7 +237,27 @@ fn dispatch(args: Vec<OsString>) -> ExitCode {
         .iter()
         .find(|group| group.name == name)
         .expect("the command was registered");
-    exit((group.run)(args), matches.get_flag("json"))
+    let result = (group.run)(args);
+    let fail = name == "run"
+        && result
+            .as_ref()
+            .is_ok_and(|output| failed_run(args, &output.data));
+    let code = exit(result, matches.get_flag("json"));
+    if fail {
+        ExitCode::FAILURE
+    } else {
+        code
+    }
+}
+
+fn failed_run(args: &ArgMatches, data: &Value) -> bool {
+    args.get_flag("fail-on-error")
+        && args.get_one::<bool>("follow") == Some(&true)
+        && data["conversation"]["executionKind"] != "loop"
+        && matches!(
+            data["status"].as_str(),
+            Some("failed" | "error" | "interrupted" | "cancelled")
+        )
 }
 
 fn exit(result: Result<Output, String>, json: bool) -> ExitCode {
@@ -305,6 +325,29 @@ pub(crate) fn terminal_path(path: String) -> String {
 mod tests {
     use super::*;
     use clap::error::ErrorKind;
+
+    #[test]
+    fn only_followed_terminal_failures_opt_in_to_nonzero_exit() {
+        let run = |extra: &[&str]| {
+            let mut args = vec!["lumo", "run", "--project", ".", "test"];
+            args.extend_from_slice(extra);
+            let matches = command().try_get_matches_from(args).unwrap();
+            matches.subcommand_matches("run").unwrap().clone()
+        };
+        let strict = run(&["--fail-on-error"]);
+        for status in ["failed", "error", "interrupted", "cancelled"] {
+            let output = serde_json::json!({"status":status});
+            assert!(failed_run(&strict, &output));
+            assert!(!failed_run(&run(&[]), &output));
+            assert!(!failed_run(
+                &run(&["--fail-on-error", "--follow", "false"]),
+                &output
+            ));
+        }
+        for status in ["approval", "waiting", "paused", "completed", "running"] {
+            assert!(!failed_run(&strict, &serde_json::json!({"status":status})));
+        }
+    }
 
     #[cfg(windows)]
     #[test]

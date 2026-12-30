@@ -1234,7 +1234,7 @@ async fn release_expired_workspaces(app: &Host) -> Result<Option<u64>, String> {
     Ok(next_due)
 }
 
-async fn reconcile(app: &Host) -> Result<(), String> {
+pub(super) async fn reconcile(app: &Host) -> Result<(), String> {
     if let Err(reason) = super::workspace_tools::drain(app).await {
         eprintln!("任务工作区清理检查失败：{reason}");
     }
@@ -1368,7 +1368,9 @@ async fn reconcile(app: &Host) -> Result<(), String> {
                         run_id: item.run_id.clone(),
                         draft: None,
                     };
-                    match super::task_inbox_action(app.clone(), request).await {
+                    // This is a scheduler continuation, not a shared review decision.
+                    // Dispatch checks the assignment again in its write transaction.
+                    match rework(app, request).await {
                         Ok(next) if next.run_id != item.run_id => break,
                         Ok(_) => {}
                         Err(reason) => {

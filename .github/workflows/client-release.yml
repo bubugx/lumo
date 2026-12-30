@@ -620,7 +620,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
-      contents: read
+      contents: write
       issues: write
       pull-requests: read
     env:

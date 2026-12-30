@@ -14,6 +14,7 @@ const hub = vi.hoisted(() => ({
     { id: "qwen", name: "Qwen Code", protocol: "acp", command: "qwen" },
   ],
   detections: [] as Detection[],
+  sessions: [],
 }));
 
 vi.mock(import("../src/lib/store"), async (importOriginal) => ({
@@ -38,7 +39,12 @@ it("shows both desktop repair options without hiding the ZCode guidance", () => 
   expect(found).toHaveLength(2);
   expect(found[0].textContent).toContain("ACP");
   expect(found[1].textContent).toContain("Repair ZCode");
-  expect(found.map((row) => row.querySelectorAll("button").length)).toEqual([1, 1]);
+  for (const row of found) {
+    const buttons = [...row.querySelectorAll("button")];
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0].textContent).toMatch(/安装独立 CLI|Install standalone CLI/);
+    expect(buttons[1].textContent).toMatch(/配置|Configure/);
+  }
 });
 
 it("labels only the bundled OpenCode runtime and retains the account action", () => {

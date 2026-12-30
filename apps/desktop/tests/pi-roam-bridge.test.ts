@@ -8,6 +8,7 @@ import {
   PiRoamBridge,
   RoamNative,
   RoamTurn,
+  windowsChannel,
 } from "../src-tauri/src/desktop_agents/scripts/pi-roam-bridge.mjs";
 import { AGENTS } from "../src/lib/hub-defaults";
 
@@ -115,6 +116,27 @@ it("reads native models/defaults and creates no native session while probing", a
   expect(f.bridge.thinking).toBe("high");
   expect(f.native.create).not.toHaveBeenCalled();
   await expect(fs.stat(f.root + "/state")).rejects.toThrow();
+});
+
+it("uses Roam's authenticated Windows client for status and login and rejects unproven replies", async () => {
+  const root = path.join(tmpdir(), "Pi 测试");
+  const status = { kind: "running", version: "1.12.0" };
+  const link = { kind: "answer", value: "fixture" };
+  const askServer = vi
+    .fn()
+    .mockResolvedValueOnce({ kind: "answered", answer: status })
+    .mockResolvedValueOnce({ kind: "answered", answer: link })
+    .mockResolvedValueOnce({ kind: "unproven", answer: link });
+  const request = windowsChannel(path.join(root, "server.sock"), { askServer });
+  const login = { kind: "command", name: "owner-link" };
+  await expect(request({ kind: "status" })).resolves.toEqual(status);
+  await expect(request(login)).resolves.toEqual(link);
+  await expect(request(login)).rejects.toThrow();
+  expect(askServer.mock.calls).toEqual([
+    [root, { kind: "status" }, 5000],
+    [root, login, 5000],
+    [root, login, 5000],
+  ]);
 });
 
 it("installs session-owned MCP and removes its endpoints when closing", async () => {

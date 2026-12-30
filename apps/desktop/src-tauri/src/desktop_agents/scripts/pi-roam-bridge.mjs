@@ -43,6 +43,16 @@ export async function localRequest(socketPath, request) {
   });
 }
 
+// Windows uses a named pipe with a server proof. Leave both the pipe naming
+// and the authentication exchange to the installed Pi Roam client.
+export function windowsChannel(socketPath, { askServer }) {
+  return async (request) => {
+    const reply = await askServer(path.dirname(socketPath), request, 5000);
+    if (reply?.kind !== "answered") throw new Error("无法确认 Pi Roam 本地服务连接。");
+    return reply.answer;
+  };
+}
+
 export class RoamNative {
   constructor({ packageRoot, socketPath, mcpSource }) {
     Object.assign(this, { packageRoot, socketPath, mcpSource });
@@ -66,9 +76,13 @@ export class RoamNative {
     this.context = withAbortSignal(this.controller.signal, BACKGROUND_CONTEXT);
     this.deadline = (ms = 30000) => withAbortSignal(AbortSignal.timeout(ms), this.context);
     const { default: WebSocket } = await import(pathToFileURL(require.resolve("ws")).href);
+    const request =
+      process.platform === "win32"
+        ? windowsChannel(this.socketPath, await load("dist/src/local-socket.js"))
+        : (payload) => localRequest(this.socketPath, payload);
     let status;
     try {
-      status = await localRequest(this.socketPath, { kind: "status" });
+      status = await request({ kind: "status" });
     } catch {
       throw new Error("请先打开 Pi Roam，启动其本地服务，再重新检测。");
     }
@@ -83,7 +97,7 @@ export class RoamNative {
     if (!/^1\.(10|12)\./.test(this.version || ""))
       throw new Error("此 Pi Roam 版本尚未验证，请使用 1.10.x、1.12.x 或更新 Lumo 适配器。");
     this.origin = `http://127.0.0.1:${status.port}`;
-    const answer = await localRequest(this.socketPath, { kind: "command", name: "owner-link" });
+    const answer = await request({ kind: "command", name: "owner-link" });
     if (answer.kind !== "answer") throw new Error("Pi Roam 未提供原生登录入口");
     const link = new URL(answer.value);
     if (link.origin !== this.origin || link.pathname !== "/_pi-roam/sign-in/owner/" || !link.hash)

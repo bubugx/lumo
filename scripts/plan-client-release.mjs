@@ -67,6 +67,11 @@ export async function planRelease({
   if (!versionTag.test(tag) || (tagged && namedTag !== tag))
     throw Error("Tag must match the desktop version at the source commit");
 
+  if (mode !== "check" && isBetaRelease(tag)) {
+    const stable = await api(`releases/tags/${tag.slice(0, -5)}`, { missing: true });
+    if (stable && !stable.draft && !stable.prerelease)
+      throw Error("This beta has been superseded by its stable release");
+  }
   const release =
     mode === "check" ? undefined : await api(`releases/tags/${tag}`, { missing: true });
   const published = release && !release.draft;

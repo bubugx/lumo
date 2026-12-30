@@ -792,7 +792,9 @@ fn dispatch_with_pressure(store: &HostStore, id: &str, memory_pressure: bool) ->
             return Ok(None);
         }
         if e.kind == "loop" && e.next_run.is_some() {
-            value.spec.team.tasks.clear();
+            // The previous iteration settled before the timer was armed.
+            // A user can still address a member while waiting for this tick.
+            value.spec.team.tasks.retain(|task| task.status == "pending");
             value.outcomes.clear();
             value.progress = Default::default();
             value.rework_rounds = 0;
@@ -1171,7 +1173,7 @@ pub fn finish(
     store: &HostStore,
     id: &str,
     run: &str,
-    result: TurnResult,
+    mut result: TurnResult,
 ) -> Result<Vec<StoredEvent>, String> {
     let mut db = store.connection()?;
     let tx = db
@@ -1182,6 +1184,17 @@ pub fn finish(
         return Ok(vec![]);
     };
     let attempt = v.active.remove(index);
+    // An executor receipt can survive a crash before capture commits. Never
+    // reconstruct a missing snapshot from a working directory after restart.
+    let missing_snapshot = result.status == "succeeded"
+        && v.collaboration.as_ref().is_some_and(|state| {
+            v.spec.team.tasks.iter().any(|t| t.id == attempt.task_id && t.access == "write")
+                && !state.manifests.iter().any(|m| m.attempt_id == run && m.task_id == attempt.task_id)
+        });
+    if missing_snapshot {
+        result.status = "failed".into();
+        result.text.push_str("\n\n缺少本次执行的成果快照，未确认交付。请核对保留的工作副本。");
+    }
     if let Some(target) = v.collaboration.as_mut().and_then(|c|c.attempts.iter_mut().find(|a|a.attempt_id==run)) {
         target.state="finished".into();
         target.result_status=Some(result.status.clone());
@@ -1212,12 +1225,15 @@ pub fn finish(
     }
     .into();
     let active = v.spec.team.status == "active" && !v.cleared;
-    let limited = active && result.status == "failed"
+    let limited = active && !missing_snapshot && result.status == "failed"
         && attempt.revision == v.spec.team.revision
         && v.spec.members.iter().find(|member| member.id == task_copy.role_id)
             .map(|member| concurrency::rate_limited(&tx, run, member))
             .transpose()?.unwrap_or(false);
-    if limited {
+    if missing_snapshot && active {
+        v.spec.team.status = "error".into();
+        v.spec.team.detail = Some(format!("{}缺少成果快照，请先核对保留的工作副本。", task_copy.title));
+    } else if limited {
         // The executor may already have performed writes. Do not replay a
         // failed turn or cancel unrelated roles. An explicit resume is safe.
         task.status = "pending".into();
@@ -2679,6 +2695,44 @@ mod tests {
         let head = f.store.head().unwrap();
         recover(&f.store).unwrap();
         assert_eq!(f.store.head().unwrap(), head);
+    }
+    #[test]
+    fn loop_keeps_the_latest_member_assignment_until_the_next_tick() {
+        let f = Fixture::new();
+        let mut s = spec();
+        s.execution = Some(serde_json::from_value(json!({
+            "id":"execution","kind":"loop","objective":"loop check","status":"active",
+            "createdAt":1,"elapsedMs":0,"iterations":1,"intervalMs":60000,"nextRun":now()+60000
+        })).unwrap());
+        let mut previous = task("previous", "role1", "read", &[], &[]);
+        previous.status = "completed".into();
+        s.team.tasks.push(previous);
+        submit(&f.store, s).unwrap();
+        for role in ["role1", "role2"] {
+            let message = json!({
+                "id":format!("user-{role}"),"role":"user","mentionIds":[role],
+                "blocks":[{"type":"text","text":"请直接总结结果"}]
+            });
+            control(&f.store, role, "team", "session", "guide", Some(message)).unwrap();
+            assert!(dispatch(&f.store, "team").unwrap().is_none());
+        }
+        // Advance the stored deadline without depending on wall-clock sleeps.
+        let mut db = f.store.connection().unwrap();
+        let tx = db.transaction().unwrap();
+        let mut value = read(&tx, "team").unwrap();
+        value.spec.execution.as_mut().unwrap().next_run = Some(0);
+        save(&tx, &mut value, None).unwrap();
+        tx.commit().unwrap();
+        let next = launch(&f);
+        let current = get(&f.store, "team").unwrap();
+        assert_eq!(current.spec.team.tasks.len(), 1);
+        assert_eq!(current.spec.team.tasks[0].role_id, "role2");
+        assert_eq!(current.spec.team.tasks[0].id, next.attempt.task_id);
+        assert!(dispatch(&f.store, "team").unwrap().is_none());
+        finish_launch(&f, &next, result("complete", vec![]));
+        let clock = get(&f.store, "team").unwrap().spec.execution.unwrap();
+        assert_eq!(clock.iterations, 2);
+        assert!(clock.next_run.unwrap() > now());
     }
     #[test]
     fn native_loop_clock_and_goal_completion_belong_to_host() {

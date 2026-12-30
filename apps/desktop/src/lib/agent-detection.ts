@@ -1,6 +1,45 @@
 import type { Hub } from "./hub-types";
 import { t } from "./i18n";
-import type { Agent, Detection } from "./types";
+import type { Agent, Detection, Session } from "./types";
+
+/** Conversation history is evidence of past use, not a native login check. */
+export function agentConnectionStatus(
+  agentId: string,
+  detection: Detection | undefined,
+  sessions: readonly Session[],
+): { state: NonNullable<Detection["readiness"]> | "verified"; detail?: string } {
+  const state = detection?.readiness || "unknown";
+  if (
+    detection?.installed &&
+    state === "unknown" &&
+    sessions.some((session) =>
+      session.messages.some(
+        (message) =>
+          message.role === "assistant" &&
+          message.agentId === agentId &&
+          message.runId &&
+          message.nativeKey?.startsWith(`${agentId}//`) &&
+          !message.profileId &&
+          !message.providerInstanceId &&
+          !message.sendError &&
+          !message.segmentClosed &&
+          message.status === "completed" &&
+          (message.agentVisibleProgressAt ||
+            message.blocks.some(
+              (block) => (block.type === "text" && block.text.trim()) || block.type === "tool",
+            )),
+      ),
+    )
+  )
+    return {
+      state: "verified",
+      detail: t(
+        "已在 Lumo 中成功完成对话。账号与模型设置由原生客户端管理。",
+        "A conversation completed successfully in Lumo. The native client manages account and model settings.",
+      ),
+    };
+  return { state, detail: detection?.detail };
+}
 
 export type AgentDiscovery = "pending" | "failed";
 

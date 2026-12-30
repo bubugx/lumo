@@ -1,5 +1,23 @@
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn windows_wrapper_uses_user_temp_only_when_cmd_cannot_reach_the_batch_file() {
+    use std::os::windows::ffi::OsStrExt;
+    let name = format!("pi-mcp-{}", uuid::Uuid::new_v4());
+    let root = PathBuf::from(r"C:\临时 🐈");
+    let suffix = root.join("x").join(&name).join("pi.cmd");
+    let n = 260 - suffix.as_os_str().encode_wide().count();
+    let short = root.join("a".repeat(n));
+    let long = root.join("a".repeat(n + 1));
+    let local = PathBuf::from(r"C:\本地 用户");
+    assert_eq!(wrapper_parent(short.clone(), &name, Some(local.clone())).unwrap(), short);
+    assert_eq!(wrapper_parent(long.clone(), &name, Some(local.clone())).unwrap(), local.join("Temp/lumo"));
+    assert!(wrapper_parent(long.clone(), &name, None).is_err());
+    assert!(wrapper_parent(long.clone(), &name, Some("relative".into())).is_err());
+    assert!(wrapper_parent(long.clone(), &name, Some(long)).is_err());
+}
+
 #[test]
 fn pi_acp_mcp_config_is_private_and_uses_an_explicit_session_extension() {
     #[cfg(unix)]
@@ -101,6 +119,46 @@ fn npm_shims_resolve_the_official_js_entry_and_reject_package_escapes() {
     assert_eq!(installation_for(command.to_str().unwrap()), Some((dunce::canonicalize(&package).unwrap(), dunce::canonicalize(&entry).unwrap())));
     std::fs::write(package.join("package.json"), r#"{"name":"@earendil-works/pi-coding-agent","bin":{"pi":"../../../pi.cmd"}}"#).unwrap();
     assert!(installation_for(command.to_str().unwrap()).is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn long_pi_entry_keeps_package_boundary_checks() {
+    let tmp = crate::data_paths::scratch(&format!("pi-path-{}", uuid::Uuid::new_v4())).unwrap();
+    let shim = tmp.path().join("pi.cmd");
+    let package = tmp.path().join("node_modules/@earendil-works/pi-coding-agent");
+    let bin = format!("本地 安装/{}/{}/cli.js", "a".repeat(100), "b".repeat(100));
+    let entry = package.join(&bin);
+    assert!(entry.to_string_lossy().encode_utf16().count() > 260);
+    fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    fs::write(&shim, "npm shim").unwrap();
+    fs::write(&entry, "fixture").unwrap();
+    let resolve = |relative: &str| {
+        fs::write(package.join("package.json"), json!({
+            "name": "@earendil-works/pi-coding-agent", "bin": {"pi": relative}
+        }).to_string()).unwrap();
+        installation_for(shim.to_str().unwrap())
+    };
+    assert_eq!(resolve(&bin), Some((dunce::canonicalize(&package).unwrap(), dunce::canonicalize(&entry).unwrap())));
+    // Actually run the generated launcher. A successful path check alone
+    // does not prove Node can load the main module on Windows.
+    let search = std::env::var("PATH").unwrap();
+    let node = crate::resolve_command("node", &search).unwrap();
+    fs::write(entry.parent().unwrap().join("fixture.mjs"), "export const value = 'pi-ok';").unwrap();
+    fs::write(&entry, "import('./fixture.mjs').then(m => process.stdout.write(m.value + ':' + process.argv[2]))").unwrap();
+    let request: RunRequest = serde_json::from_value(json!({
+        "runId":"pi-path", "sessionId":"pi-path", "cwd":tmp.path(), "prompt":"test",
+        "agent":{"id":"pi","name":"Pi","protocol":"acp","command":"pi-acp","args":[],"env":{"PI_ACP_PI_COMMAND":shim}},
+        "mcpServers":[{"name":"probe","command":"node","args":[]}]
+    })).unwrap();
+    let mut command = Command::new("unused");
+    let lease = configure(&mut command, &request, &search).unwrap().unwrap();
+    let mut launch = std::process::Command::new(node);
+    crate::cli_process::hide_console_std(&mut launch);
+    let output = launch.arg(lease.directory.join("pi-launch.mjs")).arg("带空格的 参数").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, "pi-ok:带空格的 参数".as_bytes());
+    assert!(resolve("../../../pi.cmd").is_none());
 }
 
 #[cfg(unix)]

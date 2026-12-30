@@ -53,7 +53,7 @@ fn registry_agent_paths() -> &'static std::sync::Mutex<Vec<PathBuf>> {
     static PATHS: std::sync::OnceLock<std::sync::Mutex<Vec<PathBuf>>> = std::sync::OnceLock::new();
     PATHS.get_or_init(Default::default)
 }
-pub(crate) fn local_agent_path(base: &str) -> Vec<PathBuf> {
+fn base_agent_path(base: &str) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = std::env::split_paths(base).collect();
     if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
         append_user_cli_paths(&mut paths, std::path::Path::new(&home));
@@ -68,12 +68,40 @@ pub(crate) fn local_agent_path(base: &str) -> Vec<PathBuf> {
             });
         }
     }
+    paths
+}
+
+pub(crate) fn local_agent_path(base: &str) -> Vec<PathBuf> {
+    let paths = base_agent_path(base);
     #[cfg(windows)]
-    if let Ok(saved) = registry_agent_paths().lock() {
+    let paths = with_registry_paths(paths, registry_agent_paths(), None);
+    paths
+}
+
+#[cfg(windows)]
+fn with_registry_paths(
+    mut paths: Vec<PathBuf>,
+    cache: &std::sync::Mutex<Vec<PathBuf>>,
+    refresh: Option<&str>,
+) -> Vec<PathBuf> {
+    // Use exactly one snapshot. Appending the new entries after the cache
+    // makes detection prefer the old CLI while the next launch uses the new one.
+    if let Some(output) = refresh {
+        let registry: Vec<_> = output
+            .lines()
+            .flat_map(|line| std::env::split_paths(line.trim()))
+            .filter(|path| !path.as_os_str().is_empty())
+            .collect();
+        paths.extend(registry.iter().cloned());
+        if let Ok(mut saved) = cache.lock() {
+            *saved = registry;
+        }
+    } else if let Ok(saved) = cache.lock() {
         paths.extend(saved.iter().cloned());
     }
     paths
 }
+
 #[cfg(windows)]
 pub(crate) const WINDOWS_PATH_QUERY: &str = concat!(
     // Windows PowerShell otherwise encodes piped output with the legacy
@@ -84,10 +112,9 @@ pub(crate) const WINDOWS_PATH_QUERY: &str = concat!(
 );
 
 pub(crate) async fn refreshed_agent_path(base: &str) -> String {
-    let paths = local_agent_path(base);
+    let paths = base_agent_path(base);
     #[cfg(windows)]
     {
-        let mut paths = paths;
         // A running GUI process does not inherit PATH changes made by a CLI installer.
         let mut registry_path = Command::new("powershell.exe");
         registry_path.args([
@@ -98,18 +125,12 @@ pub(crate) async fn refreshed_agent_path(base: &str) -> String {
         ]);
         let result =
             crate::cli_process::output(&mut registry_path, std::time::Duration::from_secs(5)).await;
-        if let Ok(output) = result {
-            if output.status.success() {
-                let registry = String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .flat_map(|line| std::env::split_paths(line.trim()).collect::<Vec<_>>())
-                    .collect::<Vec<_>>();
-                paths.extend(registry.iter().cloned());
-                if let Ok(mut saved) = registry_agent_paths().lock() {
-                    *saved = registry;
-                }
-            }
-        }
+        let refresh = result
+            .as_ref()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| std::str::from_utf8(&output.stdout).ok());
+        let mut paths = with_registry_paths(paths, registry_agent_paths(), refresh);
         if let Some(appdata) = std::env::var_os("APPDATA") {
             let root = PathBuf::from(appdata);
             paths.push(root.join("npm"));
@@ -137,6 +158,45 @@ pub(crate) async fn refreshed_agent_path(base: &str) -> String {
         .to_string_lossy()
         .into_owned()
 }
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_registry_refresh_replaces_stale_cli_on_first_detection() {
+    let root = crate::data_paths::scratch(&format!("lumo-path-{}", uuid::Uuid::new_v4())).unwrap();
+    let old = root.path().join("old");
+    let new = root.path().join("新 安装");
+    let managed = root.path().join("managed");
+    let name = "path-check.cmd";
+    for dir in [&old, &new, &managed] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join(name), b"@exit /b 0").unwrap();
+    }
+    let cache = std::sync::Mutex::new(vec![old.clone()]);
+    let search = |base, refresh| {
+        std::env::join_paths(with_registry_paths(base, &cache, refresh))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
+    let found = |path: &str| resolve_command(name, path).map(PathBuf::from);
+    assert_eq!(found(&search(vec![], None)), Some(old.join(name)));
+    let registry = format!("{};\r\n", new.display());
+    let refreshed = search(vec![], Some(&registry));
+    assert_eq!(found(&refreshed), Some(new.join(name)));
+    assert_eq!(search(vec![], None), refreshed);
+    assert_eq!(
+        found(&search(vec![managed.clone()], None)),
+        Some(managed.join(name))
+    );
+    let explicit = old.join(name);
+    assert_eq!(
+        resolve_command(explicit.to_str().unwrap(), &refreshed).map(PathBuf::from),
+        Some(explicit)
+    );
+    assert!(with_registry_paths(vec![], &cache, Some("")).is_empty());
+    assert!(with_registry_paths(vec![], &cache, None).is_empty());
+}
+
 pub(crate) async fn prepare_agent_launch(agent: &mut Agent, base: &str) -> Result<String, String> {
     if crate::desktop_agents::pi_roam_cli::native_agent(agent) {
         return crate::desktop_agents::pi_roam_cli::prepare(agent, base).await;
@@ -152,6 +212,12 @@ pub(crate) async fn prepare_agent_launch(agent: &mut Agent, base: &str) -> Resul
         return Ok(search);
     }
     if crate::desktop_agents::default_agent(agent) {
+        // The standalone `kimi` command belongs to Kimi Code, even when
+        // the chat desktop runtime is missing.
+        if agent.id == "kimi" {
+            crate::desktop_agents::prepare(agent)?;
+            return Ok(refreshed_agent_path(base).await);
+        }
         let local = std::env::join_paths(local_agent_path(base))
             .unwrap_or_default()
             .to_string_lossy()

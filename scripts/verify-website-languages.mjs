@@ -324,9 +324,23 @@ async function checkHeadlessDownload(page) {
     await page.goto(`${origin}/download?platform=android&channel=beta`);
     await page.locator("main a.download-action").waitFor();
     assert.equal(await page.getByText("Includes the Headless CLI", { exact: false }).count(), 0);
+
+    await page.unroute("**/downloads/preview.json", previewRoute);
+    await page.route("**/downloads/preview.json", (route) =>
+      route.fulfill({ json: { artifacts: [] } }),
+    );
+    await page.goto(`${origin}/download?platform=mac-x64&channel=beta`);
+    await page.waitForURL(`${origin}/download?platform=mac-x64`);
+    assert.equal(await page.getByRole("group", { name: "Release channel" }).count(), 0);
+    const stableDownload = page.locator("main a.download-action");
+    await stableDownload.waitFor();
+    assert.equal(
+      await stableDownload.getAttribute("href"),
+      stable.find((item) => item.platform === "mac-x64").url,
+    );
   } finally {
     await page.unroute("**/downloads/latest.json", stableRoute);
-    await page.unroute("**/downloads/preview.json", previewRoute);
+    await page.unroute("**/downloads/preview.json");
   }
 }
 

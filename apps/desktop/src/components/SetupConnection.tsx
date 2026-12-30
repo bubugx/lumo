@@ -47,7 +47,8 @@ export function SetupConnection({
 }) {
   const s = useHub();
   const tabsId = useId();
-  const installed = detected.some(({ agent }) => agent.id === choice.agentId);
+  const selectedDetection = detected.find(({ agent }) => agent.id === choice.agentId)?.detection;
+  const installed = selectedDetection?.installed;
   const mode = a2a.active ? "a2a" : choice.profileId ? "api" : "account";
   const tabs = [
     ["account", translate("沿用 Agent 账号", "Use agent account")],
@@ -128,10 +129,17 @@ export function SetupConnection({
             {translate("执行工具", "Execution tool")}
             <Select
               label={translate("选择接入的 Agent", "Choose an agent to connect")}
-              value={installed ? choice.agentId : ""}
+              value={selectedDetection ? choice.agentId : ""}
               placeholder={translate("暂无可选 Agent", "No agents available")}
               disabled={busy || !detected.length}
-              options={detected.map(({ agent }) => ({ value: agent.id, label: agent.name }))}
+              options={detected.map(({ agent, detection }) => ({
+                value: agent.id,
+                label:
+                  agent.name +
+                  (!detection.installed && detection.desktopBundle
+                    ? translate(" · 已找到桌面版", " · Desktop app found")
+                    : ""),
+              }))}
               onValueChange={changeAgent}
             />
           </label>

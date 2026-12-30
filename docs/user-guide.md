@@ -70,7 +70,7 @@ Lumo 对同一个数据目录只启动一个实例。你可以打开桌面窗口
 
 ### 安装 CLI <!-- install-cli -->
 
-Headless CLI 从 `0.4.0-beta` 开始随桌面包提供。先运行 `lumo --version` 和 `lumo --help` 确认安装版本及 `host`、`connect` 命令。[下载 Headless CLI 预览版](https://lumo.org.cn/download?channel=beta)
+桌面正式版 `0.4.1` 随附 Headless CLI。先运行 `lumo --version` 和 `lumo --help` 确认安装版本及 `host`、`connect` 命令。[下载正式版](https://lumo.org.cn/download)
 
 - **macOS** 将 Lumo 安装到「应用程序」，打开一次以注册 `~/.local/bin/lumo`，然后重新打开终端。用 `type -a lumo` 确认 PATH 中先找到哪个版本，也可直接运行 `/Applications/Lumo.app/Contents/MacOS/lumo`。
 - **Windows** 安装器会自动为当前用户注册 `lumo`。安装完成后，从开始菜单重新打开 PowerShell 或命令提示符，用 `where.exe lumo` 确认入口。也可直接运行安装目录中的 `cli\lumo.exe`。
@@ -131,6 +131,8 @@ lumo host stop
 ```
 
 ![终端实测的 Headless Host 启动、状态与停止命令](assets/user-guide/headless-cli.png)
+
+脚本可用 `lumo run --fail-on-error --project . --json "检查当前改动"`。等待任务时，失败、中断或取消会返回退出码 1，任务记录仍写入标准输出。等待审批、等待输入和暂停仍需检查 `status`。省略该选项时沿用原有退出码。使用 `--follow false` 或提交循环任务时，退出码只反映提交结果。
 
 `host status --json` 和 `connect --json` 返回版本、进程 ID、工作台准备状态和窗口可见性。`lumo serve` 在当前终端运行服务，已有实例时显示状态。`run` 会登记尚未加入的本机项目目录，默认等待任务进入完成、失败或待审批等状态，再返回任务记录。读取 `status` 和 `result` 判断结果。加 `--follow false --json` 可立即取得包含 `sessionId`、`runId` 的提交回执。
 

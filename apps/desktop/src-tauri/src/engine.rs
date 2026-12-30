@@ -44,7 +44,9 @@ pub(crate) struct Connection {
     pub instance_id: Option<String>,
     pub account_generation: u64,
     pub(crate) native_stamp: OnceLock<context::WorkspaceStamp>,
-    writer: Option<Mutex<ChildStdin>>,
+    // Outer None is a remote connection; the inner handle can be closed
+    // independently of readers holding the shared connection.
+    writer: Option<Mutex<Option<ChildStdin>>>,
     next: Arc<AtomicU64>,
     current: std::sync::Mutex<std::sync::Weak<Process>>,
     alive: AtomicBool,
@@ -335,7 +337,8 @@ impl Process {
     }
     pub async fn write(&self, mut value: Value) -> Result<(), String> {
         self.adapter.wire_message(&mut value);
-        let mut w = self.connection.writer.as_ref().ok_or("此 Agent 没有本地输入流")?.lock().await;
+        let mut writer = self.connection.writer.as_ref().ok_or("此 Agent 没有本地输入流")?.lock().await;
+        let w = writer.as_mut().ok_or("Agent 连接已关闭")?;
         // These are valid JSON string characters, but some CLI line readers
         // split on Unicode line/paragraph separators as well as ASCII LF.
         // Escape only on the wire; the provider receives identical text.
@@ -1227,7 +1230,7 @@ async fn launch_context_mode(
             req.agent.instance_id.as_deref(),
         ),
         native_stamp: native_context.as_ref().map(|fence| OnceLock::from(fence.stamp())).unwrap_or_default(),
-        writer: Some(Mutex::new(stdin)),
+        writer: Some(Mutex::new(Some(stdin))),
         next: Arc::new(AtomicU64::new(1)),
         current: Default::default(),
         alive: AtomicBool::new(true),
@@ -1314,7 +1317,15 @@ async fn launch_context_mode(
             }
         }
         if native_bridge && exit.is_none() {
-            let _ = timeout(Duration::from_millis(4500), child.wait()).await;
+            let _ = timeout(Duration::from_millis(4500), async {
+                // Windows has no SIGTERM. The bridge uses EOF to remove its
+                // session MCP registrations. Bound the lock wait as well.
+                #[cfg(windows)]
+                if let Some(writer) = &link.writer {
+                    drop(writer.lock().await.take());
+                }
+                child.wait().await
+            }).await;
         }
         let _ = child.kill().await;
         let _ = child.wait().await;

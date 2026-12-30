@@ -20,6 +20,26 @@ pub(crate) fn hide_console_std(command: &mut std::process::Command) {
     command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
 }
 
+/// A batch launcher may still have workers holding pipes or session locks.
+/// Keep the live child handle until taskkill finishes; the caller reaps it.
+#[cfg(windows)]
+pub(crate) async fn stop_windows_tree(child: &mut tokio::process::Child) {
+    if !matches!(child.try_wait(), Ok(None)) {
+        return;
+    }
+    let (Some(pid), Some(root)) = (child.id(), std::env::var_os("SystemRoot")) else {
+        return;
+    };
+    let mut kill = Command::new(std::path::PathBuf::from(root).join("System32/taskkill.exe"));
+    hide_console(&mut kill);
+    kill.args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let _ = timeout(Duration::from_secs(5), kill.status()).await;
+}
+
 /// A read-only query must reap its process before its installation-use permit
 /// is released. Dropping Command::output on timeout only requests termination.
 pub(crate) async fn output(
@@ -95,8 +115,6 @@ async fn supervised_output(
     if let Some(lease) = &generation {
         lease.bind_child(child.id());
     }
-    #[cfg(windows)]
-    let terminate_tree = progress.is_some();
     // The host supervisor owns the child and lease even if an IPC waiter or
     // discovery JoinSet is dropped. A deadline always terminates and reaps it.
     tokio::spawn(async move {
@@ -155,12 +173,7 @@ async fn supervised_output(
                 }
             }
             #[cfg(windows)]
-            if let Some(pid) = child.id().filter(|_| terminate_tree) {
-                let _ = timeout(Duration::from_secs(5), crate::background_command("taskkill.exe")
-                    .args(["/PID", &pid.to_string(), "/T", "/F"])
-                    .kill_on_drop(true)
-                    .output()).await;
-            }
+            stop_windows_tree(&mut child).await;
             let _ = child.kill().await;
             let _ = child.wait().await;
         }
@@ -171,6 +184,9 @@ async fn supervised_output(
     .await
     .map_err(|_| "CLI 查询监督任务中断")?
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests;
 
 #[cfg(all(test, unix))]
 mod tests {

@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(test)]
+mod bundle_tests;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Choice {
@@ -43,6 +46,16 @@ fn launchable_agent(agent: &Value, path: &str) -> bool {
     if agent["protocol"] == "a2a" {
         return true;
     }
+    // The default Kimi chat connection requires the desktop runtime.
+    // A standalone `kimi` command belongs to Kimi Code.
+    if agent["id"] == "kimi" {
+        let Ok(kimi) = serde_json::from_value::<crate::types::Agent>(agent.clone()) else {
+            return false;
+        };
+        if crate::desktop_agents::default_agent(&kimi) {
+            return crate::desktop_agents::automatic_candidate(&kimi);
+        }
+    }
     #[cfg(all(feature = "desktop", windows))]
     if agent["id"] == "opencode" || agent["id"] == "qwen" {
         if let Ok(a) = serde_json::from_value::<crate::types::Agent>(agent.clone()) {
@@ -62,7 +75,7 @@ fn launchable_agent(agent: &Value, path: &str) -> bool {
     }
     if serde_json::from_value::<crate::types::Agent>(agent.clone())
         .ok()
-        .is_some_and(|agent| crate::desktop_agents::locate(&agent).ok().flatten().is_some())
+        .is_some_and(|agent| crate::desktop_agents::automatic_candidate(&agent))
     {
         return true;
     }

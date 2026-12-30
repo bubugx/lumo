@@ -70,7 +70,7 @@ Lumo runs one instance for each data directory. Open its desktop window or keep 
 
 ### Install the CLI <!-- install-cli -->
 
-The desktop packages include the Headless CLI starting with `0.4.0-beta`. Run `lumo --version` and `lumo --help` to check your version and find `host` and `connect`. [Download the Headless CLI preview](https://lumo.org.cn/download?channel=beta)
+The `0.4.1` desktop release includes the Headless CLI. Run `lumo --version` and `lumo --help` to check your version and find `host` and `connect`. [Download the stable release](https://lumo.org.cn/download)
 
 - **macOS** Install Lumo in Applications and open it once to register `~/.local/bin/lumo`. Reopen your terminal and use `type -a lumo` to check which entry comes first on PATH. You can also run `/Applications/Lumo.app/Contents/MacOS/lumo` directly.
 - **Windows** The installer registers `lumo` for your Windows user account. Open a new PowerShell or Command Prompt from the Start menu and run `where.exe lumo` to check the command path. You can also run `cli\lumo.exe` from the Lumo installation directory.

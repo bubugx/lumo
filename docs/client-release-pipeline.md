@@ -66,7 +66,7 @@ Linux x86-64 和 ARM64 各发布一个桌面版 AppImage，以及 Server 的 `.d
 
 从已通过 Verify 的 `main` 创建 `release/vX.Y.Z-beta`，按正式流程同步桌面版本和更新说明。发布分支通过 Verify 后推送对应的 `vX.Y.Z-beta` tag。预发布沿用相同的安装包构建、签名和验收步骤，在 GitHub 标记为 Pre-release。
 
-同步把下载清单写入 `/downloads/preview.json`。部署后的官网下载页在清单可用时显示「Beta 预览版」，可通过 `/download?channel=beta` 直接进入。预发布分支保留版本记录，稳定发布继续从 `main` 创建，客户端可在更高版本的稳定版上线后正常收到更新。Android 沿用独立的移动版本号。
+同步把下载清单写入 `/downloads/preview.json`。官网下载页在有预览包时显示「Beta 预览版」。同版本的正式包上线后，发布流程清空对应的预览下载，旧的 `/download?channel=beta` 链接会打开稳定版下载。签名更新和下载验收通过后，GitHub 上对应的预发布转为草稿，保留附件、标签和版本分支。更高版本的预览仍可发布。Android 沿用独立的移动版本号。
 
 ## 一次性仓库配置
 
