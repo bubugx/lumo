@@ -305,7 +305,7 @@ test("stages the Linux Server archive with the compound extension and verifies i
   assert.ok(artifacts[0].url.endsWith(".tar.gz"));
   assert.equal(
     artifacts[1].url,
-    `/downloads/Lumo-${version}-aarch64-${hash(bytes).slice(0, 12)}.AppImage`,
+    `/downloads/Lumo-${version}-aarch64-${hash(bytes).slice(0, 12)}.appimage`,
   );
   for (const item of artifacts) {
     assert.equal(item.bytes, bytes.length);

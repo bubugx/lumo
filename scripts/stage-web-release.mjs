@@ -62,7 +62,7 @@ try {
   if (error.code !== "ENOENT") throw error;
 }
 const arch = { "linux-x64-appimage": "x86_64", "linux-arm64-appimage": "aarch64" }[values.platform];
-const filename = `Lumo-${values.version}-${arch ?? values.platform}-${sha256.slice(0, 12)}${arch ? ".AppImage" : extension}`;
+const filename = `Lumo-${values.version}-${arch ?? values.platform}-${sha256.slice(0, 12)}${extension}`;
 await copyFile(source, resolve(dir, `${filename}.part`));
 await rename(resolve(dir, `${filename}.part`), resolve(dir, filename));
 const entry = {

@@ -351,7 +351,7 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: |
           shopt -s nullglob
-          appimages=(work/client-output/*.AppImage)
+          appimages=(work/client-output/*.appimage)
           server_packages=(work/client-output/*-"$PLATFORM"-deb-*.deb)
           server_archives=(work/client-output/*-"$PLATFORM"-tar-gz-*.tar.gz)
           test "${#appimages[@]}" -eq 1
