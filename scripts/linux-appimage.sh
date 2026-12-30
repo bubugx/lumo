@@ -39,13 +39,12 @@ case "$action" in
     ;;
   verify)
     docker build --target verify --tag "$image" - < "$dockerfile"
-    docker run --rm --network none --user "$container_user" \
+    docker run --rm --network none --user lumo-smoke \
       --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
       --volume "$root/scripts:/scripts:ro" --volume "$(realpath "$destination"):/app/Lumo.AppImage:ro" \
-      --env HOME=/tmp/lumo --env APPIMAGE_EXTRACT_AND_RUN=1 \
+      --env HOME=/home/lumo-smoke --env APPIMAGE_EXTRACT_AND_RUN=1 \
       "$image" bash -euo pipefail -c '
         test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.35"
-        mkdir -p "$HOME"
         cd "$HOME"
         /app/Lumo.AppImage --appimage-extract >/dev/null
         find /app/Lumo.AppImage squashfs-root -type f -exec bash /scripts/verify-appimage-glibc.sh {} +
