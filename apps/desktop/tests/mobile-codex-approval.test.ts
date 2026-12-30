@@ -13,6 +13,7 @@ vi.mock("../../mobile/MobileControls", () => ({
   Glass: "section",
   Action: ({ title }: { title: string }) => createElement("button", null, title),
 }));
+vi.mock("../../mobile/MobileFormControls", () => ({ FieldInput: "input" }));
 vi.mock("../../mobile/mobile-copy", () => ({ localize: (zh: string) => zh }));
 vi.mock("../../mobile/mobile-theme", () => ({ useMobileTheme: () => ({ colors: {} }) }));
 vi.mock("../../mobile/mobile-styles", () => ({ useMobileStyles: () => ({}) }));

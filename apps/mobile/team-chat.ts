@@ -265,6 +265,7 @@ export async function openTeamChatFile(
   info: TeamChatFile,
 ) {
   const data = await teamChatCall<string>(deviceId, "team_chat_file", { teamId, messageId, file });
+  // eslint-disable-next-line no-control-regex -- Remove control characters from attachment names.
   const name = info.name.replace(/[/\\\u0000-\u001f:*?"<>|]/g, "_");
   if (Platform.OS === "web") {
     const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
