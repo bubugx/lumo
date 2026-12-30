@@ -19,6 +19,17 @@ pub(super) fn load_snapshot(file: &Path, store: &HostStore) -> Result<Value, Str
     Ok(snapshot)
 }
 
+fn load_dispatch_snapshot(file: &Path, store: &HostStore) -> Result<Value, String> {
+    let mut snapshot = host_snapshot::load_headers(file, store)?;
+    if snapshot["version"] == 2 {
+        // Structural commits validate the session IDs and revisions from the
+        // full index. Continuations hydrate just the selected session below.
+        snapshot["version"] = json!(1);
+    }
+    snapshot["libraryRoot"] = json!(file.parent().ok_or("共享资源目录不可用")?);
+    Ok(snapshot)
+}
+
 fn validate_inputs(file: &Path, snapshot: &Value, draft: &Draft, resource_directories: Option<&Vec<Value>>) -> Result<(), String> {
     let project_ids = super::projects::ids(draft);
     let workspaces: Vec<_> = snapshot["workspaces"].as_array().into_iter().flatten().filter(|w| w["id"].as_str().is_some_and(|id| project_ids.contains(&id))).collect();
@@ -125,7 +136,6 @@ pub(super) fn start_with_defaults(
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
     let automatic = mode == StartMode::Automatic;
     validate(&draft)?;
-    let snapshot = load_snapshot(file, store)?;
     let db = store.connection()?;
     let mut item = get_on(&db, id)?;
     if item.management.archived_at.is_some() { return Err("请先恢复归档任务再执行".into()); }
@@ -147,6 +157,7 @@ pub(super) fn start_with_defaults(
     if item.revision != revision || item.state != "pending" {
         return Err("任务已更新或清理，请重新打开后执行".into());
     }
+    let snapshot = load_dispatch_snapshot(file, store)?;
     let saved_draft = draft.clone();
     super::defaults::apply(defaults, &mut draft);
     super::automation::snapshot_rules(store, &mut item, &draft)?;
@@ -258,6 +269,8 @@ pub(super) fn start_with_defaults(
     if current.revision != item.revision || current.control_pending.is_some() {
         return Err("任务已更新，请刷新后执行".into());
     }
+    // A board rank rebase preserves peer revisions and can run during preparation.
+    item.order = current.order;
     super::automation::validate_dependencies(&tx, id, saved_draft.automation.as_ref())?;
     if automatic && !super::automation::automatic_dispatch_allowed_on(&tx, &current)? {
         return Ok((current, vec![]));
@@ -364,7 +377,6 @@ fn continue_turn(
     validate(&draft)?;
     let mut saved_draft = draft.clone();
     super::defaults::apply(defaults, &mut draft);
-    let mut snapshot = load_snapshot(file, store)?;
     let db = store.connection()?;
     if let Some(request) = review {
         if let Some(prior) = super::board::command_replay(&db, request)? {
@@ -403,8 +415,8 @@ fn continue_turn(
         saved_draft.workspace_mode = item.draft.workspace_mode.clone();
         draft.workspace_path = saved_draft.workspace_path.clone();
         draft.workspace_mode = saved_draft.workspace_mode.clone();
-        snapshot = load_snapshot(file, store)?;
     }
+    let snapshot = load_dispatch_snapshot(file, store)?;
     let revision = item.revision;
     let session = snapshot["sessions"]
         .as_array()
@@ -493,6 +505,9 @@ fn continue_turn(
     }
     let message = user_message(&message_id, &format!("inbox.body.{next}"), time, text, &draft);
     let mut logical = session.clone();
+    if snapshot["_historyGeneration"].is_string() {
+        crate::workspace_history::hydrate_session(file, &mut logical)?;
+    }
     for message in logical["messages"].as_array_mut().into_iter().flatten() {
         crate::transcript_payload::expand_message(file.parent().ok_or("会话目录不可用")?, message)?;
     }
@@ -543,6 +558,7 @@ fn continue_turn(
         || super::board::is_active_on(&tx, &current)? || current.stage != item.stage {
         return Err("任务已更新或仍在执行，请刷新后操作".into());
     }
+    item.order = current.order;
     super::automation::validate_dependencies(&tx, id, draft.automation.as_ref())?;
     if automatic && !super::automation::automatic_dispatch_allowed_on(&tx, &current)? {
         return Ok((current, vec![]));

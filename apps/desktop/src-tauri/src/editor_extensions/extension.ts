@@ -13,6 +13,7 @@ export function activate(context: vscode.ExtensionContext) {
   let managementTabs: Set<vscode.Tab>;
   let managerOpen = false,
     searchOpen = false;
+  let gitLensSidebarOpen = false;
   let lastTextUri: vscode.Uri;
   let terminalSpace: vscode.OutputChannel | undefined;
   let terminalReserved = false;
@@ -112,6 +113,7 @@ export function activate(context: vscode.ExtensionContext) {
       dark?: boolean;
       toggle?: boolean;
       refresh?: boolean;
+      prepare?: boolean;
       visible?: boolean;
       side?: "left" | "right";
       sidebar?: boolean;
@@ -264,6 +266,7 @@ export function activate(context: vscode.ExtensionContext) {
         };
       }
       case "extensions":
+        gitLensSidebarOpen = false;
         managerOpen = true;
         searchOpen = false;
         if (!managementTabs) managementTabs = new Set(tabs());
@@ -273,28 +276,40 @@ export function activate(context: vscode.ExtensionContext) {
         return { opened: true };
       case "gitlens": {
         const id = "eamodio.gitlens";
+        const extension = vscode.extensions.getExtension(id);
+        if (
+          args.prepare &&
+          (!fixedSidebar || !extension || gitLensSidebarOpen || managerOpen || searchOpen)
+        )
+          return { opened: false };
         const git = vscode.workspace.getConfiguration("git");
         // GitLens obtains the Git binary from VS Code's Git extension. Enable it in
         // Lumo's isolated editor profile before GitLens activates or is installed.
         if (git.inspect<boolean>("enabled")?.globalValue === false) {
           await git.update("enabled", true, vscode.ConfigurationTarget.Global);
         }
-        const extension = vscode.extensions.getExtension(id);
         if (!extension) {
           return executeAction({ action: "extensions", args: { query: `@id:${id}` } });
         }
-        managerOpen = true;
-        searchOpen = false;
-        if (!managementTabs) managementTabs = new Set(tabs());
-        const containers = extension.packageJSON.contributes?.viewsContainers?.activitybar;
+        if (args.prepare) {
+          // Slow extension activation must not block the editor's command loop.
+          void extension.activate().then(undefined, () => {});
+          return { opened: false };
+        }
+        const contributions = extension.packageJSON.contributes;
+        const containers = contributions?.viewsContainers?.activitybar;
         const container = Array.isArray(containers)
           ? (containers.find((item) => item.id === "gitlens") ?? containers[0])
           : undefined;
+        if (!managementTabs) managementTabs = new Set(tabs());
         if (container?.id) {
           await vscode.commands.executeCommand(`workbench.view.extension.${container.id}`);
+          gitLensSidebarOpen = fixedSidebar;
         } else {
           await vscode.commands.executeCommand("gitlens.showGraph");
         }
+        managerOpen = true;
+        searchOpen = false;
         return { opened: true };
       }
       case "gitlensRefresh": {
@@ -319,9 +334,11 @@ export function activate(context: vscode.ExtensionContext) {
           "workbench.extensions.uninstallExtension",
           args.extensionId,
         );
+        if (args.extensionId === "eamodio.gitlens") gitLensSidebarOpen = false;
         return { uninstalled: true };
       case "search":
         if (args.toggle && searchOpen) return executeAction({ action: "editor" });
+        gitLensSidebarOpen = false;
         searchOpen = true;
         managerOpen = false;
         if (args.query !== undefined)
@@ -361,8 +378,10 @@ export function activate(context: vscode.ExtensionContext) {
             );
             sidebarPosition = args.side;
           }
-          if (!args.sidebar) await vscode.commands.executeCommand("workbench.action.closeSidebar");
-          else if (!managerOpen && !searchOpen)
+          if (!args.sidebar) {
+            gitLensSidebarOpen = false;
+            await vscode.commands.executeCommand("workbench.action.closeSidebar");
+          } else if (!managerOpen && !searchOpen && !gitLensSidebarOpen)
             await vscode.commands.executeCommand("workbench.view.explorer");
         }
         terminalReserved = action === "dock" ? !!args.panel : !!args.visible;

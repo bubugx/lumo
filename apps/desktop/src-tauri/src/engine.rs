@@ -796,6 +796,16 @@ pub(crate) async fn text_draft(
 ) -> Result<String, String> {
     text_draft_with_progress(request, path, cancel, key, None, false).await
 }
+
+pub(crate) async fn text_draft_with_budget(
+    request: RunRequest,
+    path: String,
+    key: Option<String>,
+    budget: Duration,
+) -> Result<String, String> {
+    draft_with_deadline(request, path, None, key, None, false, budget).await
+}
+
 pub(crate) async fn text_draft_with_progress(
     request: RunRequest,
     path: String,
@@ -804,8 +814,20 @@ pub(crate) async fn text_draft_with_progress(
     progress: Option<EventSink>,
     reuse: bool,
 ) -> Result<String, String> {
-    let limit = if cancel.is_some() { 512 * 1024 } else { 10_000 };
     let deadline = Duration::from_secs(if cancel.is_some() { 120 } else { 48 });
+    draft_with_deadline(request, path, cancel, key, progress, reuse, deadline).await
+}
+
+async fn draft_with_deadline(
+    request: RunRequest,
+    path: String,
+    cancel: Option<watch::Receiver<bool>>,
+    key: Option<String>,
+    progress: Option<EventSink>,
+    reuse: bool,
+    deadline: Duration,
+) -> Result<String, String> {
+    let limit = if cancel.is_some() { 512 * 1024 } else { 10_000 };
     let text = Arc::new(std::sync::Mutex::new(Vec::<(Value, String)>::new()));
     let buffer = text.clone();
     let (finished, mut result) = watch::channel(None);
@@ -869,7 +891,9 @@ pub(crate) async fn text_draft_with_progress(
             process.connection.close();
         }
     } else {
-        let _ = timeout(Duration::from_secs(2), process.stop_probe()).await;
+        if timeout(Duration::from_secs(2), process.stop_probe()).await.is_err() {
+            process.connection.close();
+        }
     }
     outcome
 }

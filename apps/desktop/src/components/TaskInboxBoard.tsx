@@ -94,7 +94,12 @@ export function taskQueueMenuItems(
   ];
 }
 
-export type TaskBoardMove = { id: string; stage: InboxBoardStage; beforeId?: string };
+export type TaskBoardMove = {
+  id: string;
+  revision: number;
+  stage: InboxBoardStage;
+  beforeId?: string;
+};
 
 type SharedCard = { stage: CollaborationStage; label: string; assignee: string };
 
@@ -461,6 +466,9 @@ export function TaskInboxBoard(props: BoardProps) {
     }
     return items;
   };
+  const pendingMove = (item: TaskInboxItem) =>
+    props.moving?.id === item.id &&
+    (props.moving.revision >= item.revision || inboxStage(item) !== props.moving.stage);
   return (
     <>
       <div className="inbox-board-layout" ref={layout}>
@@ -672,7 +680,7 @@ export function TaskInboxBoard(props: BoardProps) {
                                 <TaskCardContent
                                   item={item}
                                   board={props}
-                                  moving={props.moving?.id === item.id}
+                                  moving={pendingMove(item)}
                                 />
                               </Button>
                               {!props.selecting && (
@@ -948,11 +956,7 @@ export function TaskInboxBoard(props: BoardProps) {
                               props.onOpen(item);
                             }}
                           >
-                            <TaskCardContent
-                              item={item}
-                              board={props}
-                              moving={props.moving?.id === item.id}
-                            />
+                            <TaskCardContent item={item} board={props} moving={pendingMove(item)} />
                           </Button>
                         </div>
                       ))}

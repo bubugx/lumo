@@ -3,7 +3,7 @@ use objc2::{
     rc::Retained,
     runtime::{AnyObject, ProtocolObject},
 };
-use objc2_app_kit::{NSApplicationDidResignActiveNotification, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType};
+use objc2_app_kit::{NSApplicationDidResignActiveNotification, NSApplicationWillTerminateNotification, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType};
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
 use std::{cell::RefCell, ptr::NonNull};
 use tauri::{AppHandle, Emitter};
@@ -144,9 +144,9 @@ pub fn pick_skills() -> Result<Vec<String>, String> {
     Ok(paths)
 }
 
-struct ActivationObserver(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+struct NotificationObserver(Retained<ProtocolObject<dyn NSObjectProtocol>>);
 
-impl Drop for ActivationObserver {
+impl Drop for NotificationObserver {
     fn drop(&mut self) {
         // This token was created by this notification center on the main thread.
         unsafe { NSNotificationCenter::defaultCenter().removeObserver((*self.0).as_ref()) };
@@ -154,7 +154,8 @@ impl Drop for ActivationObserver {
 }
 
 thread_local! {
-    static ACTIVATION_OBSERVER: RefCell<Option<ActivationObserver>> = const { RefCell::new(None) };
+    static ACTIVATION_OBSERVER: RefCell<Option<NotificationObserver>> = const { RefCell::new(None) };
+    static TERMINATION_OBSERVER: RefCell<Option<NotificationObserver>> = const { RefCell::new(None) };
     static OUTSIDE_CLICK_MONITOR: RefCell<Option<MouseMonitor>> = const { RefCell::new(None) };
     static SEARCH_MONITOR: RefCell<Option<MouseMonitor>> = const { RefCell::new(None) };
     static SHIFT_TAPS: RefCell<ShiftTaps> = RefCell::new(ShiftTaps::default());
@@ -395,7 +396,25 @@ pub fn observe_application_activation(app: AppHandle) {
         )
     };
     ACTIVATION_OBSERVER.with(|observer| {
-        *observer.borrow_mut() = Some(ActivationObserver(token));
+        *observer.borrow_mut() = Some(NotificationObserver(token));
+    });
+}
+
+pub fn observe_application_termination(diagnostics: crate::diagnostics::Diagnostics) {
+    // AppKit can quit directly without Tauri's ExitRequested event.
+    let callback = RcBlock::new(move |_: NonNull<NSNotification>| {
+        diagnostics.phase("native_app_will_terminate", std::time::Instant::now());
+    });
+    let token = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(NSApplicationWillTerminateNotification),
+            None,
+            None,
+            &callback,
+        )
+    };
+    TERMINATION_OBSERVER.with(|observer| {
+        *observer.borrow_mut() = Some(NotificationObserver(token));
     });
 }
 

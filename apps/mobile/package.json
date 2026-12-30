@@ -4,11 +4,11 @@
   "private": true,
   "main": "index.ts",
   "scripts": {
-    "start": "expo start",
-    "web": "expo start --web --port 8081",
+    "start": "node scripts/prepare-mermaid.mjs && expo start",
+    "web": "node scripts/prepare-mermaid.mjs && expo start --web --port 8081",
     "ios": "expo run:ios",
     "android": "expo run:android",
-    "build": "expo export --platform web",
+    "build": "node scripts/prepare-mermaid.mjs && expo export --platform web",
     "check": "tsc --noEmit",
     "postinstall": "node scripts/prepare-mermaid.mjs"
   },

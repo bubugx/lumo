@@ -11,6 +11,17 @@ export function taskAssignmentRunning(item: TaskInboxItem) {
   );
 }
 
+export function teamTaskBoardStage(task: CollaborationTask, execution?: TaskInboxItem) {
+  if (
+    execution &&
+    (task.stage === "ready" || task.stage === "clarify") &&
+    taskInboxStage(execution) === "running"
+  ) {
+    return "running";
+  }
+  return task.stage;
+}
+
 export function teamTaskInbox(
   items: TaskInboxItem[],
   snapshot: CollaborationState,
@@ -39,8 +50,8 @@ export function teamTaskInbox(
     const localId = executionIds.get(task.id);
     const execution =
       task.assignee === snapshot.memberId && localId ? itemsById.get(localId) : undefined;
-    const shared = sharedInboxItem(task, snapshot);
-    // The team owns the stage. The execution record adds project, queue and local status.
+    const stage = teamTaskBoardStage(task, execution);
+    const shared = sharedInboxItem({ ...task, stage }, snapshot);
     const row =
       execution && !teamId
         ? { ...execution, title: task.title, source: shared.source, stage: shared.stage }
@@ -61,7 +72,7 @@ export function teamTaskNeedsAttention(
   return (
     task.assignee === memberId &&
     (task.stage === "offered" ||
-      task.stage === "clarify" ||
+      teamTaskBoardStage(task, execution) === "clarify" ||
       teamTaskReworkPending(task, execution) ||
       teamTaskDeliveryPending(task, execution) ||
       (!!execution && taskInboxNeedsAttention(execution)))

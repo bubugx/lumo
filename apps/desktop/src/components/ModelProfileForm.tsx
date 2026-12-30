@@ -26,6 +26,8 @@ const reservedHeaders = new Set([
   "upgrade",
 ]);
 const headerNamePattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+const credentialHeader =
+  /(?:^|[-_])(?:auth|authorization|cookie|credentials?|api[-_]?key|key|password|secret|token)(?:$|[-_])/i;
 // eslint-disable-next-line no-control-regex -- Reject HTTP control characters other than HTAB.
 const invalidHeaderValue = /[\x00-\x08\x0a-\x1f\x7f]/;
 
@@ -82,9 +84,11 @@ function validateHeaders(rows: HeaderRow[]): { headers: Record<string, string> }
 function SecretInput({
   revealLabel,
   hideLabel,
+  mask = true,
   ...props
-}: ComponentProps<typeof UiInput> & { revealLabel: string; hideLabel: string }) {
+}: ComponentProps<typeof UiInput> & { revealLabel: string; hideLabel: string; mask?: boolean }) {
   const [visible, setVisible] = useState(false);
+  if (!mask) return <UiInput {...props} type="text" autoComplete="off" spellCheck={false} />;
   return (
     <span className="lumo-composite-field secret-input">
       <UiInput
@@ -381,6 +385,7 @@ export function ModelProfileForm({
                     <label htmlFor={`${rowId}-value`}>{translate("值", "Value")}</label>
                     <SecretInput
                       id={`${rowId}-value`}
+                      mask={credentialHeader.test(name.trim())}
                       revealLabel={translate("显示请求头值", "Show header value")}
                       hideLabel={translate("隐藏请求头值", "Hide header value")}
                       value={value}

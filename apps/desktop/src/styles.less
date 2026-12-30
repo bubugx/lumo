@@ -2828,28 +2828,21 @@ html.is-dragging-float iframe {
   touch-action: none;
   user-select: none;
 }
-.navigation-rail.is-reordering,
-.navigation-rail.is-reordering > button {
+.navigation-rail[data-reordering],
+.navigation-rail[data-reordering] > button {
   cursor: grabbing;
 }
-.navigation-rail > .navigation-drag-source {
-  opacity: 0.45;
+.navigation-rail[data-reordering] > [data-navigation-entry] {
+  transition: transform var(--motion-enter, 180ms) var(--motion-ease-out, ease-out);
 }
-.navigation-drop-before::after,
-.navigation-drop-after::after {
-  position: absolute;
-  inset-inline: 3px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-  content: "";
-  pointer-events: none;
-}
-.navigation-drop-before::after {
-  inset-block-start: -5px;
-}
-.navigation-drop-after::after {
-  inset-block-end: -5px;
+.navigation-rail[data-reordering] > [data-navigation-entry][data-dragging] {
+  z-index: 1;
+  color: var(--text);
+  background: var(--workbench-selection);
+  box-shadow:
+    inset 0 0 0 1px var(--border),
+    0 4px 10px #0000001a;
+  transition: none;
 }
 .navigation-rail > [data-navigation-entry] img {
   -webkit-user-drag: none;

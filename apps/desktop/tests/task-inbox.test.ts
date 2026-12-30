@@ -11,6 +11,7 @@ import {
 const fixture = vi.hoisted(() => ({
   call: vi.fn(),
   sync: vi.fn(async () => {}),
+  replay: vi.fn(async () => {}),
   id: 0,
   items: [] as any[],
 }));
@@ -21,6 +22,7 @@ vi.mock("../src/lib/bridge", () => ({
 }));
 vi.mock("../src/lib/store", () => ({
   syncHostProjection: fixture.sync,
+  syncHostEvents: fixture.replay,
   useHub: { getState: () => ({ detections: [{ id: "codex", installed: true }] }) },
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -63,6 +65,7 @@ beforeEach(() => {
   fixture.id = 0;
   fixture.items = [];
   fixture.sync.mockClear();
+  fixture.replay.mockClear();
   fixture.call.mockReset().mockImplementation(async (command: string, args: any) => {
     if (command === "task_inbox_list")
       return page(
@@ -250,11 +253,39 @@ describe("task inbox workbench service", () => {
       });
       await taskInbox.move(item("moving"), "clarify", beforeId);
       expect(mutations().map(([, args]) => args.request)).toEqual([
-        expect.objectContaining({ id: "moving", revision: 7, action: "clarify" }),
-        expect.objectContaining({ id: "moving", revision: 8, action: "reorder", beforeId }),
+        expect.objectContaining({
+          id: "moving",
+          revision: 7,
+          action: "clarify",
+          place: true,
+          beforeId,
+        }),
       ]);
+      expect(fixture.call).not.toHaveBeenCalledWith("task_inbox_list", expect.anything());
     },
   );
+
+  it("updates the task from an accept-and-place receipt without waiting for a list read", async () => {
+    const prior = item("ready-to-accept", {
+      stage: "review",
+      state: "started",
+      runId: "delivered",
+    });
+    const receipt = { ...prior, stage: "done" as const, revision: 8, order: 100 };
+    useTaskInbox.setState({ page: page([prior]) });
+    fixture.call.mockResolvedValueOnce(receipt);
+    await expect(taskInbox.move(prior, "done", "next-card")).resolves.toEqual(receipt);
+    expect(useTaskInbox.getState().page.items).toEqual([receipt]);
+    expect(fixture.call).toHaveBeenCalledTimes(1);
+    expect(fixture.call).toHaveBeenCalledWith("task_inbox_action", {
+      request: expect.objectContaining({
+        action: "accept",
+        place: true,
+        beforeId: "next-card",
+        runId: "delivered",
+      }),
+    });
+  });
 
   it("keeps a real completion when it races with positioning in the running column", async () => {
     fixture.call.mockImplementation(async (command: string, args: any) => {
@@ -323,7 +354,7 @@ describe("task inbox workbench service", () => {
           },
         ],
       ]);
-      if (verdict === "changes") expect(fixture.sync).toHaveBeenCalledOnce();
+      if (verdict === "changes") expect(fixture.replay).toHaveBeenCalledOnce();
     },
   );
 

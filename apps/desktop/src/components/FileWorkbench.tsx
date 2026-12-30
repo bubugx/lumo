@@ -428,37 +428,38 @@ export function FileWorkbench({
   const backgroundExtensions = extensionEnabled && !extensionActive;
   const retainPreview = !!toolsPanel || !!panelLayout.panel || panelLayout.pending;
   const nativeSidebar = extensionActive && !!panelLayout.panel;
-  const sidebarShown = !filesCollapsed || nativeSidebar;
+  const fixedNativeLayout = !source && desktop && /Mac/.test(navigator.platform);
+  const nativeDockSidebar = fixedNativeLayout && !!panelLayout.panel;
+  const sidebarShown = !filesCollapsed || nativeSidebar || nativeDockSidebar;
   const collapseSidebar = () => {
     setFilesCollapsed(true);
     setToolsPanel(undefined);
   };
   const SidebarIcon = layout.files === "right" ? PanelRight : PanelLeft;
-  const fixedNativeLayout = !source && desktop && /Mac/.test(navigator.platform);
   const inlineGitLens =
     fixedNativeLayout && (toolsPanel === "gitlens" || panelLayout.panel === "gitlens");
-  const sidebarMin = Math.min(inlineGitLens ? 320 : 170, sidebarMax);
+  const sidebarMin = Math.min(170, sidebarMax);
   const filesWidth = Math.min(Math.max(preferredFilesWidth, sidebarMin), sidebarMax);
-  const nativeEditorVisible =
-    extensionActive &&
-    !(
-      inlineGitLens &&
-      (unsavedBasic ||
-        !active ||
-        active.gitDiff ||
-        activeWantsPreview ||
-        active.diff ||
-        !extensionEditorFile(active.path))
-    );
+  // The native layout needs its regions before it can acknowledge the handoff.
+  const nativeEditorTarget = !(
+    inlineGitLens &&
+    (unsavedBasic ||
+      !active ||
+      active.gitDiff ||
+      activeWantsPreview ||
+      active.diff ||
+      !extensionEditorFile(active.path))
+  );
+  const nativeEditorVisible = extensionActive && nativeEditorTarget;
   const nativeDock = useMemo(
     () =>
       fixedNativeLayout
         ? {
             side: layout.files,
-            width: filesCollapsed && !nativeSidebar ? 0 : filesWidth,
-            visible: nativeSidebar,
+            width: filesCollapsed && !nativeDockSidebar ? 0 : filesWidth,
+            visible: nativeDockSidebar,
             inlineSidebar: inlineGitLens,
-            editor: nativeEditorVisible,
+            editor: nativeEditorTarget,
             terminal: terminalVisible ? layout.terminal : undefined,
             terminalHeight,
           }
@@ -470,8 +471,8 @@ export function FileWorkbench({
       filesWidth,
       filesCollapsed,
       inlineGitLens,
-      nativeEditorVisible,
-      nativeSidebar,
+      nativeEditorTarget,
+      nativeDockSidebar,
       terminalVisible,
       terminalHeight,
     ],
@@ -1177,9 +1178,11 @@ export function FileWorkbench({
                     active={extensionWanted}
                     shown={extensionActive}
                     allowActivation={
-                      (inlineGitLens || !unsavedBasic) &&
-                      !interacting &&
-                      (!!toolsPanel || !basicBlocked)
+                      (fixedNativeLayout && toolsPanel === "gitlens") ||
+                      (!unsavedBasic && !interacting && (!!toolsPanel || !basicBlocked))
+                    }
+                    warmGitLens={
+                      fixedNativeLayout && visible && !filesCollapsed && showGit && !!checkout
                     }
                     panel={toolsPanel}
                     documentKey={documentKey}

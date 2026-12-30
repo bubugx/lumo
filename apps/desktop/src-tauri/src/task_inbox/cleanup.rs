@@ -133,7 +133,9 @@ pub(super) fn recover(store: &HostStore, file: &Path) -> Result<(), String> {
         }
         let db = store.connection()?;
         let tx = write_transaction(&db)?;
-        if get_on(&tx, &item.id)?.revision == revision {
+        let current = get_on(&tx, &item.id)?;
+        if current.revision == revision {
+            item.order = current.order;
             item.revision += 1;
             write_on(&tx, &item)?;
         }

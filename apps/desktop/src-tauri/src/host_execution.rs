@@ -1068,8 +1068,11 @@ pub async fn host_execution_list(
 ) -> Result<Vec<Value>, String> {
     let store = state.host.clone();
     let file = state.file.clone();
+    let save = state.save_lock.clone().lock_owned().await;
     let (views, events) = tokio::task::spawn_blocking(move || {
-        let snapshot = crate::host_snapshot::load_compact(&file, &store)?;
+        // Completed goals only need the message headers, including run and execution IDs.
+        let snapshot = crate::host_snapshot::load_headers(&file, &store)?;
+        drop(save);
         let events = store.execution_reconcile_completed(&snapshot)?;
         Ok::<_, String>((store.execution_list()?.iter().map(Workflow::view).collect(), events))
     })
@@ -1203,19 +1206,24 @@ mod tests {
         let (mut value, _) = store.execution_submit(spec()).unwrap();
         value.spec.execution.pause("error", Some("first attempt failed".into()));
         store.execution_update(value.revision, value, None).unwrap();
-        let snapshot = json!({"sessions":[{"id":"s","messages":[{"role":"assistant","executionId":"goal","runId":"retry","status":"completed","blocks":[{"type":"text","text":"<lumo-goal>complete</lumo-goal>"}]}]}]});
-        assert!(store.execution_reconcile_completed(&snapshot).unwrap().is_empty());
+        let snapshot = json!({"version":1,"hostEventCursor":store.head().unwrap(),"workspaces":[],"agents":[],"profiles":[],"roles":[],"resources":[],"plugins":[],"sessions":[{"id":"s","messages":[{"id":"reply","role":"assistant","executionId":"goal","runId":"retry","status":"completed","blocks":[{"type":"text","text":format!("{}\n<lumo-goal>complete</lumo-goal>","history".repeat(1024))}]}]}]});
+        let file = root.join("workspace.json");
+        crate::workspace_history::save(&file, &snapshot).unwrap();
+        let headers: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(headers["sessions"][0]["messages"][0]["_history"].is_array());
+        assert!(store.execution_reconcile_completed(&headers).unwrap().is_empty());
         store.claim("retry", "s", "agent.run", &json!({})).unwrap();
         store.record_agent_events(&[
             crate::types::AgentEvent { run_id:"retry".into(),session_id:"s".into(),kind:"text".into(),data:json!({"id":"answer","text":"Verified\n<lumo-goal>complete</lumo-goal>"}) },
             crate::types::AgentEvent { run_id:"retry".into(),session_id:"s".into(),kind:"done".into(),data:json!({"status":"completed"}) },
         ]).unwrap();
-        let events = store.execution_reconcile_completed(&snapshot).unwrap();
+        let events = store.execution_reconcile_completed(&headers).unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].data["lifecycle"], "complete");
         assert!(events[0].data["execution"].is_null());
         assert_eq!(store.execution_get("goal").unwrap().unwrap().spec.execution.status, "complete");
-        assert!(store.execution_reconcile_completed(&snapshot).unwrap().is_empty());
+        let loaded = crate::host_snapshot::load_headers(&file, &store).unwrap();
+        assert!(store.execution_reconcile_completed(&loaded).unwrap().is_empty());
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }

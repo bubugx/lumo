@@ -111,8 +111,41 @@ const replayableOutputKinds = new Set([
   "queue.files",
   "team.files",
 ]);
+const taskConfigurationKeys = [
+  "agents",
+  "profiles",
+  "providerInstances",
+  "roles",
+  "workspaces",
+  "resources",
+  "plugins",
+  "lumoSettings",
+] as const;
+const taskConfiguration = (state: Snapshot) => taskConfigurationKeys.map((key) => state[key]);
+type TaskConfiguration = ReturnType<typeof taskConfiguration>;
+let savedTaskConfiguration: TaskConfiguration | undefined;
+let writingTaskConfiguration: TaskConfiguration | undefined;
+function sameTaskConfiguration(a: TaskConfiguration, b: TaskConfiguration) {
+  return a.every(
+    (value, index) => value === b[index] || JSON.stringify(value) === JSON.stringify(b[index]),
+  );
+}
 const stateSave = createScheduledSave(
-  () => call("save_state", { snapshot: snapshot(useHub.getState()) }),
+  async () => {
+    const current = useHub.getState();
+    const configuration = taskConfiguration(current);
+    writingTaskConfiguration = configuration;
+    try {
+      await call("save_state", { snapshot: snapshot(current) });
+      savedTaskConfiguration = configuration;
+    } catch (error) {
+      // Native storage may have committed before reporting a later failure.
+      savedTaskConfiguration = undefined;
+      throw error;
+    } finally {
+      writingTaskConfiguration = undefined;
+    }
+  },
   (error) => useHub.getState().notify(errorText(error)),
   () => useHub.getState(),
 );
@@ -150,6 +183,22 @@ export async function syncHostEvents(): Promise<void> {
 export async function syncHostProjection(): Promise<void> {
   await syncHostEvents();
   await useHub.getState().save();
+}
+
+/** Task dispatch reads its configuration from the native workspace. */
+export function syncTaskConfiguration(): Promise<void> | undefined {
+  assertActiveHub();
+  const configuration = taskConfiguration(useHub.getState());
+  if (
+    !syncHostStream ||
+    !savedTaskConfiguration ||
+    !sameTaskConfiguration(configuration, savedTaskConfiguration) ||
+    (writingTaskConfiguration && !sameTaskConfiguration(configuration, writingTaskConfiguration))
+  ) {
+    return syncHostProjection();
+  }
+  // Native session publications can recreate unchanged configuration arrays.
+  savedTaskConfiguration = configuration;
 }
 const sendJobs = new Set<string>();
 const pendingReplays = new Map<string, () => Promise<void>>();
@@ -536,6 +585,7 @@ export const useHub = create<Hub>((set, get) => ({
     const initStarted = performance.now();
     set({ ready: false });
     saveAfterRecovery = false;
+    savedTaskConfiguration = undefined;
     await stopHostStream?.();
     assertActiveHub();
     const loadStarted = performance.now();
@@ -550,6 +600,7 @@ export const useHub = create<Hub>((set, get) => ({
     startupPhase("load_state", loadStarted);
     const hydrateStarted = performance.now();
     if (saved && saved.version !== 1) throw new Error("工作空间格式无法识别。");
+    const initialTaskConfiguration = saved && taskConfiguration(saved);
     if (saved?.version === 1) saved = upgradeKimiSessions(migrateRoleCatalog(saved));
     // Versions before durable projection had no cursor. Keep their existing
     // transcript and usage intact instead of replaying already-applied deltas.
@@ -617,6 +668,12 @@ export const useHub = create<Hub>((set, get) => ({
         ),
       });
     else if (saved === null) set(initial);
+    if (initialTaskConfiguration) {
+      const configuration = taskConfiguration(get());
+      if (sameTaskConfiguration(configuration, initialTaskConfiguration)) {
+        savedTaskConfiguration = configuration;
+      }
+    }
     const navigation = restoreNavigation(get());
     if (navigation) set(navigation);
     else if (

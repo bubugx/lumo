@@ -158,13 +158,62 @@ fn saved_workspace_replacement_disqualifies_retention_scan_at_the_same_cursor() 
         {"type":"tool","checkpointId":before.id,"text":"x".repeat(8192)}
     ]}]}]);
     crate::workspace_history::save(&file, &snapshot).unwrap();
-    stale.expire(&file, &r.store, at + RETAIN_MS).unwrap();
+    stale
+        .expire(&file, &r.store, at + RETAIN_MS, || Some(()))
+        .unwrap();
     assert_eq!(state(&r), "captured");
     prepare_file(&file, &r.store, at + RETAIN_MS).unwrap();
-    let observations: i64 = r.store.connection().unwrap()
-        .query_row("SELECT COUNT(*) FROM task_checkpoint_retention", [], |row| row.get(0))
+    let observations: i64 = r
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM task_checkpoint_retention",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(observations, 0);
+}
+
+#[test]
+fn losing_the_expiry_lock_or_replacing_history_during_pin_checks_defers_expiry() {
+    let (r, before, _, mut snapshot, at) = setup();
+    let file = r.dir.join("workspace.json");
+    crate::workspace_history::save(&file, &snapshot).unwrap();
+    observe(&r, &snapshot, at);
+    let scan_now = || scan(&file, &r.store).unwrap().unwrap();
+    scan_now()
+        .expire(&file, &r.store, at + RETAIN_MS, || None::<()>)
+        .unwrap();
+    assert_eq!(state(&r), "captured");
+    scan_now()
+        .expire(&file, &r.store, at + RETAIN_MS, || {
+            snapshot["sessions"] = json!([{"id":"copy","messages":[{"checkpointId":before.id}]}]);
+            crate::workspace_history::save(&file, &snapshot).unwrap();
+            Some(())
+        })
+        .unwrap();
+    assert_eq!(state(&r), "captured");
+    assert!(ref_exists(&r, &before));
+}
+
+#[test]
+fn a_concurrent_host_commit_during_pin_checks_cannot_expire_a_newly_referenced_checkpoint() {
+    let (r, before, _, snapshot, at) = setup();
+    observe(&r, &snapshot, at);
+    let result = prepare_guarded(&r.store, &snapshot, at + RETAIN_MS, || {
+        r.store.connection().unwrap().execute(
+            "INSERT INTO host_teams(id,session_id,document) VALUES('team','session',?1)",
+            [json!({"checkpointId":before.id}).to_string()],
+        ).unwrap();
+        Some(())
+    });
+    assert!(result.is_err());
+    assert_eq!(state(&r), "captured");
+    assert!(ref_exists(&r, &before));
+    observe(&r, &snapshot, at + RETAIN_MS);
+    assert_eq!(sweep(&r.store).unwrap(), 0);
 }
 
 #[test]

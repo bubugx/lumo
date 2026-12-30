@@ -60,6 +60,7 @@ export type TaskWorkspace = {
   error?: string;
   additional?: TaskWorkspace[];
 };
+type TaskRoleChoice = { id?: string; name: string; version: number; reason: string };
 export type TaskManagement = {
   archivedAt?: number;
   attempt: number;
@@ -67,7 +68,8 @@ export type TaskManagement = {
   rulesSnapshot: string;
   /** Policy used for the recorded role assignment, independent of the next turn's draft. */
   rolePolicy?: string;
-  role?: { id?: string; name: string; version: number; reason: string };
+  role?: TaskRoleChoice;
+  nextRole?: TaskRoleChoice;
   workspace?: TaskWorkspace;
   /** Explicit cleanup request, processed by the host once execution is idle. */
   workspaceCleanupRequested?: string;
@@ -135,6 +137,8 @@ export type TaskInboxAction = {
     | "link-session";
   note?: string;
   beforeId?: string;
+  /** Apply the drop position with the state change, including a drop at the end. */
+  place?: boolean;
   runId?: string;
   /** Save edits in the same operation when linking a task to an existing conversation. */
   draft?: TaskInboxDraft;
@@ -212,6 +216,7 @@ export type TaskInboxItem = TaskInboxDraft & {
   truncated?: boolean;
   stage?: TaskInboxStage;
   order?: number;
+  orderRebased?: boolean;
   clarificationRequired?: boolean;
   clarificationNote?: string;
   recordedStage?: "running" | "review" | "done";

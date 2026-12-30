@@ -139,6 +139,7 @@ pub(crate) async fn call(
 pub(crate) async fn serve<F, R>(
     listener: TcpListener,
     endpoint: Endpoint,
+    diagnostics: &crate::diagnostics::Diagnostics,
     dispatch: F,
 ) -> Result<(), String>
 where
@@ -148,14 +149,34 @@ where
     use std::sync::Arc;
     let token = Arc::new(endpoint.token);
     let mut requests = JoinSet::new();
+    let capacity = MAX_CONNECTIONS;
+    // During macOS startup Metal and WebKit still need descriptors to load their libraries.
+    #[cfg(target_os = "macos")]
+    let capacity = match unsafe { libc::sysconf(libc::_SC_OPEN_MAX) } {
+        limit if limit > 0 => capacity.min((limit as usize).saturating_sub(64).max(1)),
+        _ => capacity,
+    };
     let (stop, mut stopped) = oneshot::channel::<()>();
     let stop = Arc::new(std::sync::Mutex::new(Some(stop)));
+    let mut retrying = None;
     loop {
         tokio::select! {
             result = &mut stopped => return result.map_err(|error| error.to_string()),
             _ = requests.join_next(), if !requests.is_empty() => {},
-            accepted = listener.accept(), if requests.len() < MAX_CONNECTIONS => {
-                let (mut socket, _) = accepted.map_err(|error| error.to_string())?;
+            accepted = listener.accept(), if requests.len() < capacity => {
+                // A dropped client or temporary descriptor shortage must not quit Lumo.
+                let Ok((mut socket, _)) = accepted else {
+                    retrying.get_or_insert_with(|| {
+                        let started = std::time::Instant::now();
+                        diagnostics.outcome("host_accept_retry", started, false);
+                        started
+                    });
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    continue;
+                };
+                if let Some(started) = retrying.take() {
+                    diagnostics.phase("host_accept_recovered", started);
+                }
                 let dispatch = dispatch.clone();
                 let token = token.clone();
                 let stop = stop.clone();
@@ -190,4 +211,40 @@ where
             }
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_disconnected_client_does_not_stop_the_host_and_shutdown_still_replies() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let diagnostics = crate::diagnostics::Diagnostics::new(root.clone());
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let endpoint = Endpoint::new(listener.local_addr().unwrap().port());
+    let client = endpoint.clone();
+    let server = serve(listener, endpoint, &diagnostics, |method, _| async move {
+        assert_eq!(method, "host.ping");
+        Ok(json!({"ok":true}))
+    });
+    let exercise = async {
+        let mut socket = TcpStream::connect((client.host, client.port))
+            .await
+            .unwrap();
+        socket.write_u32(128).await.unwrap();
+        drop(socket);
+        for method in ["host.ping", "host.shutdown"] {
+            assert_eq!(
+                call(&client, method, json!({})).await.unwrap(),
+                json!({"ok":true})
+            );
+        }
+    };
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(server, exercise)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    let _ = std::fs::remove_dir_all(root);
 }

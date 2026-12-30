@@ -709,6 +709,44 @@ test("task session links stay on the owning computer and translate the selected 
   expect(mock.request).not.toHaveBeenCalled();
 });
 
+test("a paired computer confirms a positioned acceptance without rereading its board", async () => {
+  mock.snapshots.set("B", {
+    status: "connected",
+    snapshot: snapshot({ capabilities: ["desktop_workspace_v1", "task_board_placement_v1"] }),
+  });
+  const prior = {
+    id: "delivery",
+    revision: 3,
+    state: "started",
+    stage: "review",
+    runId: "run",
+    source: { kind: "manual" },
+  } as const;
+  const done = { ...prior, revision: 4, stage: "done", order: 100 };
+  mock.request.mockImplementationOnce(async () => ({
+    items: [prior],
+    total: 1,
+    counts: { pending: 0, started: 1, dismissed: 0 },
+  }));
+  const {
+    items: [task],
+  } = await refreshComputerTasks("B");
+  mock.request.mockReset().mockResolvedValueOnce(done);
+  await routedTaskInbox.move(task, "done", computerObjectId("B", "anchor"));
+  expect(mock.request).toHaveBeenCalledTimes(1);
+  expect(mock.request.mock.calls[0][2].request).toMatchObject({
+    action: "accept",
+    place: true,
+    beforeId: "anchor",
+    runId: "run",
+  });
+  expect(useComputerTasks.getState().pages.B.page.items[0]).toMatchObject({
+    revision: 4,
+    stage: "done",
+    order: 100,
+  });
+});
+
 test("remote task editing retains source references and attachment paths when routing the draft", async () => {
   const source = {
     id: "task-with-inputs",

@@ -142,14 +142,20 @@ fn shutdown(app: &AppHandle, code: i32) {
 
 pub fn start(app: AppHandle, root: PathBuf) {
     tauri::async_runtime::spawn(async move {
-        let result = serve(app.clone(), &root).await;
+        let result = serve(&app, &root).await;
         // Windows may terminate the native loop without delivering RunEvent::Exit
         // in a noninteractive session. The app still owns the data lease here.
         #[cfg(windows)]
         remove_endpoint(&root);
         match result {
-            Ok(()) => shutdown(&app, 0),
+            Ok(reason) => {
+                app.state::<crate::diagnostics::Diagnostics>()
+                    .phase(reason, std::time::Instant::now());
+                shutdown(&app, 0);
+            }
             Err(error) => {
+                app.state::<crate::diagnostics::Diagnostics>()
+                    .outcome("host_start_failed", std::time::Instant::now(), false);
                 eprintln!("无法运行 Lumo Host：{error}");
                 shutdown(&app, 1);
             }
@@ -157,13 +163,37 @@ pub fn start(app: AppHandle, root: PathBuf) {
     });
 }
 
-async fn serve(app: AppHandle, root: &Path) -> Result<(), String> {
+async fn serve(app: &AppHandle, root: &Path) -> Result<&'static str, String> {
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|error| error.to_string())?;
     #[cfg(unix)]
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .map_err(|error| error.to_string())?;
+    let host = async {
+        loop {
+            match listen(app, root).await {
+                Ok(()) => return Ok("host_exit_shutdown"),
+                Err(error) if app.state::<Presentation>().background() => return Err(error),
+                Err(_) => {
+                    app.state::<crate::diagnostics::Diagnostics>()
+                        .outcome("host_start_retry", std::time::Instant::now(), false);
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+            }
+        }
+    };
+    #[cfg(unix)]
+    return tokio::select! {
+        result = host => result,
+        _ = terminate.recv() => Ok("host_exit_sigterm"),
+        _ = interrupt.recv() => Ok("host_exit_sigint"),
+    };
+    #[cfg(not(unix))]
+    host.await
+}
+
+async fn listen(app: &AppHandle, root: &Path) -> Result<(), String> {
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|error| error.to_string())?;
@@ -177,18 +207,13 @@ async fn serve(app: AppHandle, root: &Path) -> Result<(), String> {
         &Endpoint::path(root),
         &serde_json::to_value(&endpoint).map_err(|error| error.to_string())?,
     )?;
-    let serve = host_transport::serve(listener, endpoint, move |method, params| {
+    let diagnostics = app.state::<crate::diagnostics::Diagnostics>();
+    let app = app.clone();
+    host_transport::serve(listener, endpoint, &diagnostics, move |method, params| {
         let app = app.clone();
         async move { dispatch(&app, &method, params).await }
-    });
-    #[cfg(unix)]
-    return tokio::select! {
-        result = serve => result,
-        _ = terminate.recv() => Ok(()),
-        _ = interrupt.recv() => Ok(()),
-    };
-    #[cfg(not(unix))]
-    serve.await
+    })
+    .await
 }
 
 #[cfg(test)]

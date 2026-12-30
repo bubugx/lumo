@@ -6,6 +6,7 @@ const fixture = vi.hoisted(() => ({
   call: vi.fn(),
   syncHostEvents: vi.fn(async () => {}),
   syncHostProjection: vi.fn(async () => {}),
+  syncTaskConfiguration: vi.fn<() => Promise<void> | undefined>(),
   listeners: new Map<string, (event: { payload: any }) => void>(),
 }));
 vi.mock("../src/lib/bridge", () => ({ desktop: true, call: fixture.call }));
@@ -13,6 +14,7 @@ vi.mock("../src/lib/store", () => ({
   useHub: {},
   syncHostEvents: fixture.syncHostEvents,
   syncHostProjection: fixture.syncHostProjection,
+  syncTaskConfiguration: fixture.syncTaskConfiguration,
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (name: string, handler: (event: { payload: any }) => void) => {
@@ -50,11 +52,13 @@ beforeEach(() => {
   fixture.call.mockReset().mockResolvedValue(page());
   fixture.syncHostEvents.mockClear();
   fixture.syncHostProjection.mockClear();
+  fixture.syncTaskConfiguration.mockReset();
 });
 afterEach(() => vi.useRealTimers());
 
 test.each([
   ["task-inbox-session-changed", "conversation"],
+  ["task-inbox-item-changed", "task"],
   ["host-record", { kind: "queue.enqueued", sessionId: "conversation" }],
   ["host-record", { kind: "queue.turn", sessionId: "conversation" }],
   ["host-record", { kind: "queue.finished", sessionId: "conversation" }],
@@ -97,6 +101,46 @@ test("coalesces lifecycle notifications without querying on streamed text and to
   await vi.advanceTimersByTimeAsync(0);
   expect(fixture.call).toHaveBeenCalledOnce();
   expect(useTaskInbox.getState().page).toBe(initial);
+});
+
+test("shows a background role match without changing the active run or task revision", async () => {
+  const { initTaskInbox, useTaskInbox } = await import("../src/lib/task-inbox");
+  const initial = page("running");
+  fixture.call.mockResolvedValueOnce(initial);
+  await initTaskInbox();
+  const item = initial.items[0];
+  const role = { id: "reviewer", name: "Reviewer", version: 1, reason: "Review the result" };
+  fixture.call.mockClear().mockResolvedValue({
+    ...item,
+    management: { attempt: 1, rulesSnapshot: "", nextRole: role },
+  });
+  deliver("task-inbox-item-changed", item.id);
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fixture.call).toHaveBeenCalledOnce();
+  expect(useTaskInbox.getState().page.items[0]).toMatchObject({
+    revision: item.revision,
+    runId: item.runId,
+    stage: "running",
+    management: { nextRole: role },
+  });
+});
+
+test("refreshes checkpoint and notification metadata for one task at the same revision", async () => {
+  const { initTaskInbox, useTaskInbox } = await import("../src/lib/task-inbox");
+  await initTaskInbox();
+  const [task] = useTaskInbox.getState().page.items;
+  const management = {
+    attempt: 1,
+    rulesSnapshot: "",
+    checkpointRun: task.runId,
+    notificationError: "通知未确认",
+  };
+  fixture.call.mockClear().mockResolvedValue({ ...task, management });
+  deliver("task-inbox-item-changed", task.id);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fixture.call.mock.calls).toEqual([["task_inbox_get", { id: task.id, compact: true }]]);
+  expect(useTaskInbox.getState().page.items[0].management).toEqual(management);
 });
 
 test("reads again when a run completes during an outstanding task refresh", async () => {
@@ -151,7 +195,7 @@ test("patches local task edits from the mutation response and fences stale list 
   expect(useTaskInbox.getState().page.items[0]).toEqual(changed);
 });
 
-test("updates attention from committed review and rework receipts while host projection is pending", async () => {
+test("updates attention from committed review and rework receipts while event replay is pending", async () => {
   const { taskInbox, useTaskInbox } = await import("../src/lib/task-inbox");
   const original = page();
   const review = original.items[0];
@@ -162,19 +206,87 @@ test("updates attention from committed review and rework receipts while host pro
   expect(taskInboxNeedsAttention(useTaskInbox.getState().page.items[0])).toBe(false);
 
   let synchronized!: () => void;
-  fixture.syncHostProjection.mockImplementationOnce(
+  fixture.syncHostEvents.mockImplementationOnce(
     () => new Promise<void>((done) => (synchronized = done)),
   );
   const queued = { ...review, ...page("queued", "continued").items[0], revision: 5 };
   useTaskInbox.setState({ page: original });
   fixture.call.mockClear().mockResolvedValueOnce(queued);
-  const pending = taskInbox.action(review, { action: "rework", commandId: "rework" });
-  await vi.advanceTimersByTimeAsync(0);
+  await expect(taskInbox.action(review, { action: "rework", commandId: "rework" })).resolves.toBe(
+    queued,
+  );
   expect(useTaskInbox.getState().page.items[0]).toBe(queued);
   expect(taskInboxNeedsAttention(queued)).toBe(false);
   expect(fixture.call).toHaveBeenCalledOnce();
   synchronized();
-  await pending;
+  expect(fixture.syncHostProjection).not.toHaveBeenCalled();
+});
+
+test("starts from the committed receipt while conversation replay is still pending", async () => {
+  const { taskInbox, useTaskInbox } = await import("../src/lib/task-inbox");
+  const queued = page("queued", "next").items[0];
+  const pending = {
+    ...queued,
+    state: "pending",
+    stage: "ready",
+    revision: 2,
+    sessionId: undefined,
+  } as const;
+  useTaskInbox.setState({
+    page: { items: [pending], total: 1, counts: { pending: 1, started: 0, dismissed: 0 } },
+  });
+  let finish!: () => void;
+  fixture.syncHostEvents.mockImplementationOnce(() => new Promise<void>((done) => (finish = done)));
+  fixture.call.mockClear().mockResolvedValueOnce(queued);
+  await expect(taskInbox.start(pending, pending)).resolves.toBe(queued);
+  expect(fixture.call.mock.calls.map(([method]) => method)).toEqual(["task_inbox_start"]);
+  expect(useTaskInbox.getState().page).toMatchObject({
+    items: [queued],
+    counts: { pending: 0, started: 1 },
+  });
+  expect(fixture.syncHostProjection).not.toHaveBeenCalled();
+  finish();
+});
+
+test("persists pending executor configuration before requesting a start", async () => {
+  const { taskInbox } = await import("../src/lib/task-inbox");
+  const item = page("queued").items[0];
+  let save!: () => void;
+  fixture.syncTaskConfiguration.mockImplementationOnce(
+    () => new Promise<void>((resolve) => (save = resolve)),
+  );
+  fixture.call.mockClear().mockResolvedValueOnce(item);
+  const start = taskInbox.start(item, item);
+  expect(fixture.call).not.toHaveBeenCalled();
+  save();
+  await expect(start).resolves.toBe(item);
+  expect(fixture.call.mock.calls.map(([method]) => method)).toEqual(["task_inbox_start"]);
+});
+
+test("an automatic start updates cached task counts without reloading the board", async () => {
+  const { initTaskInbox, useTaskInbox } = await import("../src/lib/task-inbox");
+  const queued = page("queued", "next").items[0];
+  const pending = {
+    ...queued,
+    state: "pending",
+    stage: "ready",
+    revision: 2,
+    sessionId: undefined,
+  } as const;
+  fixture.call.mockResolvedValueOnce({
+    items: [pending],
+    total: 1,
+    counts: { pending: 1, started: 0, dismissed: 0 },
+  });
+  await initTaskInbox();
+  fixture.call.mockClear().mockResolvedValueOnce(queued);
+  deliver("task-inbox-item-changed", "task");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fixture.call.mock.calls).toEqual([["task_inbox_get", { id: "task", compact: true }]]);
+  expect(useTaskInbox.getState().page).toMatchObject({
+    items: [queued],
+    counts: { pending: 0, started: 1 },
+  });
 });
 
 test("acknowledges committed task deletion without waiting for a workspace save or list reload", async () => {

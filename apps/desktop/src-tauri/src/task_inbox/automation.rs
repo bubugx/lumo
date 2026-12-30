@@ -1,6 +1,10 @@
 use super::*;
 use crate::host_store::fingerprint;
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Weak},
+    time::{Duration, Instant},
+};
 use tokio::sync::{Mutex, Notify};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,6 +56,9 @@ pub struct Management {
     pub rules_run: Option<String>,
     pub role_policy: String,
     pub role: Option<super::roles::Choice>,
+    // Background matches become actual assignments when a later turn is prepared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_role: Option<super::roles::Choice>,
     pub workspace: Option<super::workspace::Workspace>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dispatched_permission: Option<crate::types::PermissionMode>,
@@ -112,8 +119,23 @@ impl Default for Settings {
 #[derive(Default)]
 pub struct Runtime {
     pub(crate) gate: Mutex<()>,
+    starts: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    pub(super) role_matches: Mutex<HashSet<String>>,
     wake: Notify,
     retention_wake: Notify,
+}
+
+impl Runtime {
+    async fn start_lock(&self, id: &str) -> Arc<Mutex<()>> {
+        let mut starts = self.starts.lock().await;
+        if let Some(lock) = starts.get(id).and_then(Weak::upgrade) {
+            return lock;
+        }
+        starts.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(Mutex::new(()));
+        starts.insert(id.into(), Arc::downgrade(&lock));
+        lock
+    }
 }
 
 pub(super) fn schema(store: &HostStore) -> Result<(), String> {
@@ -401,12 +423,33 @@ pub(super) fn automatic_dispatch_allowed_on(
     item: &Item,
 ) -> Result<bool, String> {
     let config = settings_on(db)?;
-    let items = all_on(db)?;
-    let occupants = execution_occupants_on(db)?;
     Ok(scheduler_enabled_for(item, &config)
         && !execution_paused_on(db, item)?
-        && wait_reason(item, &items).is_none()
-        && capacity(item, &occupants, &config).is_ok())
+        && dependencies_ready_on(db, item)?
+        && capacity_on(db, item, &config).is_ok())
+}
+
+fn finished_dependency(item: &Item, other: &Item) -> bool {
+    other.stage.as_deref() == Some("done")
+        || (item.source.id.starts_with("lumo:")
+            && other.execution_status.as_deref() == Some("completed"))
+}
+
+fn dependencies_ready_on(db: &rusqlite::Connection, item: &Item) -> Result<bool, String> {
+    for id in item.draft.automation.iter().flat_map(|policy| &policy.dependencies) {
+        let raw: Option<String> = db.query_row(
+            "SELECT document FROM task_inbox WHERE id=?1 AND state!='dismissed'",
+            [id],
+            |row| row.get(0),
+        ).optional().map_err(error)?;
+        let Some(raw) = raw else { return Ok(false); };
+        let mut other: Item = serde_json::from_str(&raw).map_err(error)?;
+        board::project_on(db, &mut other)?;
+        if id == &item.id || !finished_dependency(item, &other) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn wait_reason(item: &Item, items: &[Item]) -> Option<String> {
@@ -417,7 +460,7 @@ pub(super) fn wait_reason(item: &Item, items: &[Item]) -> Option<String> {
         }
         if !items
             .iter()
-            .any(|other| other.id == *id && (other.stage.as_deref() == Some("done") || (item.source.id.starts_with("lumo:") && other.execution_status.as_deref() == Some("completed"))))
+            .any(|other| other.id == *id && finished_dependency(item, other))
         {
             return Some("等待前置任务验收".into());
         }
@@ -460,7 +503,7 @@ pub(super) fn project_on(db: &rusqlite::Connection, item: &mut Item) -> Result<(
     Ok(())
 }
 
-fn role_policy(draft: &Draft) -> String {
+pub(super) fn role_policy(draft: &Draft) -> String {
     draft
         .automation
         .as_ref()
@@ -516,19 +559,18 @@ pub(super) fn start_preflight_on(
     automatic: bool,
 ) -> Result<Option<Item>, String> {
     let config = settings_on(db)?;
-    let items = all_on(db)?;
-    let item = items
-        .iter()
-        .find(|item| item.id == id)
-        .ok_or("任务不存在")?;
+    let item = get_on(db, id)?;
     if let Err(reason) = crate::team_task_projection::guard_start_on(db,id) {
         return if automatic { Ok(Some(item.clone())) } else { Err(reason) };
     }
     if item.revision != revision || item.management.archived_at.is_some() {
         return Err("任务已更新或归档，请重新查看".into());
     }
+    if item.control_pending.is_some() || cleanup::pending(&item) {
+        return Err("任务正在停止或处理工作区，请稍后重试".into());
+    }
     if item.stage.as_deref() == Some("running") {
-        return Ok(Some(item.clone()));
+        return Ok(Some(item));
     }
     let mut candidate = item.clone();
     candidate.draft = draft.clone();
@@ -540,15 +582,21 @@ pub(super) fn start_preflight_on(
         };
     }
     validate(draft)?;
-    validate_dependencies(db, id, draft.automation.as_ref())?;
-    if let Some(reason) = wait_reason(&candidate, &items) {
+    let prior_column = item.draft.automation.as_ref().and_then(|policy| policy.column_id.as_deref());
+    let next_column = draft.automation.as_ref().and_then(|policy| policy.column_id.as_deref());
+    if prior_column != next_column {
+        validate_policy_references(db, id, draft.automation.as_ref())?;
+    } else {
+        validate_dependencies(db, id, draft.automation.as_ref())?;
+    }
+    if !dependencies_ready_on(db, &candidate)? {
         return if automatic {
             Ok(Some(item.clone()))
         } else {
-            Err(reason)
+            Err("等待前置任务验收".into())
         };
     }
-    if automatic && (!scheduler_enabled_for(&candidate, &config) || execution_paused_on(db, item)?) {
+    if automatic && (!scheduler_enabled_for(&candidate, &config) || execution_paused_on(db, &item)?) {
         return Ok(Some(item.clone()));
     }
     Ok::<_, String>(None)
@@ -563,44 +611,63 @@ pub(super) async fn start_item(
 ) -> Result<Item, String> {
     let automatic = mode == dispatch::StartMode::Automatic;
     let runtime = app.task_automation();
+    let log = app.diagnostics();
+    let waiting = Instant::now();
+    let lock = runtime.start_lock(&id).await;
+    let (contended, _starting) = match lock.try_lock() {
+        Ok(guard) => (false, guard),
+        Err(_) => (true, lock.lock().await),
+    };
+    if contended {
+        log.phase("task_start_wait_existing", waiting);
+    }
     let store = app.store();
     let file = app.workspace_file();
     let checking_store = store.clone();
     let checking_id = id.clone();
     let mut effective = draft.clone();
+    let started = Instant::now();
     let (defaults, effective_draft, unchanged) = tokio::task::spawn_blocking(move || {
         let defaults = super::defaults::settings(&checking_store)?;
-        super::defaults::apply(&defaults, &mut effective);
         let db = checking_store.connection()?;
+        if contended && mode != dispatch::StartMode::Concierge {
+            let current = get_on(&db, &checking_id)?;
+            if current.state == "started"
+                && current.revision == revision.saturating_add(1)
+                && current.execution_linked
+                && current.run_id.is_some()
+                && serde_json::to_value(&current.draft).map_err(error)? == serde_json::to_value(&effective).map_err(error)?
+            {
+                return Ok((defaults, effective, Some(current)));
+            }
+        }
+        super::defaults::apply(&defaults, &mut effective);
         let unchanged = start_preflight_on(&db, &checking_id, revision, &effective, automatic)?;
         Ok::<_, String>((defaults, effective, unchanged))
     })
     .await
     .map_err(error)??;
+    log.phase("task_start_preflight", started);
     if let Some(item) = unchanged {
         return Ok(item);
     }
-    let choice = super::roles::choose(app, &effective_draft, automatic).await?;
-    // Role selection may call a model. Reserve admission only when ready to commit.
-    let _gate = runtime.gate.lock().await;
-    let save = app.save_mutex();
+    let started = Instant::now();
+    let gate = runtime.gate.lock().await;
+    let save = app.save_mutex().lock_owned().await;
+    log.phase("task_start_wait_commit", started);
+    let started = Instant::now();
     let task_id = id.clone();
-    let (item, events) = tokio::task::spawn_blocking(move || {
-        let _lock = save.blocking_lock();
+    let result = tokio::task::spawn_blocking(move || {
+        let _lock = save;
         let defaults = super::defaults::Settings {
             permission_mode: super::defaults::settings(&store)?.permission_mode,
             ..defaults
         };
         let db = store.connection()?;
-        let tx = write_transaction(&db)?;
+        let tx = db.unchecked_transaction().map_err(error)?;
         if let Some(item) = start_preflight_on(&tx, &task_id, revision, &effective_draft, automatic)? {
             return Ok((item, vec![]));
         }
-        let mut item = get_on(&tx, &task_id)?;
-        item.management.role = Some(choice);
-        item.management.role_policy = role_policy(&effective_draft);
-        snapshot_rules(&store, &mut item, &effective_draft)?;
-        write_on(&tx, &item)?;
         tx.commit().map_err(error)?;
         dispatch::start_with_defaults(
             &store,
@@ -614,14 +681,17 @@ pub(super) async fn start_item(
         )
     })
     .await
-    .map_err(error)??;
+    .map_err(error)?;
+    drop(gate);
+    log.outcome("task_start_commit", started, result.is_ok());
+    let (item, events) = result?;
     let dispatched = !events.is_empty();
     crate::host_execution::publish(app, events);
     if let Some(session) = &item.session_id {
         crate::host_queue_runtime::start(app.clone(), session.clone());
     }
     if dispatched {
-        changed(app);
+        item_changed(app, &item.id);
     }
     Ok(item)
 }
@@ -675,7 +745,7 @@ pub(super) async fn cleanup_before_delete(
             workspace::before_delete(&next.workspace_file(), &mut item, &active_paths)?;
             item.management.archived_at = archived;
             let tx = write_transaction(&db)?;
-            board::command_current(&tx, &request)?;
+            item.order = board::command_current(&tx, &request)?.order;
             write_on(&tx, &item)?;
             return tx.commit().map_err(error);
         }
@@ -752,22 +822,8 @@ pub(crate) fn bind_preparation(
                 last["mentionIds"] = json!(selected);
             }
         }
-        input.session["roleIds"] = if item
-            .draft
-            .automation
-            .as_ref()
-            .is_some_and(|policy| policy.role_mode == "direct")
-        {
-            json!([])
-        } else {
-            json!(item
-                .management
-                .role
-                .as_ref()
-                .and_then(|role| role.id.as_ref())
-                .into_iter()
-                .collect::<Vec<_>>())
-        };
+        let role = super::roles::choice_for_turn(&input.configuration, &item, &item.draft, false)?;
+        input.session["roleIds"] = json!(role.and_then(|choice| choice.id).into_iter().collect::<Vec<_>>());
         if item.management.workspace.is_some() {
             input.session["inboxId"] = json!(item.id);
             let work = item.management.workspace.as_ref().unwrap();
@@ -889,74 +945,26 @@ pub(crate) fn guard_request(
 
 pub async fn rework(app: &Host, request: board::Action) -> Result<Item, String> {
     let runtime = app.task_automation();
-    let store = app.store();
-    let checking_request = request.clone();
-    let (prior, items, occupants, config, paused) = tokio::task::spawn_blocking(move || {
-        let db = store.connection()?;
-        if let Some(prior) = board::command_replay(&db, &checking_request)? {
-            return Ok((Some(prior), vec![], vec![], Settings::default(), false));
-        }
-        let items = all_on(&db)?;
-        let item = items.iter().find(|item| item.id == checking_request.id).ok_or("任务不存在")?;
-        let paused = execution_paused_on(&db, item)?;
-        Ok::<_, String>((None, items, execution_occupants_on(&db)?, settings_on(&db)?, paused))
-    })
-    .await
-    .map_err(error)??;
-    if let Some(prior) = prior {
-        return Ok(prior);
-    }
-    let item = items
-        .iter()
-        .find(|i| i.id == request.id)
-        .ok_or("任务不存在")?;
     let automatic = request.command_id.starts_with("task-continue-");
-    if let Err(reason) = capacity(item, &occupants, &config) {
-        return if automatic { Ok(item.clone()) } else { Err(reason) };
-    }
-    if let Some(reason) = wait_reason(item, &items) {
-        return if automatic { Ok(item.clone()) } else { Err(reason) };
-    }
-    if automatic && (!scheduler_enabled_for(item, &config) || paused) {
-        return Ok(item.clone());
-    }
-    let key = role_policy(&item.draft);
-    let choice = if key != item.management.role_policy
-        || item.management.role.is_none()
-        || item
-            .draft
-            .automation
-            .as_ref()
-            .is_some_and(|policy| policy.role_mode != "auto")
-    {
-        Some(super::roles::choose(app, &item.draft, automatic).await?)
-    } else {
-        None
-    };
     let _gate = runtime.gate.lock().await;
     let store = app.store();
     let saving_request = request.clone();
     let unchanged = tokio::task::spawn_blocking(move || {
         let db = store.connection()?;
-        let tx = write_transaction(&db)?;
+        let tx = db.unchecked_transaction().map_err(error)?;
         if let Some(prior) = board::command_replay(&tx, &saving_request)? {
             return Ok(Some(prior));
         }
-        let mut current = board::command_current(&tx, &saving_request)?;
+        let current = board::command_current(&tx, &saving_request)?;
         let latest = settings_on(&tx)?;
         if let Err(reason) = capacity_on(&tx, &current, &latest) {
             return if automatic { Ok(Some(current)) } else { Err(reason) };
         }
-        if let Some(reason) = wait_reason(&current, &all_on(&tx)?) {
-            return if automatic { Ok(Some(current)) } else { Err(reason) };
+        if !dependencies_ready_on(&tx, &current)? {
+            return if automatic { Ok(Some(current)) } else { Err("等待前置任务验收".into()) };
         }
         if automatic && (!scheduler_enabled_for(&current, &latest) || execution_paused_on(&tx, &current)?) {
             return Ok(Some(current));
-        }
-        if let Some(choice) = choice {
-            current.management.role = Some(choice);
-            current.management.role_policy = key;
-            write_on(&tx, &current)?;
         }
         tx.commit().map_err(error)?;
         Ok(None)
@@ -1191,6 +1199,7 @@ async fn release_expired_workspaces(app: &Host) -> Result<Option<u64>, String> {
                         action: "release".into(),
                         note: None,
                         before_id: None,
+                        place: false,
                         run_id: item.run_id.clone(),
                         draft: None,
                     };
@@ -1306,7 +1315,7 @@ pub(super) async fn reconcile(app: &Host) -> Result<(), String> {
         .map_err(error)?;
         drop(_gate);
         match result {
-            Ok(true) => changed(app),
+            Ok(true) => publish_item_changed(app, &item.id),
             Ok(false) => {}
             Err(reason) => eprintln!("任务成果保存失败：{reason}"),
         }
@@ -1321,13 +1330,13 @@ pub(super) async fn reconcile(app: &Host) -> Result<(), String> {
         return Ok(());
     }
     for item in &items {
-        if crate::team_task_projection::guard_start_on(&store.connection()?, &item.id).is_err() { continue; }
         if !scheduler_enabled_for(item, &config)
             || item.session_id.as_ref().is_some_and(|session| paused_sessions.contains(session))
             || wait_reason(item, &items).is_some()
         {
             continue;
         }
+        if crate::team_task_projection::guard_start_on(&store.connection()?, &item.id).is_err() { continue; }
         if item.stage.as_deref() == Some("review") {
             let reading_store = store.clone();
             let run = item.run_id.clone();
@@ -1365,6 +1374,7 @@ pub(super) async fn reconcile(app: &Host) -> Result<(), String> {
                             "继续原目标和未完成验收项，保留已完成工作，并报告验证结果。".into(),
                         ),
                         before_id: None,
+                        place: false,
                         run_id: item.run_id.clone(),
                         draft: None,
                     };
@@ -1499,6 +1509,7 @@ async fn notify(app: &Host, items: &[Item], config: &Settings) -> Result<(), Str
         let next = app.clone();
         let store = app.store();
         let channels = channels.clone();
+        let task_id = item.id.clone();
         let notice = crate::notifications::Notice {
             title: format!("Lumo · {} · {}", item.draft.title, locale.text(kind.0, kind.1)),
             text: format!(
@@ -1560,8 +1571,9 @@ async fn notify(app: &Host, items: &[Item], config: &Settings) -> Result<(), Str
             .await;
             if let Err(reason) = saved.map_err(error).and_then(|result| result) {
                 eprintln!("任务通知回执保存失败：{reason}");
+            } else {
+                publish_item_changed(&next, &task_id);
             }
-            changed(&next);
         });
     }
     Ok(())

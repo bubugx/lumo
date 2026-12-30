@@ -889,6 +889,8 @@ export function createRemote(
             i.executionWaiting,
             i.controlPending,
             i.notesUpdatedAt,
+            i.management?.nextRole?.id,
+            i.management?.nextRole?.version,
           ]),
           (hub.schedules || [])
             .slice(0, 100)
@@ -975,6 +977,7 @@ export function createRemote(
           "task_defaults_v1",
           "task_default_roles_v1",
           "task_global_automation_v1",
+          "task_board_placement_v1",
           "task_timeline_v1",
           "task_timeline_rich_v1",
           ...(isMobileRemoteChannel(channel) && allowsDesktopControl(pairedScope())

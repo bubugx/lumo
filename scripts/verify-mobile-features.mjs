@@ -61,6 +61,7 @@ const sessionSwitchOnly =
 const taskStatesOnly = process.argv.includes("--task-states-only");
 const languagesOnly = process.argv.includes("--languages-only");
 const appearanceOnly = process.argv.includes("--appearance-only");
+const mermaidOnly = process.argv.includes("--mermaid-only");
 const lumoOnly = process.argv.includes("--lumo-only");
 const messageStatusOnly = process.argv.includes("--message-status-only");
 const imagePipelineOnly = process.argv.includes("--image-pipeline-only");
@@ -180,6 +181,39 @@ globalThis.__mobileSmoke = {
 };
 const { dispatch, useHub, useTaskInbox } = await import(pathToFileURL(harnessPath));
 globalThis.__mobileSmoke.hub = useHub;
+const mermaidSource = `flowchart LR
+    A[群聊讨论] --> B[选中消息或线程]
+    B --> C[本机 Agent 整理任务]
+    C --> D[确认与指派]
+    D --> E[成员 Host 执行]
+    E --> F[群内交付成果]
+    F --> G[验收或返工]`;
+if (mermaidOnly) {
+  useHub.setState({
+    sessions: [
+      {
+        id: "mermaid-qa",
+        name: "移动端流程图验收",
+        agentId: "codex",
+        mode: "single",
+        status: "completed",
+        created: Date.now(),
+        roleIds: [],
+        messages: [
+          {
+            id: "mermaid-reply",
+            role: "assistant",
+            time: Date.now(),
+            status: "completed",
+            blocks: [
+              { id: "diagram", type: "text", text: "```mermaid\n" + mermaidSource + "\n```" },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+}
 if (sharesOnly) {
   globalThis.__mobileSmoke.shareRequest = async ({ action, id, payload }) => {
     const response = await fetch(origin + "/v1/shares" + (id ? "/" + id : ""), {
@@ -642,6 +676,30 @@ verification: try {
     await verifyMobileAppearance({ page, address, screenshots, engine });
     assert.deepEqual(errors, []);
     assert.deepEqual(alerts, []);
+    break verification;
+  }
+  if (mermaidOnly) {
+    const scripts = [];
+    page.on("request", (request) => {
+      if (request.resourceType() === "script") scripts.push(new URL(request.url()).pathname);
+    });
+    await page.goto(address + "/#/chat/mermaid-qa");
+    const diagram = page.getByRole("img", { name: "Mermaid 流程图", exact: true });
+    await diagram.waitFor();
+    assert.equal(await diagram.locator(".node").count(), 7);
+    assert.equal(await diagram.locator(".flowchart-link").count(), 6);
+    assert.equal(scripts.filter((path) => /\/mermaid-runtime-[^/]+\.js$/.test(path)).length, 1);
+    assert.equal(
+      scripts.some((path) => /\/flowDiagram-/.test(path)),
+      false,
+    );
+    await page.getByRole("button", { name: "查看流程图源码", exact: true }).click();
+    assert.equal(await page.locator("figure pre").textContent(), mermaidSource);
+    await page.getByRole("button", { name: "查看流程图", exact: true }).click();
+    await diagram.waitFor();
+    assert.deepEqual(errors, []);
+    assert.deepEqual(alerts, []);
+    console.log("PASS: mobile conversation renders the Mermaid flowchart from one runtime chunk");
     break verification;
   }
   await page.goto(sharesOnly ? address + "/#/chat/share-qa" : address);

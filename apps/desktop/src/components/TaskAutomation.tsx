@@ -120,10 +120,14 @@ export function TaskRoleFields({
   saving?: boolean;
 }) {
   const policy = draft.automation || defaultTaskAutomation(defaults, deviceId);
+  const { nextRole, role, rolePolicy } = item?.management || {};
+  const matchedRole =
+    nextRole?.name || (role?.id && !rolePolicy?.startsWith("specified:") ? role.name : undefined);
   const fields = (
     <TaskRoleControls
       policy={policy}
       deviceId={deviceId}
+      matchedRole={matchedRole}
       modeLabel={
         item ? translate("角色分配", "Role allocation") : translate("选择方式", "Selection method")
       }
@@ -154,6 +158,7 @@ type TaskRoleSelection = Pick<TaskAutomation, "roleMode" | "roleId">;
 function TaskRoleControls({
   policy,
   deviceId,
+  matchedRole,
   modeLabel,
   disabled,
   onChange,
@@ -162,6 +167,7 @@ function TaskRoleControls({
 }: {
   policy: TaskRoleSelection;
   deviceId?: string;
+  matchedRole?: string;
   modeLabel: string;
   disabled: boolean;
   onChange: (value: TaskRoleSelection) => void;
@@ -197,10 +203,12 @@ function TaskRoleControls({
         </div>
         {!global && policy.roleMode === "auto" && (
           <p className="inbox-muted">
-            {translate(
-              "系统按任务内容匹配角色。没有合适的角色时，使用所选执行器。",
-              "System matches roles based on task content. If no suitable role is available, use the selected executor.",
-            )}
+            {matchedRole
+              ? translate("后续轮次使用「{0}」。", "Later turns use {0}.", matchedRole)
+              : translate(
+                  "先用所选执行器启动。后台匹配到的角色用于后续轮次。",
+                  "Start with the selected executor and use the role matched in the background for later turns.",
+                )}
           </p>
         )}
       </div>
@@ -302,6 +310,9 @@ export function TaskAutomationToolbar({
   };
   const request = <T,>(method: string, args?: Record<string, unknown>) =>
     deviceId ? computerRequest<T>(deviceId, method, args || {}) : call<T>(method, args);
+  // The local store receives settings-specific host events. Paired computers
+  // expose their changes through the task centre version.
+  const remoteVersion = deviceId ? version : undefined;
   useEffect(() => {
     let active = true;
     const version = ++readVersion.current;
@@ -329,7 +340,7 @@ export function TaskAutomationToolbar({
     return () => {
       active = false;
     };
-  }, [deviceId, version]);
+  }, [deviceId, remoteVersion]);
   useEffect(() => {
     onSettings(settings);
   }, [settings]);
@@ -917,6 +928,7 @@ function TaskDefaultsSettingsDialog({
             ) : (
               <ModelPicker
                 variant="form"
+                warmAgents={false}
                 agent={localAgent}
                 session={{
                   profileId: draft.profileId,

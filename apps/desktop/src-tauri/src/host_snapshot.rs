@@ -7,7 +7,11 @@ use std::path::Path;
 
 const KEEP_EVENTS: u64 = 20_000;
 pub fn valid_workspace(snapshot: &Value) -> Result<(), String> {
-    if snapshot["version"] != 1
+    valid_workspace_version(snapshot, 1)
+}
+
+fn valid_workspace_version(snapshot: &Value, version: u64) -> Result<(), String> {
+    if snapshot["version"] != version
         || [
             "sessions",
             "workspaces",
@@ -80,6 +84,47 @@ pub fn load(file: &Path, store: &HostStore) -> Result<Value, String> {
 /// Public text and execution metadata are sufficient for memory and UI reads.
 pub fn load_compact(file: &Path, store: &HostStore) -> Result<Value,String> {
     load_profiled(file,store,None,|_,_|{}).map(|(snapshot,_)| snapshot)
+}
+
+/// Read-only under the save lock. Message bodies may still be page references.
+pub(crate) fn load_headers(file: &Path, store: &HostStore) -> Result<Value, String> {
+    let Some(index) = crate::workspace_history::verified_index(file)
+        .and_then(|index| rebase_index(store, index).ok())
+    else {
+        return load_compact(file, store);
+    };
+    crate::host_role_policy::publish(store, &index)?;
+    Ok(index)
+}
+
+pub(crate) fn rebase_index(store: &HostStore, mut index: Value) -> Result<Value, String> {
+    // Structural deltas touch session metadata and append new messages. They
+    // can be applied to the verified index without reading any history pages.
+    index["version"] = json!(1);
+    let (mut index, _) = crate::host_sessions::rebase_owned(store, index)?;
+    index["version"] = json!(2);
+    Ok(index)
+}
+
+#[cfg(test)]
+pub(crate) fn current_index(file: &Path, store: &HostStore) -> Option<Value> {
+    let index = crate::workspace_history::verified_index(file)?;
+    valid_workspace_version(&index, 2).ok()?;
+    store.validate_projection(&index).ok()?;
+    Some(index)
+}
+
+/// Admission and memory recall need the target conversation and shared settings.
+pub(crate) fn load_for_run(file: &Path, store: &HostStore, id: &str) -> Result<Value, String> {
+    let mut snapshot = load_headers(file, store)?;
+    if let Some(sessions) = snapshot.get_mut("sessions").and_then(Value::as_array_mut) {
+        sessions.retain(|session| session["id"] == id);
+    }
+    if snapshot["version"] == 2 {
+        crate::workspace_history::hydrate(file, &mut snapshot, None)?;
+        crate::transcript_payload::compact(file.parent().ok_or("会话目录不存在")?, &mut snapshot)?;
+    }
+    Ok(snapshot)
 }
 
 /// Authorize built-in computer calls from the latest validated workspace metadata.

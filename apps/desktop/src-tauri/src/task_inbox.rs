@@ -10,7 +10,7 @@ pub(crate) mod concierge;
 pub(crate) mod team_projection;
 mod projects;
 pub(crate) mod relocation;
-mod roles;
+pub(crate) mod roles;
 #[cfg(feature = "desktop")]
 pub(crate) mod summary;
 #[cfg(test)]
@@ -106,6 +106,8 @@ pub struct Item {
     pub stage: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub order_rebased: bool,
     #[serde(default)]
     pub clarification_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -522,6 +524,7 @@ fn submit_initial_with_permission_replay(
         truncated: false,
         stage: None,
         order: Some(-(now as i64)),
+        order_rebased: false,
         clarification_required: proposal.clarification_required,
         clarification_note: proposal.clarification_note,
         recorded_stage: None,
@@ -679,6 +682,9 @@ pub(crate) fn update_on(
                 automation::validate_policy(policy)?;
             }
             automation::validate_policy_references(tx, id, next.automation.as_ref())?;
+            if automation::role_policy(&item.draft) != automation::role_policy(&next) {
+                item.management.next_role = None;
+            }
             item.draft.automation = next.automation;
             item.management.error = None;
         }
@@ -753,6 +759,21 @@ pub(crate) fn changed(app: &Host) {
     let _ = app.emit("task-inbox-changed", ());
     #[cfg(not(feature = "desktop"))]
     app.queue().changed.notify_waiters();
+}
+
+fn item_changed(app: &Host, id: &str) {
+    scheduling_changed(app);
+    publish_item_changed(app, id);
+}
+
+fn publish_item_changed(app: &Host, id: &str) {
+    #[cfg(feature = "desktop")]
+    let _ = app.emit("task-inbox-item-changed", id);
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = id;
+        app.queue().changed.notify_waiters();
+    }
 }
 pub(crate) fn tools() -> Vec<Value> {
     vec![json!({
@@ -998,11 +1019,16 @@ pub async fn task_inbox_update(
     draft: Option<Draft>,
 ) -> Result<Item, String> {
     let store = app.store();
+    let update_existing = ["edit", "ready", "policy"].contains(&action.as_str());
     let item =
         tokio::task::spawn_blocking(move || update(&store, &id, revision, &action, draft))
             .await
             .map_err(error)??;
-    changed(&app);
+    if update_existing {
+        item_changed(&app, &item.id);
+    } else {
+        changed(&app);
+    }
     Ok(item)
 }
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1017,6 +1043,11 @@ pub async fn task_inbox_start(
 
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn task_inbox_action(app: Host, request: board::Action) -> Result<Item, String> {
+    if matches!(request.action.as_str(), "clarify" | "ready" | "record-review" | "mark-review" | "mark-done" | "accept" | "reorder") {
+        // The board checks ownership, revision and placement inside its write
+        // transaction. These operations can commit during execution preparation.
+        return board::task_inbox_action(app, request).await;
+    }
     crate::team_task_projection::guard_user_action(&app.store(), &request.id, &request.action)?;
     if ["archive", "unarchive", "release", "restore-workspace", "enable-auto", "pause-auto", "queue", "request-cleanup", "cancel-cleanup"].contains(&request.action.as_str()) {
         return automation::manage(&app, request).await;

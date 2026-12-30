@@ -226,7 +226,7 @@ fn snapshot_on(
         "device":device(file),
         "capabilities":["workbench_conversations_v1","message_history","attachments","session_management",
             "project_browser","composer_catalog","send_receipt","session_cache","workspace_files_v1","task_checkpoints_v1","lumo","task_inbox_v1","task_center","schedule_external_notifications_v1","task_global_automation_v1","task_default_permission_v1","message_artifacts","artifact_pages",
-            "task_defaults_v1","task_default_roles_v1","provider_instances","session_agent","session_reasoning","session_permission","session_mode"]});
+            "task_defaults_v1","task_default_roles_v1","task_board_placement_v1","provider_instances","session_agent","session_reasoning","session_permission","session_mode"]});
     if crate::server_workflows::enabled(&snapshot) {
         view["capabilities"].as_array_mut().unwrap().push(json!("server_workflows_v1"));
     }

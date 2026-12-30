@@ -191,9 +191,10 @@ impl Server {
 
     async fn launch(self: &Arc<Self>, request: RunRequest) -> Result<(), String> {
         let owner = self.clone();
-        let (mut request, project_roots) = tokio::task::spawn_blocking(move || {
+        let (mut request, project_roots, snapshot) = tokio::task::spawn_blocking(move || {
             let _save = owner.save.blocking_lock();
-            let snapshot = host_snapshot::load_compact(&owner.file, &owner.store)?;
+            let snapshot = host_snapshot::load_for_run(&owner.file, &owner.store, &request.session_id)?;
+            drop(_save);
             let mut request = request;
             crate::task_inbox::concierge::runtime::prepare(&owner.store, &snapshot, &mut request)?;
             let mut project_roots = Vec::new();
@@ -211,7 +212,7 @@ impl Server {
                     }
                 }
             }
-            Ok::<_, String>((request, project_roots))
+            Ok::<_, String>((request, project_roots, snapshot))
         }).await.map_err(|error| error.to_string())??;
         let permit = self.installations.use_cli(&request.agent.id)?;
         let (activity, native_context) =
@@ -231,12 +232,8 @@ impl Server {
         if request.agent.protocol != "a2a" {
             let owner = self.clone();
             request = tokio::task::spawn_blocking(move || {
-                let snapshot = {
-                    let _save = owner.save.blocking_lock();
-                    host_snapshot::load_compact(&owner.file,&owner.store)
-                };
-                if let Err(reason) = snapshot.and_then(|snapshot|
-                    crate::memory::prepare_with_host(&owner.root,&owner.store,&mut request,snapshot))
+                if let Err(reason) =
+                    crate::memory::prepare_with_host(&owner.root,&owner.store,&mut request,snapshot)
                 {
                     eprintln!("任务记忆暂不可用：{reason}");
                 }
@@ -397,9 +394,8 @@ impl Server {
             if host_authority::owner(&db, &request.run_id)?.is_some() {
                 return Err("此任务需要原工作台的授权策略".into());
             }
-            let snapshot = host_snapshot::load_compact(&owner.file, &owner.store)?;
             if request.agent.protocol == "a2a"
-                && !snapshot["agents"]
+                && !host_snapshot::load_headers(&owner.file, &owner.store)?["agents"]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -758,7 +754,7 @@ async fn serve(server: Arc<Server>, root: &Path) -> Result<(), String> {
     let notifications = tokio::spawn(crate::server_remote::workbench::schedules::notify_runs(server.clone()));
     let workflows = tokio::spawn(crate::server_workflows::run(server.clone()));
     let owner = server.clone();
-    let rpc = host_transport::serve(listener, endpoint, move |method, args| {
+    let rpc = host_transport::serve(listener, endpoint, &server.diagnostics, move |method, args| {
         owner.clone().request(method, args)
     });
     #[cfg(unix)]
@@ -790,6 +786,114 @@ async fn serve(server: Arc<Server>, root: &Path) -> Result<(), String> {
 mod task_defaults_tests {
     use super::*;
     use crate::task_inbox::{self, automation, defaults};
+
+    #[tokio::test]
+    async fn task_executes_before_background_role_match_and_uses_the_match_on_rework() {
+        use std::time::Duration;
+        use tokio::time::{sleep, timeout};
+
+        let root = crate::data_paths::scratch(&format!("task-start-{}", uuid::Uuid::new_v4())).unwrap();
+        let probe_log = root.path().join("matches.txt");
+        let agent_fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agent.py");
+        crate::storage::save(&root.path().join("workspace.json"), &json!({
+            "version":1,"hostEventCursor":0,"sessions":[],"profiles":[],"roles":[
+                {"id":"reviewer","name":"Fixture reviewer","agentId":"specialist","identity":"FIXTURE_ROLE_INSTRUCTIONS","nativeModel":"specialist-model"}
+            ],"agents":[{
+                "id":"fixture","name":"Fixture","command":"python3","protocol":"codex",
+                "args":[agent_fixture,"codex","task-role-background"],
+                "env":{"LUMO_QA_ROLE_EVENTS":probe_log}
+            },{
+                "id":"specialist","name":"Specialist","command":"python3","protocol":"codex",
+                "args":[agent_fixture,"codex","task-role-background"],
+                "env":{"LUMO_QA_ROLE_EVENTS":probe_log}
+            }],"workspaces":[],"resources":[],"plugins":[]
+        })).unwrap();
+        let server = Arc::new(Server::open(root.path()).unwrap());
+        let submit = |title: &str| {
+            task_inbox::task_inbox_submit(server.clone(), serde_json::from_value(json!({
+                "idempotencyKey":title,"draft":{
+                    "title":title,"instruction":"Deliver a short result","agentId":"fixture",
+                    "permissionMode":"full","automation":{"roleMode":"auto"}
+                }
+            })).unwrap())
+        };
+        let task = submit("slow role").await.unwrap();
+        let (first, second) = timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                task_inbox::task_inbox_start(server.clone(), task.id.clone(), task.revision, task.draft.clone()),
+                task_inbox::task_inbox_start(server.clone(), task.id.clone(), task.revision, task.draft),
+            )
+        }).await.expect("task start completes while the matcher waits for release");
+        let first = first.unwrap();
+        let second = second.unwrap();
+        assert!(first.run_id.is_some());
+        assert_eq!(first.run_id, second.run_id);
+        assert_eq!(first.stage.as_deref(), Some("running"));
+        assert!(first.management.role.is_none());
+        let wait_for = |predicate: fn(&task_inbox::Item) -> bool| {
+            let server = server.clone();
+            let id = task.id.clone();
+            async move { timeout(Duration::from_secs(12), async {
+                loop {
+                    let item = task_inbox::task_inbox_get(server.clone(), id.clone(), None).await.unwrap();
+                    if predicate(&item) {
+                        break item;
+                    }
+                    sleep(Duration::from_millis(15)).await;
+                }
+            }).await.expect("task reached the expected state") }
+        };
+        let job = |item: &task_inbox::Item| -> Value {
+            let raw: String = server.store.connection().unwrap().query_row(
+                "SELECT document FROM host_queue_jobs WHERE json_extract(document,'$.request.runId')=?1",
+                [item.run_id.as_deref()], |row| row.get(0),
+            ).unwrap();
+            serde_json::from_str(&raw).unwrap()
+        };
+        let review = wait_for(|item| item.stage.as_deref() == Some("review")).await;
+        assert!(review.management.role.is_none());
+        let first_job = job(&review);
+        assert_eq!(first_job["request"]["agent"]["id"], "fixture");
+        assert!(first_job["assistant"]["roleId"].is_null());
+        tokio::fs::write(root.path().join("release-slow role"), "").await.unwrap();
+        let matched = wait_for(|item| item.management.next_role.as_ref().is_some_and(|role| role.id.as_deref() == Some("reviewer"))).await;
+        assert_eq!(matched.revision, review.revision);
+        assert_eq!(matched.run_id, review.run_id);
+        assert_eq!(matched.stage.as_deref(), Some("review"));
+        assert!(matched.management.role.is_none());
+        assert_eq!(job(&matched), first_job);
+
+        let rework = task_inbox::task_inbox_action(
+            server.clone(), serde_json::from_value(json!({
+                "id":review.id,"revision":review.revision,"runId":review.run_id,
+                "action":"rework","commandId":"use-background-role","note":"Verify the result again"
+            })).unwrap(),
+        ).await.unwrap();
+        assert_ne!(rework.run_id, review.run_id);
+        assert_eq!(rework.session_id, review.session_id);
+        assert_eq!(rework.management.role.as_ref().and_then(|role| role.id.as_deref()), Some("reviewer"));
+        assert!(rework.management.next_role.is_none());
+        let next_job = job(&rework);
+        assert_eq!(next_job["request"]["agent"]["id"], "specialist");
+        assert_eq!(next_job["request"]["nativeModel"], "specialist-model");
+        assert_eq!(next_job["request"]["permissionMode"], "full");
+        assert_eq!(next_job["assistant"]["roleId"], "reviewer");
+        assert!(next_job["request"]["instructions"].as_str().unwrap().contains("FIXTURE_ROLE_INSTRUCTIONS"));
+
+        let review = wait_for(|item| item.stage.as_deref() == Some("review")).await;
+        assert_eq!(review.run_id, rework.run_id);
+        let automation = server.task_automation();
+        let _scheduler = automation.gate.lock().await;
+        let _save = server.save.lock().await;
+        let completed = timeout(Duration::from_secs(2), task_inbox::task_inbox_action(
+            server.clone(), serde_json::from_value(json!({
+                "id":review.id,"revision":review.revision,"runId":review.run_id,
+                "action":"accept","place":true,"commandId":"accept-while-saving"
+            })).unwrap(),
+        )).await.expect("board acceptance commits while scheduling and workspace saves are locked").unwrap();
+        assert_eq!(completed.stage.as_deref(), Some("done"));
+        assert_eq!(std::fs::read_to_string(probe_log).unwrap(), "slow role\n");
+    }
 
     #[tokio::test]
     async fn tasks_with_no_execution_overrides_use_all_defaults_in_the_scheduler() {

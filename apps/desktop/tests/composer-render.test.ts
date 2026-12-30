@@ -44,6 +44,55 @@ test("committed drafts do not reconfigure the editor and external replacements s
   }
 });
 
+test("a replacement cancels a pending composition completion and allows subsequent IME input", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  let replaceDraft: (value: string) => void;
+  const change = vi.fn();
+  function Composer() {
+    const [draft, setDraft] = useState("");
+    replaceDraft = setDraft;
+    return createElement(RichEditor, {
+      value: draft,
+      onChange: (value) => {
+        change(value);
+        setDraft(value);
+      },
+      onSubmit: () => {},
+      placeholder: "任务",
+    });
+  }
+  try {
+    await act(async () => root.render(createElement(Composer)));
+    const view = container.querySelector('[role="textbox"]') as HTMLElement & { editor: Editor };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => {
+      view.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      view.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      replaceDraft("恢复的任务");
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(10));
+    vi.useRealTimers();
+    expect(view.textContent).toBe("恢复的任务");
+    expect(change).not.toHaveBeenCalled();
+    await act(async () => {
+      view.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      view.editor.commands.insertContentAt(view.editor.state.doc.content.size - 1, "中文");
+      view.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "中文" }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(view.textContent).toBe("恢复的任务中文");
+    expect(change).toHaveBeenLastCalledWith("恢复的任务中文");
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    container.remove();
+  }
+});
+
 test("formatted records reopen as paragraphs and lists and submit with modified Enter", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");

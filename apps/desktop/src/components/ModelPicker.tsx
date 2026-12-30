@@ -80,6 +80,7 @@ function LocalModelPicker({
   catalog,
   showReasoning = true,
   showCustomProfiles = true,
+  warmAgents = true,
   agentId = agent?.id,
 }: {
   agent?: Agent;
@@ -91,6 +92,7 @@ function LocalModelPicker({
   inherited?: ModelSelection;
   showReasoning?: boolean;
   showCustomProfiles?: boolean;
+  warmAgents?: boolean;
   catalog?: {
     models: AgentModel[];
     reasoningEfforts?: ReasoningEffort[];
@@ -151,10 +153,12 @@ function LocalModelPicker({
   const loading = catalog?.loading ?? (!accountError && local.key === key && !!local.loading);
   const error = catalog?.error ?? (accountError || (local.key === key ? local.error : ""));
   const installedKey = JSON.stringify(
-    s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed)),
+    warmAgents
+      ? s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed))
+      : [],
   );
   useEffect(() => {
-    if (!desktop || suppliedCatalog) return;
+    if (!desktop || suppliedCatalog || !warmAgents) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
       // Warm installed adapters without starting model turns. Limit concurrency
@@ -168,7 +172,7 @@ function LocalModelPicker({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [installedKey, cwd, suppliedCatalog]);
+  }, [installedKey, cwd, suppliedCatalog, warmAgents]);
   useEffect(() => {
     if (suppliedCatalog || !agent || !desktop || accountError) return;
     let alive = true;

@@ -284,6 +284,22 @@ for line in sys.stdin:
             reply(v,{'turn':{'id':'turn1'}})
         elif method=='session/send':reply(v,{})
         else:prompt_id=v['id']
+        if mode == 'task-role-background':
+            prompt = ''.join(part.get('text', '') for part in v['params'].get('input', []))
+            if prompt.startswith('{"objective"'):
+                from pathlib import Path
+                task = json.loads(prompt)['task']
+                with open(os.environ['LUMO_QA_ROLE_EVENTS'], 'a') as log:
+                    log.write(task + '\n')
+                release = Path(os.environ['LUMO_QA_ROLE_EVENTS']).with_name('release-' + task)
+                for _ in range(1500):
+                    if release.exists():
+                        break
+                    time.sleep(0.02)
+                notify('item/agentMessage/delta', {
+                    'itemId':'role-answer', 'delta':json.dumps({'roleId':'reviewer','reason':'fixture match'})})
+                notify('turn/completed',{'turn':{'id':'turn1','status':'completed'}})
+                continue
         if mode=='crash':sys.exit(9)
         if mode=='cancel':continue
         if mode.startswith('deveco-'):

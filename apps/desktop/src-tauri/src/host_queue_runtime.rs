@@ -194,6 +194,7 @@ enum Step {
     Paused(Vec<StoredEvent>),
     Removed(Vec<StoredEvent>),
     Launch(Job, Vec<StoredEvent>),
+    ValidatePlugin,
 }
 fn claim_candidate(db: &rusqlite::Connection, session: &str) -> Result<Result<String, Step>, String> {
     let (paused, own_active, agent_active): (bool, bool, bool) = db.query_row(
@@ -233,13 +234,13 @@ fn claim_candidate(db: &rusqlite::Connection, session: &str) -> Result<Result<St
 }
 #[cfg(test)]
 fn claim_next(store: &HostStore, session: &str) -> Result<Step, String> {
-    claim_next_for_workspace(store, session, std::path::Path::new(""))
+    claim_next_for_workspace(store, session, Some(std::path::Path::new("")))
 }
 
 fn claim_next_for_workspace(
     store: &HostStore,
     session: &str,
-    workspace_file: &std::path::Path,
+    workspace_file: Option<&std::path::Path>,
 ) -> Result<Step, String> {
     let mut db = store.connection()?;
     // Checking an active or idle queue only needs WAL reads. Recheck readiness
@@ -261,11 +262,15 @@ fn claim_next_for_workspace(
     if !crate::task_inbox::automation::can_claim_on(&tx, session)? { return Ok(Step::Wait); }
     let mut next = job(&tx, &id)?;
     let push = &next.entry.message["pluginPush"];
-    let revoked = push["mode"] == "wake"
-        && match push["pluginId"].as_str() {
-            Some(plugin) => !crate::task_inbox::concierge::plugin_push::wake_allowed(workspace_file, plugin)?,
+    let revoked = if push["mode"] == "wake" {
+        let Some(file) = workspace_file else { return Ok(Step::ValidatePlugin); };
+        match push["pluginId"].as_str() {
+            Some(plugin) => !crate::task_inbox::concierge::plugin_push::wake_allowed(file, plugin)?,
             _ => true,
-        };
+        }
+    } else {
+        false
+    };
     let revoked = revoked || crate::task_inbox::concierge::runtime::closed_run(&tx, &next.spec.request.run_id)?.is_some();
     if revoked {
         let (_, records) = crate::host_queue::mutate_on(
@@ -866,6 +871,7 @@ async fn drive(app: &Host, session: &str) -> Result<bool, String> {
                 .await
                 .map_err(database)??;
             if let Some(outcome) = outcome {
+                let finishing = Instant::now();
                 capture_files(
                     app,
                     &store,
@@ -884,6 +890,7 @@ async fn drive(app: &Host, session: &str) -> Result<bool, String> {
                         .await
                         .map_err(database)??;
                 host_execution::publish(app, records);
+                app.diagnostics().phase("queue_finalize_turn", finishing);
             } else if value.baseline.is_some() {
                 if let std::collections::hash_map::Entry::Vacant(slot) =
                     file_samples.entry(value.entry.message_id.clone())
@@ -900,14 +907,26 @@ async fn drive(app: &Host, session: &str) -> Result<bool, String> {
         // Share task capacity checks with launches that bypass the queue.
         let automation = app.task_automation();
         let admission = automation.gate.lock().await;
-        let save = app.save_mutex();
-        let file = app.workspace_file();
+        let started = Instant::now();
         let next = tokio::task::spawn_blocking(move || {
-            let _save = save.blocking_lock();
-            retry_storage(|| claim_next_for_workspace(&db, &key, &file))
+            retry_storage(|| claim_next_for_workspace(&db, &key, None))
         })
             .await
             .map_err(database)?;
+        let next = if matches!(next, Ok(Step::ValidatePlugin)) {
+            // Only a plugin wake checks permissions in the workspace file.
+            // It revalidates the current queue candidate after taking the lock.
+            let save = app.save_mutex().lock_owned().await;
+            let file = app.workspace_file();
+            let db = store.clone();
+            let key = session.to_owned();
+            tokio::task::spawn_blocking(move || {
+                let _save = save;
+                retry_storage(|| claim_next_for_workspace(&db, &key, Some(&file)))
+            }).await.map_err(database)?
+        } else {
+            next
+        };
         drop(admission);
         let next = match next {
             Ok(step) => {
@@ -928,6 +947,7 @@ async fn drive(app: &Host, session: &str) -> Result<bool, String> {
             Err(error) => return Err(format!("claim|{error}")),
         };
         let due = match next {
+            Step::ValidatePlugin => unreachable!("plugin claim already checked the workspace"),
             Step::Idle => return Ok(true),
             Step::Paused(records) => {
                 host_execution::publish(app, records);
@@ -940,6 +960,7 @@ async fn drive(app: &Host, session: &str) -> Result<bool, String> {
             Step::Wait => None,
             Step::WaitUntil(due) => Some(due),
             Step::Launch(mut value, records) => {
+                app.diagnostics().phase("queue_claim", started);
                 host_execution::publish(app, records);
                 let watch = Watch::new(value.spec.request.cwd.clone()).await;
                 value.baseline = crate::git_change_baseline(value.spec.request.cwd.clone())
@@ -962,8 +983,10 @@ async fn drive(app: &Host, session: &str) -> Result<bool, String> {
                 .await
                 .map_err(database)??;
                 let run = value.spec.request.run_id.clone();
-                app.run(value.spec.request)
-                    .await
+                let launching = Instant::now();
+                let result = app.run(value.spec.request).await;
+                app.diagnostics().outcome("queue_launch_executor", launching, result.is_ok());
+                result
                     // Admission can fail before run_agent creates a receipt.
                     // Release the queue intent and pause via fail_worker;
                     // otherwise this unlaunched turn occupies a slot forever.
@@ -979,6 +1002,8 @@ async fn drive(app: &Host, session: &str) -> Result<bool, String> {
                 .map_err(database)??;
                 if stopped {
                     let _ = app.stop(run).await;
+                } else {
+                    crate::task_inbox::roles::match_after_launch(app, session, &run);
                 }
                 continue;
             }
@@ -1470,7 +1495,7 @@ mod tests {
                 message: json!({"id":"plugin","role":"user","blocks":[{"id":"body","type":"text","text":"检查构建结果"}],"pluginPush":{"mode":"wake","pluginId":"example.plugin"}}),
                 spec: spec("plugin"),
             }).unwrap();
-            assert!(matches!(claim_next_for_workspace(&f.store, "s", &file).unwrap(), Step::Paused(_)));
+            assert!(matches!(claim_next_for_workspace(&f.store, "s", Some(&file)).unwrap(), Step::Paused(_)));
             let edited = mutate(&f.store, "edit-plugin", "s", Mutation::Edit {
                 message_id: "plugin".into(),
                 revision: 0,
@@ -1482,12 +1507,16 @@ mod tests {
             crate::storage::save(&file, &snapshot(allow, enabled, permission)).unwrap();
             control(&f.store, "resume-plugin", "s", "resume", Some("plugin"), Some(0)).unwrap();
 
-            let result = claim_next_for_workspace(&f.store, "s", &file).unwrap();
+            assert!(matches!(
+                claim_next_for_workspace(&f.store, "s", None).unwrap(),
+                Step::ValidatePlugin
+            ));
+            let result = claim_next_for_workspace(&f.store, "s", Some(&file)).unwrap();
             if allow && enabled && permission {
                 assert!(matches!(result, Step::Launch(job, _) if job.entry.message_id == "plugin"));
             } else {
                 assert!(matches!(result, Step::Removed(events) if events.iter().any(|e| e.kind == "queue.removed")));
-                let result = claim_next_for_workspace(&f.store, "s", &file).unwrap();
+                let result = claim_next_for_workspace(&f.store, "s", Some(&file)).unwrap();
                 assert!(matches!(result, Step::Launch(job, _) if job.entry.message_id == "user-request"));
             }
         }

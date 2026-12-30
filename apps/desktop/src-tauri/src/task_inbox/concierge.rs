@@ -730,6 +730,7 @@ mod tests {
                 action: "accept".into(),
                 note: None,
                 before_id: None,
+                place: false,
                 run_id: review.run_id.clone(),
                 draft: None,
             },

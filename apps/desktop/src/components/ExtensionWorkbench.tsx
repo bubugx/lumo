@@ -80,6 +80,7 @@ export function ExtensionWorkbench({
   active,
   shown,
   allowActivation,
+  warmGitLens,
   getLocation,
   onStateChange,
   onPrepared,
@@ -101,6 +102,7 @@ export function ExtensionWorkbench({
   active: boolean;
   shown: boolean;
   allowActivation: boolean;
+  warmGitLens: boolean;
   getLocation: (path: string) => CodeEditorLocation | undefined;
   onStateChange: (state: ExtensionEditorState) => void;
   onPrepared: (connection: { id: string; document: string } | undefined) => void;
@@ -153,6 +155,7 @@ export function ExtensionWorkbench({
     dock,
   });
   const acceptActive = useRef(false);
+  const warmedGitLensHost = useRef<string>(undefined);
   current.current = {
     tab,
     visible,
@@ -470,7 +473,7 @@ export function ExtensionWorkbench({
             ) {
               await execute("preview", { path: requested.path });
             }
-          } else if (panel && !current.current.shown) {
+          } else if (panel && !dock?.inlineSidebar && !current.current.shown) {
             const restored = await execute<{ active?: string }>("clear");
             if (restored.active)
               useToolDock
@@ -482,7 +485,12 @@ export function ExtensionWorkbench({
         const switchingSidebar = !!panel && !!appliedPanel.current && !frozenFrame.current;
         if (dock) {
           if (panel !== appliedPanel.current) {
-            if (appliedPanel.current && current.current.shown && !dock.inlineSidebar) {
+            if (
+              appliedPanel.current &&
+              appliedPanel.current !== "gitlens" &&
+              current.current.shown &&
+              !dock.inlineSidebar
+            ) {
               const width = await call<number | null>("editor_extensions_sidebar", { id });
               if (!valid) return;
               if (width) flushSync(() => onSidebarWidth(width));
@@ -652,6 +660,23 @@ export function ExtensionWorkbench({
     onSidebarWidth,
     handoffObstructed,
   ]);
+
+  useEffect(() => {
+    if (!warmGitLens || panel || phase !== "ready" || warmedGitLensHost.current === id) return;
+    let valid = true;
+    navigation.current = navigation.current
+      .then(async () => {
+        if (!valid || appliedPanel.current) return;
+        warmedGitLensHost.current = id;
+        await editorAction(id, "gitlens", { prepare: true });
+      })
+      .catch(() => {
+        // The explicit open can retry and report any error in the panel.
+      });
+    return () => {
+      valid = false;
+    };
+  }, [id, phase, warmGitLens, panel]);
 
   useEffect(() => {
     if (phase === "ready" || !frozenFrame.current) return;

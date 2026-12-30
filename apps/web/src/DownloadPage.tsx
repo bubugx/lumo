@@ -38,7 +38,7 @@ export default function DownloadPage({ mobileOnly = false }) {
   const previewRequested = !mobileOnly && searchParams.get("channel") === "beta";
   const [release, setRelease] = useState(null);
   const [previewRelease, setPreviewRelease] = useState(null);
-  const preview = previewRequested && previewRelease?.length !== 0;
+  const preview = previewRequested && previewRelease !== undefined && previewRelease?.length !== 0;
   const [loadError, setLoadError] = useState(false);
   useEffect(() => {
     let active = true;
@@ -75,7 +75,9 @@ export default function DownloadPage({ mobileOnly = false }) {
     if (!mobileOnly)
       load("preview")
         .then(setPreviewRelease)
-        .catch(() => setPreviewRelease([]));
+        .catch((error) => {
+          if (error.name !== "AbortError") setPreviewRelease(undefined);
+        });
     return () => controller.abort();
   }, [mobileOnly]);
   useEffect(() => {

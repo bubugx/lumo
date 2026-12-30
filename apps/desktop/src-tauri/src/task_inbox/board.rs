@@ -14,6 +14,8 @@ pub struct Action {
     pub note: Option<String>,
     #[serde(default)]
     pub before_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub place: bool,
     #[serde(default)]
     pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,8 +115,17 @@ pub(super) fn project_on(db: &Connection, item: &mut Item) -> Result<(), String>
         if let Some(session) = item.session_id.as_deref() {
             // Include turns sent directly in the embedded conversation. The
             // latest actual run, not the original proposal's message, owns review.
-            let newest:Option<(String,String)>=db.query_row("SELECT command_id,status FROM host_commands WHERE session_id=?1 AND kind='agent.run' ORDER BY created_at DESC,rowid DESC LIMIT 1",[session],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(error)?;
-            let queued:Option<(String,String)>=db.query_row("SELECT COALESCE(j.run_id,json_extract(j.document,'$.request.runId')),q.status FROM host_queue q JOIN host_queue_jobs j USING(message_id) WHERE q.session_id=?1 ORDER BY q.position DESC LIMIT 1",[session],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(error)?;
+            let newest: Option<(String, String, i64)> = db.query_row(
+                "SELECT command_id,status,created_at FROM host_commands
+                 WHERE session_id=?1 AND kind='agent.run' ORDER BY created_at DESC,rowid DESC LIMIT 1",
+                [session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            ).optional().map_err(error)?;
+            let queued: Option<(String, String, i64, String)> = db.query_row(
+                "SELECT COALESCE(j.run_id,json_extract(j.document,'$.request.runId')),q.status,q.created_at,q.message_id
+                 FROM host_queue q JOIN host_queue_jobs j USING(message_id)
+                 WHERE q.session_id=?1 ORDER BY q.position DESC LIMIT 1",
+                [session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            ).optional().map_err(error)?;
             let chosen = match (newest, queued) {
                 (Some(run), Some(queue)) if run.0 == queue.0 => Some((
                     run.0,
@@ -132,15 +143,13 @@ pub(super) fn project_on(db: &Connection, item: &mut Item) -> Result<(), String>
                     Some((run.0, map_status(&run.1)))
                 }
                 (Some(run), Some(queue)) => {
-                    let queue_time:Option<i64>=db.query_row("SELECT created_at FROM host_queue WHERE session_id=?1 AND message_id=(SELECT message_id FROM host_queue_jobs WHERE COALESCE(run_id,json_extract(document,'$.request.runId'))=?2 LIMIT 1)",params![session,queue.0],|r|r.get(0)).optional().map_err(error)?;
-                    let run_time: i64 = db
-                        .query_row(
-                            "SELECT created_at FROM host_commands WHERE command_id=?1",
-                            [&run.0],
-                            |r| r.get(0),
-                        )
-                        .map_err(error)?;
-                    let queue_sequence:Option<i64>=db.query_row("SELECT MIN(e.sequence) FROM host_events e JOIN host_queue_jobs j ON json_extract(e.data,'$.entry.messageId')=j.message_id WHERE e.kind='queue.enqueued' AND COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=?1",[&queue.0],|r|r.get(0)).map_err(error)?;
+                    // The queue row already identifies both the message and the
+                    // conversation. Use the session index when finding its receipt.
+                    let queue_sequence: Option<i64> = db.query_row(
+                        "SELECT MIN(sequence) FROM host_events
+                         WHERE session_id=?1 AND kind='queue.enqueued' AND json_extract(data,'$.entry.messageId')=?2",
+                        params![session, queue.3], |r| r.get(0),
+                    ).map_err(error)?;
                     let run_sequence: Option<i64> = db
                         .query_row(
                             "SELECT MIN(sequence) FROM host_events WHERE command_id=?1",
@@ -150,16 +159,16 @@ pub(super) fn project_on(db: &Connection, item: &mut Item) -> Result<(), String>
                         .map_err(error)?;
                     let queue_newer = match (queue_sequence, run_sequence) {
                         (Some(queue), Some(run)) => queue > run,
-                        _ => queue_time.is_some_and(|at| at >= run_time),
+                        _ => queue.2 >= run.2,
                     };
                     if queue_newer {
-                        Some(queue)
+                        Some((queue.0, queue.1))
                     } else {
                         Some((run.0, map_status(&run.1)))
                     }
                 }
                 (Some(run), None) => Some((run.0, map_status(&run.1))),
-                (None, queue) => queue,
+                (None, queue) => queue.map(|(run, status, _, _)| (run, status)),
             };
             if let Some((run, status)) = chosen {
                 item.run_id = Some(run);
@@ -390,11 +399,36 @@ pub(super) fn apply_with_snapshot(store: &HostStore, request: &Action, snapshot:
 pub(super) fn apply_latest(store: &HostStore, request: &Action, snapshot: Option<Value>) -> Result<(Item, Vec<StoredEvent>), String> {
     let db = store.connection()?;
     let tx = write_transaction(&db)?;
+    crate::team_task_projection::guard_user_action_on(&tx, &request.id, &request.action)?;
     // Other native actors can publish a session after the snapshot is read.
     let snapshot = snapshot
         .map(|value| crate::host_sessions::rebase_owned_on(&tx, value).map(|(snapshot, _)| snapshot))
         .transpose()?;
     apply_on(tx, request, snapshot.as_ref())
+}
+
+pub(super) fn accept_team_review(
+    store: &HostStore,
+    item: &Item,
+    command_id: String,
+    feedback: String,
+) -> Result<Item, String> {
+    let request = Action {
+        id: item.id.clone(),
+        revision: item.revision,
+        command_id,
+        action: "accept".into(),
+        note: Some(feedback),
+        before_id: None,
+        place: false,
+        run_id: item.run_id.clone(),
+        draft: None,
+    };
+    let db = store.connection()?;
+    // The collaboration service already accepted this review. Apply its receipt
+    // through the normal board transaction without attempting a local review.
+    let tx = write_transaction(&db)?;
+    apply_on(tx, &request, None).map(|(item, _)| item)
 }
 
 fn apply_on(tx: Transaction<'_>, request: &Action, snapshot: Option<&Value>) -> Result<(Item, Vec<StoredEvent>), String> {
@@ -442,7 +476,6 @@ fn apply_on(tx: Transaction<'_>, request: &Action, snapshot: Option<&Value>) -> 
             item.stage = Some(stage.into());
             item.management.error = None;
             item.management.resumed_approval = None;
-            reorder_on(&tx, &mut item, request.before_id.as_deref())?;
         }
         "accept" if item.stage.as_deref() == Some("review") && !is_active_on(&tx, &item)? => {
             if item.recorded_stage.is_none() && request.run_id != item.run_id {
@@ -459,7 +492,7 @@ fn apply_on(tx: Transaction<'_>, request: &Action, snapshot: Option<&Value>) -> 
                 item.recorded_stage = Some("done".into())
             }
         }
-        "reorder" => reorder_on(&tx, &mut item, request.before_id.as_deref())?,
+        "reorder" => {}
         "stop" if item.state == "started" && !is_active_on(&tx, &item)? => {
             item.management.resumed_approval = None;
         }
@@ -480,54 +513,94 @@ fn apply_on(tx: Transaction<'_>, request: &Action, snapshot: Option<&Value>) -> 
         _ => return Err("任务状态已改变，此操作不可用".into()),
     }
     item.control_pending = None;
+    let reorder = request.action == "reorder";
+    let place = request.place && matches!(request.action.as_str(), "clarify" | "ready" | "accept" | "stop");
+    let rebase = if reorder || place || matches!(request.action.as_str(), "mark-review" | "mark-done") {
+        project_on(&tx, &mut item)?;
+        reorder_on(&tx, &mut item, request.before_id.as_deref(), reorder)?
+    } else {
+        false
+    };
     item.revision += 1;
     item.updated_at = host_store::now();
     write_on(&tx, &item)?;
     item = get_on(&tx, &item.id)?;
+    item.order_rebased = rebase;
     receipt(&tx, request, &item)?;
     tx.commit().map_err(error)?;
     Ok((item, vec![]))
 }
-fn reorder_on(tx: &Transaction<'_>, item: &mut Item, before: Option<&str>) -> Result<(), String> {
+fn reorder_on(tx: &Transaction<'_>, item: &mut Item, before: Option<&str>, strict: bool) -> Result<bool, String> {
     if before == Some(item.id.as_str()) {
-        return Ok(());
+        return Ok(false);
     }
-    let mut q=tx.prepare("SELECT id FROM task_inbox ORDER BY COALESCE(json_extract(document,'$.order'),-created_at),id").map_err(error)?;
-    let ids = q
-        .query_map([], |r| r.get::<_, String>(0))
-        .map_err(error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(error)?;
-    let mut peers = Vec::new();
-    for id in ids {
-        if id != item.id {
-            let other = get_on(tx, &id)?;
-            if other.stage == item.stage && other.state != "dismissed" {
-                peers.push(other)
+    let target = if let Some(id) = before {
+        let exists = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_inbox WHERE id=?1 AND state!='dismissed')",
+            [id], |row| row.get::<_, bool>(0)).map_err(error)?;
+        if exists && get_on(tx, id)?.stage == item.stage {
+            Some(id)
+        } else if strict {
+            return Err("目标任务不在同一状态列".into());
+        } else {
+            // The board can advance while a transition is in flight. Keep the
+            // committed transition and append if its original anchor moved.
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(order) = drop_order(tx, &item.id, target)? {
+        item.order = Some(order);
+        return Ok(false);
+    }
+    // Older clients wrote dense ranks. Leave gaps when a drop runs out of room
+    // and preserve the peer order and revisions during this one set-based write.
+    tx.execute(
+        "WITH ranks AS MATERIALIZED (
+            SELECT id,row_number() OVER (ORDER BY COALESCE(json_extract(document,'$.order'),-created_at),id)*?2 AS position
+            FROM task_inbox WHERE state!='dismissed' AND id!=?1
+        )
+        UPDATE task_inbox AS task SET document=json_set(task.document,'$.order',ranks.position)
+        FROM ranks WHERE task.id=ranks.id",
+        params![item.id, ORDER_STEP],
+    ).map_err(error)?;
+    item.order = Some(drop_order(tx, &item.id, target)?.ok_or("任务排序范围不可用")?);
+    Ok(true)
+}
+
+const ORDER_STEP: i64 = 1024;
+const JS_SAFE_ORDER: i64 = 9_007_199_254_740_991;
+
+fn drop_order(db: &Connection, id: &str, before: Option<&str>) -> Result<Option<i64>, String> {
+    let rank = "COALESCE(json_extract(document,'$.order'),-created_at)";
+    let order = if let Some(before) = before {
+        let right: i64 = db.query_row(
+            &format!("SELECT {rank} FROM task_inbox WHERE id=?1"), [before], |row| row.get(0),
+        ).map_err(error)?;
+        let left: Option<i64> = db.query_row(
+            &format!("SELECT {rank} FROM task_inbox WHERE {rank}<=?1 AND ({rank},id)<(?1,?2)
+                AND id!=?3 AND state!='dismissed' ORDER BY {rank} DESC,id DESC LIMIT 1"),
+            params![right,before,id], |row| row.get(0),
+        ).optional().map_err(error)?;
+        match left {
+            None => right.checked_sub(ORDER_STEP),
+            Some(left) => {
+                let middle = left.midpoint(right);
+                (middle > left && middle < right).then_some(middle)
             }
         }
-    }
-    let position = if let Some(id) = before {
-        peers
-            .iter()
-            .position(|p| p.id == id)
-            .ok_or("目标任务不在同一状态列")?
     } else {
-        peers.len()
-    };
-    peers.insert(position, item.clone());
-    for (index, mut peer) in peers.into_iter().enumerate() {
-        if peer.order == Some(index as i64) { continue; }
-        peer.order = Some(index as i64);
-        if peer.id == item.id {
-            item.order = peer.order
-        } else {
-            peer.revision += 1;
-            peer.updated_at = host_store::now();
-            write_on(tx, &peer)?
+        let last: Option<i64> = db.query_row(
+            &format!("SELECT {rank} FROM task_inbox WHERE id!=?1 AND state!='dismissed'
+                ORDER BY {rank} DESC,id DESC LIMIT 1"),
+            [id], |row| row.get(0),
+        ).optional().map_err(error)?;
+        match last {
+            Some(last) => last.checked_add(ORDER_STEP),
+            None => Some(0),
         }
-    }
-    Ok(())
+    };
+    Ok(order.filter(|order| (-JS_SAFE_ORDER..=JS_SAFE_ORDER).contains(order)))
 }
 pub(super) fn pause_for_control(
     store: &HostStore,
@@ -598,7 +671,7 @@ async fn stop_before_action(app: &Host, request: &Action) -> Result<(), String> 
     .await
     .map_err(error)??;
     crate::host_execution::publish(app, events);
-    changed(app);
+    item_changed(app, &item.id);
     let Some(session) = item.session_id else {
         return Ok(());
     };
@@ -647,7 +720,6 @@ pub(super) fn release_failed_control(store: &HostStore, request: &Action) -> Res
     tx.commit().map_err(error)
 }
 pub async fn task_inbox_action(app: Host, request: Action) -> Result<Item, String> {
-    let linking = request.action == "link-session";
     if request.action == "delete" {
         let store = app.store();
         let copy = request.clone();
@@ -683,14 +755,15 @@ pub async fn task_inbox_action(app: Host, request: Action) -> Result<Item, Strin
         let (file, store, save) = (app.workspace_file(), app.store(), app.save_mutex());
         let command = request.clone();
         tokio::task::spawn_blocking(move || {
+            if !["rework", "delete", "link-session"].contains(&command.action.as_str()) {
+                return apply_latest(&store, &command, None);
+            }
             let _lock = save.blocking_lock();
             if command.action == "rework" {
                 return dispatch::rework(&store, &file, &command);
             }
-            let snapshot = if ["delete", "link-session"].contains(&command.action.as_str()) {
-                Some(crate::host_snapshot::load_compact(&file, &store)?)
-            } else { None };
-            apply_latest(&store, &command, snapshot)
+            let snapshot = crate::host_snapshot::load_compact(&file, &store)?;
+            apply_latest(&store, &command, Some(snapshot))
         }).await.map_err(error)?
     }.await;
     let item = match result {
@@ -702,18 +775,22 @@ pub async fn task_inbox_action(app: Host, request: Action) -> Result<Item, Strin
                 tokio::task::spawn_blocking(move || release_failed_control(&store, &copy))
                     .await
                     .map_err(error)??;
-                changed(&app);
+                item_changed(&app, &request.id);
             }
             return Err(failure);
         }
     };
     let changed_task = request.action != "rework" || !item.1.is_empty();
     crate::host_execution::publish(&app, item.1);
-    if let Some(session) = item.0.session_id.as_ref().filter(|_| !linking) {
+    if let Some(session) = item.0.session_id.as_ref().filter(|_| request.action == "rework") {
         crate::host_queue_runtime::start(app.clone(), session.clone());
     }
     if changed_task {
-        changed(&app);
+        if request.action == "delete" || item.0.order_rebased {
+            changed(&app);
+        } else {
+            item_changed(&app, &item.0.id);
+        }
     }
     Ok(item.0)
 }

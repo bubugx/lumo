@@ -1229,7 +1229,8 @@ export function taskAutomationChecks(qa: QA) {
       const aPath = first.management!.workspace!.path;
       // Legacy clients may still submit this field; it must never block dispatch.
       await saveTaskAutomation({ ...(await settings()), maxWaiting: 1 });
-      const b = await create("B 在 A 等待时执行", "HOLD");
+      // Keep B active while the native screenshot is captured and settings are saved.
+      const b = await create("B 在 A 等待时执行", "HOLD 批量");
       await qa.until(async () => {
         const item = await get(b.id);
         return item.executionStatus === "running" && item;
@@ -1307,9 +1308,12 @@ export function taskAutomationChecks(qa: QA) {
     },
     async automationPolicies() {
       const selected = await create("自动匹配文档专家", "QUICK", { roleMode: "auto" });
-      const selectedDone = await waitStage(qa, selected.id, "review");
-      check(selectedDone.management?.role?.id === "qa-writer", "Automatic role was not applied");
-      check(selectedDone.management?.role?.version === 3, "Role version missing");
+      await waitStage(qa, selected.id, "review");
+      const selectedDone = await qa.until(async () => {
+        const item = await get(selected.id);
+        return item.management?.nextRole?.id === "qa-writer" && item;
+      }, "role match becomes available for follow-up turns");
+      check(selectedDone.management?.nextRole?.version === 3, "Role version missing");
       await saveTaskAutomation({ ...(await settings()), rules: "AUTOMATION_RULE_V3" });
       const revised = await taskInbox.review(
         await get(selected.id),
@@ -1408,19 +1412,21 @@ export function taskAutomationChecks(qa: QA) {
       check((await get(departing.id)).management?.attempt === 1, "Failed continuation was retried");
       useHub.getState().update({ roles });
       await syncHostProjection();
-      const paused = await create("角色选择期间暂停自动调度", "QUICK", { roleMode: "auto" });
+      const paused = await create("角色选择期间暂停自动调度", "HOLD", { roleMode: "auto" });
       await qa.until(() => qa.roleStarted(paused.title), "role selection is in flight");
+      const running = await waitStage(qa, paused.id, "running");
       await saveTaskAutomation({ ...(await settings()), enabled: false });
-      await sleep(2500);
-      const notStarted = await get(paused.id);
+      const waiting = await create("暂停全局调度后新任务留在队列", "QUICK");
+      const delivered = await waitStage(qa, paused.id, "review");
       check(
-        !notStarted.runId && !notStarted.management?.error,
-        "Pause during preparation started work or became a permanent failure",
+        delivered.runId === running.runId && delivered.management?.nextRole?.id === "qa-writer",
+        "Pausing scheduling interrupted a launched task or lost its background match",
       );
+      check(!(await get(waiting.id)).runId, "Pausing scheduling still dispatched a new task");
       await saveTaskAutomation({ ...(await settings()), enabled: true });
-      await waitStage(qa, paused.id, "review");
+      await waitStage(qa, waiting.id, "review");
       pass("自动 / 指定 / 无匹配回退 / 指定角色不可用四种真实执行策略");
-      pass("真实两轮接续、跨旧轮数上限完成五轮交付、接续失败隔离、准备期间暂停再自动恢复");
+      pass("真实两轮接续、跨旧轮数上限完成五轮交付、接续失败隔离、后台匹配期间暂停再自动恢复");
       return {
         checks: checks.slice(-2),
         selected: selected.id,

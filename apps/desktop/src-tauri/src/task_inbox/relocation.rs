@@ -43,7 +43,7 @@ pub(crate) fn reconcile(
         .chain(original.additional.iter())
         .map(removed)
         .collect::<Result<Vec<_>, _>>()?;
-    let snapshot = host_snapshot::load_compact(file, store)?;
+    let mut snapshot = host_snapshot::load_headers(file, store)?;
     let session = snapshot["sessions"]
         .as_array()
         .into_iter()
@@ -98,14 +98,19 @@ pub(crate) fn reconcile(
     item.revision += 1;
     item.updated_at = host_store::now();
     let tx = write_transaction(&db)?;
-    if get_on(&tx, &owner)?.revision != revision {
+    let current = get_on(&tx, &owner)?;
+    if current.revision != revision {
         return Err("任务目录更新期间状态已改变，请重试".into());
     }
+    item.order = current.order;
     let command = format!(
         "inbox.relocate.{}.{}",
         &host_store::fingerprint(&json!(session_id))[..32],
         item.revision
     );
+    // The relocation is a structural delta. Its commit validates the session
+    // list and never writes the transcript index as a full snapshot.
+    snapshot["version"] = json!(1);
     let committed =
         host_sessions::commit_relocation(&tx, &command, session_id, &snapshot, location)?;
     write_on(&tx, &item)?;

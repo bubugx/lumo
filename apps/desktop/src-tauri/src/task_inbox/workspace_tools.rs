@@ -57,6 +57,7 @@ pub(crate) async fn dispatch(app: &Host, args: &Value) -> Result<Value, String> 
         .into(),
         note: None,
         before_id: None,
+        place: false,
         run_id: None,
         draft: None,
     };
@@ -167,6 +168,7 @@ pub(super) fn drain_on(store: &HostStore, file: &Path, active: &[String]) -> Res
             action: "release".into(),
             note: None,
             before_id: None,
+            place: false,
             run_id: item.run_id.clone(),
             draft: None,
         };

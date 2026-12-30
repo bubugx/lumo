@@ -615,11 +615,12 @@ export const RichEditor = forwardRef<
             return false;
           },
           compositionend: (view, event) => {
+            if (!composing.current) return false;
             // WebKit may deliver its final DOM mutation after compositionend.
             // Keep parent snapshots out of the editor until that mutation settles.
             const committed = (event as CompositionEvent).data || compositionData.current;
             compositionTimer.current = setTimeout(() => {
-              if (view.isDestroyed) return;
+              if (view.isDestroyed || !composing.current) return;
               const end = view.state.selection.from,
                 start = Math.min(compositionStart.current, end);
               if (committed && /^[A-Za-z0-9._-]+$/.test(committed) && end > start) {
@@ -721,8 +722,12 @@ export const RichEditor = forwardRef<
       if (disabled) closeSuggestions();
     }, [editor, disabled]);
     useEffect(() => () => clearTimeout(compositionTimer.current), []);
-    useEffect(() => {
-      if (editor && value !== emitted.current && !composing.current) {
+    useLayoutEffect(() => {
+      if (editor && value !== emitted.current) {
+        // An external draft replaces the previous composition; a late IME
+        // completion must not overwrite the newly restored value.
+        clearTimeout(compositionTimer.current);
+        composing.current = false;
         emitted.current = value;
         editor.commands.setContent(formatting ? value : editorMarkdown(value), {
           contentType: "markdown",

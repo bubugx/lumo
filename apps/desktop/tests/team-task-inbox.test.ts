@@ -121,6 +121,20 @@ test("the team view keeps its shared identity and hides unrelated or paused reco
   expect(teamTaskInbox([], snapshot, false).rows).toEqual([]);
 });
 
+test("local execution moves the team card immediately while shared progress is pending", () => {
+  const ready = { ...teamTask, stage: "ready" } as const;
+  const queued = { ...local, stage: "running", executionStatus: "queued" } as const;
+  const beforeSync = { ...snapshot, tasks: [ready] };
+  expect(teamTaskInbox([queued], beforeSync, true).rows[0].stage).toBe("running");
+  expect(teamTaskInbox([queued], beforeSync, true, "team").rows[0].stage).toBe("running");
+  expect(teamTaskInbox([], beforeSync, true).rows[0].stage).toBe("ready");
+  expect(teamTaskNeedsAttention({ ...ready, stage: "clarify" }, "worker", queued)).toBe(false);
+  expect(
+    teamTaskInbox([queued], { ...beforeSync, tasks: [{ ...ready, stage: "done" }] }, true).rows[0]
+      .stage,
+  ).toBe("done");
+});
+
 test("offers and local delivery preparations belong to the assignee, submitted reviews to the reviewer", () => {
   const offered = { ...teamTask, stage: "offered" } as const;
   const review = { ...teamTask, stage: "review" } as const;

@@ -94,7 +94,17 @@ fn pinned_runs(db: &Connection, snapshot: &Value) -> Result<BTreeSet<String>, St
         .collect())
 }
 
+#[cfg(test)]
 fn prepare(store: &HostStore, snapshot: &Value, at: u64) -> Result<usize, String> {
+    prepare_guarded(store, snapshot, at, || Some(()))
+}
+
+fn prepare_guarded<G>(
+    store: &HostStore,
+    snapshot: &Value,
+    at: u64,
+    lock: impl FnOnce() -> Option<G>,
+) -> Result<usize, String> {
     if at > i64::MAX as u64 {
         return Err("检查点清理时间无效".into());
     }
@@ -111,6 +121,11 @@ fn prepare(store: &HostStore, snapshot: &Value, at: u64) -> Result<usize, String
         return Ok(0);
     }
     let pinned = serde_json::to_string(&pinned_runs(&tx, snapshot)?).map_err(failure)?;
+    // Decoding the fallback checkpoint can take seconds. Keep the same SQLite
+    // read transaction but acquire the application locks only for publication.
+    let Some(_guard) = lock() else {
+        return Ok(0);
+    };
     tx.execute(
         "DELETE FROM task_checkpoint_retention WHERE document IS NULL AND run_id IN (
       SELECT value FROM json_each(?1))",
@@ -402,29 +417,41 @@ pub(crate) fn scan(file: &Path, store: &HostStore) -> Result<Option<RetentionSna
 
 #[cfg(any(all(feature = "desktop", unix), test))]
 impl RetentionSnapshot {
-    fn expire(self, file: &Path, store: &HostStore, at: u64) -> Result<(), String> {
-        // A renderer save may replace the workspace at the same event cursor.
-        // Compare file identity under the save lock before using the scan.
-        if crate::workspace_history::stamp(file).as_ref() == Some(&self.stamp) {
-            prepare(store, &self.snapshot, at)?;
+    fn expire<G>(
+        self,
+        file: &Path,
+        store: &HostStore,
+        at: u64,
+        lock: impl FnOnce() -> Option<G>,
+    ) -> Result<(), String> {
+        let unchanged = || crate::workspace_history::stamp(file).as_ref() == Some(&self.stamp);
+        if unchanged() {
+            prepare_guarded(store, &self.snapshot, at, || {
+                let guard = lock()?;
+                // A save can replace the workspace at the same event cursor.
+                unchanged().then_some(guard)
+            })?;
         }
         Ok(())
     }
 
     #[cfg(all(feature = "desktop", unix))]
-    pub(crate) fn maintain(self, file: &Path, store: &HostStore) -> Result<(), String> {
-        // A live capture wins over background maintenance.
-        let Ok(_capture) = CAPTURE_LOCK.try_lock() else {
-            return Ok(());
-        };
-        self.expire(file, store, now())
+    pub(crate) fn maintain(self, hub: &crate::Hub) -> Result<(), String> {
+        self.expire(&hub.file, &hub.host, now(), || {
+            Some((
+                hub.checkpoint_ops.try_lock().ok()?,
+                hub.lifecycle.try_lock().ok()?,
+                hub.save_lock.try_lock().ok()?,
+                CAPTURE_LOCK.try_lock().ok()?,
+            ))
+        })
     }
 }
 
 #[cfg(test)]
 fn prepare_file(file: &Path, store: &HostStore, at: u64) -> Result<(), String> {
     if let Some(candidate) = scan(file, store)? {
-        candidate.expire(file, store, at)?;
+        candidate.expire(file, store, at, || Some(()))?;
     }
     Ok(())
 }

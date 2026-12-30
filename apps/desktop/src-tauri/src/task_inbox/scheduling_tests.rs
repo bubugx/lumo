@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn dispatch_uses_the_defaults_from_role_selection() {
+fn dispatch_uses_the_supplied_defaults_snapshot() {
     let (dir, store) = store();
     let file = launch_fixture(&dir);
     let mut proposal = ready_proposal("defaults-snapshot");
@@ -11,7 +11,7 @@ fn dispatch_uses_the_defaults_from_role_selection() {
         permission_mode: crate::types::PermissionMode::Auto,
         ..Default::default()
     };
-    // The user saves a new default after role selection has started.
+    // The stored settings can differ from the snapshot supplied to dispatch.
     assert_eq!(defaults::settings(&store).unwrap().permission_mode, crate::types::PermissionMode::Ask);
     let (started, _) = dispatch::start_with_defaults(
         &store,

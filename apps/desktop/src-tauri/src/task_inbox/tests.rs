@@ -173,6 +173,67 @@ fn store() -> (Directory, HostStore) {
     (dir, store)
 }
 
+#[test]
+fn shared_team_acceptance_preserves_native_review_and_blocks_local_acceptance() {
+    let (_dir, store) = store();
+    let task = submit(&store, ready_proposal("shared-review"), source()).unwrap();
+    store.connection().unwrap().execute(
+        "INSERT INTO team_collaboration_bindings (task_id,local_id,mode) VALUES('shared',?1,'execution')",
+        [&task.id],
+    ).unwrap();
+    team_projection::record_delivery(&store, &task.id, "已交付").unwrap();
+    let review = get_on(&store.connection().unwrap(), &task.id).unwrap();
+    assert_eq!(review.stage.as_deref(), Some("review"));
+    assert!(board::apply_latest(&store, &action(&review, "local-accept", "accept"), None).is_err());
+
+    let accept = || board::accept_team_review(&store, &review, "team-review-shared-1".into(), "验收通过".into());
+    let done = accept().unwrap();
+    assert_eq!(done.stage.as_deref(), Some("done"));
+    assert_eq!(done.revision, review.revision + 1);
+    assert_eq!(done.reviews.last().unwrap().note, "验收通过");
+    assert_eq!(accept().unwrap().revision, done.revision);
+    let latest = get_on(&store.connection().unwrap(), &task.id).unwrap();
+    assert_eq!(latest.reviews.len(), review.reviews.len() + 1);
+    assert_eq!(latest.reviews.last().unwrap().id, "team-review-shared-1");
+}
+
+#[test]
+fn dispatch_keeps_rank_rebased_while_preparing_another_task() {
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    let mut pending = submit(&store, ready_proposal("starting"), source()).unwrap();
+    let mut anchor = submit(&store, ready_proposal("anchor"), source()).unwrap();
+    let mut moving = submit(&store, ready_proposal("moving"), source()).unwrap();
+    let db = store.connection().unwrap();
+    for (item, order) in [(&mut pending, 0), (&mut anchor, 1), (&mut moving, 2)] {
+        item.order = Some(order);
+        write_on(&db, item).unwrap();
+    }
+    let mut observed_order = pending.order;
+    let (started, _) = dispatch::start(
+        &store,
+        &file,
+        &pending.id,
+        pending.revision,
+        pending.draft.clone(),
+        |session| {
+            let mut drop = action(&moving, "drop-while-starting", "reorder");
+            drop.before_id = Some(anchor.id.clone());
+            assert!(board::apply(&store, &drop).unwrap().order_rebased);
+            let rebased = get_on(&db, &pending.id).unwrap();
+            assert_eq!(rebased.revision, pending.revision);
+            observed_order = rebased.order;
+            assert_ne!(observed_order, pending.order);
+            crate::data_paths::managed_directory(&file, "chats", session)
+        },
+    )
+    .unwrap();
+
+    assert_eq!(started.state, "started");
+    assert_eq!(started.order, observed_order);
+    assert_eq!(get_on(&db, &pending.id).unwrap().order, observed_order);
+}
+
 fn seed_ordered_tasks(store: &HostStore, count: i64) {
     let item = submit(store, ready_proposal("seed-template"), source()).unwrap();
     let db = store.connection().unwrap();
@@ -373,6 +434,7 @@ fn action(item: &Item, command: &str, operation: &str) -> board::Action {
         action: operation.into(),
         note: None,
         before_id: None,
+        place: false,
         run_id: item.run_id.clone(),
         draft: None,
     }
@@ -609,7 +671,6 @@ fn ordering_survives_restart_and_rejects_cross_column_insert() {
     let mut reorder = action(&first, "reorder-a", "reorder");
     reorder.before_id = Some(second.id.clone());
     let changed = board::apply(&store, &reorder).unwrap();
-    assert_eq!(changed.order, Some(0));
     let reopened = HostStore::open(dir.path()).unwrap();
     let page = list(&reopened, None, 0, 50).unwrap();
     assert_eq!(page.items[0].id, first.id);
@@ -620,6 +681,46 @@ fn ordering_survives_restart_and_rejects_cross_column_insert() {
     let mut invalid = action(&changed, "cross-order", "reorder");
     invalid.before_id = Some(clarify.id);
     assert!(board::apply(&store, &invalid).is_err());
+}
+
+#[test]
+fn cross_column_placement_rebases_dense_ranks_without_editing_peers() {
+    let (_dir, store) = store();
+    let marker = |name: &str, order: i64| {
+        let mut task = submit(&store, ready_proposal(name), source()).unwrap();
+        task.recorded_stage = Some("done".into());
+        task.order = Some(order);
+        write_on(&store.connection().unwrap(), &task).unwrap();
+        task
+    };
+    let first = marker("first-dense", 20);
+    let next = marker("next-dense", 21);
+    let mut review = submit(&store, ready_proposal("place-review"), source()).unwrap();
+    review.recorded_stage = Some("review".into());
+    review.order = Some(19);
+    let db = store.connection().unwrap();
+    write_on(&db, &review).unwrap();
+
+    let mut accept = action(&review, "place-accept", "accept");
+    accept.before_id = Some(next.id.clone());
+    accept.place = true;
+    let result = board::apply(&store, &accept).unwrap();
+    assert_eq!(result.stage.as_deref(), Some("done"));
+    assert_eq!(result.revision, review.revision + 1);
+    assert!(result.order_rebased);
+    let first_after = get_on(&db, &first.id).unwrap();
+    let next_after = get_on(&db, &next.id).unwrap();
+    assert!(first_after.order < result.order && result.order < next_after.order);
+    assert_eq!(first_after.revision, first.revision);
+    assert_eq!(next_after.revision, next.revision);
+    assert_eq!(board::apply(&store, &accept).unwrap().revision, result.revision);
+
+    let mut reorder = action(&result, "place-sparse", "reorder");
+    reorder.before_id = Some(first.id.clone());
+    let reordered = board::apply(&store, &reorder).unwrap();
+    assert!(!reordered.order_rebased);
+    assert!(reordered.order < first_after.order);
+    assert_eq!(get_on(&db, &next.id).unwrap().order, next_after.order);
 }
 
 fn started_fixture(dir: &Directory, store: &HostStore, key: &str) -> (std::path::PathBuf, Item) {
@@ -648,6 +749,32 @@ fn complete_queue(store: &HostStore, item: &Item) {
     .unwrap();
     db.execute("UPDATE host_queue_jobs SET state='completed' WHERE message_id IN (SELECT message_id FROM host_queue WHERE session_id=?1)",[item.session_id.as_ref().unwrap()]).unwrap();
 }
+
+#[test]
+fn task_status_prefers_the_newest_receipt_across_chat_and_queue_runs() {
+    let (dir, store) = store();
+    let (file, started) = started_fixture(&dir, &store, "mixed-run-status");
+    complete_queue(&store, &started);
+    let session = started.session_id.as_deref().unwrap();
+    store.claim("from-chat", session, "agent.run", &json!({})).unwrap();
+    store.transition("from-chat", "running", &Value::Null).unwrap();
+    store.transition("from-chat", "succeeded", &Value::Null).unwrap();
+
+    let db = store.connection().unwrap();
+    let review = get_on(&db, &started.id).unwrap();
+    assert_eq!(review.run_id.as_deref(), Some("from-chat"));
+    assert_eq!(review.stage.as_deref(), Some("review"));
+
+    let mut request = action(&review, "new-queued-run", "rework");
+    request.note = Some("Check the remaining results".into());
+    let (queued, _) = dispatch::rework(&store, &file, &request).unwrap();
+    let current = get_on(&db, &started.id).unwrap();
+    assert_eq!(current.stage.as_deref(), Some("running"));
+    assert_eq!(current.execution_status.as_deref(), Some("queued"));
+    assert_eq!(current.run_id, queued.run_id);
+    assert_ne!(current.run_id, review.run_id);
+}
+
 #[tokio::test]
 async fn inherited_task_permission_is_resolved_for_each_turn_and_explicit_mode_wins() {
     use crate::types::PermissionMode;

@@ -40,6 +40,7 @@ import {
   setSessionPermission,
   restoreHostSnapshot,
   refreshAgentDetections,
+  syncTaskConfiguration,
 } from "../src/lib/store";
 import {
   cachedModels,
@@ -1012,6 +1013,43 @@ describe("Agent execution lifecycle", () => {
       expect(mock.call.mock.calls.filter(([name]) => name === "save_state")).toHaveLength(1);
     } finally {
       vi.useRealTimers();
+    }
+  });
+  it("persists reverted task configuration ahead of dispatch when an older save is in flight", async () => {
+    const initial = useHub.getState();
+    const original = initial.workspaces;
+    const changed = original.map((workspace) => ({ ...workspace, name: "Pending change" }));
+    let writes = 0;
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    let nativeWorkspaces = original;
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "load_state") return { ...initial, hostEventCursor: 0 };
+      if (command === "host_event_replay") return emptyReplay(args.cursor);
+      if (command === "save_state") {
+        if (++writes === 2) await writeGate;
+        nativeWorkspaces = args.snapshot.workspaces;
+      }
+    });
+    await useHub.getState().init();
+    await useHub.getState().save();
+    expect(syncTaskConfiguration()).toBeUndefined();
+    useHub.setState({ workspaces: changed });
+    const olderSave = useHub.getState().save();
+    await vi.waitFor(() => expect(writes).toBe(2));
+    useHub.setState({ workspaces: original });
+    const beforeDispatch = syncTaskConfiguration();
+    releaseWrite();
+    try {
+      expect(beforeDispatch).toBeInstanceOf(Promise);
+      await beforeDispatch;
+      expect(nativeWorkspaces).toEqual(original);
+      expect(writes).toBe(3);
+      expect(syncTaskConfiguration()).toBeUndefined();
+    } finally {
+      await olderSave;
     }
   });
   it("retains design mentions as team guidance while a question is pending", async () => {

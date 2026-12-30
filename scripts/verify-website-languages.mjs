@@ -338,6 +338,20 @@ async function checkHeadlessDownload(page) {
       await stableDownload.getAttribute("href"),
       stable.find((item) => item.platform === "mac-x64").url,
     );
+
+    await page.unroute("**/downloads/preview.json");
+    await page.route("**/downloads/preview.json", (route) => route.fulfill({ status: 503 }));
+    await page.goto(`${origin}/download?platform=mac-x64&channel=beta`);
+    await stableDownload.waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("channel"), "beta");
+    assert.equal(await stableDownload.getAttribute("href"), "/downloads/Lumo-x64.zip");
+    await page.unroute("**/downloads/preview.json");
+    await page.route("**/downloads/preview.json", previewRoute);
+    await page.reload();
+    await page.waitForFunction(
+      (url) => document.querySelector("main a.download-action")?.getAttribute("href") === url,
+      beta.find((item) => item.platform === "mac-x64").downloadUrl,
+    );
   } finally {
     await page.unroute("**/downloads/latest.json", stableRoute);
     await page.unroute("**/downloads/preview.json");

@@ -19,6 +19,7 @@ import {
 import { devices } from "./devices";
 import {
   emptyInboxPage,
+  applyTaskInboxMutation,
   createTaskInboxClient,
   refreshTaskInbox,
   taskInbox,
@@ -177,13 +178,14 @@ export function refreshComputerTasks(deviceId: string): Promise<TaskInboxPage> {
       publish({ page, loading: false, error: "", updated: Date.now() });
       return page;
     } catch (error) {
+      const latest = useComputerTasks.getState().pages[deviceId] || previous;
       publish({
-        page: previous?.page || emptyInboxPage,
+        page: latest?.page || emptyInboxPage,
         loading: false,
         error: errorText(error),
-        updated: previous?.updated || 0,
+        updated: latest?.updated || 0,
       });
-      if (previous) return previous.page;
+      if (latest && (previous || latest.updated)) return latest.page;
       throw error;
     }
   })().finally(() => {
@@ -234,7 +236,11 @@ export function computerTaskClient(deviceId?: string): TaskInboxClient {
   if (!deviceId || deviceId === "local" || deviceId === "all") return taskInbox;
   const old = clients.get(deviceId);
   if (old) return old;
+  const supportsPlacement = () =>
+    devices.snapshotFor(deviceId)?.snapshot.capabilities?.includes("task_board_placement_v1") ===
+    true;
   const client = createTaskInboxClient({
+    supportsPlacement,
     async request<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
       const capabilities = devices.snapshotFor(deviceId)?.snapshot.capabilities;
       if (
@@ -270,6 +276,24 @@ export function computerTaskClient(deviceId?: string): TaskInboxClient {
           ? { ...value, items: value.items.map((item) => mapComputerTask(deviceId, item)) }
           : mapComputerTask(deviceId, value)
       ) as T;
+    },
+    applyMutation(item, previous, deleted) {
+      useComputerTasks.setState((state) => {
+        const current = state.pages[deviceId];
+        if (!current) return state;
+        const page = applyTaskInboxMutation(current.page, item, previous, deleted);
+        if (page === current.page) return state;
+        if (pending.has(deviceId)) refreshAgain.add(deviceId);
+        return {
+          pages: {
+            ...state.pages,
+            [deviceId]: { ...current, page, updated: Date.now(), error: "" },
+          },
+        };
+      });
+      // Older hosts could renumber the other cards during an ordinary move.
+      if (!useComputerTasks.getState().pages[deviceId] || !supportsPlacement())
+        void refreshComputerTasks(deviceId).catch(() => {});
     },
     refresh: () => refreshComputerTasks(deviceId),
     listAll: () => refreshComputerTasks(deviceId),

@@ -83,20 +83,13 @@ pub(crate) async fn apply_review(
         let item = get_on(&store.connection()?, local)?;
         let runtime = app.task_automation();
         let _gate = runtime.gate.lock().await;
-        board::task_inbox_action(
-            app.clone(),
-            board::Action {
-                id: local.into(),
-                revision: item.revision,
-                command_id,
-                action: "accept".into(),
-                note: Some(feedback.into()),
-                before_id: None,
-                run_id: item.run_id,
-                draft: None,
-            },
-        )
-        .await?;
+        let feedback = feedback.to_owned();
+        let accepted = tokio::task::spawn_blocking(move || {
+            board::accept_team_review(&store, &item, command_id, feedback)
+        })
+        .await
+        .map_err(error)??;
+        item_changed(app, &accepted.id);
     } else if verdict == "rework" {
         let db = store.connection()?;
         let tx = write_transaction(&db)?;

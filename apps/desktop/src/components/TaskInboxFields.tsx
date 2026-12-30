@@ -220,6 +220,7 @@ export function TaskInboxFields({
         ) : (
           <ModelPicker
             agent={agent}
+            warmAgents={false}
             session={draft}
             inherited={agentDefaults}
             disabled={disabled || !agent}

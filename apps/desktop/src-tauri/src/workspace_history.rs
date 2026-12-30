@@ -293,6 +293,30 @@ fn restore_session_with_pages(
 pub(crate) fn hydrate_session(file: &Path, session: &mut Value) -> Result<(), String> {
     restore_session(file, session, &mut None, || false)
 }
+
+// Only a fully checked generation may skip reading unrelated history pages.
+pub(crate) fn verified_index(file: &Path) -> Option<Value> {
+    let current = sidecar(file)?;
+    let generation = {
+        let saved = VERIFIED.lock().ok()?;
+        let (stamp, id) = saved.as_ref()?;
+        if stamp != &current {
+            return None;
+        }
+        id.clone()
+    };
+    let mut index: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    if index["version"] != 2
+        || index.as_object_mut()?.remove("_historyGeneration")? != generation
+        || digest(&serde_json::to_vec(&index).ok()?) != generation
+        || sidecar(file).as_ref() != Some(&current)
+    {
+        return None;
+    }
+    index["_historyGeneration"] = Value::String(generation);
+    Some(index)
+}
+
 // Only hand the renderer a base for the exact validated on-disk generation.
 // Externally edited metadata can still be loaded, but requires a full save.
 pub(crate) fn load_index(

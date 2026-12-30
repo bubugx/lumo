@@ -61,6 +61,106 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn run_reads_only_its_conversation_and_preserves_shared_settings_and_disk_history() {
+    let f = Fixture::new();
+    let mut snapshot = f.snapshot.clone();
+    snapshot["profiles"] = json!([{"id":"profile"}]);
+    snapshot["sessions"][1]["messages"][0]["blocks"][0]["text"] = json!("other".repeat(4096));
+    f.write(snapshot.clone());
+    let original = fs::read(&f.file).unwrap();
+    let mut expected = snapshot.clone();
+    expected["sessions"].as_array_mut().unwrap().truncate(1);
+    assert_eq!(
+        host_snapshot::load_for_run(&f.file, &f.host, "s").unwrap(),
+        expected
+    );
+    assert_eq!(
+        host_snapshot::load_for_run(&f.file, &f.host, "missing").unwrap()["sessions"],
+        json!([])
+    );
+    assert_eq!(fs::read(&f.file).unwrap(), original);
+    assert_eq!(f.load(), snapshot);
+}
+
+#[test]
+fn run_reads_reject_stale_indexes_and_corruption_even_in_another_conversation() {
+    let f = Fixture::new();
+    let mut snapshot = f.snapshot.clone();
+    snapshot["sessions"][1]["messages"][0]["blocks"][0]["text"] = json!("other".repeat(4096));
+    f.write(snapshot.clone());
+    let mut disk = f.disk();
+    disk["profiles"] = json!([{"id":"external"}]);
+    fs::write(&f.file, disk.to_string()).unwrap();
+    assert!(host_snapshot::current_index(&f.file, &f.host).is_none());
+    assert_eq!(
+        host_snapshot::load_for_run(&f.file, &f.host, "s").unwrap()["profiles"],
+        disk["profiles"]
+    );
+    f.write(snapshot);
+    let disk = f.disk();
+    let hash = disk["sessions"][1]["messages"][0]["_history"][0]
+        .as_str()
+        .unwrap();
+    connect(&f.file, true)
+        .unwrap()
+        .execute("DELETE FROM pages WHERE hash=?1", [hash])
+        .unwrap();
+    assert!(host_snapshot::load_for_run(&f.file, &f.host, "s").is_err());
+    assert_eq!(f.disk(), disk);
+}
+
+#[test]
+fn run_reads_do_not_bypass_a_newer_host_revision() {
+    let f = Fixture::new();
+    f.write(f.snapshot.clone());
+    f.host
+        .connection()
+        .unwrap()
+        .execute(
+            "UPDATE host_meta SET value=1 WHERE key='session_revision'",
+            [],
+        )
+        .unwrap();
+    assert!(host_snapshot::current_index(&f.file, &f.host).is_none());
+    assert!(host_snapshot::load_for_run(&f.file, &f.host, "s").is_err());
+}
+
+#[test]
+fn newly_published_session_is_read_from_a_durable_delta_without_resaving_history() {
+    let f = Fixture::new();
+    f.write(f.snapshot.clone());
+    let index = fs::read(&f.file).unwrap();
+    let session = json!({"id":"new-session","messages":[]});
+    let mut db = f.host.connection().unwrap();
+    let tx = db.transaction().unwrap();
+    let receipt = crate::host_sessions::commit_creation(
+        &tx,
+        "create-new-session",
+        "new-session",
+        "inbox.session.create",
+        &f.snapshot,
+        &crate::host_sessions::Mutation {
+            changes: vec![],
+            create: vec![session.clone()],
+            invalidate_native: vec![],
+            archive: Default::default(),
+            relocate: Default::default(),
+        },
+    ).unwrap();
+    tx.commit().unwrap();
+
+    let mut loaded = host_snapshot::rebase_index(&f.host, f.disk()).unwrap();
+    assert_eq!(loaded["sessions"][2], session);
+    assert!(loaded["sessions"][0]["messages"][0]["_history"].is_array());
+    assert_eq!(loaded["hostSessionRevision"], receipt.publication.revision);
+    assert_eq!(loaded["hostEventCursor"], f.snapshot["hostEventCursor"]);
+    assert_eq!(fs::read(&f.file).unwrap(), index);
+    hydrate(&f.file, &mut loaded, Some("s")).unwrap();
+    assert_eq!(loaded["sessions"][0], f.snapshot["sessions"][0]);
+    assert!(loaded["sessions"][1]["messages"][0]["_history"].is_array());
+}
+
+#[test]
 fn history_v1_migrates_on_save_and_reordered_deltas_preserve_exact_data() {
     let f = Fixture::new();
     crate::storage::save(&f.file, &f.snapshot).unwrap();

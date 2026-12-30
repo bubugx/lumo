@@ -11,6 +11,7 @@ import {
   useTeamCollaboration,
 } from "../lib/team-collaboration";
 import {
+  teamTaskBoardStage,
   teamTaskDeliveryPending,
   teamTaskInbox,
   teamTaskNeedsAttention,
@@ -67,7 +68,7 @@ import {
 } from "@lumo/protocol/task-inbox";
 import { useHub } from "../lib/store";
 import { errorText, uid } from "../lib/bridge";
-import { inboxDraft as localInboxDraft } from "../lib/task-inbox";
+import { compareTaskInboxOrder, inboxDraft as localInboxDraft } from "../lib/task-inbox";
 import {
   routedTaskInbox as taskInbox,
   computerTaskClient,
@@ -369,14 +370,23 @@ function TaskInboxWorkspace({
       setItems((previous) => {
         const byId = new Map(previous.map((entry) => [entry.id, entry]));
         // A failed refresh can leave an older page behind a successful move receipt.
-        return next.items.map((entry) => {
+        const updated = next.items.map((entry) => {
           const current = byId.get(entry.id);
           return current && current.revision > entry.revision ? current : entry;
         });
+        return updated.length === previous.length &&
+          updated.every((entry, index) => entry === previous[index])
+          ? previous
+          : updated;
       });
       setLoaded(true);
       setLoadError("");
-      setChecked((ids) => ids.filter((id) => next.items.some((entry) => entry.id === id)));
+      setChecked((ids) => {
+        if (!ids.length) return ids;
+        const available = new Set(next.items.map((entry) => entry.id));
+        const kept = ids.filter((id) => available.has(id));
+        return kept.length === ids.length ? ids : kept;
+      });
       const opened = itemRef.current;
       if (opened && !pending.current) {
         const summary = next.items.find((entry) => entry.id === opened.id);
@@ -395,6 +405,8 @@ function TaskInboxWorkspace({
             summary.executionStatus !== opened.executionStatus ||
             summary.executionWaiting !== opened.executionWaiting ||
             summary.notesUpdatedAt !== opened.notesUpdatedAt ||
+            summary.management?.nextRole?.id !== opened.management?.nextRole?.id ||
+            summary.management?.nextRole?.version !== opened.management?.nextRole?.version ||
             summary.management?.workspace?.retainedCommit !==
               opened.management?.workspace?.retainedCommit ||
             summary.management?.checkpointError !== opened.management?.checkpointError ||
@@ -623,7 +635,7 @@ function TaskInboxWorkspace({
     } finally {
       pending.current = false;
       setBusy("");
-      // Creation already applied its receipt. A failed list refresh still holds the pre-create page.
+      // Reconcile details that changed while this operation was pending.
       if (name !== "create") await load(false);
     }
   };
@@ -632,7 +644,7 @@ function TaskInboxWorkspace({
       if (previous.some((entry) => entry.id === updated.id && entry.revision >= updated.revision))
         return previous;
       return [...previous.filter((entry) => entry.id !== updated.id), updated].sort(
-        (a, b) => (a.order || 0) - (b.order || 0),
+        compareTaskInboxOrder,
       );
     });
     setItem((previous) =>
@@ -825,17 +837,21 @@ function TaskInboxWorkspace({
     if (isComputerSessionExecution(entry)) return;
     const current = taskInboxStage(entry);
     void perform("move", async () => {
-      setMoving({ id: entry.id, stage, beforeId });
+      setMoving({ id: entry.id, revision: entry.revision, stage, beforeId });
       try {
         let task = entry;
         if (
           (current === "clarify" && stage === "ready") ||
           ((current === "clarify" || current === "ready") && stage === "running")
         ) {
-          task = await taskInbox.get(entry.id);
-          const missing = taskInboxMissing(task, translate);
+          let missing = taskInboxMissing(task, translate);
+          if (missing && task.truncated) {
+            task = await taskInbox.get(entry.id);
+            missing = taskInboxMissing(task, translate);
+          }
           const unavailable = stage === "running" ? taskInboxExecutionUnavailable(task, hub) : "";
           if (missing || unavailable) {
+            if (task === entry) task = await taskInbox.get(entry.id);
             setItem(task);
             setDraft(inboxDraft(task));
             setExpanded(false);
@@ -845,6 +861,12 @@ function TaskInboxWorkspace({
           }
         }
         replace(await taskInbox.move(task, stage, beforeId));
+      } catch (error) {
+        void taskInbox
+          .get(entry.id)
+          .then(replace)
+          .catch(() => {});
+        throw error;
       } finally {
         setMoving(undefined);
       }
@@ -878,7 +900,7 @@ function TaskInboxWorkspace({
       if (taskInboxMissing({ ...item, ...draft }, translate))
         throw new Error(taskInboxMissing({ ...item, ...draft }, translate));
       let target = item;
-      if (item.state === "pending") {
+      if (item.state === "pending" && item.clarificationRequired) {
         target = await taskInbox.update(item, "ready", draft);
         replace(target);
         setDraft(inboxDraft(target));
@@ -1007,7 +1029,7 @@ function TaskInboxWorkspace({
             .includes(query.toLowerCase()))
       );
     })
-    .sort((a, b) => (a.order || 0) - (b.order || 0));
+    .sort(compareTaskInboxOrder);
   const visibleStages = prefs.order.filter((stage) => !prefs.hidden.includes(stage));
   const remoteSession = computerReference(item?.sessionId);
   const session = item?.sessionId
@@ -1138,7 +1160,7 @@ function TaskInboxWorkspace({
             {currentTeamTask ? (
               <>
                 {translate("团队任务", "Team task")} · {teams.get(currentTeamTask.teamId)?.name} ·{" "}
-                {collaborationStageName(currentTeamTask.stage)}
+                {collaborationStageName(teamTaskBoardStage(currentTeamTask, item))}
               </>
             ) : (
               <>
@@ -2317,15 +2339,16 @@ function TaskInboxWorkspace({
                   const shared = teamRows.get(entry.id);
                   if (!shared) return undefined;
                   const { task, execution } = shared;
+                  const stage = teamTaskBoardStage(task, execution);
                   return {
-                    stage: task.stage,
+                    stage,
                     label: teamTaskDeliveryPending(task, execution)
                       ? translate("待提交交付", "Ready to deliver")
                       : teamTaskReworkPending(task, execution)
                         ? translate("待调整", "Changes requested")
-                        : execution && task.stage === "running" && execution.executionWaiting
+                        : execution && stage === "running" && execution.executionWaiting
                           ? taskInboxStatus(execution, translate)
-                          : collaborationStageName(task.stage),
+                          : collaborationStageName(stage),
                     assignee:
                       teams.get(task.teamId)?.members.find((member) => member.id === task.assignee)
                         ?.name || translate("原团队成员", "Former member"),

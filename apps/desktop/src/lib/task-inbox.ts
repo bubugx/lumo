@@ -14,7 +14,7 @@ import {
   type TaskDefaultsSettings,
 } from "@lumo/protocol/task-inbox";
 import { call, desktop, uid } from "./bridge";
-import { syncHostEvents, syncHostProjection, useHub } from "./store";
+import { syncHostEvents, syncHostProjection, syncTaskConfiguration, useHub } from "./store";
 import type { HostDelivery } from "./host-stream";
 
 import { emptyInboxPage, useTaskInbox } from "./task-inbox-state";
@@ -72,17 +72,21 @@ let refresh: Promise<void> | undefined;
 let reloadPage = false;
 let receivedMutation = 0;
 const changedSessions = new Set<string>();
-const compareItems = (a: TaskInboxItem, b: TaskInboxItem) =>
-  (a.order ?? -a.createdAt) - (b.order ?? -b.createdAt) || b.createdAt - a.createdAt;
+const changedTasks = new Set<string>();
+export const compareTaskInboxOrder = (a: TaskInboxItem, b: TaskInboxItem) =>
+  (a.order ?? -a.createdAt) - (b.order ?? -b.createdAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-function applyMutation(item: TaskInboxItem, previous: TaskInboxItem, deleted: boolean) {
-  const { page } = useTaskInbox.getState();
+export function applyTaskInboxMutation(
+  page: TaskInboxPage,
+  item: TaskInboxItem,
+  previous: TaskInboxItem,
+  deleted: boolean,
+) {
   const current = page.items.find((entry) => entry.id === item.id);
   // Execution can advance without changing the task revision. If a committed
   // read already saw this revision, keep its projection over the older reply.
   if (current && (deleted ? current.revision > item.revision : current.revision >= item.revision))
-    return;
-  receivedMutation++;
+    return page;
   const items = page.items.filter((entry) => entry.id !== item.id);
   if (!deleted && item.state !== "dismissed") items.push(item);
   const counts = { ...page.counts };
@@ -92,8 +96,16 @@ function applyMutation(item: TaskInboxItem, previous: TaskInboxItem, deleted: bo
     if (previous.state === "dismissed") counts.dismissed = Math.max(0, counts.dismissed - 1);
     counts[item.state]++;
   }
-  items.sort(compareItems);
-  useTaskInbox.setState({ page: { ...page, items, total: items.length, counts }, error: "" });
+  items.sort(compareTaskInboxOrder);
+  return { ...page, items, total: items.length, counts };
+}
+
+function applyMutation(item: TaskInboxItem, previous: TaskInboxItem, deleted: boolean) {
+  const { page } = useTaskInbox.getState();
+  const updated = applyTaskInboxMutation(page, item, previous, deleted);
+  if (updated === page) return;
+  receivedMutation++;
+  useTaskInbox.setState({ page: updated, error: "" });
 }
 
 async function listAllInboxItems(): Promise<TaskInboxPage> {
@@ -107,7 +119,7 @@ async function listAllInboxItems(): Promise<TaskInboxPage> {
     offset += page.items.length;
     if (!page.items.length || offset >= page.total) break;
   }
-  const items = [...collected.values()].sort(compareItems);
+  const items = [...collected.values()].sort(compareTaskInboxOrder);
   return { items, total: items.length, counts };
 }
 export function refreshTaskInbox() {
@@ -118,6 +130,7 @@ export function refreshTaskInbox() {
 function sameExecution(a: TaskInboxItem, b: TaskInboxItem) {
   return (
     a.revision === b.revision &&
+    a.order === b.order &&
     a.runId === b.runId &&
     a.stage === b.stage &&
     a.executionStatus === b.executionStatus &&
@@ -127,14 +140,21 @@ function sameExecution(a: TaskInboxItem, b: TaskInboxItem) {
     a.notesUpdatedAt === b.notesUpdatedAt &&
     a.management?.waitingSuspended === b.management?.waitingSuspended &&
     a.management?.waitingReason === b.management?.waitingReason &&
+    a.management?.nextRole?.id === b.management?.nextRole?.id &&
+    a.management?.nextRole?.version === b.management?.nextRole?.version &&
+    a.management?.checkpointRun === b.management?.checkpointRun &&
+    a.management?.checkpointError === b.management?.checkpointError &&
+    a.management?.workspace?.retainedCommit === b.management?.workspace?.retainedCommit &&
     a.management?.notificationError === b.management?.notificationError
   );
 }
 
-async function refreshTaskSessions(sessions: ReadonlySet<string>) {
+async function refreshTaskItems(sessions: ReadonlySet<string>, tasks: ReadonlySet<string>) {
   const mutation = receivedMutation;
   const { page } = useTaskInbox.getState();
-  const linked = page.items.filter((item) => item.sessionId && sessions.has(item.sessionId));
+  const linked = page.items.filter(
+    (item) => tasks.has(item.id) || (item.sessionId && sessions.has(item.sessionId)),
+  );
   if (!linked.length) return;
   const linkedIds = new Set(linked.map((item) => item.id));
   const affected = page.items.filter(
@@ -146,23 +166,24 @@ async function refreshTaskSessions(sessions: ReadonlySet<string>) {
   );
   if (mutation !== receivedMutation) {
     for (const session of sessions) changedSessions.add(session);
-    return;
-  }
-  if (updated.some((item, index) => item.state !== affected[index].state)) {
-    // Task creation, dismissal and removal also change the page totals.
-    reloadPage = true;
+    for (const id of tasks) changedTasks.add(id);
     return;
   }
   const byId = new Map(updated.map((item) => [item.id, item]));
   const latest = useTaskInbox.getState().page;
+  const counts = { ...latest.counts };
   const items = latest.items.map((item) => {
     const next = byId.get(item.id);
     if (!next || next.revision < item.revision || sameExecution(item, next)) return item;
+    if (item.state !== next.state) {
+      counts[item.state] = Math.max(0, counts[item.state] - 1);
+      counts[next.state]++;
+    }
     return next;
   });
   if (items.some((item, index) => item !== latest.items[index])) {
-    items.sort(compareItems);
-    useTaskInbox.setState({ page: { ...latest, items }, error: "" });
+    items.sort(compareTaskInboxOrder);
+    useTaskInbox.setState({ page: { ...latest, items, counts }, error: "" });
   }
 }
 
@@ -171,15 +192,17 @@ function flushTaskChanges() {
   // events arriving during a read are consumed before its callers complete.
   return (refresh ??= Promise.resolve().then(async () => {
     try {
-      while (reloadPage || changedSessions.size) {
+      while (reloadPage || changedSessions.size || changedTasks.size) {
         const all = reloadPage;
         const sessions = new Set(changedSessions);
+        const tasks = new Set(changedTasks);
         reloadPage = false;
         changedSessions.clear();
+        changedTasks.clear();
         const mutation = receivedMutation;
         try {
           if (!all) {
-            await refreshTaskSessions(sessions);
+            await refreshTaskItems(sessions, tasks);
           } else {
             const page = await listAllInboxItems();
             if (mutation === receivedMutation) useTaskInbox.setState({ page, error: "" });
@@ -217,6 +240,10 @@ export async function initTaskInbox() {
     listen("task-inbox-changed", () => void refreshTaskInbox()),
     listen("task-automation-settings-changed", () => void refreshTaskAutomation()),
     listen("task-defaults-settings-changed", () => void refreshTaskDefaults()),
+    listen<string>("task-inbox-item-changed", ({ payload }) => {
+      changedTasks.add(payload);
+      void flushTaskChanges();
+    }),
     listen<string>("task-inbox-session-changed", ({ payload }) => taskSessionChanged(payload)),
     listen<HostDelivery>("host-event", ({ payload }) => {
       if (executionEvents.has(payload.event.kind)) taskSessionChanged(payload.event.sessionId);
@@ -315,6 +342,8 @@ export function createTaskInboxClient(backend: {
   refresh?: () => Promise<unknown>;
   synchronize?: () => Promise<unknown>;
   synchronizeEvents?: () => Promise<unknown>;
+  synchronizeConfiguration?: () => Promise<unknown> | undefined;
+  supportsPlacement?: () => boolean;
   applyMutation?: (item: TaskInboxItem, previous: TaskInboxItem, deleted: boolean) => void;
   listAll?: () => Promise<TaskInboxPage>;
   draft?: (item?: TaskInboxItem) => TaskInboxDraft;
@@ -422,14 +451,29 @@ export function createTaskInboxClient(backend: {
         },
       });
       if (
-        ["accept", "rework", "delete", "mark-review", "mark-done"].includes(input.action) &&
+        [
+          "accept",
+          "rework",
+          "delete",
+          "mark-review",
+          "mark-done",
+          "clarify",
+          "ready",
+          "stop",
+          "reorder",
+        ].includes(input.action) &&
         backend.applyMutation
       ) {
         const deleted = input.action === "delete";
         backend.applyMutation(updated, item, deleted);
-        if (input.action === "rework") await synchronize();
-        if (deleted && updated.sessionId && backend.synchronizeEvents)
+        if (
+          (input.action === "rework" ||
+            input.action === "stop" ||
+            (deleted && updated.sessionId)) &&
+          backend.synchronizeEvents
+        )
           void backend.synchronizeEvents().catch(() => {});
+        if (updated.orderRebased) await refresh();
         return updated;
       }
       if (["rework", "stop", "link-session", "delete"].includes(input.action)) await synchronize();
@@ -447,6 +491,16 @@ export function createTaskInboxClient(backend: {
           beforeId,
           note,
         });
+      const transition = {
+        clarify: "clarify",
+        ready: current === "running" ? "stop" : "ready",
+        done: "accept",
+        review: undefined,
+        running: undefined,
+      } as const;
+      const action = transition[stage];
+      if (action && backend.supportsPlacement?.() !== false)
+        return api.action(item, { action, place: true, beforeId, note });
       const place = async (moved: TaskInboxItem) => {
         if (taskInboxStage(moved) !== stage) return moved;
         try {
@@ -459,21 +513,13 @@ export function createTaskInboxClient(backend: {
           throw error;
         }
       };
-      if (stage === "clarify") return place(await api.action(item, { action: "clarify", note }));
+      if (action) return place(await api.action(item, { action, note }));
       if (stage === "running") {
+        if (current === "review") return place(await api.review(item, "changes", note));
         let full = await api.get(item.id);
         if (current === "clarify") full = await api.action(full, { action: "ready" });
-        const moved =
-          current === "review"
-            ? await api.review(item, "changes", note)
-            : await api.start(full, draftFor(full));
-        return place(moved);
+        return place(await api.start(full, draftFor(full)));
       }
-      if (stage === "ready")
-        return place(
-          await api.action(item, { action: current === "running" ? "stop" : "ready", note }),
-        );
-      if (stage === "done") return place(await api.review(item, "approve", note));
       throw Error(
         t(
           "执行结束后任务会自动进入待审核。",
@@ -506,14 +552,17 @@ export function createTaskInboxClient(backend: {
       return updated;
     },
     async start(item: TaskInboxItem, draft: TaskInboxDraft) {
-      await synchronize();
+      const configuration = backend.synchronizeConfiguration?.();
+      if (configuration) await configuration;
       const started = await invoke<TaskInboxItem>("task_inbox_start", {
         id: item.id,
         revision: item.revision,
         draft,
       });
       backend.applyMutation?.(started, item, false);
-      await synchronize();
+      // Session creation is a durable structural delta. The conversation can
+      // catch up through the event stream without checkpointing all chats.
+      if (backend.synchronizeEvents) void backend.synchronizeEvents().catch(() => {});
       if (!backend.applyMutation) await refresh();
       return started;
     },
@@ -546,6 +595,7 @@ export const taskInbox = createTaskInboxClient({
   refresh: refreshTaskInbox,
   synchronize: syncHostProjection,
   synchronizeEvents: () => syncHostEvents(),
+  synchronizeConfiguration: desktop ? () => syncTaskConfiguration() : undefined,
   applyMutation,
 });
 

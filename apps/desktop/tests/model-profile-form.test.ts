@@ -80,7 +80,7 @@ async function inputValue(input: HTMLInputElement, value: string) {
   });
 }
 
-test("loads masked credentials and edits multiple headers without putting secrets in the hub profile", async () => {
+test("loads credentials and edits multiple headers without putting secrets in the hub profile", async () => {
   mock.call.mockImplementation(async (command: string) => {
     if (command === "load_model_key") return "fixture-key";
     if (command === "load_model_headers") return { "X-Workspace": "fixture-workspace" };
@@ -100,8 +100,6 @@ test("loads masked credentials and edits multiple headers without putting secret
     const [firstName, firstValue] = view.rows()[0].querySelectorAll("input");
     expect(firstName.value).toBe("X-Workspace");
     expect(firstValue.value).toBe("fixture-workspace");
-    expect(firstValue.type).toBe("password");
-    await view.click("Show header value", view.rows()[0]);
     expect(firstValue.type).toBe("text");
 
     await view.click("Add header");
@@ -163,6 +161,28 @@ test("leaves saved request headers intact if credentials could not be read", asy
       key: "fixture-key",
       headers: undefined,
     });
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("masks saved authentication headers until explicitly revealed", async () => {
+  mock.call.mockImplementation(async (command: string) => {
+    if (command === "load_model_key") return "fixture-key";
+    if (command === "load_model_headers")
+      return { aUtHoRiZaTiOn: "Bearer synthetic-token", "X-API-Key": "synthetic-key" };
+  });
+  const view = await renderProfile();
+  try {
+    await view.click("Advanced settings");
+    const [authorization, apiKey] = view.rows().map((row) => row.querySelectorAll("input")[1]);
+    expect(authorization.type).toBe("password");
+    expect(apiKey.type).toBe("password");
+    await view.click("Show header value", view.rows()[0]);
+    expect(authorization.type).toBe("text");
+    expect(apiKey.type).toBe("password");
+    await view.click("Hide header value", view.rows()[0]);
+    expect(authorization.type).toBe("password");
   } finally {
     await view.unmount();
   }
