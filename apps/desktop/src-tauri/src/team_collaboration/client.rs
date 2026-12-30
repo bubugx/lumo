@@ -18,6 +18,7 @@ use ring::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
+use tauri::AppHandle;
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
     tungstenite::{protocol::WebSocketConfig, Message},
@@ -25,7 +26,7 @@ use tokio_tungstenite::{
 };
 
 const CREDENTIAL: &str = "team-collaboration-v1";
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 fn random() -> Result<[u8; 32], String> {
     let mut bytes = [0; 32];
@@ -45,6 +46,18 @@ pub(super) fn random_key() -> Result<String, String> {
 
 pub(super) fn digest(input: &str) -> String {
     format!("{:x}", Sha256::digest(input.as_bytes()))
+}
+
+pub(super) fn notification_listener(peer: &Peer) -> String {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, peer.key.as_bytes());
+    hmac::sign(
+        &key,
+        format!("lumo-team-notifications-v1:{}", peer.route).as_bytes(),
+    )
+    .as_ref()
+    .iter()
+    .map(|byte| format!("{byte:02x}"))
+    .collect()
 }
 
 pub(super) fn decode_hex(value: &str) -> Result<Vec<u8>, String> {
@@ -164,7 +177,7 @@ impl ServiceError {
     }
 }
 
-async fn socket(role: &str, token: &str) -> Result<Socket, String> {
+pub(super) async fn socket(role: &str, token: &str) -> Result<Socket, String> {
     let base =
         reqwest::Url::parse(crate::remote::configured_service()).map_err(|e| e.to_string())?;
     let mut url = base.join("/v1/edge-relay").map_err(|e| e.to_string())?;
@@ -191,7 +204,7 @@ async fn socket(role: &str, token: &str) -> Result<Socket, String> {
     Ok(ws)
 }
 
-async fn send(ws: &mut Socket, message: Value) -> Result<(), String> {
+pub(super) async fn send(ws: &mut Socket, message: Value) -> Result<(), String> {
     let message = message.to_string();
     if message.len() > crate::relay_io::MAX_MESSAGE_BYTES {
         return Err("团队消息过大".into());
@@ -205,7 +218,7 @@ async fn send(ws: &mut Socket, message: Value) -> Result<(), String> {
     .map_err(|_| "团队中继连接断开".into())
 }
 
-async fn next(ws: &mut Socket) -> Result<Value, String> {
+pub(super) async fn next(ws: &mut Socket) -> Result<Value, String> {
     loop {
         match ws.next().await {
             Some(Ok(Message::Text(text))) => {
@@ -281,9 +294,15 @@ pub(super) async fn exchange(
     result.map_err(ServiceError::offline)
 }
 
-pub(super) async fn listen(store: HostStore, route: String, listener: String, token: String) {
+pub(super) async fn listen(
+    app: AppHandle,
+    store: HostStore,
+    route: String,
+    listener: String,
+    token: String,
+) {
     loop {
-        let _ = serve(&store, &route, &listener, &token).await;
+        let _ = serve(&app, &store, &route, &listener, &token).await;
         let delay = Duration::from_millis(
             2_000 + u64::from(u16::from_str_radix(&route[..4], 16).unwrap_or(0) % 3000),
         );
@@ -291,7 +310,13 @@ pub(super) async fn listen(store: HostStore, route: String, listener: String, to
     }
 }
 
-async fn serve(store: &HostStore, route: &str, listener: &str, token: &str) -> Result<(), String> {
+async fn serve(
+    app: &AppHandle,
+    store: &HostStore,
+    route: &str,
+    listener: &str,
+    token: &str,
+) -> Result<(), String> {
     let mut ws = socket("desktop", listener).await?;
     loop {
         let envelope = tokio::time::timeout(Duration::from_secs(50), next(&mut ws)).await;
@@ -312,20 +337,35 @@ async fn serve(store: &HostStore, route: &str, listener: &str, token: &str) -> R
         {
             Some(response)
         } else {
-            let owner = store.clone();
-            let route = route.to_owned();
-            let payload = payload.clone();
-            tokio::task::spawn_blocking(move || {
-                super::require_enabled(&owner)?;
-                edge::receive(&owner, &route, &payload)
-            })
-            .await
-            .map_err(|error| error.to_string())??
+            receive_team(app, store, route, payload).await?
         };
         if let Some(payload) = response {
             send(&mut ws, json!({"type":"packet","payload":payload})).await?;
         }
     }
+}
+
+pub(super) async fn receive_team(
+    app: &AppHandle,
+    store: &HostStore,
+    route: &str,
+    payload: &Value,
+) -> Result<Option<Value>, String> {
+    let owner = store.clone();
+    let route = route.to_owned();
+    let payload = payload.clone();
+    let response = tokio::task::spawn_blocking(move || {
+        super::require_enabled(&owner)?;
+        edge::receive(&owner, &route, &payload)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    Ok(response.map(|response| {
+        if let Some(team) = response.changed_team {
+            super::owner_changed(app, team, true);
+        }
+        response.packet
+    }))
 }
 
 pub(super) async fn pull(
@@ -345,6 +385,69 @@ pub(super) async fn pull(
         json!({"command":command,"knownVersion":known,"profile":profile}),
     )
     .await?;
+    apply_pull(store, actor, peer, command, known, response)
+}
+
+pub(super) async fn pull_connected(
+    store: &HostStore,
+    actor: &str,
+    peer: &Peer,
+    socket: &mut Socket,
+    pending: &mut bool,
+) -> Result<Value, ServiceError> {
+    let (known, profile) =
+        edge::replica_check(store, peer, actor).map_err(ServiceError::offline)?;
+    let id = domain::id();
+    let notification_route = digest(&notification_listener(peer));
+    let payload = seal(
+        &peer.key,
+        &peer.route,
+        "request",
+        json!({
+            "id":id,"knownVersion":known,"profile":profile
+        }),
+    )
+    .map_err(ServiceError::rejected)?;
+    let response = tokio::time::timeout(Duration::from_secs(6), async {
+        send(socket, json!({"type":"packet","payload":payload})).await?;
+        loop {
+            let message = next(socket).await?;
+            if message["type"] == "peer_disconnected" {
+                return Err("团队所在节点已断开，稍后重试".to_owned());
+            }
+            if message["type"] == "packet" {
+                if is_invalidation(peer, &notification_route, &message["payload"]) {
+                    *pending = true;
+                    continue;
+                }
+                if let Ok(response) = open(&peer.key, &peer.route, "response", &message["payload"])
+                {
+                    if response["id"] == id {
+                        return Ok(response);
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| ServiceError::offline("团队所在节点暂不可达，稍后重试"))?
+    .map_err(ServiceError::offline)?;
+    apply_pull(store, actor, peer, None, known, response)
+}
+
+pub(super) fn is_invalidation(peer: &Peer, route: &str, payload: &Value) -> bool {
+    open(&peer.key, route, "team-invalidation", payload)
+        .is_ok_and(|hint| hint["type"] == "team-changed")
+}
+
+fn apply_pull(
+    store: &HostStore,
+    actor: &str,
+    peer: &Peer,
+    command: Option<&Value>,
+    known: Option<String>,
+    response: Value,
+) -> Result<Value, ServiceError> {
     if response["revoked"] == true {
         edge::remove_replica(store, peer).map_err(ServiceError::offline)?;
         if command.is_some_and(|command| command["action"] == "leave-team") {
@@ -399,6 +502,7 @@ pub(super) async fn join(
 }
 
 pub(super) async fn request(
+    app: &AppHandle,
     store: &HostStore,
     token: &str,
     command: &Value,
@@ -407,15 +511,23 @@ pub(super) async fn request(
     let action = command["action"].as_str().unwrap_or("");
     let result = match action {
         "join" => join(store, token, &actor, command).await?,
-        "create-team" => edge::apply_owned(store, "", &actor, command)
-            .map_err(ServiceError::rejected)?
-            .ok_or_else(|| ServiceError::rejected("团队创建失败"))?,
+        "create-team" => {
+            edge::apply_owned(store, "", &actor, command)
+                .map_err(ServiceError::rejected)?
+                .ok_or_else(|| ServiceError::rejected("团队创建失败"))?
+                .0
+        }
         _ => {
             let team = edge::team_for(store, &actor, command).map_err(ServiceError::rejected)?;
             match edge::apply_owned(store, &team, &actor, command)
                 .map_err(ServiceError::rejected)?
             {
-                Some(result) => result,
+                Some((result, changed)) => {
+                    if changed {
+                        super::owner_changed(app, team, false);
+                    }
+                    result
+                }
                 None => {
                     let peer = edge::peers(store)
                         .map_err(ServiceError::offline)?

@@ -45,6 +45,7 @@ import {
   type TaskTimelineSavedNote,
 } from "../lib/task-timeline";
 import { MessageMarkdown } from "./MessageMarkdown";
+import { PanelLoading } from "./PanelLoading";
 import { TaskTimelineComposer } from "./TaskTimelineComposer";
 import { TaskTimelineNoteContent } from "./TaskTimelineNoteContent";
 import "./TaskInboxTimeline.less";
@@ -711,9 +712,7 @@ export function TaskInboxTimeline({
           </p>
         )}
         {reading && !page && (
-          <p className="task-timeline-feedback" role="status">
-            {translate("正在读取任务记录…", "Reading task records…")}
-          </p>
+          <PanelLoading label={translate("正在读取任务记录", "Reading task records")} />
         )}
         {error && (
           <div className="task-timeline-feedback" role="alert">

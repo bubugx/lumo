@@ -3,16 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import jsQR from "jsqr";
 import type { ScannerProps } from "./PairingScanner";
 import ScannerGuide from "./ScannerGuide";
-
-const buttonStyle: React.CSSProperties = {
-  minHeight: 44,
-  padding: "0 14px",
-  border: "1px solid #ffffff60",
-  borderRadius: 12,
-  background: "transparent",
-  color: "inherit",
-  font: "inherit",
-};
+import { Action } from "./MobileControls";
 
 export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
   const video = useRef<HTMLVideoElement>(null);
@@ -136,19 +127,20 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
         </p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {error && (
-            <button
-              onClick={() => {
+            <Action
+              title={localize("重试相机", "Retry camera")}
+              variant="default"
+              onPress={() => {
                 setError("");
                 setAttempt((value) => value + 1);
               }}
-              style={buttonStyle}
-            >
-              {localize("重试相机", "Retry camera")}
-            </button>
+            />
           )}
-          <button onClick={onCancel} style={buttonStyle}>
-            {localize("取消扫描", "Cancel scan")}
-          </button>
+          <Action
+            title={localize("取消扫描", "Cancel scan")}
+            variant="default"
+            onPress={onCancel}
+          />
         </div>
       </div>
     </div>

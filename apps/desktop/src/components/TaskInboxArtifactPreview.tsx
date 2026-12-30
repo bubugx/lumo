@@ -10,6 +10,7 @@ import {
 } from "../lib/file-preview";
 import { registerTaskArtifactPreview, useTaskArtifactPreview } from "../lib/task-artifact-preview";
 import { Modal } from "./Modal";
+import { PanelLoading } from "./PanelLoading";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { WorkspaceCode } from "./WorkspaceCode";
 import { PagedFilePreview } from "./PagedFilePreview";
@@ -105,7 +106,7 @@ export function TaskInboxArtifactPreview({ sessionId }: { sessionId?: string }) 
       onClose={() => useTaskArtifactPreview.setState({ request: undefined })}
     >
       {loading ? (
-        <p role="status">{translate("正在读取任务交付…", "Reading task delivery…")}</p>
+        <PanelLoading label={translate("正在读取任务交付", "Reading task delivery")} />
       ) : error ? (
         <>
           <MessageFeedback>{error}</MessageFeedback>

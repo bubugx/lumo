@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Button, Checkbox, MessageFeedback, Textarea } from "@lumo/ui";
+import { Button, Checkbox, MessageFeedback } from "@lumo/ui";
 import { ChevronRight, ListChecks, ShieldAlert } from "lucide-react";
 import {
   type CollaborationStage,
@@ -17,11 +17,12 @@ import {
   teamsWithAccess,
   type TeamCommand,
 } from "../lib/team-collaboration";
-import { taskAssignmentRunning } from "../lib/team-task-inbox";
+import { taskAssignmentRunning, teamDeliveryBlockers } from "../lib/team-task-inbox";
 import { Field, Options, read, useTeamAction } from "./TeamCollaborationForm";
 import { Modal } from "./Modal";
 import { Menu } from "./Select";
 import { TeamTaskContext } from "./TeamTaskContext";
+import { TeamDeliveryCard, TeamTaskDeliveryDialog } from "./TeamDelivery";
 import { TeamTaskFlow, TeamTaskStatus } from "./TeamTaskFlow";
 import "./TeamCollaboration.less";
 
@@ -229,8 +230,6 @@ export function TeamTaskDetail({
   execution?: { open: () => void; ready: boolean };
 }) {
   const [form, setForm] = useState<DetailsAction>();
-  const [reviewVersion, setReviewVersion] = useState<number>();
-  const [missingReviewFeedback, setMissingReviewFeedback] = useState(false);
   const [split, setSplit] = useState(false);
   const { busy, error, submit } = useTeamAction();
   const team = snapshot.teams.find((team) => team.id === task.teamId);
@@ -245,55 +244,20 @@ export function TeamTaskDetail({
   const rev = { taskId: task.id, revision: task.revision };
   const history = [...task.events].reverse();
   const localStage = local && taskInboxStage(local);
-  const blockingDiscussion = task.threads.some((thread) => thread.blocking && !thread.resolved);
-  const pendingChildren = snapshot.tasks.some(
-    (child) => child.parentId === task.id && child.stage !== "done",
-  );
-  const blocks = blockingDiscussion || pendingChildren;
-  const staleReview =
-    form === "review" && (task.stage !== "review" || delivery?.version !== reviewVersion);
+  const {
+    blockingDiscussion,
+    pendingChildren,
+    blocked: blocks,
+  } = teamDeliveryBlockers(task, snapshot.tasks);
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const value = read(event.currentTarget);
-    const button = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
     let input: TeamCommand;
     switch (form) {
       case "decline":
         input = { action: "decline", ...rev, note: value("note") };
         break;
-      case "deliver":
-        input = {
-          action: "deliver",
-          ...rev,
-          summary: value("summary"),
-          artifacts: value("artifacts")
-            .split("\n")
-            .map((line) => line.trim())
-            .filter(Boolean),
-        };
-        break;
-      case "review": {
-        if (!reviewVersion || staleReview) return;
-        const verdict = button?.value === "rework" ? "rework" : "accept";
-        const feedback = value("feedback");
-        if (verdict === "rework" && !feedback) {
-          setMissingReviewFeedback(true);
-          (
-            event.currentTarget.elements.namedItem("feedback") as HTMLTextAreaElement | null
-          )?.focus();
-          return;
-        }
-        setMissingReviewFeedback(false);
-        input = {
-          action: "review",
-          ...rev,
-          verdict,
-          version: reviewVersion,
-          feedback,
-        };
-        break;
-      }
       case "discuss":
         input = {
           action: "discuss",
@@ -375,13 +339,6 @@ export function TeamTaskDetail({
   );
   return (
     <div className="team-task-detail">
-      <div className="team-task-heading">
-        <div>
-          <small>{[team.name, teamTaskGroup(task)].filter(Boolean).join(" · ")}</small>
-          <h2>{task.title}</h2>
-        </div>
-        <TeamTaskStatus stage={task.stage} className="team-task-stage" />
-      </div>
       <dl className="team-task-people">
         <div>
           <dt>{t("分派人", "Assigned by")}</dt>
@@ -466,11 +423,7 @@ export function TeamTaskDetail({
                 <Button
                   className="primary"
                   disabled={busy || !delivery}
-                  onClick={() => {
-                    setReviewVersion(delivery?.version);
-                    setMissingReviewFeedback(false);
-                    setForm("review");
-                  }}
+                  onClick={() => setForm("review")}
                 >
                   {actionLabel.review}
                 </Button>
@@ -580,52 +533,7 @@ export function TeamTaskDetail({
             <section className="team-task-section">
               <h3>{t("交付与验收", "Deliveries and reviews")}</h3>
               {[...task.deliveries].reverse().map((item) => (
-                <details
-                  className="team-task-thread"
-                  key={item.version}
-                  open={item.version === delivery?.version || undefined}
-                >
-                  <summary>
-                    <ChevronRight className="team-task-disclosure" size={14} aria-hidden="true" />
-                    <span className="team-task-record-title">
-                      <strong>v{item.version}</strong>
-                      <small>{named(team, item.author)}</small>
-                    </span>
-                    <TeamTaskStatus
-                      stage={
-                        item.verdict === "accept"
-                          ? "done"
-                          : item.verdict === "rework"
-                            ? "clarify"
-                            : "review"
-                      }
-                      label={
-                        item.verdict === "accept"
-                          ? t("已通过", "Accepted")
-                          : item.verdict === "rework"
-                            ? t("待调整", "Changes requested")
-                            : t("待验收", "In review")
-                      }
-                    />
-                  </summary>
-                  <p>{item.summary}</p>
-                  {!!item.artifacts.length && (
-                    <ul>
-                      {item.artifacts.map((artifact, index) => (
-                        <li key={index}>
-                          {/^https?:\/\//i.test(artifact) ? (
-                            <a href={artifact} target="_blank" rel="noreferrer">
-                              {artifact}
-                            </a>
-                          ) : (
-                            artifact
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {item.feedback && <p>{item.feedback}</p>}
-                </details>
+                <TeamDeliveryCard key={item.version} taskId={task.id} delivery={item} />
               ))}
             </section>
           )}
@@ -658,166 +566,97 @@ export function TeamTaskDetail({
           onTask={onTask}
         />
       )}
-      {form && (
-        <Modal
-          title={actionLabel[form]}
-          className="team-collaboration-modal"
-          onClose={() => {
-            if (!busy) setForm(undefined);
-          }}
-        >
-          <form onSubmit={save}>
-            {form === "decline" && (
-              <Field name="note" label={t("退回原因", "Reason for return")} multiline max={2000} />
-            )}
-            {form === "deliver" && (
-              <>
+      {form === "deliver" || form === "review" ? (
+        <TeamTaskDeliveryDialog
+          task={task}
+          action={form}
+          blocked={blocks}
+          onClose={() => setForm(undefined)}
+        />
+      ) : (
+        form && (
+          <Modal
+            title={actionLabel[form]}
+            className="team-collaboration-modal"
+            onClose={() => {
+              if (!busy) setForm(undefined);
+            }}
+          >
+            <form onSubmit={save}>
+              {form === "decline" && (
                 <Field
-                  name="summary"
-                  label={t("交付说明", "Delivery summary")}
-                  initial={local?.recordedEvidence}
+                  name="note"
+                  label={t("退回原因", "Reason for return")}
                   multiline
-                  max={16000}
+                  max={2000}
                 />
-                <Field
-                  name="artifacts"
-                  label={t(
-                    "成果链接或引用，每行一项",
-                    "Artifact links or references, one per line",
-                  )}
-                  multiline
-                  max={30000}
-                  required={false}
-                />
-              </>
-            )}
-            {form === "review" && (
-              <>
-                {staleReview ? (
-                  <MessageFeedback>
-                    {t(
-                      "交付已更新，请重新打开验收。",
-                      "Delivery changed. Reopen it to review the current version.",
-                    )}
-                  </MessageFeedback>
-                ) : (
-                  <p className="team-review-summary">
-                    <span
-                      className="team-review-version"
-                      title={t("交付版本 {0}", "Delivery version {0}", reviewVersion ?? "")}
-                    >
-                      v{reviewVersion}
-                    </span>{" "}
-                    <span>{delivery?.summary}</span>
-                  </p>
-                )}
-                <Textarea
-                  name="feedback"
-                  aria-label={t("验收意见", "Review feedback")}
-                  aria-invalid={missingReviewFeedback || undefined}
-                  aria-describedby={missingReviewFeedback ? "team-review-feedback-hint" : undefined}
-                  placeholder={t("填写验收意见（可选）", "Review feedback (optional)")}
-                  className="team-review-feedback"
-                  rows={3}
-                  maxLength={4000}
-                  onChange={(event) => {
-                    if (event.target.value.trim()) setMissingReviewFeedback(false);
-                  }}
-                />
-                {missingReviewFeedback && (
-                  <p id="team-review-feedback-hint" className="team-review-hint" role="status">
-                    {t("请说明希望调整的内容。", "Describe what should be adjusted.")}
-                  </p>
-                )}
-              </>
-            )}
-            {form === "discuss" && (
-              <>
-                <Field name="title" label={t("讨论主题", "Subject")} max={200} />
-                <Field
-                  name="anchor"
-                  label={t("讨论位置", "Location")}
-                  initial={task.title}
-                  max={200}
-                />
-                <Field name="text" label={t("讨论内容", "Message")} multiline max={8000} />
-                <label>
-                  <Checkbox name="blocking" />
-                  {t("阻塞交付", "Blocks delivery")}
-                </label>
-              </>
-            )}
-            {form === "assign" && (
-              <Options
-                name="assignee"
-                label={t("执行人", "Assignee")}
-                initial={task.assignee}
-                options={team.members
-                  .filter((member) => !member.accessDisabled)
-                  .map((member) => ({ value: member.id, label: member.name }))}
-              />
-            )}
-            {form === "progress" && (
-              <>
-                <Options
-                  name="stage"
-                  label={t("阶段", "Stage")}
-                  initial={task.stage}
-                  options={stages
-                    .filter((stage) => ["clarify", "ready", "running"].includes(stage))
-                    .map((stage) => ({ value: stage, label: collaborationStageName(stage) }))}
-                />
-                <Field
-                  name="summary"
-                  label={t("最新进展", "Latest progress")}
-                  initial={task.progress}
-                  multiline
-                  max={4000}
-                  required={false}
-                />
-              </>
-            )}
-            {form === "classify-task" && (
-              <Options
-                name="group"
-                label={t("分组", "Group")}
-                initial={teamTaskGroup(task)}
-                options={groupOptions(teamTaskGroups(team, snapshot.tasks))}
-              />
-            )}
-            <MessageFeedback>{error}</MessageFeedback>
-            <div className="modal-actions">
-              <Button type="button" disabled={busy} onClick={() => setForm(undefined)}>
-                {t("取消", "Cancel")}
-              </Button>
-              {form === "review" ? (
+              )}
+              {form === "discuss" && (
                 <>
-                  <Button
-                    type="submit"
-                    className="secondary"
-                    value="rework"
-                    disabled={busy || staleReview}
-                  >
-                    {t("请调整", "Request changes")}
-                  </Button>
-                  <Button
-                    type="submit"
-                    className="primary"
-                    value="accept"
-                    loading={busy}
-                    disabled={blocks || staleReview}
-                  >
-                    {t("通过验收", "Accept delivery")}
-                  </Button>
+                  <Field name="title" label={t("讨论主题", "Subject")} max={200} />
+                  <Field
+                    name="anchor"
+                    label={t("讨论位置", "Location")}
+                    initial={task.title}
+                    max={200}
+                  />
+                  <Field name="text" label={t("讨论内容", "Message")} multiline max={8000} />
+                  <label>
+                    <Checkbox name="blocking" />
+                    {t("阻塞交付", "Blocks delivery")}
+                  </label>
                 </>
-              ) : (
+              )}
+              {form === "assign" && (
+                <Options
+                  name="assignee"
+                  label={t("执行人", "Assignee")}
+                  initial={task.assignee}
+                  options={team.members
+                    .filter((member) => !member.accessDisabled)
+                    .map((member) => ({ value: member.id, label: member.name }))}
+                />
+              )}
+              {form === "progress" && (
+                <>
+                  <Options
+                    name="stage"
+                    label={t("阶段", "Stage")}
+                    initial={task.stage}
+                    options={stages
+                      .filter((stage) => ["clarify", "ready", "running"].includes(stage))
+                      .map((stage) => ({ value: stage, label: collaborationStageName(stage) }))}
+                  />
+                  <Field
+                    name="summary"
+                    label={t("最新进展", "Latest progress")}
+                    initial={task.progress}
+                    multiline
+                    max={4000}
+                    required={false}
+                  />
+                </>
+              )}
+              {form === "classify-task" && (
+                <Options
+                  name="group"
+                  label={t("分组", "Group")}
+                  initial={teamTaskGroup(task)}
+                  options={groupOptions(teamTaskGroups(team, snapshot.tasks))}
+                />
+              )}
+              <MessageFeedback>{error}</MessageFeedback>
+              <div className="modal-actions">
+                <Button type="button" disabled={busy} onClick={() => setForm(undefined)}>
+                  {t("取消", "Cancel")}
+                </Button>
                 <Button type="submit" className="primary" loading={busy}>
                   {actionLabel[form]}
                 </Button>
-              )}
-            </div>
-          </form>
-        </Modal>
+              </div>
+            </form>
+          </Modal>
+        )
       )}
     </div>
   );

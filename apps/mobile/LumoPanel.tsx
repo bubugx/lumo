@@ -21,6 +21,7 @@ import {
 } from "@lumo/protocol/lumo";
 import type { ConnectionState } from "./connection";
 import { Pressable } from "./MobileControls";
+import { compactControl } from "./mobile-control-size";
 import Ionicons from "./MobileIcon";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import { lumoWorkActive } from "./lumo-state";
@@ -232,13 +233,15 @@ export function LumoPanel({
                       accessibilityRole="button"
                       accessibilityState={{ selected: filter === value }}
                       onPress={() => setFilter(value)}
-                      style={[s.filter, filter === value && s.filterActive]}
+                      style={s.filterTarget}
                     >
-                      <Text style={[s.filterText, filter === value && { color: nav.accent }]}>
-                        {value === "all"
-                          ? localize("全部 {1}", "All {1}", work.length)
-                          : localize("进行中 {1}", "In progress {1}", active.length)}
-                      </Text>
+                      <View style={[s.filter, filter === value && s.filterActive]}>
+                        <Text style={[s.filterText, filter === value && { color: nav.accent }]}>
+                          {value === "all"
+                            ? localize("全部 {1}", "All {1}", work.length)
+                            : localize("进行中 {1}", "In progress {1}", active.length)}
+                        </Text>
+                      </View>
                     </Pressable>
                   ))}
                   <View style={{ flex: 1 }} />
@@ -432,9 +435,10 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   content: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 16, gap: 14 },
   messageContent: { paddingHorizontal: 14 },
   filters: { flexDirection: "row", alignItems: "center", gap: 8 },
-  filter: { minHeight: 44, paddingHorizontal: 13, borderRadius: 12, justifyContent: "center" },
+  filterTarget: { minHeight: compactControl.targetSize, justifyContent: "center" },
+  filter: compactControl.face,
   filterActive: { backgroundColor: nav.selected },
-  filterText: { fontSize: 14, color: nav.secondary, fontWeight: "500" },
+  filterText: { ...compactControl.label, color: nav.secondary, fontWeight: "500" },
   card: { borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: 14 },
   work: { padding: 14, gap: 9 },
   workHeading: { flexDirection: "row", alignItems: "flex-start", gap: 9 },

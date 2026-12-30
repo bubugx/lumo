@@ -1,9 +1,9 @@
 import { connectionMessage, localize } from "./mobile-copy";
 import React, { useEffect, useState } from "react";
-import { View, Text, Switch } from "react-native";
+import { View, Text } from "react-native";
 import type { ConnectionState, RemoteAvailability } from "./connection-types";
 import { connection } from "./connection";
-import { Action, Glass, Pressable } from "./MobileControls";
+import { Action, ControlSwitch, Glass, Pressable } from "./MobileControls";
 import { useDeviceLayout } from "./device-layout";
 import Ionicons from "./MobileIcon";
 
@@ -152,11 +152,11 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
                 )}
               </Text>
             )}
-            <View style={[d.row, { minHeight: 38 }]}>
+            <View style={d.row}>
               <Text style={d.label}>
                 {localize("接电时保持远程可用", "Keep available while plugged in")}
               </Text>
-              <Switch
+              <ControlSwitch
                 accessibilityLabel={localize(
                   "接电时保持远程可用",
                   "Keep available while plugged in",
@@ -202,7 +202,6 @@ export function RemoteAvailabilityCard({ state }: { state: ConnectionState }) {
                         {localize("通过在线设备唤醒", "Wake using an online device")}
                       </Text>
                       <Action
-                        compact
                         title={
                           wakeUntil
                             ? localize(
@@ -278,10 +277,13 @@ function Choice({
     <Pressable
       accessibilityRole="radio"
       accessibilityState={{ checked: selected }}
+      aria-checked={selected}
       onPress={onPress}
-      style={[d.chip, selected && d.selected]}
+      style={d.chipTarget}
     >
-      <Text style={d.label}>{label}</Text>
+      <View style={[d.chip, selected && d.selected]}>
+        <Text style={d.chipLabel}>{label}</Text>
+      </View>
     </Pressable>
   );
 }

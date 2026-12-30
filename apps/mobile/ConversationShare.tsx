@@ -1,5 +1,11 @@
 import type { TextInput } from "react-native";
-import { ThemedTextInput } from "./MobileControls";
+import {
+  Action as MobileAction,
+  ControlSwitch,
+  SelectTrigger,
+  ThemedTextInput,
+} from "./MobileControls";
+import { compactControl } from "./mobile-control-size";
 import { NavigationModal } from "./NavigationModal";
 import { useBrowserOverlayBack } from "./navigation";
 import { localize, mobileLanguage } from "./mobile-copy";
@@ -22,7 +28,6 @@ import {
   ScrollView,
   Share,
   StyleSheet,
-  Switch,
   Text,
   View,
 } from "react-native";
@@ -84,53 +89,24 @@ function Action({
   onPress,
   disabled,
   kind = "plain",
-  compact,
 }: {
   label: string;
   icon?: ComponentProps<typeof Ionicons>["name"];
   onPress: () => void;
   disabled?: boolean;
   kind?: "plain" | "primary" | "danger" | "muted";
-  compact?: boolean;
 }) {
-  const { nav, colors } = useMobileTheme();
-  const mobileStyles = useMobileStyles();
-  const styles = useStyles();
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
+    <MobileAction
+      title={label}
+      icon={icon}
+      iconOnly={!!icon}
       disabled={disabled}
-      accessibilityState={{ disabled: !!disabled }}
       onPress={onPress}
-      style={({ pressed }) => [
-        styles.action,
-        icon && mobileStyles.iconButton,
-        icon && compact && styles.compactIconAction,
-        kind === "primary" && styles.primary,
-        pressed && { opacity: 0.8 },
-        disabled && { opacity: 0.45 },
-      ]}
-    >
-      {icon ? (
-        <Ionicons
-          name={icon}
-          size={compact ? 14 : 20}
-          color={kind === "danger" ? nav.destructive : colors.text}
-        />
-      ) : (
-        <Text
-          style={[
-            styles.actionText,
-            kind === "primary" && styles.primaryText,
-            kind === "danger" && { color: nav.destructive },
-            kind === "muted" && styles.muted,
-          ]}
-        >
-          {label}
-        </Text>
-      )}
-    </Pressable>
+      destructive={kind === "danger"}
+      muted={kind === "muted"}
+      variant={kind === "primary" ? "primary" : "quiet"}
+    />
   );
 }
 
@@ -177,26 +153,17 @@ function Expiry({
   return (
     <>
       {iconOnly ? (
-        <Action
-          compact
-          icon="pencil-outline"
-          label={label}
+        <Action icon="pencil-outline" label={label} disabled={disabled} onPress={openPicker} />
+      ) : (
+        <SelectTrigger
+          accessibilityLabel={label}
+          accessibilityValue={{ text: expiration }}
+          label={localize("有效期至 {1}", "Expires {1}", expiration)}
+          icon="calendar-outline"
+          expanded={open}
           disabled={disabled}
           onPress={openPicker}
         />
-      ) : (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={label}
-          accessibilityValue={{ text: expiration }}
-          disabled={disabled}
-          style={styles.expiryTrigger}
-          onPress={openPicker}
-        >
-          <Ionicons name="calendar-outline" size={16} color={colors.secondary} />
-          <Text style={styles.metaText}>{localize("有效期至 {1}", "Expires {1}", expiration)}</Text>
-          <Ionicons name="chevron-down-outline" size={13} color={colors.muted} />
-        </Pressable>
       )}
       <NavigationModal
         transparent
@@ -214,14 +181,19 @@ function Expiry({
                 <Pressable
                   accessibilityRole="radio"
                   accessibilityState={{ checked: day === clock.day }}
+                  aria-checked={day === clock.day}
                   key={day}
                   onPress={() => setClock({ ...clock, day })}
-                  style={[styles.dateRow, day === clock.day && styles.selected]}
+                  style={styles.dateRow}
                 >
-                  <Text style={styles.text}>
-                    {new Date(`${day}T12:00`).toLocaleDateString(mobileLanguage.getLocale())}
-                  </Text>
-                  {day === clock.day && <Ionicons name="checkmark" size={17} color={colors.text} />}
+                  <View style={[styles.dateFace, day === clock.day && styles.selected]}>
+                    <Text style={styles.dateLabel}>
+                      {new Date(`${day}T12:00`).toLocaleDateString(mobileLanguage.getLocale())}
+                    </Text>
+                    {day === clock.day && (
+                      <Ionicons name="checkmark" size={14} color={colors.text} />
+                    )}
+                  </View>
                 </Pressable>
               ))}
             </ScrollView>
@@ -231,7 +203,8 @@ function Expiry({
                 accessibilityLabel={localize("小时", "Hour")}
                 inputMode="numeric"
                 maxLength={2}
-                style={[styles.input, styles.clock]}
+                containerStyle={styles.clockField}
+                style={styles.clock}
                 value={clock.hour}
                 onChangeText={(hour) => setClock({ ...clock, hour: hour.replace(/\D/g, "") })}
               />
@@ -240,7 +213,8 @@ function Expiry({
                 accessibilityLabel={localize("分钟", "Minute")}
                 inputMode="numeric"
                 maxLength={2}
-                style={[styles.input, styles.clock]}
+                containerStyle={styles.clockField}
+                style={styles.clock}
                 value={clock.minute}
                 onChangeText={(minute) => setClock({ ...clock, minute: minute.replace(/\D/g, "") })}
               />
@@ -429,6 +403,7 @@ function NativeShareText({
   return (
     <View style={styles.nativeAnnotation}>
       <ThemedTextInput
+        variant="unstyled"
         ref={input}
         multiline
         scrollEnabled={false}
@@ -599,7 +574,7 @@ export function MobileShareSelectionHeader({
         </Text>
         <View style={styles.actions}>
           <Text style={styles.muted}>{localize("全选消息", "Select all messages")}</Text>
-          <Switch
+          <ControlSwitch
             accessibilityLabel={localize("全选消息", "Select all messages")}
             value={draft.allSelected}
             disabled={draft.working || !draft.messages.length}
@@ -755,25 +730,17 @@ export function ConversationShare({ share }: { share: MobileShareMode }) {
               : localize("分享预览", "Share preview")}
           </Text>
           {!draft.published && (
-            <Pressable
-              accessibilityRole="button"
+            <MobileAction
+              title={raw ? localize("预览", "Preview") : localize("原文", "Source")}
               accessibilityLabel={
                 raw
                   ? localize("查看格式预览", "Preview formatting")
                   : localize("核对发布原文", "Review source text")
               }
-              style={({ pressed }) => [styles.formatButton, pressed && styles.selected]}
+              icon={raw ? "eye-outline" : "code-slash-outline"}
+              variant="quiet"
               onPress={() => setRaw((current) => !current)}
-            >
-              <Ionicons
-                name={raw ? "eye-outline" : "code-slash-outline"}
-                size={16}
-                color={colors.secondary}
-              />
-              <Text style={styles.actionText}>
-                {raw ? localize("预览", "Preview") : localize("原文", "Source")}
-              </Text>
-            </Pressable>
+            />
           )}
           <Action
             icon={draft.published ? "checkmark" : "close"}
@@ -989,7 +956,6 @@ export function ConversationShareManager({
             </View>
             <View style={styles.recordActions}>
               <Action
-                compact
                 icon="trash-outline"
                 label={localize("删除分享", "Delete share")}
                 kind="danger"
@@ -1004,7 +970,6 @@ export function ConversationShareManager({
                 onChange={(time) => void list.update(row.id, time)}
               />
               <Action
-                compact
                 icon={copied === row.id ? "checkmark" : "copy-outline"}
                 label={
                   copied === row.id
@@ -1039,21 +1004,8 @@ const useStyles = createThemedStyles(({ colors }) => ({
   muted: { color: colors.secondary, fontSize: 12 },
   range: { flexDirection: "row", alignItems: "center", paddingHorizontal: 8 },
   line: { flex: 1, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
-  action: { paddingHorizontal: 8, minHeight: 36, justifyContent: "center", borderRadius: 8 },
-  compactIconAction: { width: 32, paddingHorizontal: 0 },
-  actionText: { color: colors.text, fontWeight: "500", fontSize: 13 },
-  primary: { backgroundColor: colors.strong, paddingHorizontal: 16, minHeight: 44 },
-  primaryText: { color: colors.onStrong },
   actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 },
   previewToolbar: { paddingHorizontal: 0, gap: 4 },
-  formatButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    minHeight: 44,
-    paddingHorizontal: 8,
-    gap: 6,
-    borderRadius: 8,
-  },
   thread: {
     alignSelf: "center",
     width: "100%",
@@ -1065,7 +1017,12 @@ const useStyles = createThemedStyles(({ colors }) => ({
   row: { flexDirection: "row", alignItems: "flex-start" },
   selected: { backgroundColor: colors.canvas },
   inlineControls: { paddingHorizontal: 8, paddingVertical: 4, gap: 4 },
-  inlineActions: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 28 },
+  inlineActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: compactControl.face.minHeight,
+  },
   checkbox: {
     width: 20,
     height: 20,
@@ -1117,34 +1074,10 @@ const useStyles = createThemedStyles(({ colors }) => ({
     borderBottomColor: colors.border,
   },
   titleRow: { justifyContent: "center" },
-  title: {
-    fontSize: 22,
-    fontWeight: "600",
-    lineHeight: 30,
-    color: colors.text,
-    minHeight: 44,
-    paddingEnd: 32,
-    paddingStart: 0,
-    paddingVertical: 6,
-  },
-  editHint: { position: "absolute", end: 4 },
+  title: { paddingEnd: 32 },
+  editHint: { position: "absolute", end: 9 },
   metadata: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 12 },
   metaText: { color: colors.secondary, fontSize: 13, lineHeight: 18, flexShrink: 1 },
-  input: {
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 8,
-    minHeight: 36,
-    color: colors.text,
-  },
-  expiryTrigger: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    minHeight: 44,
-    maxWidth: "100%",
-  },
   footer: { padding: 8, gap: 4, borderTopWidth: 1, borderTopColor: colors.border },
   previewFooter: { paddingHorizontal: 12, paddingVertical: 10 },
   result: { padding: 16, gap: 12 },
@@ -1165,15 +1098,16 @@ const useStyles = createThemedStyles(({ colors }) => ({
     backgroundColor: colors.surface,
   },
   dates: { flexGrow: 0, maxHeight: 216 },
-  dateRow: {
+  dateRow: { minHeight: compactControl.targetSize, justifyContent: "center" },
+  dateFace: {
+    ...compactControl.face,
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    padding: 8,
-    minHeight: 36,
-    borderRadius: 8,
   },
-  clock: { width: 44, textAlign: "center" },
+  dateLabel: { ...compactControl.label, color: colors.text },
+  clockField: { width: compactControl.targetSize },
+  clock: { textAlign: "center" },
   records: { gap: 8, paddingTop: 12, paddingBottom: 24 },
   recordsEmpty: {
     flexGrow: 1,

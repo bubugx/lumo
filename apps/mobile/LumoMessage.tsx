@@ -14,6 +14,7 @@ import { ArtifactScope, ArtifactTextLink } from "./ArtifactViewer";
 import { LumoLinkNavigation, MarkdownMessage, type LumoLinkActions } from "./MarkdownMessage";
 import { MessageAttachments, MessageContent } from "./MessageContent";
 import { Pressable } from "./MobileControls";
+import { compactControl } from "./mobile-control-size";
 import Ionicons from "./MobileIcon";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 
@@ -291,15 +292,15 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   actions: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 3 },
   action: {
     flexShrink: 1,
-    minWidth: 28,
-    minHeight: 34,
+    minWidth: compactControl.face.minHeight,
+    minHeight: compactControl.targetSize,
     paddingHorizontal: 4,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 4,
   },
-  actionText: { flexShrink: 1, color: colors.secondary, fontSize: 12 },
+  actionText: { ...compactControl.label, flexShrink: 1, color: colors.secondary },
   work: { marginTop: 5, gap: 5 },
   card: {
     minHeight: 51,

@@ -1,6 +1,6 @@
 import type { TextInput } from "react-native";
 import { localize } from "./mobile-copy";
-import React, { useEffect, useLayoutEffect, useRef } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Animated,
   Easing,
@@ -11,7 +11,7 @@ import {
   View,
   ScrollView,
 } from "react-native";
-import { Pressable, ThemedTextInput } from "./MobileControls";
+import { Pressable, ThemedTextInput, webFieldOutlineReset } from "./MobileControls";
 import Ionicons from "./MobileIcon";
 import { useMobileTheme } from "./mobile-theme";
 import { useMobileStyles } from "./mobile-styles";
@@ -76,6 +76,7 @@ export function MobileSearch({
   const progress = useRef(new Animated.Value(0)).current;
   const panel = useRef<View>(null);
   const input = useRef<TextInput>(null);
+  const [focused, setFocused] = useState(false);
   const wasCovered = useRef(false);
   const exited = useRef(onExited);
   exited.current = onExited;
@@ -165,16 +166,23 @@ export function MobileSearch({
       >
         <View style={styles.searchHeader}>
           <View style={styles.searchField}>
+            <View
+              pointerEvents="none"
+              style={[styles.searchFace, focused && styles.searchFocused]}
+            />
             <Ionicons name="search-outline" size={18} color={colors.muted} />
             <ThemedTextInput
+              variant="inline"
               ref={input}
               accessibilityLabel={localize("搜索会话", "Search conversations")}
               placeholder={localize("搜索会话或项目名称", "Search chats or projects")}
               placeholderTextColor={colors.muted}
               value={query}
               onChangeText={onQuery}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
               returnKeyType="search"
-              style={styles.searchInput}
+              style={[styles.searchInput, Platform.OS === "web" && webFieldOutlineReset]}
             />
             {!!query && (
               <Pressable

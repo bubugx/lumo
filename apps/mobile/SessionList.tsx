@@ -63,18 +63,20 @@ export function SessionFilters({
           onPress={() => onChange(filter)}
           style={styles.sessionFilter}
         >
-          <Text
-            style={[
-              styles.sessionFilterLabel,
-              value === filter && styles.sessionFilterLabelSelected,
-            ]}
-          >
-            {filter === "all"
-              ? localize("全部", "All")
-              : filter === "active"
-                ? localize("进行中", "In progress")
-                : localize("已归档", "Archived")}
-          </Text>
+          <View style={styles.sessionFilterFace}>
+            <Text
+              style={[
+                styles.sessionFilterLabel,
+                value === filter && styles.sessionFilterLabelSelected,
+              ]}
+            >
+              {filter === "all"
+                ? localize("全部", "All")
+                : filter === "active"
+                  ? localize("进行中", "In progress")
+                  : localize("已归档", "Archived")}
+            </Text>
+          </View>
           {value === filter && <View style={styles.sessionFilterIndicator} />}
         </Pressable>
       ))}

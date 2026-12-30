@@ -30,12 +30,24 @@ import {
 } from "@lumo/protocol/task-center";
 import { scheduleExclusionText } from "@lumo/protocol/schedule-exclusions";
 import { connection, type Snapshot } from "./connection";
-import { Pressable, ThemedTextInput } from "./MobileControls";
+import {
+  Action as MobileAction,
+  Pressable,
+  SelectTrigger,
+  ThemedTextInput,
+} from "./MobileControls";
+import { compactControl } from "./mobile-control-size";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import Ionicons from "./MobileIcon";
 import { TaskInboxGuide } from "./TaskInboxGuide";
 import { TaskIndicator, type TaskIndicators } from "./TaskIndicator";
 import { TaskModelSettings } from "./TaskModelSettings";
+import { MemberTeamTasks } from "./MemberTeamTasks";
+import { MobileTabs } from "./MobileTabs";
+import {
+  memberTeamDeliveryCapability,
+  memberTeamTasksCapability,
+} from "@lumo/protocol/team-collaboration";
 import { taskAgentPatch, taskModelUnavailable } from "./task-model-settings";
 import {
   taskArchived,
@@ -116,44 +128,23 @@ function Action({
   danger,
 }: {
   title: string;
-  icon?: string;
+  icon?: React.ComponentProps<typeof Ionicons>["name"];
   iconOnly?: boolean;
   primary?: boolean;
   disabled?: boolean;
   danger?: boolean;
   onPress: () => void;
 }) {
-  const { colors } = useMobileTheme();
-  const s = useStyles();
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={title}
+    <MobileAction
+      title={title}
+      icon={icon}
+      iconOnly={iconOnly}
       disabled={disabled}
       onPress={onPress}
-      style={s.actionTarget}
-    >
-      <View style={[s.actionFace, primary && s.actionPrimary]}>
-        {icon && (
-          <Ionicons
-            name={icon as never}
-            size={14}
-            color={primary ? colors.onStrong : danger ? colors.danger : colors.secondary}
-          />
-        )}
-        {!iconOnly && (
-          <Text
-            style={[
-              s.actionText,
-              primary && { color: colors.onStrong },
-              danger && { color: colors.danger },
-            ]}
-          >
-            {title}
-          </Text>
-        )}
-      </View>
-    </Pressable>
+      destructive={danger}
+      variant={primary && !danger ? "primary" : "quiet"}
+    />
   );
 }
 function Field({
@@ -175,7 +166,6 @@ function Field({
   placeholder?: string;
   numeric?: boolean;
 }) {
-  const { colors } = useMobileTheme();
   const s = useStyles();
   return (
     <View style={s.field}>
@@ -190,9 +180,8 @@ function Field({
         multiline={multiline}
         editable={!disabled}
         placeholder={placeholder}
-        placeholderTextColor={colors.muted}
         keyboardType={numeric ? "number-pad" : "default"}
-        style={[s.input, multiline && s.textarea]}
+        style={multiline && s.textarea}
       />
     </View>
   );
@@ -255,12 +244,13 @@ export function TaskCenter({
   target?: TaskCenterTarget;
   onTargetOpened?: () => void;
 }) {
-  const { colors, nav } = useMobileTheme();
+  const { colors } = useMobileTheme();
   const s = useStyles();
-  const [section, setSection] = useState<"inbox" | "schedules">("inbox"),
+  const [section, setSection] = useState<"inbox" | "schedules" | "teams">("inbox"),
     [state, setState] = useState<TaskFilter>("all");
   const [visibleCount, setVisibleCount] = useState(30);
   const [managedTask, setManagedTask] = useState<TaskInboxItem>();
+  const [personalAssignment, setPersonalAssignment] = useState<TaskInboxItem>();
   const [confirmation, setConfirmation] = useState<{
     item: TaskInboxItem;
     action: "stop" | "archive";
@@ -276,6 +266,7 @@ export function TaskCenter({
     [draft, setDraft] = useState<TaskInboxDraft>(),
     [schedule, setSchedule] = useState<RemoteSchedule>(),
     [plan, setPlan] = useState<ScheduleSettings & { revision?: string }>();
+  const scrollRef = useRef<ScrollView>(null);
   const [choice, setChoice] = useState<Choice>(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -311,6 +302,14 @@ export function TaskCenter({
     };
   }, []);
   const supported = snapshot.capabilities?.includes("task_center");
+  const teamsEnabled =
+    snapshot.capabilities?.includes(memberTeamTasksCapability) &&
+    snapshot.teamCollaborationEnabled === true;
+  useEffect(() => {
+    if (teamsEnabled && authorized) return;
+    setSection((current) => (current === "teams" ? "inbox" : current));
+    setPersonalAssignment(undefined);
+  }, [teamsEnabled, authorized]);
   const request = <T,>(method: string, args: Record<string, unknown> = {}) =>
     connection.request<T>(method, args);
   const refreshSchedule = async (entry: RemoteSchedule) => {
@@ -321,7 +320,7 @@ export function TaskCenter({
       );
   };
   const load = async (append = false) => {
-    if (!connected || !authorized || !supported) return;
+    if (!connected || !authorized || !supported || section === "teams") return;
     const token = ++generation.current;
     setLoading(true);
     try {
@@ -415,11 +414,11 @@ export function TaskCenter({
         : "ask",
     parameters: { ...entry?.parameters },
   });
-  const showTarget = (entry: TaskCenterTarget) => {
+  const showTarget = (entry: TaskCenterTarget, fromTeam = false) => {
     const task = entry.kind === "task" ? entry.item : undefined;
     if (task) indicators.markViewed(indicators.task(task));
     const plan = entry.kind === "schedule" ? entry.item : undefined;
-    setSection(entry.kind === "task" ? "inbox" : "schedules");
+    setSection(fromTeam ? "teams" : entry.kind === "task" ? "inbox" : "schedules");
     setItem(task);
     setDraft(task ? taskDraft(task) : undefined);
     setSchedule(plan);
@@ -434,6 +433,22 @@ export function TaskCenter({
       const item = await readTask(deviceId, entry.id);
       if (mounted.current) showTarget({ kind: "task", item });
     });
+  const canAssignPersonal = (entry: TaskInboxItem) =>
+    teamsEnabled &&
+    entry.source.kind !== "team" &&
+    entry.state !== "dismissed" &&
+    !taskArchived(entry) &&
+    taskInboxStage(entry) !== "done";
+  const assignPersonal = (entry: TaskInboxItem) =>
+    perform(async () => {
+      const current = await readTask(deviceId, entry.id);
+      if (!mounted.current || !canAssignPersonal(current)) return;
+      setManagedTask(undefined);
+      setItem(undefined);
+      setDraft(undefined);
+      setPersonalAssignment(current);
+      setSection("teams");
+    }, false);
   const openSchedule = (entry: RemoteSchedule) =>
     perform(async () => {
       const item = await readSchedule(deviceId, entry.id);
@@ -561,18 +576,14 @@ export function TaskCenter({
   ) => (
     <View style={s.field}>
       <Text style={s.label}>{label}</Text>
-      <Pressable
-        accessibilityRole="button"
+      <SelectTrigger
+        label={
+          options.find((o) => o.value === value)?.label || localize("请选择", "Choose an option")
+        }
         accessibilityLabel={label}
         disabled={busy || !connected}
         onPress={() => choose(label, value, options, select)}
-        style={s.picker}
-      >
-        <Text numberOfLines={2} style={s.pickerText}>
-          {options.find((o) => o.value === value)?.label || localize("请选择", "Choose an option")}
-        </Text>
-        <Ionicons name="chevron-down" size={13} color={colors.muted} />
-      </Pressable>
+      />
     </View>
   );
   const newItem = () =>
@@ -771,51 +782,45 @@ export function TaskCenter({
               </Text>
             </View>
           ) : (
-            <View style={s.sectionBar}>
-              <View style={s.sectionSwitch}>
-                <View
-                  pointerEvents="none"
-                  testID="task-center-section-track"
-                  style={s.sectionTrack}
-                />
-                {(["schedules", "inbox"] as const).map((v) => (
+            <View style={[s.sectionBar, teamsEnabled && { flexWrap: "wrap" }]}>
+              <MobileTabs
+                id="task-center-section"
+                label={localize("任务中心", "Task Center")}
+                variant="segmented"
+                trackTestID="task-center-section-track"
+                tabs={[
+                  { value: "schedules", label: localize("定时任务", "Schedules") },
+                  { value: "inbox", label: localize("收件箱", "Inbox") },
+                  ...(teamsEnabled
+                    ? [{ value: "teams" as const, label: localize("团队任务", "Team tasks") }]
+                    : []),
+                ]}
+                value={section}
+                onChange={(next) => {
+                  setSection(next);
+                  if (next !== "teams") setPersonalAssignment(undefined);
+                  setQuery("");
+                  setError("");
+                }}
+              />
+              {section !== "teams" && (
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
                   <Pressable
-                    key={v}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: section === v }}
-                    onPress={() => {
-                      setSection(v);
-                      setQuery("");
-                      setError("");
-                    }}
-                    style={s.sectionTab}
+                    accessibilityRole="button"
+                    accessibilityLabel={localize("接入说明", "Setup guide")}
+                    onPress={() => setGuide(true)}
+                    style={s.iconTarget}
                   >
-                    <View style={[s.sectionFace, section === v && s.sectionActive]}>
-                      <Text style={[s.sectionText, section === v && { color: colors.text }]}>
-                        {v === "inbox"
-                          ? localize("收件箱", "Inbox")
-                          : localize("定时任务", "Schedules")}
-                      </Text>
-                    </View>
+                    <Ionicons name="help-circle-outline" size={17} color={colors.secondary} />
                   </Pressable>
-                ))}
-              </View>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={localize("接入说明", "Setup guide")}
-                  onPress={() => setGuide(true)}
-                  style={s.iconTarget}
-                >
-                  <Ionicons name="help-circle-outline" size={17} color={colors.secondary} />
-                </Pressable>
-                <Action
-                  title={localize("新建", "New")}
-                  icon="add"
-                  disabled={disabled}
-                  onPress={section === "inbox" ? newItem : newSchedule}
-                />
-              </View>
+                  <Action
+                    title={localize("新建", "New")}
+                    icon="add"
+                    disabled={disabled}
+                    onPress={section === "inbox" ? newItem : newSchedule}
+                  />
+                </View>
+              )}
             </View>
           )}
           {!connected && (
@@ -875,6 +880,7 @@ export function TaskCenter({
             </View>
           )}
           <ScrollView
+            ref={scrollRef}
             style={{ flex: 1 }}
             contentContainerStyle={s.content}
             keyboardShouldPersistTaps="handled"
@@ -918,7 +924,7 @@ export function TaskCenter({
                 )}
                 <Action
                   title={localize("查看执行会话", "View execution conversation")}
-                  icon="arrow-up-right"
+                  icon="open-outline"
                   primary
                   disabled={!connected}
                   onPress={() => onOpenSession(result.sessionId)}
@@ -940,6 +946,16 @@ export function TaskCenter({
                     </Text>
                   )}
                 </View>
+                {item && canAssignPersonal(item) && (
+                  <View style={s.rowActions}>
+                    <Action
+                      title={localize("分派到团队", "Assign to a team")}
+                      icon="people-outline"
+                      disabled={disabled}
+                      onPress={() => void assignPersonal(item)}
+                    />
+                  </View>
+                )}
                 {editable ? (
                   <Field
                     label={localize("任务名称", "Task name")}
@@ -1154,7 +1170,7 @@ export function TaskCenter({
                         {item?.sessionId && (
                           <Action
                             title={localize("查看执行会话", "View execution conversation")}
-                            icon="arrow-up-right"
+                            icon="open-outline"
                             primary
                             disabled={disabled}
                             onPress={() => onOpenSession(item!.sessionId!)}
@@ -1245,7 +1261,7 @@ export function TaskCenter({
                   onChange={(patch) => setPlan((current) => current && { ...current, ...patch })}
                 />
                 {!!planModelError && <Text style={s.description}>{planModelError}</Text>}
-                <View style={s.columns}>
+                <View style={plan.frequency === "once" ? s.oneTimeFields : s.columns}>
                   {configField(
                     localize("执行频率", "Frequency"),
                     plan.frequency,
@@ -1300,6 +1316,7 @@ export function TaskCenter({
                           accessibilityRole="checkbox"
                           accessibilityLabel={localize("星期{1}", "{1}", day)}
                           accessibilityState={{ checked: plan.weekdays?.includes(index) }}
+                          aria-checked={!!plan.weekdays?.includes(index)}
                           disabled={disabled}
                           onPress={() =>
                             updatePlan(
@@ -1309,12 +1326,13 @@ export function TaskCenter({
                                 : [...(plan.weekdays || []), index],
                             )
                           }
-                          style={[
-                            s.day,
-                            plan.weekdays?.includes(index) && { backgroundColor: nav.selected },
-                          ]}
+                          style={s.day}
                         >
-                          <Text style={s.body}>{day}</Text>
+                          <View
+                            style={[s.dayFace, plan.weekdays?.includes(index) && s.selectedDay]}
+                          >
+                            <Text style={s.dayLabel}>{day}</Text>
+                          </View>
                         </Pressable>
                       ))}
                     </View>
@@ -1477,6 +1495,25 @@ export function TaskCenter({
                   </>
                 )}
               </View>
+            ) : section === "teams" ? (
+              teamsEnabled &&
+              authorized && (
+                <MemberTeamTasks
+                  deviceId={deviceId}
+                  connected={connected}
+                  deliveryAvailable={
+                    snapshot.capabilities?.includes(memberTeamDeliveryCapability) === true
+                  }
+                  version={snapshot.teamCollaborationVersion}
+                  personalTask={personalAssignment}
+                  clearPersonalTask={() => setPersonalAssignment(undefined)}
+                  scrollToTop={() => scrollRef.current?.scrollTo({ y: 0, animated: false })}
+                  openExecution={async (id) => {
+                    const next = await readTask(deviceId, id);
+                    if (mounted.current) showTarget({ kind: "task", item: next }, true);
+                  }}
+                />
+              )
             ) : section === "inbox" ? (
               <>
                 <ScrollView
@@ -1499,9 +1536,11 @@ export function TaskCenter({
                       }}
                       style={[s.stateTab, state === v && s.stateActive]}
                     >
-                      <Text style={[s.description, state === v && { color: colors.text }]}>
-                        {label} <Text style={s.count}>{counts[v]}</Text>
-                      </Text>
+                      <View style={s.stateFace}>
+                        <Text style={[s.stateLabel, state === v && { color: colors.text }]}>
+                          {label} <Text style={s.count}>{counts[v]}</Text>
+                        </Text>
+                      </View>
                     </Pressable>
                   ))}
                 </ScrollView>
@@ -1513,6 +1552,7 @@ export function TaskCenter({
                     accessibilityLabel={localize("搜索任务", "Search tasks")}
                     placeholder={localize("搜索任务", "Search tasks")}
                     placeholderTextColor={colors.muted}
+                    variant="inline"
                     style={s.searchInput}
                   />
                   <Action
@@ -2194,26 +2234,6 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     paddingHorizontal: 16,
     gap: 10,
   },
-  sectionSwitch: {
-    flexDirection: "row",
-    gap: 2,
-    paddingHorizontal: 2,
-    height: 44,
-    alignItems: "center",
-  },
-  sectionTrack: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    top: 7,
-    bottom: 7,
-    backgroundColor: colors.canvas,
-    borderRadius: 7,
-  },
-  sectionTab: { minHeight: 44, justifyContent: "center" },
-  sectionFace: { height: 26, paddingHorizontal: 10, justifyContent: "center", borderRadius: 5 },
-  sectionActive: { backgroundColor: colors.surface },
-  sectionText: { fontSize: 12, color: colors.secondary, fontWeight: "500" },
   stateTabs: {
     flexGrow: 0,
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -2221,11 +2241,13 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   },
   stateTabsContent: { flexDirection: "row", gap: 20 },
   stateTab: {
-    minHeight: 44,
+    minHeight: compactControl.targetSize,
     justifyContent: "center",
     borderBottomWidth: 2,
     borderBottomColor: "transparent",
   },
+  stateFace: { ...compactControl.face, paddingHorizontal: 0 },
+  stateLabel: { ...compactControl.label, color: colors.secondary },
   stateActive: { borderBottomColor: colors.text },
   count: { fontSize: 11, color: colors.muted },
   search: {
@@ -2235,7 +2257,7 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },
-  searchInput: { minHeight: 42, flex: 1, fontSize: 12, color: colors.text },
+  searchInput: { flex: 1, minWidth: 0 },
   row: {
     paddingVertical: 16,
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -2262,25 +2284,6 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     justifyContent: "flex-end",
     marginTop: 7,
   },
-  actionTarget: {
-    minHeight: 44,
-    minWidth: 44,
-    justifyContent: "center",
-    flexShrink: 0,
-    alignSelf: "flex-start",
-  },
-  actionFace: {
-    flexDirection: "row",
-    gap: 5,
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: 30,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 6,
-  },
-  actionPrimary: { backgroundColor: colors.strong },
-  actionText: { fontSize: 12, color: colors.secondary, fontWeight: "500" },
   iconTarget: { minHeight: 44, minWidth: 32, alignItems: "center", justifyContent: "center" },
   detailBar: {
     flexDirection: "row",
@@ -2299,30 +2302,9 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   field: { width: "100%", flexShrink: 1, gap: 7, minWidth: 0 },
   label: { fontSize: 12, fontWeight: "500", color: colors.text },
   muted: { fontSize: 11, color: colors.muted, fontWeight: "400" },
-  input: {
-    minHeight: 40,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    borderRadius: 7,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-    fontSize: 13,
-    color: colors.text,
-    backgroundColor: colors.surface,
-  },
-  textarea: { minHeight: 96, maxHeight: 260, textAlignVertical: "top", lineHeight: 21 },
+  textarea: { maxHeight: 260 },
   columns: { flexDirection: "row", gap: 12 },
-  picker: {
-    minHeight: 42,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    borderRadius: 7,
-    paddingHorizontal: 10,
-    flexDirection: "row",
-    gap: 6,
-    alignItems: "center",
-  },
-  pickerText: { flex: 1, fontSize: 12, color: colors.text },
+  oneTimeFields: { gap: 8 },
   evidence: { backgroundColor: colors.canvas, padding: 13, borderRadius: 8, gap: 7 },
   body: { fontSize: 12, color: colors.secondary, lineHeight: 20 },
   description: { fontSize: 11, color: colors.secondary, lineHeight: 18 },
@@ -2403,7 +2385,15 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   resultText: { fontSize: 13, lineHeight: 23, color: colors.text },
   deleteArea: { flexDirection: "row", gap: 10, marginTop: 6 },
   days: { flexDirection: "row", gap: 4 },
-  day: { minHeight: 40, flex: 1, alignItems: "center", justifyContent: "center", borderRadius: 6 },
+  day: { minHeight: compactControl.targetSize, flex: 1, justifyContent: "center" },
+  dayFace: {
+    ...compactControl.face,
+    paddingHorizontal: 0,
+    alignItems: "center",
+    backgroundColor: colors.canvas,
+  },
+  selectedDay: { backgroundColor: nav.selected },
+  dayLabel: { ...compactControl.label, color: colors.text },
   overlay: { flex: 1, justifyContent: "flex-end", backgroundColor: colors.softScrim },
   sheet: {
     backgroundColor: colors.surface,

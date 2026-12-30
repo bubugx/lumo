@@ -307,7 +307,9 @@ fn update_member(
 fn remove_member(doc: &mut Value, actor: &str, target: &str, at: u64) -> Result<(), String> {
     if values(doc, "tasks").iter().any(|task| {
         task["stage"] != "done"
-            && ["assignee", "reviewer", "assigner"].iter().any(|field| task[*field] == target)
+            && ["assignee", "reviewer", "assigner"]
+                .iter()
+                .any(|field| task[*field] == target)
     }) {
         return Err("请先处理该成员尚未结束的任务".into());
     }
@@ -433,6 +435,7 @@ fn update_task(
                 .iter()
                 .map(|a| text(a, 1000, "交付资源", true))
                 .collect::<Result<Vec<_>, _>>()?;
+            attach_delivery_grants(doc, &mut task, actor, input, &artifacts)?;
             let deliveries = array(&mut task, "deliveries");
             deliveries.push(json!({"version":deliveries.len()+1,"author":actor,"summary":summary,"artifacts":artifacts,"at":at}));
             task["stage"] = json!("review");
@@ -513,7 +516,13 @@ fn update_task(
             }
             let contexts = array(&mut task, "contexts");
             contexts.retain(|existing| existing["expires"].as_u64().unwrap_or(0) > at);
-            if contexts.len() >= 30 || contexts.iter().any(|c| c["id"] == context_id) {
+            if contexts
+                .iter()
+                .filter(|c| c["deliveryId"].is_null())
+                .count()
+                >= 30
+                || contexts.iter().any(|c| c["id"] == context_id)
+            {
                 return Err("任务有效授权数量已达上限".into());
             }
             contexts.push(json!({"id":context_id,"reader":reader,"source":actor,"title":name,"expires":expires,"route":grant["route"],"key":grant["key"]}));
@@ -540,6 +549,61 @@ fn update_task(
     };
     event(&mut task, actor, activity, at);
     doc["tasks"][index] = task;
+    Ok(())
+}
+
+fn attach_delivery_grants(
+    doc: &Value,
+    task: &mut Value,
+    actor: &str,
+    input: &Value,
+    artifacts: &[&str],
+) -> Result<(), String> {
+    use super::delivery::{self, FILE_LINK, GRANT_EXPIRY};
+    let internal: Vec<_> = artifacts
+        .iter()
+        .filter(|artifact| artifact.starts_with(FILE_LINK))
+        .collect();
+    if internal.is_empty() {
+        return Ok(());
+    }
+    let delivery_id = field(input, "commandId")?;
+    let grants = input["deliveryGrants"]
+        .as_array()
+        .filter(|grants| grants.len() <= 3)
+        .ok_or("团队交付文件缺少访问权限")?;
+    if internal
+        .iter()
+        .any(|link| delivery::link_parts(link).is_none_or(|(id, _)| id != delivery_id))
+    {
+        return Err("团队交付文件链接无效".into());
+    }
+    let mut readers = std::collections::HashSet::new();
+    let mut checked = Vec::new();
+    for grant in grants {
+        let id = field(grant, "id")?;
+        let reader = field(grant, "reader")?;
+        let route = field(grant, "route")?;
+        let key = field(grant, "key")?;
+        crate::host_store::valid_id(id)?;
+        if reader == actor
+            || !participant(task, reader)
+            || !has_access(&doc["team"], reader)
+            || !readers.insert(reader)
+            || !super::client::is_digest(route)
+            || !super::client::valid_key(key)
+        {
+            return Err("团队交付文件的访问权限无效".into());
+        }
+        checked.push(
+            json!({"id":id,"reader":reader,"source":actor,"deliveryId":delivery_id,
+            "route":route,"key":key,"expires":GRANT_EXPIRY}),
+        );
+    }
+    if !task["contexts"].is_array() {
+        task["contexts"] = json!([]);
+    }
+    array(task, "contexts").extend(checked);
     Ok(())
 }
 

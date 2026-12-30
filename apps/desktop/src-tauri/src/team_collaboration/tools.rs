@@ -23,17 +23,16 @@ pub(crate) fn tools() -> Vec<Value> {
         spec("team_collaboration_context_read","按需读取此任务里已由来源成员明确授权给当前成员的单条笔记或交付依据。先查询 context full 取得 contextId。没有授权时停止，任务授权不允许读取其他任务、文件路径、目录或会话。",json!({
             "taskId":id,"contextId":id
         }),json!(["taskId","contextId"]),true),
-        spec("team_collaboration_command","按用户目标创建、拆分、调整分派，接收、讨论、提交或验收团队任务。先读团队或任务并核对成员、revision 和交付 version。创建与拆分使用 teamId/title/instruction/assignee，可选 group，拆分另含 parentId。其他动作使用 taskId/revision，按需要补充字段。交付 artifacts 为共享链接或交付引用数组。分派完成表示进入成员收件箱，执行由对方 Host 接收。",json!({
+        spec("team_collaboration_command","按用户目标创建、拆分、调整分派，接收、讨论或验收团队任务。先读团队或任务并核对成员、revision 和交付 version。创建与拆分使用 teamId/title/instruction/assignee，可选 group，拆分另含 parentId。其他动作使用 taskId/revision，按需要补充字段。执行结束时在最终答复中整理实际结果及产物，提交交付由用户确认。分派完成表示进入成员收件箱，执行由对方 Host 接收。",json!({
             "localId":id,
             "request":{"type":"object","required":["action","commandId"],"properties":{
-                "action":{"enum":["create-task","assign","accept","decline","progress","deliver","review","discuss","reply","resolve","classify-task"]},
+                "action":{"enum":["create-task","assign","accept","decline","progress","review","discuss","reply","resolve","classify-task"]},
                 "commandId":id,"teamId":id,"taskId":id,"parentId":id,"assignee":id,"threadId":id,
                 "title":{"type":"string","maxLength":200},"instruction":{"type":"string","maxLength":16000},
                 "group":{"type":"string","maxLength":80},"type":{"type":"string","maxLength":80},
                 "revision":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":1},
                 "stage":{"enum":["clarify","ready","running"]},"verdict":{"enum":["accept","rework"]},
                 "note":{"type":"string","maxLength":2000},"summary":{"type":"string","maxLength":16000},
-                "artifacts":{"type":"array","maxItems":30,"items":{"type":"string","maxLength":1000}},
                 "feedback":{"type":"string","maxLength":4000},"anchor":{"type":"string","maxLength":200},
                 "text":{"type":"string","maxLength":8000},"blocking":{"type":"boolean"}
             },"additionalProperties":false}
