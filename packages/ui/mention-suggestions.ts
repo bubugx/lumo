@@ -29,6 +29,14 @@ export function mentionGroup(item: MentionCandidate) {
       return "Lumo 统一管家";
     case "workflow":
       return "工作流";
+    case "team-agent":
+      return "成员智能体";
+    case "team-task":
+      return "团队任务";
+    case "team-message":
+      return "群消息";
+    case "team-file":
+      return "群附件";
     case "team":
       return "团队协作";
     case "device":
@@ -55,6 +63,10 @@ const englishGroupLabels: Readonly<Record<string, string>> = {
   "Lumo 统一管家": "Lumo Assistant",
   工作流: "Workflows",
   团队协作: "Team collaboration",
+  团队任务: "Team tasks",
+  群消息: "Messages",
+  群附件: "Shared files",
+  成员智能体: "Member agents",
   协作电脑: "Paired computers",
   需求文档: "Requirements",
   知识库: "Knowledge",

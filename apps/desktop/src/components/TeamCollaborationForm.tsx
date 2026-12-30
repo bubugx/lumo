@@ -1,3 +1,9 @@
+import {
+  refreshComputerTeam,
+  sourceTeamTaskId,
+  teamCall,
+  useTeamComputer,
+} from "../lib/computer-teams";
 import { Input, Textarea } from "@lumo/ui";
 import { useRef, useState, type ChangeEvent } from "react";
 import { errorText, uid } from "../lib/bridge";
@@ -7,6 +13,7 @@ import { Select } from "./Select";
 type Receipt = Awaited<ReturnType<typeof sendTeamCommand>>;
 
 export function useTeamAction() {
+  const deviceId = useTeamComputer();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef(false);
@@ -23,12 +30,18 @@ export function useTeamAction() {
     const body = JSON.stringify([input, localId]);
     if (!last.current || last.current.body !== body) last.current = { body, id: uid() };
     try {
-      const receipt = await sendTeamCommand(input, localId, last.current.id);
+      const receipt = deviceId
+        ? await teamCall<Receipt>(deviceId, "team_collaboration_command", {
+            request: { ...input, commandId: last.current.id },
+            localId: sourceTeamTaskId(localId, deviceId),
+          })
+        : await sendTeamCommand(input, localId, last.current.id);
+      if (deviceId) await refreshComputerTeam(deviceId).catch(() => {});
       last.current = undefined;
       onSuccess?.(receipt);
     } catch (error) {
       setError(errorText(error));
-      await refreshCollaboration().catch(() => {});
+      await (deviceId ? refreshComputerTeam(deviceId) : refreshCollaboration()).catch(() => {});
     } finally {
       pending.current = false;
       setBusy(false);

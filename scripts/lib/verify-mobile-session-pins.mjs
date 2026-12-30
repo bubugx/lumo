@@ -153,11 +153,11 @@ export async function verifyMobileSessionPins({
     await desktopPin("normal");
     await waitOrder("drawer", [names.normal, names.project, names.free, names.pinnedRunning]);
     pass("电脑端更新置顶后，经加密同步立即更新手机列表");
-    await drawer.getByRole("button", { name: "进行中", exact: true }).click();
+    await drawer.getByRole("tab", { name: "进行中", exact: true }).click();
     await waitOrder("drawer", [names.pinnedRunning, names.running], true);
-    await drawer.getByRole("button", { name: "已归档", exact: true }).click();
+    await drawer.getByRole("tab", { name: "已归档", exact: true }).click();
     await waitOrder("drawer", [names.archived], true);
-    await drawer.getByRole("button", { name: "全部", exact: true }).click();
+    await drawer.getByRole("tab", { name: "全部", exact: true }).click();
     await waitOrder("drawer", [names.normal, names.project, names.free, names.pinnedRunning]);
     pass("全部、进行中和已归档筛选保持正确，置顶不会混入筛选外的会话");
 

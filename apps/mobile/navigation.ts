@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { BackHandler, Platform } from "react-native";
 const paths = {
   tasks: "/tasks",
@@ -7,6 +7,7 @@ const paths = {
   shares: "/settings/shares",
   search: "/search",
   lumo: "/lumo",
+  team: "/team",
 } as const;
 type Tab = "new" | keyof typeof paths;
 type Route = { tab: Tab; sessionId: string };
@@ -38,7 +39,7 @@ const key = (route: Route) =>
 
 type BrowserEntry = { lumoMobile: true; route: Route; index: number; overlay?: true };
 let browserEntry: BrowserEntry | undefined;
-const browserOverlays = new Set<() => void>();
+const browserOverlays = new Set<() => boolean>();
 
 function readBrowserEntry(): BrowserEntry | undefined {
   return history.state?.lumoMobile ? history.state : undefined;
@@ -63,12 +64,20 @@ function ensureBrowserEntry() {
 }
 
 /** One same-route history entry protects the top overlay from browser back. */
-export function useBrowserOverlayBack(enabled: boolean, onBack: () => void) {
-  const latest = useRef(onBack);
-  latest.current = onBack;
+export function useBrowserOverlayBack(
+  enabled: boolean,
+  onBack: () => void,
+  keepEntryOnBack = false,
+) {
+  const latest = useRef({ onBack, keepEntryOnBack });
+  latest.current = { onBack, keepEntryOnBack };
   useLayoutEffect(() => {
     if (Platform.OS !== "web" || !enabled) return;
-    const close = () => latest.current();
+    const close = () => {
+      const { onBack, keepEntryOnBack } = latest.current;
+      onBack();
+      return keepEntryOnBack;
+    };
     browserOverlays.add(close);
     ensureBrowserEntry();
     if (!browserEntry?.overlay) writeBrowserEntry(readRoute(), false, true);
@@ -93,7 +102,12 @@ function handleOverlayBack(route: Route) {
   // invoking the close handler, so the conversation itself never switches.
   if (key(previous.route) !== key(route)) writeBrowserEntry(previous.route);
   const destination = browserEntry;
-  close();
+  const keepEntry = close();
+  // Nested content can step back inside the same overlay. Restore its entry before another Back.
+  if (keepEntry && !browserEntry?.overlay) {
+    writeBrowserEntry(previous.route, false, true);
+    return true;
+  }
   requestAnimationFrame(() => {
     // Back may have closed a child view while leaving its parent overlay open.
     if (browserOverlays.size && browserEntry === destination && !browserEntry?.overlay)
@@ -107,6 +121,12 @@ export function useMobileNavigation() {
   const current = useRef(route);
   current.current = route;
   const stack = useRef<Route[]>([home]);
+  const replace = useCallback((tab: Tab, sessionId: string) => {
+    const destination = { tab, sessionId };
+    if (Platform.OS === "web") writeBrowserEntry(destination, true);
+    else stack.current[stack.current.length - 1] = destination;
+    setRoute(destination);
+  }, []);
   useLayoutEffect(() => {
     if (Platform.OS === "web") {
       ensureBrowserEntry();
@@ -135,6 +155,7 @@ export function useMobileNavigation() {
   return {
     ...route,
     navigate: (tab: Tab, sessionId: string) => setRoute({ tab, sessionId }),
+    replace,
     setTab: (tab: Tab) => setRoute((previous) => ({ ...previous, tab })),
     setSessionId: (sessionId: string) => setRoute((previous) => ({ ...previous, sessionId })),
     back: () => {

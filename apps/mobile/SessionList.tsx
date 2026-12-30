@@ -1,9 +1,10 @@
 import { localize } from "./mobile-copy";
-import React, { useId } from "react";
+import React, { useId, useState } from "react";
 import { Platform, View, Text } from "react-native";
 import { projectGroups } from "@lumo/protocol/project-groups";
 import type { MobileSession, Snapshot } from "./connection-types";
 import { Pressable } from "./MobileControls";
+import { MobileTabs } from "./MobileTabs";
 import Ionicons from "./MobileIcon";
 import { useMobileTheme } from "./mobile-theme";
 import { useMobileStyles } from "./mobile-styles";
@@ -14,6 +15,13 @@ import {
   type TaskIndicators,
 } from "./TaskIndicator";
 export type SessionFilter = "all" | "active" | "archived";
+export type TeamConversations = {
+  deviceId: string | undefined;
+  rooms: { id: string; name: string }[];
+  unread: Record<string, number>;
+  selected?: string;
+  onOpen: (id: string) => void;
+};
 export function filterSessions(
   sessions: MobileSession[],
   filter: SessionFilter,
@@ -45,40 +53,21 @@ export function SessionFilters({
   value: SessionFilter;
   onChange: (value: SessionFilter) => void;
 }) {
-  const styles = useMobileStyles();
+  const id = useId();
   return (
-    <View style={styles.sessionFilters}>
-      {(["all", "active", "archived"] as const).map((filter) => (
-        <Pressable
-          key={filter}
-          accessibilityRole="button"
-          accessibilityLabel={
-            filter === "all"
-              ? localize("全部", "All")
-              : filter === "active"
-                ? localize("进行中", "In progress")
-                : localize("已归档", "Archived")
-          }
-          accessibilityState={{ selected: value === filter }}
-          onPress={() => onChange(filter)}
-          style={styles.sessionFilter}
-        >
-          <Text
-            style={[
-              styles.sessionFilterLabel,
-              value === filter && styles.sessionFilterLabelSelected,
-            ]}
-          >
-            {filter === "all"
-              ? localize("全部", "All")
-              : filter === "active"
-                ? localize("进行中", "In progress")
-                : localize("已归档", "Archived")}
-          </Text>
-          {value === filter && <View style={styles.sessionFilterIndicator} />}
-        </Pressable>
-      ))}
-    </View>
+    <MobileTabs
+      id={id}
+      label={localize("会话状态", "Conversation status")}
+      tabs={
+        [
+          { value: "all", label: localize("全部", "All") },
+          { value: "active", label: localize("进行中", "In progress") },
+          { value: "archived", label: localize("已归档", "Archived") },
+        ] as const
+      }
+      value={value}
+      onChange={onChange}
+    />
   );
 }
 export function SessionList({
@@ -92,6 +81,8 @@ export function SessionList({
   onCreateInProject,
   showEmptyProjects = false,
   empty = localize("还没有会话", "No conversations yet"),
+  teamChats,
+  search = "",
 }: {
   sessions: MobileSession[];
   indicators: TaskIndicators;
@@ -103,10 +94,14 @@ export function SessionList({
   onCreateInProject?: (projectId: string) => void;
   showEmptyProjects?: boolean;
   empty?: string;
+  teamChats?: TeamConversations;
+  search?: string;
 }) {
   const { nav } = useMobileTheme();
   const styles = useMobileStyles();
   const listId = useId();
+  const query = search.trim().toLocaleLowerCase();
+  const rooms = teamChats?.rooms.filter((room) => room.name.toLocaleLowerCase().includes(query));
   const pinned = sessions
     .filter((session) => session.pinnedAt)
     .sort((a, b) => b.pinnedAt! - a.pinnedAt!);
@@ -150,7 +145,15 @@ export function SessionList({
       : []),
   ];
   return (
-    <View>
+    <View testID="mobile-session-list">
+      {!!rooms?.length && teamChats && (
+        <TeamConversationSection
+          key={teamChats.deviceId}
+          {...teamChats}
+          rooms={rooms}
+          searching={!!query}
+        />
+      )}
       {all.map(({ projectId, ...group }) => (
         <View key={group.key}>
           <View
@@ -279,7 +282,110 @@ export function SessionList({
           })}
         </View>
       ))}
-      {!all.length && <Text style={styles.empty}>{empty}</Text>}
+      {!all.length && !rooms?.length && <Text style={styles.empty}>{empty}</Text>}
+    </View>
+  );
+}
+
+function TeamConversationSection({
+  rooms,
+  unread,
+  selected,
+  onOpen,
+  searching,
+}: TeamConversations & { searching: boolean }) {
+  const { colors, nav } = useMobileTheme();
+  const styles = useMobileStyles();
+  const [expanded, setExpanded] = useState(false);
+  const id = useId();
+  const title = localize("团队群聊", "Team chats");
+  const total = rooms.reduce((sum, room) => sum + (unread[room.id] ?? 0), 0);
+  const badge = (count: number) =>
+    count > 0 && (
+      <Text
+        aria-hidden
+        style={[styles.sessionUnread, { color: colors.surface, backgroundColor: colors.danger }]}
+      >
+        {count > 99 ? "99+" : count}
+      </Text>
+    );
+  const unreadLabel = (count: number) =>
+    count > 0 ? localize("{1} 条未读", "{1} unread", count) : undefined;
+  return (
+    <View>
+      {searching ? (
+        <View style={styles.sessionGroupHeading}>
+          <Ionicons aria-hidden name="chatbubbles-outline" size={14} color={nav.secondary} />
+          <Text accessibilityRole="header" style={styles.sessionGroup}>
+            {title}
+          </Text>
+        </View>
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={title}
+          accessibilityHint={unreadLabel(total)}
+          accessibilityState={{ expanded }}
+          aria-expanded={expanded}
+          aria-controls={expanded ? id : undefined}
+          onPress={() => setExpanded(!expanded)}
+          style={[styles.sessionGroupHeading, { minHeight: 44, paddingVertical: 0 }]}
+        >
+          <Ionicons
+            aria-hidden
+            name={expanded ? "chevron-down" : "chevron-forward"}
+            size={14}
+            color={nav.secondary}
+          />
+          <Text style={[styles.sessionGroup, { flex: 1 }]}>{title}</Text>
+          {badge(total)}
+        </Pressable>
+      )}
+      {(expanded || searching) && (
+        <View nativeID={id}>
+          {rooms.map((room, index) => {
+            const active = room.id === selected;
+            return (
+              <View
+                key={room.id}
+                style={[
+                  styles.sessionRow,
+                  index > 0 && styles.sessionRowDivider,
+                  active && styles.sessionRowSelected,
+                ]}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={localize(
+                    "打开会话：{1}",
+                    "Open conversation: {1}",
+                    room.name,
+                  )}
+                  accessibilityHint={unreadLabel(unread[room.id] ?? 0)}
+                  accessibilityState={{ selected: active }}
+                  aria-selected={active}
+                  onPress={() => onOpen(room.id)}
+                  style={styles.sessionOpen}
+                >
+                  <Ionicons
+                    aria-hidden
+                    name="chatbubbles-outline"
+                    size={16}
+                    color={active ? nav.accent : nav.secondary}
+                  />
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.sessionName, active && { color: nav.accent }]}
+                  >
+                    {room.name}
+                  </Text>
+                  {badge(unread[room.id] ?? 0)}
+                </Pressable>
+              </View>
+            );
+          })}
+        </View>
+      )}
     </View>
   );
 }

@@ -1,14 +1,19 @@
 //! Edge-owned collaboration and its projection into the ordinary Host queue.
+pub(crate) mod chat;
+pub(crate) mod chat_files;
+pub(crate) mod chat_reply;
 mod client;
 mod domain;
 mod edge;
 pub(crate) mod private_context;
+pub(crate) mod remote;
 use crate::team_task_projection as projection;
 pub(crate) mod tools;
 use projection::{enabled_on, DISABLED};
 
 pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
     edge::schema(store)?;
+    chat::schema(store)?;
     private_context::schema(store)
 }
 use crate::{host_store::HostStore, task_inbox, Hub};
@@ -20,6 +25,9 @@ use tauri::{AppHandle, Emitter, Manager};
 #[derive(Default)]
 pub(crate) struct Runtime {
     gate: tokio::sync::Mutex<()>,
+    chat_wake: tokio::sync::Notify,
+    remote_responses: remote::Responses,
+    chat_reply: tokio::sync::Mutex<()>,
     error: std::sync::Mutex<Option<String>>,
     listeners:
         std::sync::Mutex<std::collections::HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
@@ -258,6 +266,7 @@ async fn refresh_locked(app: &AppHandle) -> Result<Value, String> {
     ensure_listeners(app, &store, &token)?;
     use futures_util::{stream, StreamExt};
     let actor = client::actor(&token)?;
+    chat::flush(&store, &token, &actor).await?;
     let pulls = stream::iter(edge::peers(&store)?)
         .map(|peer| {
             let store = &store;
@@ -341,9 +350,16 @@ pub(crate) fn start(app: AppHandle) {
         let mut interval = tokio::time::interval(Duration::from_secs(12));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            interval.tick().await;
+            tokio::select! {
+                _ = interval.tick() => {},
+                _ = app.state::<Runtime>().inner().chat_wake.notified() => {},
+            };
             if enabled(&app).unwrap_or_default() {
                 let _ = refresh(&app).await;
+                let worker = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = chat_reply::run(&worker).await;
+                });
             }
         }
     });
@@ -359,8 +375,8 @@ pub(crate) async fn command(
     let (store, root) = host(app);
     require_enabled(&store)?;
     let action = text(&command, "action")?.to_owned();
-    if matches!(action.as_str(), "share-context" | "revoke-context") {
-        return Err("任务上下文授权必须由来源节点的专用入口处理".into());
+    if matches!(action.as_str(), "share-context" | "revoke-context" | "chat-send") {
+        return Err("此操作必须使用专用入口".into());
     }
     let command_id = text(&command, "commandId")?.to_owned();
     crate::host_store::valid_id(&command_id)?;

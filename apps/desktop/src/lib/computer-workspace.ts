@@ -26,7 +26,7 @@ import type { NavigationSession } from "./navigation-sessions";
 import { sessionActivity } from "./sessions";
 import type { Workspace } from "./types";
 
-export type ComputerSection = "sessions" | "tasks" | "schedules";
+export type ComputerSection = "sessions" | "tasks" | "schedules" | "teams";
 export type ComputerSessionTarget = { deviceId: string; sessionId: string; workspaceId?: string };
 export type ComputerIndex = {
   items: RemoteSessionSummary[];
@@ -37,7 +37,7 @@ export type ComputerIndex = {
   error: string;
 };
 const scopeKey = "lumo.computer-scopes.v1";
-const emptyScopes = { sessions: "local", tasks: "local", schedules: "local" };
+const emptyScopes = { sessions: "local", tasks: "local", schedules: "local", teams: "local" };
 function savedScopes(): Record<ComputerSection, ComputerScope> {
   try {
     const saved = JSON.parse(localStorage.getItem(scopeKey) || "{}");
@@ -92,7 +92,13 @@ export function setComputerScope(
   { keepSession = false }: { keepSession?: boolean } = {},
 ) {
   const state = useComputerWorkspace.getState();
-  const scopes = { ...state.scopes, [section]: validComputerScope(scope, state.computers) };
+  const scopes = {
+    ...state.scopes,
+    [section]: validComputerScope(
+      section === "teams" && scope === "all" ? "local" : scope,
+      state.computers,
+    ),
+  };
   if (scopes[section] === state.scopes[section]) return;
   useComputerWorkspace.setState({
     scopes,

@@ -1,3 +1,4 @@
+import { refreshComputerTeam, teamCall, useTeamComputer } from "../lib/computer-teams";
 import { useState, type FormEvent } from "react";
 import { Button, confirmAction, MessageFeedback } from "@lumo/ui";
 import { LockKeyhole } from "lucide-react";
@@ -7,7 +8,7 @@ import type {
   CollaborationTask,
   CollaborationTeam,
 } from "@lumo/protocol/team-collaboration";
-import { call, errorText } from "../lib/bridge";
+import { errorText } from "../lib/bridge";
 import { t } from "../lib/i18n";
 import { refreshCollaboration } from "../lib/team-collaboration";
 import { Modal } from "./Modal";
@@ -25,6 +26,9 @@ export function TeamTaskContext({
   memberId: string;
   canShare: boolean;
 }) {
+  const deviceId = useTeamComputer();
+  const refresh = () =>
+    (deviceId ? refreshComputerTeam(deviceId) : refreshCollaboration()).catch(() => {});
   const [sources, setSources] = useState<CollaborationContextSource[]>();
   const [sourceId, setSourceId] = useState("");
   const [content, setContent] = useState<{ title: string; text: string; id: string }>();
@@ -44,7 +48,7 @@ export function TeamTaskContext({
     setError("");
     try {
       success(
-        await call<T>("team_collaboration_context_access", {
+        await teamCall<T>(deviceId, "team_collaboration_context_access", {
           request: { ...request, taskId: task.id },
         }),
       );
@@ -78,7 +82,7 @@ export function TeamTaskContext({
       },
       () => {
         setSources(undefined);
-        void refreshCollaboration();
+        void refresh();
       },
     );
   }
@@ -87,7 +91,7 @@ export function TeamTaskContext({
       (ok) => {
         if (ok)
           void useAccess({ action: "revoke", contextId: grant.id }, () => {
-            void refreshCollaboration();
+            void refresh();
           });
       },
     );

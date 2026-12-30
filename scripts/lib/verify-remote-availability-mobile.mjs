@@ -90,16 +90,16 @@ export async function verifyRemoteMobile({ link, output, pass, stopHost, startHo
       name: "接电时保持远程可用",
       exact: true,
     });
-    await toggle.click();
-    await page.waitForFunction(() => {
-      const el = document.querySelector('input[aria-label="接电时保持远程可用"]');
-      return el && !el.checked && !el.disabled;
-    });
-    await toggle.click();
-    await page.waitForFunction(() => {
-      const el = document.querySelector('input[aria-label="接电时保持远程可用"]');
-      return el && el.checked && !el.disabled;
-    });
+    for (const checked of [false, true]) {
+      await toggle.click();
+      await page.waitForFunction((expected) => {
+        const el = document.querySelector('[role="switch"][aria-label="接电时保持远程可用"]');
+        return (
+          el?.getAttribute("aria-checked") === String(expected) &&
+          el.getAttribute("aria-disabled") !== "true"
+        );
+      }, checked);
+    }
     await page.getByText("后台运行中 · 可以熄屏和锁屏", { exact: true }).waitFor();
     pass("手机开关可修改真实电脑的电源保护配置");
     for (const [width, height] of [

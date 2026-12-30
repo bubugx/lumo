@@ -183,6 +183,21 @@ pub(super) fn dispatch(
     }
 }
 
+#[cfg(feature = "desktop")]
+pub(crate) fn read_complete(file: &Path, room: &str, id: &str, limit: usize) -> Result<Vec<u8>, String> {
+    checked_id(id)?;
+    let dir = directory(file, room)?.join(id);
+    let meta = read_meta(&dir)?;
+    if meta.size == 0 || meta.size > limit as u64 {
+        return Err("群附件总大小不能超过 2 MiB".into());
+    }
+    let data = fs::read(dir.join("data")).map_err(|e| e.to_string())?;
+    if data.len() as u64 != meta.size {
+        return Err("附件尚未传输完成".into());
+    }
+    Ok(data)
+}
+
 pub(crate) fn import(
     file: &Path,
     room: &str,

@@ -243,42 +243,73 @@ fn route_lock(route: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
 pub(super) async fn exchange(
     peer: &Peer,
     key: &str,
-    mut request: Value,
+    request: Value,
 ) -> Result<Value, ServiceError> {
-    let id = request["id"]
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(domain::id);
-    request["id"] = json!(id);
+    exchange_many(peer, key, vec![request])
+        .await?
+        .pop()
+        .ok_or_else(|| ServiceError::offline("团队所在节点未返回结果"))
+}
+
+pub(super) async fn exchange_many(
+    peer: &Peer,
+    key: &str,
+    requests: Vec<Value>,
+) -> Result<Vec<Value>, ServiceError> {
     let lock = route_lock(&peer.route);
     let _guard = lock.lock().await;
-    let request_is_context = request["proof"].is_object();
-    let packet = seal(key, &peer.route, "request", request).map_err(ServiceError::rejected)?;
-    let deadline = if request_is_context { 16 } else { 6 };
-    let result = tokio::time::timeout(Duration::from_secs(deadline), async {
-        let mut ws = socket("mobile", &peer.route).await?;
-        let mut sent = false;
-        loop {
-            let message = next(&mut ws).await?;
-            if message["type"] == "peer_disconnected" && sent {
-                return Err("团队所在节点已断开，稍后重试".into());
+    let mut socket = None;
+    let mut connected = false;
+    let mut responses = Vec::with_capacity(requests.len());
+    for mut request in requests {
+        let id = request["id"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(domain::id);
+        request["id"] = json!(id);
+        let deadline = if request["proof"].is_object() { 16 } else { 6 };
+        let packet = seal(key, &peer.route, "request", request).map_err(ServiceError::rejected)?;
+        let response = tokio::time::timeout(Duration::from_secs(deadline), async {
+            if socket.is_none() {
+                socket = Some(self::socket("mobile", &peer.route).await?);
             }
-            if message["type"] == "peer_connected" && !sent {
-                send(&mut ws, json!({"type":"packet","payload":packet})).await?;
-                sent = true;
+            let ws = socket.as_mut().ok_or("团队中继连接无效")?;
+            if connected {
+                send(ws, json!({"type":"packet","payload":packet})).await?;
             }
-            if message["type"] == "packet" {
-                if let Ok(response) = open(key, &peer.route, "response", &message["payload"]) {
-                    if response["id"] == id {
-                        return Ok::<Value, String>(response);
+            loop {
+                let message = next(ws).await?;
+                match message["type"].as_str() {
+                    Some("peer_disconnected") if connected => {
+                        return Err("团队所在节点已断开，稍后重试".into())
                     }
+                    Some("peer_connected") if !connected => {
+                        send(ws, json!({"type":"packet","payload":packet})).await?;
+                        connected = true;
+                    }
+                    Some("packet") => {
+                        if let Ok(response) =
+                            open(key, &peer.route, "response", &message["payload"])
+                        {
+                            if response["id"] == id {
+                                return Ok::<Value, String>(response);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
+        })
+        .await
+        .map_err(|_| ServiceError::offline("团队所在节点暂不可达，稍后重试"))?
+        .map_err(ServiceError::offline)?;
+        let failed = response["revoked"] == true || response["error"].is_string();
+        responses.push(response);
+        if failed {
+            break;
         }
-    })
-    .await
-    .map_err(|_| ServiceError::offline("团队所在节点暂不可达，稍后重试"))?;
-    result.map_err(ServiceError::offline)
+    }
+    Ok(responses)
 }
 
 pub(super) async fn listen(store: HostStore, route: String, listener: String, token: String) {
@@ -334,6 +365,8 @@ pub(super) async fn pull(
     peer: &Peer,
     command: Option<&Value>,
 ) -> Result<Value, ServiceError> {
+    let sync = route_lock(&format!("sync:{}", peer.route));
+    let _guard = sync.lock().await;
     let (known, profile) = if command.is_none() {
         edge::replica_check(store, peer, actor).map_err(ServiceError::offline)?
     } else {
@@ -342,7 +375,8 @@ pub(super) async fn pull(
     let response = exchange(
         peer,
         &peer.key,
-        json!({"command":command,"knownVersion":known,"profile":profile}),
+        json!({"command":command,"knownVersion":known,"profile":profile,
+            "chatAfter":super::chat::latest(&store.connection().map_err(ServiceError::offline)?,&peer.team).map_err(ServiceError::offline)?}),
     )
     .await?;
     if response["revoked"] == true {
@@ -359,6 +393,8 @@ pub(super) async fn pull(
         edge::apply_replica(store, peer, actor, &response["document"])
             .map_err(ServiceError::offline)?;
     }
+    super::chat::apply_page(store, &peer.team, actor, &response["chat"])
+        .map_err(ServiceError::offline)?;
     Ok(response["result"].clone())
 }
 

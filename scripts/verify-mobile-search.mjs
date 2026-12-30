@@ -1,10 +1,10 @@
 import { createServer } from "node:http";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { resolve, extname } from "node:path";
-import { chromium, webkit } from "playwright";
+import { chromium, devices, webkit } from "playwright";
 import assert from "node:assert/strict";
 import { verifyMobileSearchNavigation } from "./lib/verify-mobile-search.mjs";
-const root = resolve("apps/mobile/dist"),
+const root = resolve(process.env.LUMO_MOBILE_DIST || "apps/mobile/dist"),
   out = resolve(process.env.LUMO_SEARCH_OUTPUT || "work/mobile-search-20261115");
 await mkdir(out, { recursive: true });
 const server = createServer(async (req, res) => {
@@ -36,6 +36,7 @@ try {
     locale: "zh-CN",
     viewport: { width: 393, height: 852 },
     deviceScaleFactor: 2,
+    ...(process.env.LUMO_MOBILE_IOS_WEB === "1" && { userAgent: devices["iPhone 13"].userAgent }),
     isMobile: true,
     hasTouch: true,
   });

@@ -20,6 +20,7 @@ const quietCommands = new Set([
 // Keep slow calls and failures without logging another IPC for every fast background call.
 const frequentCommands = new Set([
   "host_event_replay",
+  "team_chat_state",
   "terminal_list",
   "project_git_branch",
   "editor_extensions_layout",

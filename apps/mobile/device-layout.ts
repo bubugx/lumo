@@ -87,17 +87,6 @@ export const useDeviceLayout = createThemedStyles(({ colors }) => ({
     gap: 6,
     paddingVertical: 4,
   },
-  chip: {
-    minHeight: 36,
-    maxWidth: "100%",
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: colors.border,
-    justifyContent: "center",
-  },
-  selected: { borderColor: colors.accent, backgroundColor: colors.brandSoft },
   input: {
     minHeight: 40,
     borderWidth: 1,

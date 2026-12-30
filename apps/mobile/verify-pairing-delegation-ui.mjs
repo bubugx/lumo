@@ -47,6 +47,10 @@ await build({
           path: "blur",
           namespace: "fixture",
         }));
+        builder.onResolve({ filter: /^expo-system-ui$/ }, () => ({
+          path: "system-ui",
+          namespace: "fixture",
+        }));
         builder.onResolve({ filter: /^expo-linear-gradient$/ }, () => ({
           path: "gradient",
           namespace: "fixture",
@@ -67,7 +71,9 @@ await build({
                   ? "import React from 'react';import{Link,Monitor,ChevronDown,ChevronUp,Copy,Share,Scan}from'lucide-react';const icons={'desktop-outline':Monitor,'link-outline':Link,'chevron-down':ChevronDown,'chevron-up':ChevronUp,'copy-outline':Copy,'share-outline':Share,'scan-outline':Scan};export default function Icon({name,size,color}){const I=icons[name]||Link;return <I size={size} color={color} aria-hidden='true'/>}"
                   : args.path === "blur"
                     ? "export const BlurView=()=>null"
-                    : "export const LinearGradient=()=>null",
+                    : args.path === "system-ui"
+                      ? "export const setBackgroundColorAsync=async()=>{}"
+                      : "export const LinearGradient=()=>null",
         }));
       },
     },

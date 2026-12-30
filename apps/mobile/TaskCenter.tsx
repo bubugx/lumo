@@ -1,17 +1,22 @@
 import { NavigationModal } from "./NavigationModal";
+import { MobileActionSheet, MobileActionSheetItem } from "./MobileActionSheet";
+import { MobilePageHeader } from "./MobilePageHeader";
+import { useBrowserOverlayBack } from "./navigation";
 import { connectionMessage, localize, mobileLanguage } from "./mobile-copy";
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   View,
   Text,
   ScrollView,
   StyleSheet,
   ActivityIndicator,
+  BackHandler,
   KeyboardAvoidingView,
   Platform,
 } from "react-native";
 import * as Crypto from "expo-crypto";
 import {
+  inboxCollaborationTaskId,
   taskInboxMissing,
   taskInboxStatus,
   taskInboxStage,
@@ -30,11 +35,14 @@ import {
 } from "@lumo/protocol/task-center";
 import { scheduleExclusionText } from "@lumo/protocol/schedule-exclusions";
 import { connection, type Snapshot } from "./connection";
-import { Pressable, ThemedTextInput } from "./MobileControls";
+import { Action, ChoiceChip, Pressable } from "./MobileControls";
+import { FormField, FormInput, FormRow, FormSelect, SearchInput } from "./MobileFormControls";
+import { MobileTabs } from "./MobileTabs";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import Ionicons from "./MobileIcon";
 import { TaskInboxGuide } from "./TaskInboxGuide";
 import { TaskIndicator, type TaskIndicators } from "./TaskIndicator";
+import { compactControl } from "./mobile-control-size";
 import { TaskModelSettings } from "./TaskModelSettings";
 import { taskAgentPatch, taskModelUnavailable } from "./task-model-settings";
 import {
@@ -106,97 +114,6 @@ const frequencies: { value: ScheduleSettings["frequency"]; label: string }[] = [
 ];
 const scheduleText = (task: RemoteSchedule) =>
   `${frequencies.find((f) => f.value === task.frequency)?.label || ""}${task.frequency === "interval" ? localize(" · {1} 分钟", " · {1} min", task.intervalMinutes) : ` · ${task.time}`}`;
-function Action({
-  title,
-  icon,
-  iconOnly,
-  primary,
-  disabled,
-  onPress,
-  danger,
-}: {
-  title: string;
-  icon?: string;
-  iconOnly?: boolean;
-  primary?: boolean;
-  disabled?: boolean;
-  danger?: boolean;
-  onPress: () => void;
-}) {
-  const { colors } = useMobileTheme();
-  const s = useStyles();
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={title}
-      disabled={disabled}
-      onPress={onPress}
-      style={s.actionTarget}
-    >
-      <View style={[s.actionFace, primary && s.actionPrimary]}>
-        {icon && (
-          <Ionicons
-            name={icon as never}
-            size={14}
-            color={primary ? colors.onStrong : danger ? colors.danger : colors.secondary}
-          />
-        )}
-        {!iconOnly && (
-          <Text
-            style={[
-              s.actionText,
-              primary && { color: colors.onStrong },
-              danger && { color: colors.danger },
-            ]}
-          >
-            {title}
-          </Text>
-        )}
-      </View>
-    </Pressable>
-  );
-}
-function Field({
-  label,
-  value,
-  onChange,
-  multiline,
-  optional,
-  disabled,
-  placeholder,
-  numeric,
-}: {
-  label: string;
-  value: string;
-  onChange: (text: string) => void;
-  multiline?: boolean;
-  optional?: boolean;
-  disabled?: boolean;
-  placeholder?: string;
-  numeric?: boolean;
-}) {
-  const { colors } = useMobileTheme();
-  const s = useStyles();
-  return (
-    <View style={s.field}>
-      <Text style={s.label}>
-        {label}
-        {optional && <Text style={s.muted}> {localize("· 可选", "· Optional")}</Text>}
-      </Text>
-      <ThemedTextInput
-        accessibilityLabel={label}
-        value={value}
-        onChangeText={onChange}
-        multiline={multiline}
-        editable={!disabled}
-        placeholder={placeholder}
-        placeholderTextColor={colors.muted}
-        keyboardType={numeric ? "number-pad" : "default"}
-        style={[s.input, multiline && s.textarea]}
-      />
-    </View>
-  );
-}
 export type TaskCenterTarget =
   { kind: "task"; item?: TaskInboxItem } | { kind: "schedule"; item?: RemoteSchedule };
 
@@ -239,19 +156,23 @@ export async function readTaskCenterTarget(
 export function TaskCenter({
   snapshot,
   indicators,
+  visibleTeamTasks,
   connected,
   authorized = true,
   deviceId,
   onOpenSession,
+  onBack,
   target,
   onTargetOpened,
 }: {
   snapshot: Snapshot;
   indicators: TaskIndicators;
+  visibleTeamTasks?: ReadonlySet<string>;
   connected: boolean;
   authorized?: boolean;
   deviceId: string;
   onOpenSession: (id: string) => void;
+  onBack: () => void;
   target?: TaskCenterTarget;
   onTargetOpened?: () => void;
 }) {
@@ -368,7 +289,7 @@ export function TaskCenter({
   useEffect(() => {
     void load();
     if (schedule && connected) void refreshSchedule(schedule).catch(() => {});
-    if (item?.state === "started" && connected)
+    if (item && connected)
       void readTask(deviceId, item.id)
         .then((next) => {
           if (mounted.current)
@@ -415,8 +336,13 @@ export function TaskCenter({
         : "ask",
     parameters: { ...entry?.parameters },
   });
+  const canViewTask = (entry?: TaskInboxItem) => {
+    const shared = entry && inboxCollaborationTaskId(entry);
+    return shared === undefined || visibleTeamTasks?.has(shared) === true;
+  };
   const showTarget = (entry: TaskCenterTarget) => {
     const task = entry.kind === "task" ? entry.item : undefined;
+    if (!canViewTask(task)) return;
     if (task) indicators.markViewed(indicators.task(task));
     const plan = entry.kind === "schedule" ? entry.item : undefined;
     setSection(entry.kind === "task" ? "inbox" : "schedules");
@@ -447,6 +373,23 @@ export function TaskCenter({
     showTarget(target);
     onTargetOpened?.();
   }, [target, authorized, supported]);
+  const showItem = canViewTask(item);
+  const showManagedTask = canViewTask(managedTask);
+  const showConfirmation = canViewTask(confirmation?.item);
+  const showReviewTask = canViewTask(reviewTask);
+  const showUndo = canViewTask(undo);
+  useLayoutEffect(() => {
+    if (!showItem) {
+      setItem(undefined);
+      setDraft(undefined);
+      setEvidence(false);
+      setNotice("");
+    }
+    if (!showManagedTask) setManagedTask(undefined);
+    if (!showConfirmation) setConfirmation(undefined);
+    if (!showReviewTask) setReviewTask(undefined);
+    if (!showUndo) setUndo(undefined);
+  }, [showItem, showManagedTask, showConfirmation, showReviewTask, showUndo]);
   const taskAction = (entry: TaskInboxItem, action: string, value?: TaskInboxDraft) =>
     request<TaskInboxItem>("task_inbox_action", {
       id: entry.id,
@@ -559,21 +502,15 @@ export function TaskCenter({
     options: Choice["options"],
     select: Choice["select"],
   ) => (
-    <View style={s.field}>
-      <Text style={s.label}>{label}</Text>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={label}
-        disabled={busy || !connected}
-        onPress={() => choose(label, value, options, select)}
-        style={s.picker}
-      >
-        <Text numberOfLines={2} style={s.pickerText}>
-          {options.find((o) => o.value === value)?.label || localize("请选择", "Choose an option")}
-        </Text>
-        <Ionicons name="chevron-down" size={13} color={colors.muted} />
-      </Pressable>
-    </View>
+    <FormSelect
+      label={label}
+      value={
+        options.find((option) => option.value === value)?.label ||
+        localize("请选择", "Choose an option")
+      }
+      disabled={disabled}
+      onPress={() => choose(label, value, options, select)}
+    />
   );
   const newItem = () =>
     void perform(async () => {
@@ -711,14 +648,72 @@ export function TaskCenter({
     scheduleSettingsKeys.some((key) => JSON.stringify(plan[key]) !== JSON.stringify(schedule[key]))
   );
   const planConflict = !!(schedule && plan && plan.revision !== schedule.revision);
-  const detail = guide || !!draft || !!plan || !!result;
-  const counts = taskFilterCounts(page.items);
-  const filtered = page.items.filter((entry) => taskMatches(entry, state, query));
+  const taskDetail = !!draft && showItem;
+  const showingResult = !!result;
+  const detail = !!supported && (guide || taskDetail || !!plan || !!result);
+  const title = !detail
+    ? localize("任务中心", "Task Center")
+    : guide
+      ? localize("接入说明", "Setup guide")
+      : result
+        ? localize("交付结果", "Deliverables")
+        : taskDetail
+          ? item
+            ? localize("任务详情", "Task details")
+            : localize("新建任务", "New task")
+          : schedule
+            ? localize("定时计划", "Schedule")
+            : localize("新建定时计划", "New schedule");
+  const closeDetail = useCallback(() => {
+    if (busy) return;
+    if (guide) setGuide(false);
+    else if (showingResult) setResult(undefined);
+    else {
+      setDraft(undefined);
+      setItem(undefined);
+      setPlan(undefined);
+      setSchedule(undefined);
+    }
+    setNotice("");
+    setError("");
+  }, [busy, guide, showingResult]);
+  useBrowserOverlayBack(detail, closeDetail, showingResult || busy);
+  useEffect(() => {
+    if (!detail || Platform.OS !== "android") return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => {
+      closeDetail();
+      return true;
+    });
+    return () => listener.remove();
+  }, [detail, closeDetail]);
+  const visibleItems = page.items.filter(canViewTask);
+  const counts = taskFilterCounts(visibleItems);
+  const filtered = visibleItems.filter((entry) => taskMatches(entry, state, query));
   useEffect(() => {
     setVisibleCount(30);
   }, [state, query]);
   return (
     <View style={s.root}>
+      <MobilePageHeader
+        title={title}
+        leading={{
+          icon: "chevron-back",
+          label: !detail
+            ? localize("返回", "Back")
+            : result
+              ? localize("返回定时计划", "Back to schedule")
+              : localize("返回列表", "Back to list"),
+          onPress: detail ? closeDetail : onBack,
+          disabled: detail && busy,
+        }}
+        actions={
+          detail && plan && schedule && !guide && !showingResult ? (
+            <Text style={s.status}>
+              {schedule.enabled ? localize("已启用", "Enabled") : localize("已暂停", "Paused")}
+            </Text>
+          ) : undefined
+        }
+      />
       {!supported ? (
         <View style={s.empty}>
           <Ionicons name="desktop-outline" size={28} color={colors.muted} />
@@ -741,65 +736,26 @@ export function TaskCenter({
         </View>
       ) : (
         <>
-          {detail ? (
-            <View style={s.detailBar}>
-              <Action
-                title={localize("返回列表", "Back to list")}
-                icon="chevron-back"
-                disabled={busy}
-                onPress={() => {
-                  if (guide) setGuide(false);
-                  else if (result) setResult(undefined);
-                  else {
-                    setDraft(undefined);
-                    setItem(undefined);
-                    setPlan(undefined);
-                    setSchedule(undefined);
-                  }
-                  setNotice("");
+          {!detail && (
+            <View style={s.sectionBar}>
+              <MobileTabs
+                id="task-center-section"
+                label={localize("任务中心分类", "Task Center sections")}
+                tabs={
+                  [
+                    { value: "schedules", label: localize("定时任务", "Schedules") },
+                    { value: "inbox", label: localize("收件箱", "Inbox") },
+                  ] as const
+                }
+                value={section}
+                onChange={(next) => {
+                  setSection(next);
+                  setQuery("");
                   setError("");
                 }}
+                variant="segmented"
+                trackTestID="task-center-section-track"
               />
-              <Text style={s.detailLabel}>
-                {guide
-                  ? localize("接入说明", "Setup guide")
-                  : result
-                    ? localize("交付结果", "Deliverables")
-                    : draft
-                      ? localize("任务详情", "Task details")
-                      : localize("定时计划", "Schedule")}
-              </Text>
-            </View>
-          ) : (
-            <View style={s.sectionBar}>
-              <View style={s.sectionSwitch}>
-                <View
-                  pointerEvents="none"
-                  testID="task-center-section-track"
-                  style={s.sectionTrack}
-                />
-                {(["schedules", "inbox"] as const).map((v) => (
-                  <Pressable
-                    key={v}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: section === v }}
-                    onPress={() => {
-                      setSection(v);
-                      setQuery("");
-                      setError("");
-                    }}
-                    style={s.sectionTab}
-                  >
-                    <View style={[s.sectionFace, section === v && s.sectionActive]}>
-                      <Text style={[s.sectionText, section === v && { color: colors.text }]}>
-                        {v === "inbox"
-                          ? localize("收件箱", "Inbox")
-                          : localize("定时任务", "Schedules")}
-                      </Text>
-                    </View>
-                  </Pressable>
-                ))}
-              </View>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
                 <Pressable
                   accessibilityRole="button"
@@ -835,6 +791,7 @@ export function TaskCenter({
                 {connectionMessage(error)}
               </Text>
               <Action
+                plain
                 title={localize("刷新", "Refresh")}
                 onPress={() => {
                   setError("");
@@ -847,8 +804,9 @@ export function TaskCenter({
           {!!notice && (
             <View accessibilityLiveRegion="polite" style={s.notice}>
               <Text style={s.noticeText}>{notice}</Text>
-              {undo && (
+              {showUndo && undo && (
                 <Action
+                  plain
                   title={localize("撤销", "Undo")}
                   disabled={disabled}
                   onPress={() =>
@@ -876,7 +834,7 @@ export function TaskCenter({
           )}
           <ScrollView
             style={{ flex: 1 }}
-            contentContainerStyle={s.content}
+            contentContainerStyle={[s.content, detail && s.detailContent]}
             keyboardShouldPersistTaps="handled"
           >
             {guide ? (
@@ -893,6 +851,7 @@ export function TaskCenter({
                 </Text>
                 {result.nextOffset !== null && (
                   <Action
+                    plain
                     title={localize("继续读取", "Load more")}
                     disabled={disabled}
                     onPress={() =>
@@ -919,12 +878,11 @@ export function TaskCenter({
                 <Action
                   title={localize("查看执行会话", "View execution conversation")}
                   icon="arrow-up-right"
-                  primary
                   disabled={!connected}
                   onPress={() => onOpenSession(result.sessionId)}
                 />
               </View>
-            ) : draft ? (
+            ) : draft && showItem ? (
               <View style={s.form}>
                 <View style={s.taskHeading}>
                   <Text style={s.eyebrow}>
@@ -941,10 +899,10 @@ export function TaskCenter({
                   )}
                 </View>
                 {editable ? (
-                  <Field
+                  <FormInput
                     label={localize("任务名称", "Task name")}
                     value={draft.title}
-                    onChange={(v) => updateDraft("title", v)}
+                    onChangeText={(v) => updateDraft("title", v)}
                     disabled={disabled}
                     placeholder={localize("要做什么？", "What needs to be done?")}
                   />
@@ -990,6 +948,7 @@ export function TaskCenter({
                         )}
                         {item.source.sessionId && (
                           <Action
+                            plain
                             title={localize("查看来源会话", "View source conversation")}
                             disabled={!connected}
                             onPress={() => onOpenSession(item.source.sessionId!)}
@@ -1001,14 +960,14 @@ export function TaskCenter({
                 )}
                 {editable ? (
                   <>
-                    <Field
+                    <FormInput
                       label={localize("任务说明", "Instructions")}
                       value={draft.instruction}
-                      onChange={(v) => updateDraft("instruction", v)}
+                      onChangeText={(v) => updateDraft("instruction", v)}
                       multiline
                       disabled={disabled}
                     />
-                    <View style={s.columns}>
+                    <FormRow>
                       {configField(
                         item?.projectRequired
                           ? localize("执行项目 · 必选", "Execution project · Required")
@@ -1047,7 +1006,7 @@ export function TaskCenter({
                               current && { ...current, ...taskAgentPatch(current, agentId) },
                           ),
                       )}
-                    </View>
+                    </FormRow>
                     <TaskModelSettings
                       value={draft}
                       agents={snapshot.agents}
@@ -1059,16 +1018,16 @@ export function TaskCenter({
                         setDraft((current) => current && { ...current, ...patch })
                       }
                     />
-                    <Field
+                    <FormInput
                       label={localize("补充说明", "Additional instructions")}
                       value={draft.note}
-                      onChange={(v) => updateDraft("note", v)}
+                      onChangeText={(v) => updateDraft("note", v)}
                       multiline
                       optional
                       disabled={disabled}
                       placeholder={localize(
                         "补充范围、验收要求或注意事项…",
-                        "Add scope, acceptance criteria, or notes…",
+                        "Scope, criteria, or notes…",
                       )}
                     />
                     {[
@@ -1077,11 +1036,11 @@ export function TaskCenter({
                         ...Object.keys(draft.parameters),
                       ]),
                     ].map((key) => (
-                      <Field
+                      <FormInput
                         key={key}
                         label={key}
                         value={draft.parameters[key] || ""}
-                        onChange={(v) =>
+                        onChangeText={(v) =>
                           updateDraft("parameters", { ...draft.parameters, [key]: v })
                         }
                         disabled={disabled}
@@ -1128,6 +1087,7 @@ export function TaskCenter({
                     </Text>
                     {item?.state === "dismissed" ? (
                       <Action
+                        plain
                         title={localize("恢复任务", "Restore task")}
                         icon="refresh-outline"
                         disabled={disabled}
@@ -1144,6 +1104,7 @@ export function TaskCenter({
                       />
                     ) : item && taskArchived(item) ? (
                       <Action
+                        plain
                         title={localize("恢复任务", "Restore task")}
                         icon="refresh-outline"
                         disabled={disabled}
@@ -1155,12 +1116,12 @@ export function TaskCenter({
                           <Action
                             title={localize("查看执行会话", "View execution conversation")}
                             icon="arrow-up-right"
-                            primary
                             disabled={disabled}
                             onPress={() => onOpenSession(item!.sessionId!)}
                           />
                         )}
                         <Action
+                          plain
                           title={localize("管理任务", "Manage task")}
                           disabled={disabled}
                           onPress={() => setManagedTask(item)}
@@ -1172,16 +1133,6 @@ export function TaskCenter({
               </View>
             ) : plan ? (
               <View style={s.form}>
-                <View style={s.taskHeading}>
-                  <Text style={s.eyebrow}>{localize("定时计划", "Schedule")}</Text>
-                  {schedule && (
-                    <Text style={s.status}>
-                      {schedule.enabled
-                        ? localize("已启用", "Enabled")
-                        : localize("已暂停", "Paused")}
-                    </Text>
-                  )}
-                </View>
                 {planConflict ? (
                   <View style={{ gap: 4 }}>
                     <Text style={s.description}>
@@ -1191,6 +1142,7 @@ export function TaskCenter({
                       )}
                     </Text>
                     <Action
+                      plain
                       title={localize("重新载入计划", "Reload schedule")}
                       icon="refresh-outline"
                       disabled={disabled}
@@ -1205,20 +1157,20 @@ export function TaskCenter({
                     )}
                   </Text>
                 ) : null}
-                <Field
+                <FormInput
                   label={localize("计划名称", "Schedule name")}
                   value={plan.name}
-                  onChange={(v) => updatePlan("name", v)}
+                  onChangeText={(v) => updatePlan("name", v)}
                   disabled={disabled}
                 />
-                <Field
+                <FormInput
                   label={localize("任务指令", "Task instructions")}
                   value={plan.prompt}
-                  onChange={(v) => updatePlan("prompt", v)}
+                  onChangeText={(v) => updatePlan("prompt", v)}
                   multiline
                   disabled={disabled}
                 />
-                <View style={s.columns}>
+                <FormRow>
                   {configField(
                     localize("执行项目", "Execution project"),
                     plan.workspaceId,
@@ -1234,7 +1186,7 @@ export function TaskCenter({
                         (current) => current && { ...current, ...taskAgentPatch(current, agentId) },
                       ),
                   )}
-                </View>
+                </FormRow>
                 <TaskModelSettings
                   value={plan}
                   agents={snapshot.agents}
@@ -1245,7 +1197,7 @@ export function TaskCenter({
                   onChange={(patch) => setPlan((current) => current && { ...current, ...patch })}
                 />
                 {!!planModelError && <Text style={s.description}>{planModelError}</Text>}
-                <View style={s.columns}>
+                <FormRow>
                   {configField(
                     localize("执行频率", "Frequency"),
                     plan.frequency,
@@ -1261,30 +1213,29 @@ export function TaskCenter({
                     },
                   )}
                   {plan.frequency === "interval" ? (
-                    <Field
+                    <FormInput
                       label={localize("间隔分钟", "Interval in minutes")}
                       value={String(plan.intervalMinutes)}
-                      onChange={(v) => updatePlan("intervalMinutes", Number(v))}
-                      numeric
+                      onChangeText={(v) => updatePlan("intervalMinutes", Number(v))}
+                      keyboardType="number-pad"
                       disabled={disabled}
                     />
                   ) : (
-                    <Field
+                    <FormInput
                       label={
                         plan.frequency === "once"
                           ? localize("日期与时间", "Date and time")
                           : localize("执行时间", "Run time")
                       }
                       value={plan.time}
-                      onChange={(v) => updatePlan("time", v)}
+                      onChangeText={(v) => updatePlan("time", v)}
                       disabled={disabled}
                       placeholder={plan.frequency === "once" ? "2026-12-14 09:00" : "09:00"}
                     />
                   )}
-                </View>
+                </FormRow>
                 {plan.frequency === "weekly" && (
-                  <View style={s.field}>
-                    <Text style={s.label}>{localize("执行日期", "Days to run")}</Text>
+                  <FormField label={localize("执行日期", "Days to run")}>
                     <View style={s.days}>
                       {[
                         localize("日", "Sun"),
@@ -1295,11 +1246,12 @@ export function TaskCenter({
                         localize("五", "Fri"),
                         localize("六", "Sat"),
                       ].map((day, index) => (
-                        <Pressable
+                        <ChoiceChip
                           key={day}
-                          accessibilityRole="checkbox"
+                          label={day}
+                          role="checkbox"
                           accessibilityLabel={localize("星期{1}", "{1}", day)}
-                          accessibilityState={{ checked: plan.weekdays?.includes(index) }}
+                          selected={plan.weekdays?.includes(index)}
                           disabled={disabled}
                           onPress={() =>
                             updatePlan(
@@ -1309,23 +1261,18 @@ export function TaskCenter({
                                 : [...(plan.weekdays || []), index],
                             )
                           }
-                          style={[
-                            s.day,
-                            plan.weekdays?.includes(index) && { backgroundColor: nav.selected },
-                          ]}
-                        >
-                          <Text style={s.body}>{day}</Text>
-                        </Pressable>
+                          style={s.day}
+                        />
                       ))}
                     </View>
-                  </View>
+                  </FormField>
                 )}
                 {plan.frequency === "monthly" && (
-                  <Field
+                  <FormInput
                     label={localize("每月几日", "Day of the month")}
                     value={String(plan.monthDay || 1)}
-                    onChange={(v) => updatePlan("monthDay", Number(v))}
-                    numeric
+                    onChangeText={(v) => updatePlan("monthDay", Number(v))}
+                    keyboardType="number-pad"
                     disabled={disabled}
                   />
                 )}
@@ -1336,7 +1283,7 @@ export function TaskCenter({
                   (v) => updatePlan("permissionMode", v),
                 )}
                 {!!plan.exclusions?.length && (
-                  <View style={s.field}>
+                  <View style={s.blackoutPeriods}>
                     <Text style={s.label}>
                       {localize("禁用时间 ·", "Blackout periods ·")} {plan.exclusions.length}{" "}
                       {localize("条规则", "rules")}
@@ -1384,6 +1331,7 @@ export function TaskCenter({
                   <>
                     <View style={s.planActions}>
                       <Action
+                        plain
                         title={
                           schedule.enabled
                             ? localize("暂停计划", "Pause schedule")
@@ -1399,6 +1347,7 @@ export function TaskCenter({
                         onPress={() => void planAction("toggle")}
                       />
                       <Action
+                        plain
                         title={localize("立即运行", "Run now")}
                         icon="play-outline"
                         disabled={
@@ -1414,6 +1363,7 @@ export function TaskCenter({
                     <View style={s.sectionHeading}>
                       <Text style={s.label}>{localize("执行记录", "Execution history")}</Text>
                       <Action
+                        plain
                         title={localize("刷新", "Refresh")}
                         icon="refresh-outline"
                         disabled={disabled}
@@ -1447,6 +1397,7 @@ export function TaskCenter({
                           </Text>
                         </View>
                         <Action
+                          plain
                           title={localize("查看交付", "View deliverables")}
                           icon="document-text-outline"
                           disabled={disabled}
@@ -1456,12 +1407,13 @@ export function TaskCenter({
                     ))}
                     <View style={s.deleteArea}>
                       <Action
+                        plain
                         title={
                           deleteConfirm
                             ? localize("确认删除计划", "Confirm schedule deletion")
                             : localize("删除计划", "Delete schedule")
                         }
-                        danger
+                        destructive
                         disabled={disabled || schedule.busy || planConflict}
                         onPress={() =>
                           deleteConfirm ? void planAction("delete") : setDeleteConfirm(true)
@@ -1469,6 +1421,7 @@ export function TaskCenter({
                       />
                       {deleteConfirm && (
                         <Action
+                          plain
                           title={localize("取消", "Cancel")}
                           onPress={() => setDeleteConfirm(false)}
                         />
@@ -1479,43 +1432,29 @@ export function TaskCenter({
               </View>
             ) : section === "inbox" ? (
               <>
-                <ScrollView
-                  horizontal
-                  accessibilityRole="tablist"
-                  accessibilityLabel={localize("任务状态", "Task status")}
-                  showsHorizontalScrollIndicator={false}
-                  style={s.stateTabs}
-                  contentContainerStyle={s.stateTabsContent}
-                >
-                  {taskFilters.map(({ id: v, label }) => (
-                    <Pressable
-                      key={v}
-                      accessibilityRole="tab"
-                      accessibilityLabel={`${label} ${counts[v]}`}
-                      accessibilityState={{ selected: state === v }}
-                      aria-selected={state === v}
-                      onPress={() => {
-                        setState(v);
-                      }}
-                      style={[s.stateTab, state === v && s.stateActive]}
-                    >
-                      <Text style={[s.description, state === v && { color: colors.text }]}>
-                        {label} <Text style={s.count}>{counts[v]}</Text>
-                      </Text>
-                    </Pressable>
-                  ))}
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={s.stateTabs}>
+                  <MobileTabs
+                    id="task-center-status"
+                    scrollable
+                    label={localize("任务状态", "Task status")}
+                    tabs={taskFilters.map(({ id, label }) => ({
+                      value: id,
+                      label: `${label} ${counts[id]}`,
+                    }))}
+                    value={state}
+                    onChange={setState}
+                  />
                 </ScrollView>
                 <View style={s.search}>
-                  <Ionicons name="search-outline" size={14} color={colors.muted} />
-                  <ThemedTextInput
+                  <SearchInput
                     value={query}
                     onChangeText={setQuery}
                     accessibilityLabel={localize("搜索任务", "Search tasks")}
                     placeholder={localize("搜索任务", "Search tasks")}
-                    placeholderTextColor={colors.muted}
-                    style={s.searchInput}
+                    containerStyle={s.searchField}
                   />
                   <Action
+                    plain
                     title={localize("刷新", "Refresh")}
                     disabled={disabled}
                     onPress={() => {
@@ -1595,6 +1534,7 @@ export function TaskCenter({
                       <View style={s.rowActions}>
                         {taskArchived(entry) ? (
                           <Action
+                            plain
                             title={localize("恢复任务", "Restore task")}
                             icon="refresh-outline"
                             disabled={disabled}
@@ -1610,6 +1550,7 @@ export function TaskCenter({
                         ) : taskCanStart(entry) ? (
                           <>
                             <Action
+                              plain
                               title={localize("更多", "More")}
                               icon="ellipsis-horizontal"
                               iconOnly
@@ -1631,7 +1572,7 @@ export function TaskCenter({
                                   ? "create-outline"
                                   : "play-outline"
                               }
-                              primary={!missing && !modelError}
+                              plain={!!(missing || modelError)}
                               disabled={disabled}
                               onPress={() =>
                                 missing || modelError || taskInboxStage(entry) === "clarify"
@@ -1643,6 +1584,7 @@ export function TaskCenter({
                         ) : (
                           <>
                             <Action
+                              plain
                               title={localize("更多", "More")}
                               icon="ellipsis-horizontal"
                               iconOnly
@@ -1651,6 +1593,7 @@ export function TaskCenter({
                             />
                             {entry.sessionId && (
                               <Action
+                                plain
                                 title={
                                   entry.executionWaiting === "question"
                                     ? localize("回答问题", "Answer questions")
@@ -1669,7 +1612,6 @@ export function TaskCenter({
                               <Action
                                 title={localize("验收完成", "Accept delivery")}
                                 icon="checkmark-outline"
-                                primary
                                 disabled={disabled}
                                 onPress={() => void perform(() => manageTask(entry, "accept"))}
                               />
@@ -1696,6 +1638,7 @@ export function TaskCenter({
                     </Text>
                     {query.trim() ? (
                       <Action
+                        plain
                         title={localize("清除搜索", "Clear search")}
                         onPress={() => setQuery("")}
                       />
@@ -1707,6 +1650,7 @@ export function TaskCenter({
                       />
                     ) : (
                       <Action
+                        plain
                         title={localize("查看全部任务", "View all tasks")}
                         onPress={() => setState("all")}
                       />
@@ -1715,6 +1659,7 @@ export function TaskCenter({
                 )}
                 {filtered.length > visibleCount && (
                   <Action
+                    plain
                     title={localize("加载更多任务", "Load more tasks")}
                     disabled={disabled}
                     onPress={() => setVisibleCount((value) => value + 30)}
@@ -1732,6 +1677,7 @@ export function TaskCenter({
                     )}
                   </Text>
                   <Action
+                    plain
                     title={localize("刷新", "Refresh")}
                     disabled={disabled}
                     onPress={() => {
@@ -1795,6 +1741,7 @@ export function TaskCenter({
                 )}
                 {schedules.length < scheduleTotal && (
                   <Action
+                    plain
                     title={localize("加载更多计划", "Load more schedules")}
                     disabled={disabled}
                     onPress={() => void load(true)}
@@ -1816,6 +1763,7 @@ export function TaskCenter({
               <View style={s.footerActions}>
                 {item && (
                   <Action
+                    plain
                     title={localize("归档", "Archive")}
                     icon="archive-outline"
                     disabled={disabled}
@@ -1829,6 +1777,7 @@ export function TaskCenter({
                   />
                 )}
                 <Action
+                  secondary
                   title={localize("保存", "Save")}
                   disabled={disabled || !draft.title.trim()}
                   onPress={saveTask}
@@ -1837,7 +1786,6 @@ export function TaskCenter({
                 <Action
                   title={busy ? localize("正在处理…", "Working…") : localize("开始执行", "Start")}
                   icon="play-outline"
-                  primary
                   disabled={disabled || !!missing}
                   onPress={() =>
                     item
@@ -1882,7 +1830,6 @@ export function TaskCenter({
                   title={
                     busy ? localize("正在处理…", "Working…") : localize("保存计划", "Save schedule")
                   }
-                  primary
                   disabled={
                     disabled ||
                     !plan.name.trim() ||
@@ -1897,120 +1844,87 @@ export function TaskCenter({
           )}
         </>
       )}
-      {managedTask && (
-        <NavigationModal
-          visible
-          transparent
-          animationType="none"
-          onRequestClose={() => !busy && setManagedTask(undefined)}
+      {showManagedTask && managedTask && (
+        <MobileActionSheet
+          title={managedTask.title}
+          busy={busy}
+          error={error ? connectionMessage(error) : undefined}
+          onClose={() => setManagedTask(undefined)}
         >
-          <View style={s.overlay}>
-            <Pressable
-              style={StyleSheet.absoluteFill}
-              accessibilityRole="button"
-              accessibilityLabel={localize("关闭任务操作", "Close task actions")}
-              disabled={busy}
-              onPress={() => setManagedTask(undefined)}
+          {managedTask.sessionId && (
+            <MobileActionSheetItem
+              label={localize("查看执行会话", "View execution conversation")}
+              disabled={disabled}
+              onPress={() => {
+                setManagedTask(undefined);
+                onOpenSession(managedTask.sessionId!);
+              }}
             />
-            <View accessibilityViewIsModal style={s.sheet}>
-              <Text style={s.sheetTitle}>{managedTask?.title}</Text>
-              {!!error && (
-                <Text accessibilityRole="alert" style={[s.body, { color: colors.danger }]}>
-                  {connectionMessage(error)}
-                </Text>
-              )}
-              {managedTask && (
-                <>
-                  {managedTask.sessionId && (
-                    <Action
-                      title={localize("查看执行会话", "View execution conversation")}
-                      disabled={disabled}
-                      onPress={() => {
-                        setManagedTask(undefined);
-                        onOpenSession(managedTask.sessionId!);
-                      }}
-                    />
-                  )}
-                  {taskInboxStage(managedTask) === "review" && (
-                    <Action
-                      title={localize("验收完成", "Accept delivery")}
-                      icon="checkmark-outline"
-                      primary
-                      disabled={disabled}
-                      onPress={() => void perform(() => manageTask(managedTask, "accept"))}
-                    />
-                  )}
-                  {taskInboxStage(managedTask) === "review" &&
-                    managedTask.executionLinked !== false &&
-                    managedTask.sessionId &&
-                    managedTask.runId &&
-                    !managedTask.recordedStage && (
-                      <Action
-                        title={localize("提出修改", "Request changes")}
-                        icon="create-outline"
-                        disabled={disabled}
-                        onPress={() => {
-                          setReviewTask(managedTask);
-                          setReviewNote("");
-                          setManagedTask(undefined);
-                        }}
-                      />
-                    )}
-                  {managedTask.recordedStage === "running" && (
-                    <Action
-                      title={localize("提交审核", "Submit for review")}
-                      icon="checkmark-outline"
-                      primary
-                      disabled={disabled}
-                      onPress={() => {
-                        setReviewTask(managedTask);
-                        setReviewNote("");
-                        setManagedTask(undefined);
-                      }}
-                    />
-                  )}
-                  {taskInboxStage(managedTask) === "running" && !managedTask.recordedStage ? (
-                    <Action
-                      title={localize("停止执行", "Stop execution")}
-                      icon="stop-outline"
-                      danger
-                      disabled={disabled || !!managedTask.controlPending}
-                      onPress={() => {
-                        setConfirmation({
-                          item: managedTask,
-                          action: "stop",
-                          title: localize("停止执行", "Stop execution"),
-                        });
-                        setManagedTask(undefined);
-                      }}
-                    />
-                  ) : (
-                    <Action
-                      title={localize("归档任务", "Archive task")}
-                      icon="archive-outline"
-                      disabled={disabled}
-                      onPress={() => {
-                        setConfirmation({
-                          item: managedTask,
-                          action: "archive",
-                          title: localize("归档任务", "Archive task"),
-                        });
-                        setManagedTask(undefined);
-                      }}
-                    />
-                  )}
-                </>
-              )}
-              <Action
-                title={localize("取消", "Cancel")}
-                disabled={busy}
-                onPress={() => setManagedTask(undefined)}
+          )}
+          {taskInboxStage(managedTask) === "review" && (
+            <MobileActionSheetItem
+              label={localize("验收完成", "Accept delivery")}
+              disabled={disabled}
+              onPress={() => void perform(() => manageTask(managedTask, "accept"))}
+            />
+          )}
+          {taskInboxStage(managedTask) === "review" &&
+            managedTask.executionLinked !== false &&
+            managedTask.sessionId &&
+            managedTask.runId &&
+            !managedTask.recordedStage && (
+              <MobileActionSheetItem
+                label={localize("提出修改", "Request changes")}
+                disabled={disabled}
+                onPress={() => {
+                  setReviewTask(managedTask);
+                  setReviewNote("");
+                  setManagedTask(undefined);
+                }}
               />
-            </View>
-          </View>
-        </NavigationModal>
+            )}
+          {managedTask.recordedStage === "running" && (
+            <MobileActionSheetItem
+              label={localize("提交审核", "Submit for review")}
+              disabled={disabled}
+              onPress={() => {
+                setReviewTask(managedTask);
+                setReviewNote("");
+                setManagedTask(undefined);
+              }}
+            />
+          )}
+          {taskInboxStage(managedTask) === "running" && !managedTask.recordedStage ? (
+            <MobileActionSheetItem
+              label={localize("停止执行", "Stop execution")}
+              danger
+              disabled={disabled || !!managedTask.controlPending}
+              onPress={() => {
+                setConfirmation({
+                  item: managedTask,
+                  action: "stop",
+                  title: localize("停止执行", "Stop execution"),
+                });
+                setManagedTask(undefined);
+              }}
+            />
+          ) : (
+            <MobileActionSheetItem
+              label={localize("归档任务", "Archive task")}
+              disabled={disabled}
+              onPress={() => {
+                setConfirmation({
+                  item: managedTask,
+                  action: "archive",
+                  title: localize("归档任务", "Archive task"),
+                });
+                setManagedTask(undefined);
+              }}
+            />
+          )}
+        </MobileActionSheet>
       )}
-      {confirmation && (
+      {showConfirmation && confirmation && (
         <NavigationModal
           visible
           transparent
@@ -2039,6 +1953,7 @@ export function TaskCenter({
               )}
               <View style={s.footerActions}>
                 <Action
+                  secondary
                   title={localize("取消", "Cancel")}
                   disabled={busy}
                   onPress={() => setConfirmation(undefined)}
@@ -2049,7 +1964,7 @@ export function TaskCenter({
                       ? localize("确认停止", "Confirm stop")
                       : localize("确认归档", "Confirm archive")
                   }
-                  danger={confirmation?.action === "stop"}
+                  destructive={confirmation?.action === "stop"}
                   disabled={disabled}
                   onPress={() =>
                     confirmation &&
@@ -2061,7 +1976,7 @@ export function TaskCenter({
           </View>
         </NavigationModal>
       )}
-      {reviewTask && (
+      {showReviewTask && reviewTask && (
         <NavigationModal
           visible
           transparent
@@ -2079,14 +1994,14 @@ export function TaskCenter({
                   : localize("提出修改", "Request changes")}
               </Text>
               <Text style={s.body}>{reviewTask?.title}</Text>
-              <Field
+              <FormInput
                 label={
                   submittingRecordedReview
                     ? localize("交付依据", "Delivery evidence")
                     : localize("修改要求", "Requested changes")
                 }
                 value={reviewNote}
-                onChange={setReviewNote}
+                onChangeText={setReviewNote}
                 multiline
                 disabled={disabled}
                 placeholder={
@@ -2102,6 +2017,7 @@ export function TaskCenter({
               )}
               <View style={s.footerActions}>
                 <Action
+                  secondary
                   title={localize("取消", "Cancel")}
                   disabled={busy}
                   onPress={() => setReviewTask(undefined)}
@@ -2112,7 +2028,6 @@ export function TaskCenter({
                       ? localize("提交审核", "Submit for review")
                       : localize("提交并继续执行", "Submit and resume")
                   }
-                  primary
                   disabled={disabled || !reviewNote.trim()}
                   onPress={() =>
                     reviewTask &&
@@ -2141,101 +2056,46 @@ export function TaskCenter({
           </KeyboardAvoidingView>
         </NavigationModal>
       )}
-      <NavigationModal
-        visible={!!choice}
-        transparent
-        animationType="none"
-        onRequestClose={() => setChoice(undefined)}
-      >
-        <View style={s.overlay}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            accessibilityRole="button"
-            accessibilityLabel={localize("取消选择", "Cancel selection")}
-            onPress={() => setChoice(undefined)}
-          />
-          <View accessibilityViewIsModal style={s.sheet}>
-            <Text style={s.sheetTitle}>{choice?.title}</Text>
-            <ScrollView>
-              {choice?.options.map((option) => (
-                <Pressable
-                  key={option.value}
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected: choice.value === option.value }}
-                  onPress={() => {
-                    choice.select(option.value);
-                    setChoice(undefined);
-                  }}
-                  style={s.option}
-                >
-                  <Text style={s.body}>{option.label}</Text>
-                  {choice.value === option.value && (
-                    <Ionicons name="checkmark" size={17} color={colors.text} />
-                  )}
-                </Pressable>
-              ))}
-            </ScrollView>
-            <Action title={localize("取消", "Cancel")} onPress={() => setChoice(undefined)} />
-          </View>
-        </View>
-      </NavigationModal>
+      {choice && (
+        <MobileActionSheet title={choice.title} onClose={() => setChoice(undefined)} selection>
+          {choice.options.map((option) => (
+            <MobileActionSheetItem
+              key={option.value}
+              label={option.label}
+              selected={choice.value === option.value}
+              onPress={() => {
+                choice.select(option.value);
+                setChoice(undefined);
+              }}
+            />
+          ))}
+        </MobileActionSheet>
+      )}
     </View>
   );
 }
 
+const contentInset = 4;
+
 const useStyles = createThemedStyles(({ colors, nav }) => ({
   root: { flex: 1, minHeight: 0, backgroundColor: colors.surface },
-  content: { paddingBottom: 20, paddingHorizontal: 16 },
+  content: { paddingBottom: 20, paddingHorizontal: contentInset },
   sectionBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingBottom: 8,
-    paddingHorizontal: 16,
+    paddingHorizontal: contentInset,
     gap: 10,
   },
-  sectionSwitch: {
-    flexDirection: "row",
-    gap: 2,
-    paddingHorizontal: 2,
-    height: 44,
-    alignItems: "center",
-  },
-  sectionTrack: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    top: 7,
-    bottom: 7,
-    backgroundColor: colors.canvas,
-    borderRadius: 7,
-  },
-  sectionTab: { minHeight: 44, justifyContent: "center" },
-  sectionFace: { height: 26, paddingHorizontal: 10, justifyContent: "center", borderRadius: 5 },
-  sectionActive: { backgroundColor: colors.surface },
-  sectionText: { fontSize: 12, color: colors.secondary, fontWeight: "500" },
-  stateTabs: {
-    flexGrow: 0,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-  },
-  stateTabsContent: { flexDirection: "row", gap: 20 },
-  stateTab: {
-    minHeight: 44,
-    justifyContent: "center",
-    borderBottomWidth: 2,
-    borderBottomColor: "transparent",
-  },
-  stateActive: { borderBottomColor: colors.text },
-  count: { fontSize: 11, color: colors.muted },
+  stateTabs: { flexGrow: 0 },
   search: {
     flexDirection: "row",
     gap: 8,
     alignItems: "center",
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
+    paddingVertical: compactControl.inset,
   },
-  searchInput: { minHeight: 42, flex: 1, fontSize: 12, color: colors.text },
+  searchField: { flex: 1 },
   row: {
     paddingVertical: 16,
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -2262,67 +2122,14 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     justifyContent: "flex-end",
     marginTop: 7,
   },
-  actionTarget: {
-    minHeight: 44,
-    minWidth: 44,
-    justifyContent: "center",
-    flexShrink: 0,
-    alignSelf: "flex-start",
-  },
-  actionFace: {
-    flexDirection: "row",
-    gap: 5,
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: 30,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 6,
-  },
-  actionPrimary: { backgroundColor: colors.strong },
-  actionText: { fontSize: 12, color: colors.secondary, fontWeight: "500" },
   iconTarget: { minHeight: 44, minWidth: 32, alignItems: "center", justifyContent: "center" },
-  detailBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-    marginBottom: 16,
-    paddingHorizontal: 12,
-  },
-  detailLabel: { fontSize: 12, color: colors.muted },
-  form: { gap: 18, paddingBottom: 14 },
+  detailContent: { paddingTop: 16 },
+  form: { gap: 12, paddingBottom: 14 },
   taskHeading: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   eyebrow: { fontSize: 11, color: colors.muted },
   title: { fontSize: 18, fontWeight: "600", color: colors.text, lineHeight: 27 },
-  field: { width: "100%", flexShrink: 1, gap: 7, minWidth: 0 },
   label: { fontSize: 12, fontWeight: "500", color: colors.text },
-  muted: { fontSize: 11, color: colors.muted, fontWeight: "400" },
-  input: {
-    minHeight: 40,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    borderRadius: 7,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-    fontSize: 13,
-    color: colors.text,
-    backgroundColor: colors.surface,
-  },
-  textarea: { minHeight: 96, maxHeight: 260, textAlignVertical: "top", lineHeight: 21 },
-  columns: { flexDirection: "row", gap: 12 },
-  picker: {
-    minHeight: 42,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    borderRadius: 7,
-    paddingHorizontal: 10,
-    flexDirection: "row",
-    gap: 6,
-    alignItems: "center",
-  },
-  pickerText: { flex: 1, fontSize: 12, color: colors.text },
+  blackoutPeriods: { gap: 5 },
   evidence: { backgroundColor: colors.canvas, padding: 13, borderRadius: 8, gap: 7 },
   body: { fontSize: 12, color: colors.secondary, lineHeight: 20 },
   description: { fontSize: 11, color: colors.secondary, lineHeight: 18 },
@@ -2333,7 +2140,7 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     justifyContent: "space-between",
   },
   settings: {
-    minHeight: 44,
+    minHeight: compactControl.face.minHeight,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
     flexDirection: "row",
@@ -2344,13 +2151,13 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
     paddingTop: 10,
-    paddingHorizontal: 16,
+    paddingHorizontal: contentInset,
     paddingBottom: 3,
     gap: 3,
     backgroundColor: colors.surface,
   },
   footerHint: { fontSize: 11, color: colors.muted, lineHeight: 18 },
-  footerActions: { flexDirection: "row", gap: 5, alignItems: "center" },
+  footerActions: { flexDirection: "row", flexWrap: "wrap", gap: 5, alignItems: "center" },
   notice: {
     flexDirection: "row",
     alignItems: "center",
@@ -2359,7 +2166,7 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     paddingHorizontal: 10,
     borderRadius: 7,
     marginBottom: 10,
-    marginHorizontal: 16,
+    marginHorizontal: contentInset,
   },
   noticeText: {
     flex: 1,
@@ -2383,7 +2190,7 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
   },
-  planActions: { flexDirection: "row", gap: 12 },
+  planActions: { flexDirection: "row", flexWrap: "wrap", gap: 5 },
   sectionHeading: {
     flexDirection: "row",
     alignItems: "center",
@@ -2403,7 +2210,7 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   resultText: { fontSize: 13, lineHeight: 23, color: colors.text },
   deleteArea: { flexDirection: "row", gap: 10, marginTop: 6 },
   days: { flexDirection: "row", gap: 4 },
-  day: { minHeight: 40, flex: 1, alignItems: "center", justifyContent: "center", borderRadius: 6 },
+  day: { flex: 1, paddingHorizontal: 0 },
   overlay: { flex: 1, justifyContent: "flex-end", backgroundColor: colors.softScrim },
   sheet: {
     backgroundColor: colors.surface,
@@ -2415,11 +2222,4 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     gap: 12,
   },
   sheetTitle: { fontSize: 16, fontWeight: "600", color: colors.text },
-  option: {
-    minHeight: 44,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 12,
-  },
 }));

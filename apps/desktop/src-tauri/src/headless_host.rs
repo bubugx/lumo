@@ -86,7 +86,8 @@ async fn dispatch(app: &AppHandle, method: &str, params: Value) -> Result<Value,
                     "background_runs_v1",
                     "native_composer_v1",
                     "native_conversations_v1",
-                    "team_collaboration_v1"
+                    "team_collaboration_v1",
+                    "team_chat_v1"
                 ]
             }))
         }
@@ -110,6 +111,34 @@ async fn dispatch(app: &AppHandle, method: &str, params: Value) -> Result<Value,
         "collaboration.state" => crate::team_collaboration::state(app),
         "collaboration.context" => {
             crate::team_collaboration::private_context::dispatch(app, &params).await
+        }
+        "collaboration.chat.state" => crate::team_collaboration::chat::state(
+            app,
+            params["teamId"].as_str().map(str::to_owned),
+            params["before"].as_i64(),
+        ),
+        "collaboration.chat.send" => {
+            let team = params["teamId"].as_str().ok_or("请选择团队群聊")?;
+            let draft = serde_json::from_value(params["draft"].clone()).map_err(|_| "群消息格式无效")?;
+            crate::team_collaboration::chat::enqueue(app, team, draft)?;
+            Ok(json!({"queued":true}))
+        }
+        "collaboration.chat.file" => {
+            let team = params["teamId"].as_str().ok_or("请选择团队群聊")?;
+            let message = params["messageId"].as_str().ok_or("请选择群消息")?;
+            let file = params["file"].as_u64().and_then(|v| usize::try_from(v).ok()).ok_or("请选择附件")?;
+            let data = crate::team_collaboration::chat_files::fetch(app,team,message,file).await?;
+            Ok(json!({"data":data}))
+        }
+        "collaboration.chat.reply_settings" => {
+            let team = params["teamId"].as_str().ok_or("请选择团队群聊")?;
+            crate::team_collaboration::chat_reply::configure(app, team, params.get("settings")).await
+        }
+        "collaboration.chat.read" => {
+            let team = params["teamId"].as_str().ok_or("请选择团队群聊")?;
+            let seq = params["seq"].as_i64().ok_or("群消息序号无效")?;
+            crate::team_collaboration::chat::mark_read(app, team, seq)?;
+            Ok(json!({"ok":true}))
         }
         "collaboration.command" => {
             crate::team_collaboration::command(

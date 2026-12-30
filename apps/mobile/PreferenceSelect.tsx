@@ -2,7 +2,8 @@ import { NavigationModal } from "./NavigationModal";
 import { useEffect, useRef, useState } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Glass, Pressable } from "./MobileControls";
+import { Pressable } from "./MobileControls";
+import { SelectTrigger } from "./MobileFormControls";
 import Ionicons from "./MobileIcon";
 import { useMobileStyles } from "./mobile-styles";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
@@ -69,37 +70,24 @@ export function PreferenceSelect<T extends string>({
 
   return (
     <>
-      <Glass style={dropdown.card}>
-        <View ref={row} collapsable={false}>
-          <Pressable
-            nativeID={triggerId}
-            testID={triggerId}
-            accessibilityRole="button"
-            accessibilityLabel={`${label}, ${selected.label}`}
-            accessibilityState={{ expanded: !!anchor }}
-            aria-expanded={!!anchor}
-            {...(web
-              ? {
-                  "aria-haspopup": "dialog" as const,
-                  "aria-controls": anchor ? popupId : undefined,
-                }
-              : {})}
-            onPress={open}
-            style={dropdown.trigger}
-          >
-            <Ionicons name={icon} size={21} color={colors.secondary} />
-            <Text style={styles.sheetOptionText}>{label}</Text>
-            <Text style={dropdown.value} accessibilityLanguage={selected.language}>
-              {selected.label}
-            </Text>
-            <Ionicons
-              name={anchor ? "chevron-up" : "chevron-down"}
-              size={16}
-              color={colors.secondary}
-            />
-          </Pressable>
-        </View>
-      </Glass>
+      <View ref={row} collapsable={false} style={dropdown.card}>
+        <SelectTrigger
+          nativeID={triggerId}
+          testID={triggerId}
+          accessibilityLabel={`${label}, ${selected.label}`}
+          aria-expanded={!!anchor}
+          {...(web && {
+            "aria-haspopup": "dialog" as const,
+            "aria-controls": anchor ? popupId : undefined,
+          })}
+          onPress={open}
+          icon={icon}
+          fieldName={label}
+          value={selected.label}
+          language={selected.language}
+          expanded={!!anchor}
+        />
+      </View>
       {anchor && (
         <NavigationModal
           visible
@@ -207,17 +195,7 @@ export function PreferenceSelect<T extends string>({
 }
 
 const useStyles = createThemedStyles(({ colors }) => ({
-  card: { marginBottom: 12 },
-  trigger: {
-    minHeight: 56,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    ...(web && { outlineColor: colors.accent, outlineOffset: -2 }),
-  },
-  value: { color: colors.secondary, fontSize: 14, flexShrink: 1, textAlign: "right" },
+  card: { marginBottom: 8, paddingVertical: 4 },
   menu: {
     position: "absolute",
     backgroundColor: colors.surface,

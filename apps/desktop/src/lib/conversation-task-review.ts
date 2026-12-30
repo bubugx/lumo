@@ -1,5 +1,9 @@
 import { useEffect } from "react";
-import { taskInboxStage, type TaskInboxItem } from "@lumo/protocol/task-inbox";
+import {
+  inboxCollaborationTaskId,
+  taskInboxStage,
+  type TaskInboxItem,
+} from "@lumo/protocol/task-inbox";
 import { computerObjectId } from "./computer-identity";
 import { refreshComputerTasks, useComputerTasks } from "./computer-tasks";
 import { useComputerConnection, useComputerWorkspace } from "./computer-workspace";
@@ -15,7 +19,7 @@ function findReview(
   for (const item of items) {
     if (
       item.sessionId !== sessionId ||
-      item.source.kind === "team" ||
+      inboxCollaborationTaskId(item) !== undefined ||
       teamIds?.has(item.id) ||
       item.state !== "started" ||
       !item.runId ||

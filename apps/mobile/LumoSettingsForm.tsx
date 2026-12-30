@@ -1,11 +1,12 @@
 import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, StyleSheet, Switch, Text, View } from "react-native";
+import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import type { LumoSettings, LumoSettingsView } from "@lumo/protocol/lumo";
 import { usesCursorModelVariants } from "@lumo/protocol/reasoning-effort";
 import type { ConnectionState } from "./connection";
 import { connection } from "./connection";
-import { Pressable, ThemedTextInput } from "./MobileControls";
+import { Action, ControlSwitch, Pressable } from "./MobileControls";
+import { FieldInput, SelectTrigger } from "./MobileFormControls";
 import Ionicons from "./MobileIcon";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import { ModelOptions, useModelCatalog } from "./ModelOptions";
@@ -123,24 +124,15 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
     }
   };
   const row = (key: string, label: string, value: string) => (
-    <Pressable
-      accessibilityRole="button"
+    <SelectTrigger
+      fieldName={label}
+      value={value}
       accessibilityLabel={label}
-      accessibilityState={{ expanded: choice === key }}
+      accessibilityHint={value}
+      expanded={choice === key}
       disabled={disabled}
       onPress={() => setChoice(choice === key ? "" : key)}
-      style={s.row}
-    >
-      <Text style={s.label}>{label}</Text>
-      <Text numberOfLines={1} style={s.value}>
-        {value}
-      </Text>
-      <Ionicons
-        name={choice === key ? "chevron-up" : "chevron-down"}
-        size={15}
-        color={nav.secondary}
-      />
-    </Pressable>
+    />
   );
   const options = (
     entries: { id: string; name: string }[],
@@ -324,32 +316,28 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
               <Text style={[s.label, { flex: 1 }]}>
                 {localize("每次派发前确认", "Confirm before each dispatch")}
               </Text>
-              <Switch
+              <ControlSwitch
                 accessibilityLabel={localize("每次派发前确认", "Confirm before each dispatch")}
                 value={!!form.confirmDispatch}
                 disabled={disabled}
                 onValueChange={(value) => patch({ confirmDispatch: value })}
-                trackColor={{ false: nav.separator, true: nav.accent }}
-                thumbColor={colors.surface}
               />
             </View>
           </View>
           <View style={s.section}>
             <Text style={s.sectionTitle}>{localize("工作偏好", "Work preferences")}</Text>
-            <ThemedTextInput
+            <FieldInput
               accessibilityLabel={localize("管家工作偏好", "Assistant work preferences")}
               value={form.instructions || ""}
               multiline
               maxLength={4000}
               editable={!disabled}
-              textAlignVertical="top"
               placeholder={localize(
                 "例如：完成后说明验证结果和待办。",
                 "Example: Summarize verification results and remaining tasks.",
               )}
-              placeholderTextColor={colors.muted}
               onChangeText={(value) => patch({ instructions: value })}
-              style={s.input}
+              style={s.instructions}
             />
           </View>
           <View style={s.section}>
@@ -360,12 +348,10 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
               <Text style={[s.label, { flex: 1 }]}>
                 {localize("使用全部可用角色", "Use all available roles")}
               </Text>
-              <Switch
+              <ControlSwitch
                 accessibilityLabel={localize("使用全部可用角色", "Use all available roles")}
                 value={form.roleIds === undefined}
                 disabled={disabled}
-                trackColor={{ false: nav.separator, true: nav.accent }}
-                thumbColor={colors.surface}
                 onValueChange={(all) =>
                   patch({ roleIds: all ? undefined : state.snapshot.roles?.map((r) => r.id) || [] })
                 }
@@ -410,20 +396,13 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
               {notice}
             </Text>
           )}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={localize("保存管家设置", "Save Assistant settings")}
+          <Action
+            title={localize("保存管家设置", "Save Assistant settings")}
+            accent
+            pending={saving}
             disabled={disabled || !form.agentId}
             onPress={() => void save()}
-            style={s.save}
-          >
-            {saving && <ActivityIndicator color={colors.onAccent} size="small" />}
-            <Text style={s.saveText}>
-              {saving
-                ? localize("正在保存…", "Saving…")
-                : localize("保存管家设置", "Save Assistant settings")}
-            </Text>
-          </Pressable>
+          />
         </>
       )}
     </View>
@@ -437,33 +416,13 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   sectionTitle: { fontSize: 14, fontWeight: "600", color: colors.text },
   row: { minHeight: 50, flexDirection: "row", alignItems: "center", gap: 10 },
   label: { fontSize: 14, color: colors.text },
-  value: { flex: 1, minWidth: 0, fontSize: 13, color: nav.secondary, textAlign: "right" },
   options: { borderRadius: 10, backgroundColor: nav.grouped, paddingHorizontal: 12 },
   option: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 12 },
   optionText: { flex: 1, color: colors.text, fontSize: 14 },
   hint: { color: nav.secondary, fontSize: 13, lineHeight: 21 },
-  input: {
-    minHeight: 100,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    borderRadius: 10,
-    padding: 12,
-    fontSize: 16,
-    lineHeight: 24,
-    color: colors.text,
-  },
+  instructions: { minHeight: 80 },
   feedback: { gap: 4 },
   error: { color: colors.danger, fontSize: 14, lineHeight: 22 },
   reload: { minHeight: 44, justifyContent: "center" },
   link: { color: nav.accent, fontSize: 14, lineHeight: 22 },
-  save: {
-    minHeight: 48,
-    borderRadius: 12,
-    backgroundColor: nav.accent,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-  },
-  saveText: { fontSize: 15, fontWeight: "600", color: colors.onAccent },
 }));

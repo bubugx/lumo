@@ -1,3 +1,4 @@
+import { useTeamManagementScopes } from "./computer-teams";
 import { officialPluginMetadata } from "@lumo/i18n/official-plugins";
 import { Clock3, Home, Inbox, SlidersHorizontal, UsersRound } from "lucide-react";
 import { create } from "zustand";
@@ -7,7 +8,6 @@ import { t, useLocale } from "./i18n";
 import { pluginContributions } from "./plugin-surfaces";
 import { manualOrder, moveVisibleIds } from "./sidebar-order";
 import { useHub } from "./store";
-import { useTeamCollaboration } from "./team-collaboration";
 
 const storageKey = "lumo:main-navigation-order";
 
@@ -35,7 +35,7 @@ const useNavigationOrder = create<{
 
 export function useMainNavigation() {
   const locale = useLocale();
-  const enabled = useTeamCollaboration((state) => state.snapshot.enabled);
+  const hasTeams = useTeamManagementScopes().length > 0;
   const plugins = useHub(useShallow((state) => state.plugins));
   const order = useNavigationOrder((state) => state.order);
   const entries = [
@@ -47,7 +47,7 @@ export function useMainNavigation() {
       page: "teams",
       label: t("团队管理", "Team management"),
       icon: UsersRound,
-      hidden: !desktop || !enabled,
+      hidden: !desktop || !hasTeams,
     },
     { id: "tools", page: "tools", label: t("工具配置", "Tools setup"), icon: SlidersHorizontal },
   ] as const;

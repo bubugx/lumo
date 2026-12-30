@@ -17,6 +17,7 @@
     "./reasoning-effort": "./reasoning-effort.ts",
     "./task-inbox": "./task-inbox.ts",
     "./team-collaboration": "./team-collaboration.ts",
+    "./team-chat": "./team-chat.ts",
     "./task-center": "./task-center.ts",
     "./schedule-exclusions": "./schedule-exclusions.ts",
     ".": "./index.ts",

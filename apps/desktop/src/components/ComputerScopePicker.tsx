@@ -21,9 +21,21 @@ export function openComputerSettings(connect = false) {
   });
 }
 
-export function ComputerScopePicker({ section }: { section: ComputerSection }) {
-  const computers = useComputerWorkspace((state) => state.computers);
-  const scope = useComputerWorkspace((state) => state.scopes[section]);
+export function ComputerScopePicker({
+  section,
+  selectedScope,
+  availableScopes,
+}: {
+  section: ComputerSection;
+  selectedScope?: string;
+  availableScopes?: string[];
+}) {
+  const allComputers = useComputerWorkspace((state) => state.computers);
+  const savedScope = useComputerWorkspace((state) => state.scopes[section]);
+  const computers = availableScopes
+    ? allComputers.filter(({ id }) => availableScopes.includes(id))
+    : allComputers;
+  const scope = selectedScope ?? savedScope;
   const localName = useComputerWorkspace((state) => state.localName);
   const [query, setQuery] = useState("");
   if (!computers.length) return null;
@@ -76,8 +88,18 @@ export function ComputerScopePicker({ section }: { section: ComputerSection }) {
             onValueChange={(value) => setComputerScope(section, value)}
           >
             {[
-              { id: "local", name: translate("这台电脑", "This computer."), detail: localName },
-              { id: "all", name: translate("全部电脑", "All computers"), detail: "" },
+              ...(!availableScopes || availableScopes.includes("local")
+                ? [
+                    {
+                      id: "local",
+                      name: translate("这台电脑", "This computer."),
+                      detail: localName,
+                    },
+                  ]
+                : []),
+              ...(section === "teams"
+                ? []
+                : [{ id: "all", name: translate("全部电脑", "All computers"), detail: "" }]),
               ...computers
                 .filter(
                   (computer) => !query || computer.name.toLowerCase().includes(query.toLowerCase()),

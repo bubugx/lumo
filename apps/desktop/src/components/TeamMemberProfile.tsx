@@ -1,8 +1,9 @@
+import { refreshComputerTeam, teamCall, useTeamComputer } from "../lib/computer-teams";
 import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Button, Input, MessageFeedback } from "@lumo/ui";
 import { ImagePlus } from "lucide-react";
 import type { CollaborationProfile } from "@lumo/protocol/team-collaboration";
-import { call, errorText } from "../lib/bridge";
+import { errorText } from "../lib/bridge";
 import { t } from "../lib/i18n";
 import { refreshCollaboration } from "../lib/team-collaboration";
 import { Modal } from "./Modal";
@@ -61,6 +62,7 @@ export function TeamMemberProfile({
   profile: CollaborationProfile;
   onClose: () => void;
 }) {
+  const deviceId = useTeamComputer();
   const [name, setName] = useState(profile.name);
   const [avatar, setAvatar] = useState(profile.avatar ?? null);
   const [busy, setBusy] = useState(false);
@@ -89,8 +91,10 @@ export function TeamMemberProfile({
     setError("");
     setBusy(true);
     try {
-      await call("team_collaboration_set_profile", { profile: { name: name.trim(), avatar } });
-      await refreshCollaboration();
+      await teamCall(deviceId, "team_collaboration_set_profile", {
+        profile: { name: name.trim(), avatar },
+      });
+      await (deviceId ? refreshComputerTeam(deviceId) : refreshCollaboration());
       onClose();
     } catch (error) {
       setError(errorText(error));

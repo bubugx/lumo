@@ -65,7 +65,6 @@ export function DeviceTaskReply({
         {task.sessionId && (
           <Action
             secondary
-            compact
             title={
               task.status === "approval"
                 ? localize("查看审批", "View approval")
@@ -77,7 +76,6 @@ export function DeviceTaskReply({
         {task.status === "uncertain" && (
           <Action
             secondary
-            compact
             title={localize("核对任务", "Review task")}
             disabled={busy}
             onPress={() => void perform(() => deviceCoordinator.reconcile(task.id))}
@@ -86,7 +84,6 @@ export function DeviceTaskReply({
         {task.sessionId && ["running", "approval"].includes(task.status) && (
           <Action
             secondary
-            compact
             title={localize("停止任务", "Stop task")}
             disabled={busy}
             onPress={() => void perform(() => deviceCoordinator.stop(task.id))}

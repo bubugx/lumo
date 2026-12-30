@@ -18,6 +18,7 @@ import {
   FileCode2,
   FileImage,
   FileText,
+  ListTodo,
   FolderClosed,
   MessageSquare,
   Paperclip,
@@ -45,6 +46,7 @@ import {
 } from "./mention-suggestions";
 export type RichEditorHandle = {
   focus: () => void;
+  insertText: (text: string) => void;
   insertMention: (id: string, label: string, position?: "end") => void;
   refreshReferences: () => void;
 };
@@ -63,11 +65,6 @@ type SuggestionRow = { id: string; group: MentionGroup; item?: MentionCandidate 
 type SuggestionState = {
   groups: MentionGroup[];
   command: (attrs: { id: string; label: string }) => void;
-  left: number;
-  top: number;
-  width: number;
-  maxHeight: number;
-  above: boolean;
   mode: "reference" | "command";
   search: { query: string; from: number };
 };
@@ -109,22 +106,25 @@ function editorMarkdown(value: string) {
   // lines as hard breaks while the editor treats list markers as plain text.
   return /(?:^|\n)\s*(?:[-+*]|\d+[.)])\s/.test(value) ? value.replace(/\r?\n/g, "<br>") : value;
 }
-function suggestionLayout(caret: { left: number; top: number; bottom: number }, menuWidth = 240) {
+function placeSuggestions(
+  popup: HTMLDivElement,
+  anchor: { left: number; top: number; bottom: number },
+  preferAbove: boolean,
+) {
   const margin = 12;
   const gap = 6;
-  const width = Math.min(menuWidth, window.innerWidth - margin * 2);
-  const spaceAbove = Math.max(0, caret.top - gap - margin);
-  const spaceBelow = Math.max(0, window.innerHeight - caret.bottom - gap - margin);
-  const above = spaceBelow < 220 && spaceAbove > spaceBelow;
-  return {
-    left: Math.min(Math.max(margin, caret.left), window.innerWidth - width - margin),
-    top: above
-      ? Math.max(margin, caret.top - gap)
-      : Math.min(window.innerHeight - margin, caret.bottom + gap),
-    width,
-    maxHeight: Math.min(386, above ? spaceAbove : spaceBelow),
-    above,
-  };
+  const preferredHeight = 220;
+  const spaceAbove = Math.max(0, anchor.top - gap - margin);
+  const spaceBelow = Math.max(0, window.innerHeight - anchor.bottom - gap - margin);
+  const above =
+    (preferAbove || spaceBelow < preferredHeight) &&
+    (spaceAbove >= preferredHeight || spaceAbove > spaceBelow);
+  popup.style.maxHeight = Math.min(386, above ? spaceAbove : spaceBelow) + "px";
+  const rightLimit = window.innerWidth - popup.offsetWidth - margin;
+  popup.style.left = Math.max(margin, Math.min(anchor.left, rightLimit)) + "px";
+  popup.style.top =
+    (above ? anchor.top - gap : Math.min(window.innerHeight - margin, anchor.bottom + gap)) + "px";
+  popup.style.transform = above ? "translateY(-100%)" : "none";
 }
 export const RichEditor = forwardRef<
   RichEditorHandle,
@@ -147,6 +147,8 @@ export const RichEditor = forwardRef<
     mentionSources?: MentionSource[];
     commands?: { id: string; name: string; description?: string }[];
     resources?: MentionCandidate[];
+    suggestionClassName?: string;
+    preferSuggestionsAbove?: boolean;
     onAdd?: (kind: "file" | "skill" | "rule" | "knowledge") => void;
   }
 >(
@@ -170,6 +172,8 @@ export const RichEditor = forwardRef<
       mentionSources = [],
       commands = [],
       resources = [],
+      suggestionClassName,
+      preferSuggestionsAbove = false,
       onAdd,
     },
     ref,
@@ -227,24 +231,24 @@ export const RichEditor = forwardRef<
         exitSuggestion(instance.view, commandKey.current);
       }
     };
+    const positionSuggestions = () => {
+      const instance = editorRef.current;
+      const popup = popupRef.current;
+      const active = suggestionRef.current;
+      if (!active || !instance || instance.isDestroyed || !popup) return;
+      // Use the trailing edge of @ even when the query wraps to the next line.
+      const anchor =
+        active.mode === "reference"
+          ? instance.view.coordsAtPos(active.search.from + 1, -1)
+          : instance.view.coordsAtPos(instance.state.selection.from);
+      placeSuggestions(popup, anchor, preferSuggestionsAbove);
+    };
     useEffect(() => {
       if (!suggestion) return;
       const reposition = (event: Event) => {
         if (event.target instanceof Element && event.target.closest("[data-editor-suggestions]"))
           return;
-        const instance = editorRef.current;
-        if (instance)
-          setSuggestion((current) =>
-            current
-              ? {
-                  ...current,
-                  ...suggestionLayout(
-                    instance.view.coordsAtPos(instance.state.selection.from),
-                    popupRef.current?.offsetWidth,
-                  ),
-                }
-              : null,
-          );
+        positionSuggestions();
       };
       const escape = (event: KeyboardEvent) => {
         if (event.key !== "Escape" || event.isComposing || !suggestionRef.current) return;
@@ -260,7 +264,7 @@ export const RichEditor = forwardRef<
         window.removeEventListener("resize", reposition);
         document.removeEventListener("scroll", reposition, true);
       };
-    }, [!!suggestion]);
+    }, [!!suggestion, preferSuggestionsAbove]);
     useLayoutEffect(() => {
       const popup = popupRef.current;
       if (!suggestion || !popup) return;
@@ -268,15 +272,7 @@ export const RichEditor = forwardRef<
       popup.showPopover?.();
       return () => popup.hidePopover?.();
     }, [!!suggestion]);
-    useLayoutEffect(() => {
-      const instance = editorRef.current;
-      if (!suggestion || !instance || !popupRef.current) return;
-      const layout = suggestionLayout(
-        instance.view.coordsAtPos(instance.state.selection.from),
-        popupRef.current.offsetWidth,
-      );
-      setSuggestion((current) => (current ? { ...current, ...layout } : null));
-    }, [suggestion?.groups]);
+    useLayoutEffect(positionSuggestions);
     const selectedRef = useRef(0);
     const previousScope = useRef(scope);
     useEffect(() => {
@@ -450,10 +446,6 @@ export const RichEditor = forwardRef<
           command: props.command,
           search,
           mode,
-          ...suggestionLayout(
-            props.clientRect?.() || props.editor.view.coordsAtPos(props.range.to),
-            popupRef.current?.offsetWidth,
-          ),
         };
         publishSuggestions(
           state,
@@ -744,6 +736,11 @@ export const RichEditor = forwardRef<
         focus: () => {
           editor?.commands.focus();
         },
+        insertText: (text) => {
+          if (!editor || !editor.isEditable) return;
+          editor.view.focus();
+          editor.view.dispatch(editor.state.tr.insertText(text));
+        },
         refreshReferences: () => refreshReferences.current?.(),
         insertMention: (id, label, position) => {
           editor
@@ -766,20 +763,22 @@ export const RichEditor = forwardRef<
           createPortal(
             <div
               ref={popupRef}
-              className="mention-popup"
+              className={
+                suggestionClassName ? "mention-popup " + suggestionClassName : "mention-popup"
+              }
               popover="manual"
               data-editor-suggestions="true"
               role="listbox"
               aria-label={uiText("引用与命令建议", "Reference and command suggestions")}
               style={{
                 pointerEvents: "auto",
-                transform: suggestion.above ? "translateY(-100%)" : "none",
-                left: Math.max(12, suggestion.left),
-                top: suggestion.top,
+                position: "fixed",
+                inset: "auto",
+                margin: 0,
+                boxSizing: "border-box",
                 width: "max-content",
-                minWidth: Math.min(240, window.innerWidth - 24),
-                maxWidth: Math.min(520, window.innerWidth - 24),
-                maxHeight: suggestion.maxHeight,
+                minWidth: "min(240px, calc(100vw - 24px))",
+                maxWidth: "min(520px, calc(100vw - 24px))",
               }}
             >
               {rows.length ? (
@@ -814,41 +813,49 @@ export const RichEditor = forwardRef<
                       </div>
                     );
                   const Icon =
-                    r.kind === "session"
-                      ? MessageSquare
-                      : r.kind === "workflow"
-                        ? Workflow
-                        : r.kind === "device"
-                          ? Monitor
-                          : r.kind === "requirement" || r.kind === "plugin-reference"
-                            ? FileText
-                            : r.kind === "knowledge" || r.kind === "lumo"
-                              ? BookOpen
-                              : r.kind === "skill"
-                                ? Sparkles
-                                : r.kind === "rule"
-                                  ? ScrollText
-                                  : r.id === "action:file"
-                                    ? Paperclip
-                                    : r.id === "action:skill"
+                    r.kind === "team-task"
+                      ? ListTodo
+                      : r.kind === "team-file"
+                        ? Paperclip
+                        : r.kind === "team-agent"
+                          ? Sparkles
+                          : r.kind === "session" || r.kind === "team-message"
+                            ? MessageSquare
+                            : r.kind === "workflow"
+                              ? Workflow
+                              : r.kind === "device"
+                                ? Monitor
+                                : r.kind === "requirement" || r.kind === "plugin-reference"
+                                  ? FileText
+                                  : r.kind === "knowledge" || r.kind === "lumo"
+                                    ? BookOpen
+                                    : r.kind === "skill"
                                       ? Sparkles
-                                      : r.id === "action:rule"
+                                      : r.kind === "rule"
                                         ? ScrollText
-                                        : r.id === "action:knowledge"
-                                          ? BookOpen
-                                          : r.id.startsWith("command:")
-                                            ? Terminal
-                                            : r.id.startsWith("directory:")
-                                              ? FolderClosed
-                                              : r.id.startsWith("file:")
-                                                ? /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(r.name)
-                                                  ? FileImage
-                                                  : /\.(tsx?|jsx?|html|css|json|rs|py|sh|toml)$/i.test(
-                                                        r.name,
-                                                      )
-                                                    ? FileCode2
-                                                    : FileText
-                                                : UserRound;
+                                        : r.id === "action:file"
+                                          ? Paperclip
+                                          : r.id === "action:skill"
+                                            ? Sparkles
+                                            : r.id === "action:rule"
+                                              ? ScrollText
+                                              : r.id === "action:knowledge"
+                                                ? BookOpen
+                                                : r.id.startsWith("command:")
+                                                  ? Terminal
+                                                  : r.id.startsWith("directory:")
+                                                    ? FolderClosed
+                                                    : r.id.startsWith("file:")
+                                                      ? /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(
+                                                          r.name,
+                                                        )
+                                                        ? FileImage
+                                                        : /\.(tsx?|jsx?|html|css|json|rs|py|sh|toml)$/i.test(
+                                                              r.name,
+                                                            )
+                                                          ? FileCode2
+                                                          : FileText
+                                                      : UserRound;
                   return (
                     <div key={r.id} role="presentation">
                       {heading && <div className="suggestion-group">{groupLabel}</div>}

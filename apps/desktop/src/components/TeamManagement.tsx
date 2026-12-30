@@ -1,3 +1,12 @@
+import {
+  refreshComputerTeam,
+  TeamComputer,
+  teamComputer,
+  useComputerTeam,
+} from "../lib/computer-teams";
+import { useComputerWorkspace } from "../lib/computer-workspace";
+import { ComputerScopePicker } from "./ComputerScopePicker";
+import { openChatTask } from "./TeamChatDetails";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   Button,
@@ -23,23 +32,23 @@ import {
 import type { CollaborationRole, CollaborationTeam } from "@lumo/protocol/team-collaboration";
 import { errorText } from "../lib/bridge";
 import { t, useLocale } from "../lib/i18n";
-import { useHub } from "../lib/store";
 import {
   initCollaboration,
   refreshCollaboration,
-  sharedTaskKey,
+  teamsWithAccess,
   useTeamCollaboration,
 } from "../lib/team-collaboration";
 import { Modal } from "./Modal";
 import { Menu, Select } from "./Select";
 import { Field, read, useTeamAction } from "./TeamCollaborationForm";
+import { TeamMembershipDialog, type TeamMembershipAction } from "./TeamMembershipDialog";
 import { TeamManagementGroups } from "./TeamManagementGroups";
 import { TeamManagementTasks } from "./TeamManagementTasks";
 import { TeamMemberAvatar, TeamMemberProfile } from "./TeamMemberProfile";
 import "./TeamCollaboration.less";
 import "./TeamManagement.less";
 
-type TeamDialog = "create-team" | "join" | "invite" | "profile" | "groups";
+type TeamDialog = TeamMembershipAction | "invite" | "profile" | "groups";
 type TeamView = "tasks" | "members" | "groups";
 
 function roleName(role: CollaborationRole) {
@@ -53,37 +62,51 @@ function roleName(role: CollaborationRole) {
   }
 }
 
-export function TeamManagementPage() {
+export function TeamManagementPage({ scopes }: { scopes: string[] }) {
+  const preferredScope = useComputerWorkspace((state) => state.scopes.teams);
+  const scope = scopes.includes(preferredScope) ? preferredScope : scopes[0];
+  const deviceId = teamComputer(scope);
+  return (
+    <TeamComputer.Provider value={deviceId}>
+      <TeamManagementWorkspace key={scope} deviceId={deviceId} scope={scope} scopes={scopes} />
+    </TeamComputer.Provider>
+  );
+}
+
+function TeamManagementWorkspace({
+  deviceId,
+  scope,
+  scopes,
+}: {
+  deviceId?: string;
+  scope: string;
+  scopes: string[];
+}) {
   useLocale();
-  const snapshot = useTeamCollaboration((state) => state.snapshot);
+  const { snapshot, loaded, error: remoteError } = useComputerTeam(deviceId);
   const selectedId = useTeamCollaboration((state) => state.selectedTeamId);
-  const team = snapshot.teams.find(({ id }) => id === selectedId) ?? snapshot.teams[0];
+  const teams = teamsWithAccess(snapshot);
+  const team = teams.find(({ id }) => id === selectedId) ?? teams[0];
   const self = team?.members.find(({ id }) => id === snapshot.memberId);
   const role = self?.role;
-  const accessDisabled = self?.accessDisabled === true;
   const profile = snapshot.profile ?? self;
   const [group, setGroup] = useState<string>();
-  const [initializing, setInitializing] = useState(true);
+  const initializing = !loaded;
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState("");
-  const [view, setView] = useState<TeamView>("tasks");
+  const [view, setView] = useState<TeamView>(
+    () => useTeamCollaboration.getState().requestedView ?? "tasks",
+  );
+  useEffect(() => {
+    useTeamCollaboration.setState({ requestedView: undefined });
+  }, []);
   const [dialog, setDialog] = useState<TeamDialog>();
   const [invitation, setInvitation] = useState<{ code: string; expires?: number }>();
   const { busy, error, submit } = useTeamAction();
 
   useEffect(() => {
-    let active = true;
-    void initCollaboration()
-      .catch((error: unknown) => {
-        if (active) setLoadError(errorText(error));
-      })
-      .finally(() => {
-        if (active) setInitializing(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+    if (!deviceId) void initCollaboration().catch((error) => setLoadError(errorText(error)));
+  }, [deviceId]);
 
   function selectTeam(id: string) {
     useTeamCollaboration.setState({ selectedTeamId: id });
@@ -96,8 +119,11 @@ export function TeamManagementPage() {
     setRefreshing(true);
     setLoadError("");
     try {
-      await initCollaboration();
-      await refreshCollaboration(true);
+      if (deviceId) await refreshComputerTeam(deviceId, true);
+      else {
+        await initCollaboration();
+        await refreshCollaboration(true);
+      }
     } catch (error) {
       setLoadError(errorText(error));
     } finally {
@@ -107,25 +133,12 @@ export function TeamManagementPage() {
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!dialog) return;
+    if (!team || dialog !== "groups") return;
     const value = read(event.currentTarget);
-    if (dialog === "create-team" || dialog === "join") {
-      const memberName = snapshot.profile?.name ?? value("memberName");
-      void submit(
-        dialog === "join"
-          ? { action: "join", code: value("code"), memberName }
-          : { action: "create-team", name: value("name"), memberName },
-        ({ result }) => {
-          selectTeam(result.teamId);
-          setDialog(undefined);
-        },
-      );
-    } else if (team && dialog === "groups") {
-      void submit(
-        { action: "classification", teamId: team.id, kind: "groups", name: value("name") },
-        () => setDialog(undefined),
-      );
-    }
+    void submit(
+      { action: "classification", teamId: team.id, kind: "groups", name: value("name") },
+      () => setDialog(undefined),
+    );
   }
 
   function invite(team: CollaborationTeam) {
@@ -160,23 +173,16 @@ export function TeamManagementPage() {
   ] as const;
 
   function openBoard(taskId?: string) {
-    useHub.getState().update({
-      page: "inbox",
-      inboxTeamId: team?.id,
-      inboxTargetId: taskId ? sharedTaskKey(taskId) : undefined,
-    });
+    if (team) openChatTask(team.id, taskId, deviceId);
   }
-  const problem = loadError || snapshot.error;
-  const dialogTitle =
-    dialog === "create-team"
-      ? t("创建团队", "Create team")
-      : dialog === "join"
-        ? t("加入团队", "Join team")
-        : t("添加分组", "Add group");
+  const problem = loadError || remoteError || snapshot.error;
 
   return (
     <main className="team-management-page" aria-label={t("团队管理", "Team management")}>
       <div className="team-management-content">
+        <div className="team-management-actions">
+          <ComputerScopePicker section="teams" selectedScope={scope} availableScopes={scopes} />
+        </div>
         <header className="team-management-header">
           {team ? (
             <>
@@ -188,7 +194,7 @@ export function TeamManagementPage() {
                     label={t("切换团队", "Switch team")}
                     triggerIcon={<ChevronsUpDown size={16} aria-hidden="true" />}
                     value={team.id}
-                    options={snapshot.teams.map(({ id, name }) => ({ value: id, label: name }))}
+                    options={teams.map(({ id, name }) => ({ value: id, label: name }))}
                     onValueChange={selectTeam}
                     disabled={busy}
                   />
@@ -199,26 +205,24 @@ export function TeamManagementPage() {
                     {snapshot.connected ? t("已连接", "Connected") : t("连接中断", "Disconnected")}
                   </span>
                   {role && <span>{roleName(role)}</span>}
-                  {!accessDisabled && (
-                    <Button
-                      className="plain team-management-member-stack"
-                      onClick={() => setView("members")}
-                    >
-                      <span className="team-management-stack" aria-hidden="true">
-                        {team.members.slice(0, 4).map((member) => (
-                          <TeamMemberAvatar key={member.id} {...member} />
-                        ))}
-                        {team.members.length > 4 && (
-                          <span className="team-management-avatar">+{team.members.length - 4}</span>
-                        )}
-                      </span>
-                      {t(
-                        "{0} 位成员",
-                        team.members.length === 1 ? "{0} member" : "{0} members",
-                        team.members.length,
+                  <Button
+                    className="plain team-management-member-stack"
+                    onClick={() => setView("members")}
+                  >
+                    <span className="team-management-stack" aria-hidden="true">
+                      {team.members.slice(0, 4).map((member) => (
+                        <TeamMemberAvatar key={member.id} {...member} />
+                      ))}
+                      {team.members.length > 4 && (
+                        <span className="team-management-avatar">+{team.members.length - 4}</span>
                       )}
-                    </Button>
-                  )}
+                    </span>
+                    {t(
+                      "{0} 位成员",
+                      team.members.length === 1 ? "{0} member" : "{0} members",
+                      team.members.length,
+                    )}
+                  </Button>
                 </div>
               </div>
               <div className="team-management-actions">
@@ -255,12 +259,10 @@ export function TeamManagementPage() {
                     <LogOut size={15} aria-hidden="true" /> {t("退出团队", "Leave team")}
                   </Button>
                 )}
-                {!accessDisabled && (
-                  <Button className="primary team-management-board" onClick={() => openBoard()}>
-                    {t("打开任务看板", "Open task board")}
-                    <ArrowUpRight size={15} aria-hidden="true" />
-                  </Button>
-                )}
+                <Button className="primary team-management-board" onClick={() => openBoard()}>
+                  {t("打开任务看板", "Open task board")}
+                  <ArrowUpRight size={15} aria-hidden="true" />
+                </Button>
               </div>
             </>
           ) : (
@@ -271,15 +273,7 @@ export function TeamManagementPage() {
           )}
         </header>
         <MessageFeedback>{error || (team && problem)}</MessageFeedback>
-        {team && accessDisabled ? (
-          <Empty
-            title={t("团队访问权限已停用", "Team access is suspended")}
-            description={t(
-              "管理员恢复权限后可以继续参与团队。",
-              "You can resume collaborating when an administrator restores access.",
-            )}
-          />
-        ) : team ? (
+        {team ? (
           <>
             {problem && (
               <p className="team-management-sync-status" role="status">
@@ -471,16 +465,21 @@ export function TeamManagementPage() {
               />
             ) : null}
           </>
-        ) : initializing ? (
-          <p className="team-management-sync-status" role="status">
-            {t("正在读取团队…", "Loading teams…")}
-          </p>
         ) : problem ? (
           <ErrorState title={t("无法读取团队", "Could not load teams")} error={problem}>
             <Button className="secondary" loading={refreshing} onClick={() => void sync()}>
               {t("重试", "Retry")}
             </Button>
           </ErrorState>
+        ) : initializing ? (
+          <p className="team-management-sync-status" role="status">
+            {t("正在读取团队…", "Loading teams…")}
+          </p>
+        ) : !snapshot.enabled ? (
+          <Empty
+            image={<UsersRound />}
+            title={t("这台电脑的团队协作已关闭", "Teams are off on this computer")}
+          />
         ) : (
           <Empty
             image={<UsersRound />}
@@ -502,46 +501,31 @@ export function TeamManagementPage() {
       {dialog === "profile" && profile && (
         <TeamMemberProfile profile={profile} onClose={() => setDialog(undefined)} />
       )}
-      {dialog && dialog !== "invite" && dialog !== "profile" && (
+      {(dialog === "create-team" || dialog === "join") && (
+        <TeamMembershipDialog
+          key={dialog}
+          action={dialog}
+          profile={snapshot.profile}
+          onClose={() => setDialog(undefined)}
+          onJoined={selectTeam}
+        />
+      )}
+      {dialog === "groups" && (
         <Modal
-          title={dialogTitle}
+          title={t("添加分组", "Add group")}
           className="team-collaboration-modal"
           onClose={() => {
             if (!busy) setDialog(undefined);
           }}
         >
           <form onSubmit={save}>
-            {dialog === "create-team" && (
-              <Field name="name" label={t("团队名称", "Team name")} max={80} />
-            )}
-            {dialog === "join" && (
-              <Field name="code" label={t("邀请码", "Invitation code")} max={220} />
-            )}
-            {dialog === "create-team" || dialog === "join" ? (
-              snapshot.profile ? (
-                <p className="team-management-profile-help">
-                  {t(
-                    "将使用你的团队身份「{0}」。",
-                    "You will use your team profile, {0}.",
-                    snapshot.profile.name,
-                  )}
-                </p>
-              ) : (
-                <Field name="memberName" label={t("你的显示名称", "Your display name")} max={80} />
-              )
-            ) : (
-              <Field name="name" label={t("分组名称", "Group name")} max={80} />
-            )}
+            <Field name="name" label={t("分组名称", "Group name")} max={80} />
             <div className="modal-actions">
               <Button type="button" disabled={busy} onClick={() => setDialog(undefined)}>
                 {t("取消", "Cancel")}
               </Button>
               <Button type="submit" className="primary" loading={busy}>
-                {dialog === "create-team"
-                  ? t("创建", "Create")
-                  : dialog === "join"
-                    ? t("加入", "Join")
-                    : t("添加", "Add")}
+                {t("添加", "Add")}
               </Button>
             </div>
           </form>

@@ -206,6 +206,8 @@ export type TaskInboxItem = TaskInboxDraft & {
   revision: number;
   state: "pending" | "started" | "dismissed";
   source: TaskInboxSource;
+  /** Shared task backing a Host item, including personal items assigned later. */
+  collaborationTaskId?: string;
   projectRequired: boolean;
   requiredParameters: string[];
   createdAt: number;
@@ -229,6 +231,12 @@ export type TaskInboxItem = TaskInboxDraft & {
   resources?: TaskInboxResource[];
   notesUpdatedAt?: number;
 };
+export function inboxCollaborationTaskId(item: TaskInboxItem) {
+  return (
+    item.collaborationTaskId ?? (item.source?.kind === "team" ? item.source.eventId : undefined)
+  );
+}
+
 export type TaskTimelineCursor = { at: number; id: string };
 export type TaskTimelineNote = {
   kind: "note";

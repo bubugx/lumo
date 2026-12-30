@@ -5,6 +5,7 @@ import {
   Pressable as NativePressable,
   Platform,
   AccessibilityInfo,
+  ActivityIndicator,
   StyleSheet,
   TextInput,
 } from "react-native";
@@ -13,6 +14,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import Ionicons from "./MobileIcon";
 import { useMobileTheme } from "./mobile-theme";
 import { useMobileStyles } from "./mobile-styles";
+import { compactControl } from "./mobile-control-size";
 
 /** Keep compact controls tactile without changing their layout bounds. */
 export function Pressable({ style, ...props }: React.ComponentProps<typeof NativePressable>) {
@@ -122,7 +124,10 @@ export function Action({
   secondary = false,
   destructive = false,
   disabled = false,
-  compact = false,
+  accent = false,
+  pending = false,
+  plain = false,
+  iconOnly = false,
 }: {
   title: string;
   accessibilityLabel?: string;
@@ -131,30 +136,129 @@ export function Action({
   secondary?: boolean;
   destructive?: boolean;
   disabled?: boolean;
-  compact?: boolean;
+  accent?: boolean;
+  pending?: boolean;
+  plain?: boolean;
+  iconOnly?: boolean;
 }) {
   const { colors } = useMobileTheme();
   const styles = useMobileStyles();
-  const foreground = destructive ? colors.danger : secondary ? colors.accent : colors.onStrong;
+  const foreground = destructive
+    ? colors.danger
+    : plain
+      ? colors.secondary
+      : secondary
+        ? colors.accent
+        : accent
+          ? colors.onAccent
+          : colors.onStrong;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      disabled={disabled}
-      hitSlop={compact ? 4 : undefined}
+      accessibilityState={{ busy: pending, disabled: disabled || pending }}
+      disabled={disabled || pending}
+      hitSlop={{
+        top: compactControl.inset,
+        bottom: compactControl.inset,
+        left: iconOnly ? compactControl.inset : 0,
+        right: iconOnly ? compactControl.inset : 0,
+      }}
       onPress={onPress}
-      style={({ pressed }) => [
+      style={[
         styles.action,
-        compact && { minHeight: 36, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 9 },
-        (secondary || destructive) && styles.secondary,
-        pressed && { opacity: 0.65 },
-        disabled && { opacity: 0.4 },
+        (secondary || (destructive && !plain)) && styles.secondary,
+        accent && { backgroundColor: colors.accent },
+        plain && { backgroundColor: "transparent", alignSelf: "flex-start" },
+        iconOnly && { width: compactControl.face.minHeight, padding: 0 },
       ]}
     >
-      {icon && <Ionicons name={icon} size={16} color={foreground} />}
-      <Text style={[styles.actionText, compact && { fontSize: 13 }, { color: foreground }]}>
-        {title}
-      </Text>
+      {pending ? (
+        <ActivityIndicator size={14} color={foreground} />
+      ) : (
+        icon && <Ionicons name={icon} size={iconOnly ? 18 : 14} color={foreground} />
+      )}
+      {!iconOnly && <Text style={[styles.actionText, { color: foreground }]}>{title}</Text>}
+    </Pressable>
+  );
+}
+
+export function ChoiceChip({
+  label,
+  accessibilityLabel = label,
+  selected = false,
+  role = "radio",
+  disabled,
+  onPress,
+  style,
+}: {
+  label: string;
+  accessibilityLabel?: string;
+  selected?: boolean;
+  role?: "radio" | "checkbox";
+  disabled?: boolean;
+  onPress: () => void;
+  style?: React.ComponentProps<typeof NativePressable>["style"];
+}) {
+  const styles = useMobileStyles();
+  return (
+    <Pressable
+      accessibilityLabel={accessibilityLabel}
+      accessibilityRole={role}
+      accessibilityState={{ checked: selected }}
+      aria-checked={selected}
+      disabled={disabled}
+      hitSlop={{ top: compactControl.inset, bottom: compactControl.inset }}
+      onPress={onPress}
+      style={(state) => [
+        styles.choice,
+        selected && styles.choiceActive,
+        typeof style === "function" ? style(state) : style,
+      ]}
+    >
+      <Text style={styles.choiceText}>{label}</Text>
+    </Pressable>
+  );
+}
+
+export function SwitchFace({ value }: { value: boolean }) {
+  const styles = useMobileStyles();
+  return (
+    <View pointerEvents="none" style={[styles.switchTrack, value && styles.switchEnabled]}>
+      <View style={[styles.switchThumb, value && styles.switchThumbEnabled]} />
+    </View>
+  );
+}
+
+export function ControlSwitch({
+  accessibilityLabel,
+  value,
+  disabled,
+  onValueChange,
+}: {
+  accessibilityLabel: string;
+  value: boolean;
+  disabled?: boolean;
+  onValueChange: (next: boolean) => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="switch"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ checked: value, disabled }}
+      aria-checked={value}
+      disabled={disabled}
+      hitSlop={{ top: compactControl.inset, bottom: compactControl.inset }}
+      onPress={() => onValueChange(!value)}
+      {...(Platform.OS === "web" && {
+        onKeyDown: (event: React.KeyboardEvent) => {
+          if (event.key !== " " || disabled) return;
+          event.preventDefault();
+          if (!event.repeat) onValueChange(!value);
+        },
+      })}
+    >
+      <SwitchFace value={value} />
     </Pressable>
   );
 }

@@ -82,6 +82,13 @@ export type CollaborationState = CollaborationSnapshot & {
   error?: string;
   syncedAt?: number;
 };
+export function teamsWithAccess(snapshot: CollaborationState) {
+  if (!snapshot.enabled || !snapshot.memberId) return [];
+  return snapshot.teams.filter((team) =>
+    team.members.some((member) => member.id === snapshot.memberId && !member.accessDisabled),
+  );
+}
+
 type TaskFields = {
   teamId: string;
   parentId?: string;

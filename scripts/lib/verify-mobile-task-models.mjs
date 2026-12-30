@@ -174,7 +174,15 @@ export function createMobileTaskModelFixture({ useHub, useTaskInbox }) {
         intervalMinutes: 60,
         enabled: false,
         nextRun: Date.now() + 86400000,
-        runs: [],
+        runs: [
+          {
+            id: "qa-schedule-result",
+            sessionId: "qa-schedule-session",
+            started: Date.now() - 60000,
+            status: "completed",
+            result: { text: "定时计划的验收结果已保存。", files: [] },
+          },
+        ],
         createdAt: Date.now(),
         updatedAt: Date.now(),
       },
@@ -366,7 +374,28 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
 
     await click("返回列表");
     await page.getByRole("tab", { name: "定时任务", exact: true }).click();
+    const heading = (name) =>
+      page.getByTestId("mobile-page-header").getByRole("heading", { name, exact: true });
+    const listHeading = await heading("任务中心").boundingBox();
     await click("查看定时任务：旧计划模型修复");
+    const planHeading = await heading("定时计划").boundingBox();
+    assert.equal(await page.getByTestId("mobile-page-header").count(), 1);
+    assert.equal(planHeading?.x, listHeading?.x);
+    await click("查看交付");
+    await heading("交付结果").waitFor();
+    await page.getByText("定时计划的验收结果已保存。", { exact: true }).waitFor();
+    assert.equal(await page.getByTestId("mobile-page-header").count(), 1);
+    assert.equal((await heading("交付结果").boundingBox())?.x, listHeading?.x);
+    await click("返回定时计划");
+    await heading("定时计划").waitFor();
+    await click("查看交付");
+    await heading("交付结果").waitFor();
+    await page.goBack();
+    await heading("定时计划").waitFor();
+    await page.goBack();
+    await heading("任务中心").waitFor();
+    await click("查看定时任务：旧计划模型修复");
+    pass("任务中心、定时计划和交付结果共用一条对齐的顶部栏，箭头和浏览器返回均逐级退出");
     assert(await button("保存计划").isDisabled());
     assert(await button("立即运行").isDisabled());
     await chooseAgent("Codex");
@@ -385,7 +414,109 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
     await click("查看定时任务：旧计划模型修复");
     await button("思考深度").getByText("高", { exact: true }).waitFor();
     await capture("schedule-model-and-reasoning");
+    const scheduleFields = [
+      page.getByRole("textbox", { name: "计划名称", exact: true }),
+      page.getByRole("textbox", { name: "任务指令", exact: true }),
+      page.getByRole("textbox", { name: "执行时间", exact: true }),
+    ];
+    const scheduleSelects = [
+      ["执行器", "Codex"],
+      ["选择模型", "QA Model"],
+      ["思考深度", "高"],
+      ["执行频率", "每天"],
+      ["操作权限", "请求批准"],
+    ];
+    const readField = (locator, hasValue = false) =>
+      locator.evaluate((node, hasValue) => {
+        const value = hasValue ? node.querySelector('[dir="auto"]') : node;
+        const { fontSize, lineHeight, color } = getComputedStyle(value);
+        const { backgroundColor, borderRadius } = getComputedStyle(node);
+        return {
+          fontSize,
+          lineHeight,
+          color,
+          backgroundColor,
+          borderRadius,
+          height: node.getBoundingClientRect().height,
+        };
+      }, hasValue);
+    for (const [width, scheme] of [
+      [320, "dark"],
+      [393, "light"],
+      [720, "light"],
+    ]) {
+      await page.setViewportSize({ width, height: 852 });
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForFunction(
+        (value) => document.documentElement.style.colorScheme === value,
+        scheme,
+      );
+      const field = await readField(scheduleFields[0]);
+      assert.equal(field.fontSize, process.env.LUMO_MOBILE_IOS_WEB === "1" ? "16px" : "13px");
+      assert.equal(field.height, 32);
+      const inset = width >= 600 ? 24 : 16;
+      await page.waitForFunction((expectedInset) => {
+        const viewport = document.querySelector('[data-testid="mobile-app-viewport"]');
+        const name = document.querySelector('input[aria-label="计划名称"]');
+        return (
+          viewport &&
+          name &&
+          name.getBoundingClientRect().left - viewport.getBoundingClientRect().left ===
+            expectedInset
+        );
+      }, inset);
+      const [viewport, name, destination, historyTitle, footerHint, save] = await Promise.all([
+        page.getByTestId("mobile-app-viewport").boundingBox(),
+        scheduleFields[0].boundingBox(),
+        button("输出目标").boundingBox(),
+        page.getByText("执行记录", { exact: true }).boundingBox(),
+        page.getByText("下次执行 已暂停", { exact: true }).boundingBox(),
+        button("保存计划").boundingBox(),
+      ]);
+      assert.equal(name.x, viewport.x + inset);
+      assert.equal(name.x + name.width, viewport.x + viewport.width - inset);
+      assert.equal(destination.x, name.x);
+      assert.equal(destination.width, name.width);
+      assert.equal(historyTitle.x, name.x);
+      assert.equal(footerHint.x, name.x);
+      assert.equal(save.x + save.width, name.x + name.width);
+      assert.equal(save.height, 32);
+      for (const input of scheduleFields.slice(1)) {
+        assert.deepEqual(await readField(input), field);
+      }
+      for (const [label, value] of scheduleSelects) {
+        const trigger = button(label);
+        await trigger.getByText(value, { exact: true }).waitFor();
+        assert.deepEqual(await readField(trigger, true), field);
+      }
+      assert.equal(await page.getByTestId("mobile-page-header").count(), 1);
+      await capture(`schedule-form-${width}-${scheme}`);
+    }
+    await scheduleFields[1].fill("核对定时计划。\n" + "记录并整理执行结果。\n".repeat(16));
+    await page.waitForFunction(
+      () =>
+        document.querySelector('textarea[aria-label="任务指令"]').getBoundingClientRect().height ===
+        144,
+    );
+    await scheduleFields[1].fill(plan.prompt);
+    await page.waitForFunction(
+      () =>
+        document.querySelector('textarea[aria-label="任务指令"]').getBoundingClientRect().height ===
+        32,
+    );
+    await page.setViewportSize({ width: 393, height: 852 });
+    pass("定时计划表单、执行记录和底部操作对齐，单行控件为 32 像素，多行指令可撑开并收回");
     pass("定时计划支持修正旧配置、选择模型与思考深度，保存和重开均保留设置");
+
+    await click("执行频率");
+    await page.getByRole("radio", { name: "每周", exact: true }).click();
+    const monday = page.getByRole("checkbox", { name: "星期一", exact: true });
+    assert.equal((await monday.boundingBox()).height, 32);
+    const mondayWasChecked = await monday.getAttribute("aria-checked");
+    await monday.click();
+    assert.notEqual(await monday.getAttribute("aria-checked"), mondayWasChecked);
+    await click("返回列表");
+    await click("查看定时任务：旧计划模型修复");
 
     fixture.modelDelay = 600;
     await click("执行项目");

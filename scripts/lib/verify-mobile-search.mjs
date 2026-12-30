@@ -80,11 +80,8 @@ export async function verifyMobileSearchNavigation(page) {
   const drawer = page.getByRole("dialog", { name: "会话列表", exact: true });
   const search = page.getByRole("textbox", { name: "搜索会话", exact: true });
   await search.waitFor();
-  assert.ok(
-    Number(await search.evaluate((node) => getComputedStyle(node).fontSize.replace("px", ""))) >=
-      16,
-    "Safari form focus must not trigger text zoom",
-  );
+  const expectedFont = process.env.LUMO_MOBILE_IOS_WEB === "1" ? "16px" : "13px";
+  assert.equal(await search.evaluate((node) => getComputedStyle(node).fontSize), expectedFont);
   await page.waitForFunction(
     () =>
       Math.abs(
@@ -302,7 +299,7 @@ export async function verifyMobileSearchNavigation(page) {
     viewport.dispatchEvent(new Event("resize"));
   });
   console.log(
-    "PASS: search push/pop without scaling, 16px focus, stable full-height drawer through keyboard resize, blur before return, browser back, retained list scroll and reduced motion",
+    "PASS: search push/pop without scaling, shared search typography, stable full-height drawer through keyboard resize, blur before return, browser back, retained list scroll and reduced motion",
   );
   return {
     passed: true,

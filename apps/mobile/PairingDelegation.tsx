@@ -1,6 +1,6 @@
 import { connectionMessage, localize, mobileLanguage } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
-import { AppState, Share, Switch, Text, View } from "react-native";
+import { AppState, Share, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import {
   assistedScreenPermissionCapability,
@@ -10,7 +10,7 @@ import {
 import { canControlDesktop } from "@lumo/protocol/remote-types";
 import type { ConnectionState } from "./connection-types";
 import { connection } from "./connection";
-import { Action, Pressable } from "./MobileControls";
+import { Action, ControlSwitch, Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import { useDeviceLayout } from "./device-layout";
@@ -365,7 +365,7 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                             : localize("控屏已关闭", "Desktop control disabled")}
                       </Text>
                     </View>
-                    <Switch
+                    <ControlSwitch
                       accessibilityLabel={localize(
                         "允许「{1}」控屏",
                         "Allow desktop control for “{1}”",
@@ -406,7 +406,6 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
               <Action
                 title={localize("刷新已配对电脑", "Refresh paired computers")}
                 secondary
-                compact
                 disabled={!connected || !!busy}
                 onPress={() => void perform("refresh", readComputers)}
               />
@@ -531,7 +530,6 @@ export function PairingDelegation({ state }: { state: ConnectionState }) {
                       : localize("刷新请求", "Refresh requests")
                   }
                   secondary
-                  compact
                   disabled={!connected || Boolean(busy)}
                   onPress={() => void refresh()}
                 />

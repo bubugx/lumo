@@ -8,10 +8,12 @@ import type {
   TaskInboxAction,
   TaskInboxDraft,
   TaskInboxItem,
+  TaskInboxPage,
   TaskInboxProposal,
 } from "@lumo/protocol/task-inbox";
 import { call } from "./bridge";
 import { refreshTaskInbox, taskInbox } from "./task-inbox";
+import { useTeamCollaboration } from "./team-collaboration";
 import { useHub } from "./store";
 import {
   deleteScheduledTask,
@@ -157,6 +159,41 @@ export async function manageTaskCenter(
   method: string,
   args: Record<string, unknown>,
 ): Promise<unknown> {
+  const result = await dispatchTaskCenter(method, args);
+  if (method === "task_inbox_list") {
+    const page = result as TaskInboxPage;
+    const bindings = new Map(
+      useTeamCollaboration
+        .getState()
+        .snapshot.bindings.map(({ localId, taskId }) => [localId, taskId]),
+    );
+    return {
+      ...page,
+      items: page.items.map((item) => {
+        const collaborationTaskId = bindings.get(item.id);
+        return collaborationTaskId ? { ...item, collaborationTaskId } : item;
+      }),
+    };
+  }
+  if (
+    [
+      "task_inbox_get",
+      "task_inbox_action",
+      "task_inbox_start",
+      "task_inbox_update",
+      "task_inbox_resource",
+    ].includes(method)
+  ) {
+    const item = result as TaskInboxItem | undefined;
+    const binding = useTeamCollaboration
+      .getState()
+      .snapshot.bindings.find(({ localId }) => localId === item?.id);
+    if (binding && item) return { ...item, collaborationTaskId: binding.taskId };
+  }
+  return result;
+}
+
+async function dispatchTaskCenter(method: string, args: Record<string, unknown>): Promise<unknown> {
   if (method === "task_automation_settings") return call(method);
   if (method === "task_automation_save") return call(method, { settings: args.settings });
   if (method === "task_defaults_settings") return call(method);

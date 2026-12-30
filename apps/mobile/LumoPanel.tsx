@@ -21,6 +21,7 @@ import {
 } from "@lumo/protocol/lumo";
 import type { ConnectionState } from "./connection";
 import { Pressable } from "./MobileControls";
+import { MobileTabs } from "./MobileTabs";
 import Ionicons from "./MobileIcon";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import { lumoWorkActive } from "./lumo-state";
@@ -225,33 +226,22 @@ export function LumoPanel({
               <LumoSettingsForm key={state.activeDeviceId} state={state} />
             ) : (
               <>
-                <View style={s.filters}>
-                  {(["all", "active"] as const).map((value) => (
-                    <Pressable
-                      key={value}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: filter === value }}
-                      onPress={() => setFilter(value)}
-                      style={[s.filter, filter === value && s.filterActive]}
-                    >
-                      <Text style={[s.filterText, filter === value && { color: nav.accent }]}>
-                        {value === "all"
-                          ? localize("全部 {1}", "All {1}", work.length)
-                          : localize("进行中 {1}", "In progress {1}", active.length)}
-                      </Text>
-                    </Pressable>
-                  ))}
-                  <View style={{ flex: 1 }} />
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={localize("刷新管家工作", "Refresh Assistant work")}
-                    disabled={!connected}
-                    onPress={onRefresh}
-                    style={s.icon}
-                  >
-                    <Ionicons name="refresh-outline" size={19} color={nav.secondary} />
-                  </Pressable>
-                </View>
+                <MobileTabs
+                  id="lumo-work-status"
+                  label={localize("工作状态", "Work status")}
+                  tabs={
+                    [
+                      { value: "all", label: localize("全部 {1}", "All {1}", work.length) },
+                      {
+                        value: "active",
+                        label: localize("进行中 {1}", "In progress {1}", active.length),
+                      },
+                    ] as const
+                  }
+                  value={filter}
+                  onChange={setFilter}
+                  variant="segmented"
+                />
                 {!connected && (
                   <Text accessibilityLiveRegion="polite" style={s.hint}>
                     {localize(
@@ -431,10 +421,6 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   icon: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
   content: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 16, gap: 14 },
   messageContent: { paddingHorizontal: 14 },
-  filters: { flexDirection: "row", alignItems: "center", gap: 8 },
-  filter: { minHeight: 44, paddingHorizontal: 13, borderRadius: 12, justifyContent: "center" },
-  filterActive: { backgroundColor: nav.selected },
-  filterText: { fontSize: 14, color: nav.secondary, fontWeight: "500" },
   card: { borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: 14 },
   work: { padding: 14, gap: 9 },
   workHeading: { flexDirection: "row", alignItems: "flex-start", gap: 9 },

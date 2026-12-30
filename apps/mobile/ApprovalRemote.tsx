@@ -4,7 +4,8 @@ import { View, Text, Pressable } from "react-native";
 import type { RemoteApproval } from "@lumo/protocol/remote-types";
 import { lumoApproval } from "@lumo/protocol/approval-details";
 import { connection } from "./connection";
-import { Glass, Action, ThemedTextInput } from "./MobileControls";
+import { Glass, Action, ChoiceChip } from "./MobileControls";
+import { FieldInput } from "./MobileFormControls";
 import { useMobileTheme } from "./mobile-theme";
 import { useMobileStyles } from "./mobile-styles";
 import { approvalResponseIssue } from "./session-sync";
@@ -155,21 +156,19 @@ export function ApprovalRemote({
             <Text style={styles.approvalBody}>{q.title}</Text>
             <View style={styles.choiceList}>
               {q.options.map((o: string) => (
-                <Pressable
+                <ChoiceChip
                   key={o}
+                  label={o}
+                  selected={answers[q.id] === o}
                   onPress={() => setAnswers((a) => ({ ...a, [q.id]: o }))}
-                  style={[styles.choice, answers[q.id] === o && styles.choiceActive]}
-                >
-                  <Text style={styles.choiceText}>{o}</Text>
-                </Pressable>
+                />
               ))}
             </View>
-            <ThemedTextInput
+            <FieldInput
               value={answers[q.id] || ""}
               onChangeText={(text) => setAnswers((a) => ({ ...a, [q.id]: text }))}
               placeholder={localize("输入你的回答…", "Enter your answer…")}
-              placeholderTextColor={colors.muted}
-              style={styles.linkInput}
+              style={styles.approvalReplyInput}
             />
           </View>
         ))

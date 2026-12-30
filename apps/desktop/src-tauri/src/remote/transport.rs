@@ -144,6 +144,7 @@ async fn native(
             | "native_run_status"
             | "native_resume"
             | "native_team_control"
+            | "native_team_workspace"
             | "native_projects"
             | "native_project_create"
             | "native_stop"
@@ -173,6 +174,9 @@ async fn native(
         super::screen::dispatch(app.clone(), c.clone(), access.clone(), peer, value).await
     } else if method == "desktop_ping" {
         Ok(json!({"ok":true}))
+    } else if method == "native_team_workspace" {
+        let grant = grant.as_ref().ok_or("Lumo 远程连接已关闭")?;
+        crate::team_collaboration::remote::dispatch(app, &c.room, &grant.info.id, args()).await
     } else if method.starts_with("native_") {
         let mut params = args();
         if matches!(method, "native_projects" | "native_project_create") {
@@ -334,6 +338,8 @@ pub(super) fn start(owner: Host, access: Access, c: Config) -> Result<(mpsc::Sen
                                         #[cfg(not(feature = "desktop"))]
                                         if !authenticated_peer { continue; }
                                         let method=body["method"].as_str().unwrap_or("");
+                                        #[cfg(feature = "desktop")]
+                                        if method == "native_team_workspace" && !authenticated_peer { continue; }
                                         if method=="desktop_ping" {
                                             #[cfg(feature = "desktop")]
                                             let result = native(&owner,&c,&access,&body,peer.subscribe()).await;
@@ -342,7 +348,7 @@ pub(super) fn start(owner: Host, access: Access, c: Config) -> Result<(mpsc::Sen
                                             let response=match result {Ok(Some(v))=>v,Ok(None)=>continue,Err(e)=>json!({"type":"response","id":body["id"],"error":e})};
                                             transmit_peer(&write,packet(&c,response)?)?;continue;
                                         }
-                                        if cfg!(not(feature = "desktop")) || method.starts_with("remote_screen_") || matches!(method,"availability_status"|"availability_update"|"wake_device"|"native_upload_begin"|"native_upload_chunk"|"native_upload_finish"|"native_upload_remove"|"native_run"|"native_tasks"|"native_catalog"|"native_composer"|"native_models"|"native_session_read"|"native_assistant_work"|"native_run_status"|"native_resume"|"native_team_control"|"native_projects"|"native_project_create"|"native_stop"|"native_approval"){
+                                        if cfg!(not(feature = "desktop")) || method.starts_with("remote_screen_") || matches!(method,"availability_status"|"availability_update"|"wake_device"|"native_upload_begin"|"native_upload_chunk"|"native_upload_finish"|"native_upload_remove"|"native_run"|"native_tasks"|"native_catalog"|"native_composer"|"native_models"|"native_session_read"|"native_assistant_work"|"native_run_status"|"native_resume"|"native_team_control"|"native_team_workspace"|"native_projects"|"native_project_create"|"native_stop"|"native_approval"){
                                             if requests.len()>=16 {
                                                 write.peer(packet(&c,json!({"type":"response","id":body["id"],"error":"电脑正在处理较多请求，请稍后核对原操作"}))?,false)?;
                                             } else {

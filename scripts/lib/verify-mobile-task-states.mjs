@@ -170,7 +170,41 @@ export async function verifyMobileTaskStates({ page, fixture, useTaskInbox, outp
     await tab("执行中").click();
     await row("waiting").getByRole("button", { name: "处理授权", exact: true }).waitFor();
     await capture("mobile-running-permission");
-    await row("waiting").getByRole("button", { name: "更多", exact: true }).click();
+    const openRunningActions = () =>
+      row("waiting").getByRole("button", { name: "更多", exact: true }).click();
+    await openRunningActions();
+    const sheet = page.getByRole("dialog", { name: "整理需求验收记录", exact: true });
+    await sheet.waitFor();
+    const panel = page.getByTestId("mobile-action-sheet");
+    const viewAction = sheet.getByRole("button", { name: "查看执行会话", exact: true });
+    const stopAction = sheet.getByRole("button", { name: "停止执行", exact: true });
+    const cancelAction = sheet.getByRole("button", { name: "取消", exact: true });
+    const bounds = await panel.boundingBox();
+    const rows = await Promise.all(
+      [viewAction, stopAction, cancelAction].map((row) => row.boundingBox()),
+    );
+    assert(bounds && rows.every((row) => row && row.height >= 48 && row.width === bounds.width));
+    assert.equal(
+      await stopAction.evaluate((node) => getComputedStyle(node).borderTopStyle),
+      "solid",
+    );
+    assert(rows[2].y - rows[1].y - rows[1].height >= 6);
+    await capture("mobile-task-action-sheet");
+    await cancelAction.tap();
+    await sheet.waitFor({ state: "hidden" });
+    await openRunningActions();
+    await sheet.waitFor();
+    await page.getByTestId("mobile-action-sheet-backdrop").tap({ position: { x: 20, y: 20 } });
+    await sheet.waitFor({ state: "hidden" });
+    await openRunningActions();
+    await sheet.waitFor();
+    await page.goBack();
+    await sheet.waitFor({ state: "hidden" });
+    assert.equal(fixture.actions.length, 0);
+    await openRunningActions();
+    checks.push(
+      "Task action sheet offers full-width rows, an independent cancel row and dismissal by cancel, backdrop or browser back",
+    );
     assert.equal(await page.getByRole("button", { name: "允许自动执行", exact: true }).count(), 0);
     assert.equal(await page.getByRole("button", { name: "暂停自动执行", exact: true }).count(), 0);
     await click("停止执行");

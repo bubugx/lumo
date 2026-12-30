@@ -1,3 +1,9 @@
+import {
+  TeamComputer,
+  teamComputer,
+  useComputerTeam,
+  useTeamManagementScopes,
+} from "./lib/computer-teams";
 import { ProjectEditor } from "./components/ProjectEditor";
 import { VoiceHost } from "./components/VoiceInput";
 import { SkydiveDock, SkydiveLauncher } from "./components/SkydiveDock";
@@ -20,6 +26,7 @@ import {
   ArrowRight,
   ChevronLeft,
   FolderOpen,
+  Hash,
   ListTree,
   MessageCircleQuestion,
   PanelLeft,
@@ -37,6 +44,8 @@ import { useToolDock } from "./lib/tool-dock";
 import { CheckpointRecovery } from "./components/CheckpointRecovery";
 import { ClientUpdateDialog, ClientUpdateEntry } from "./components/ClientUpdates";
 import { Conversation } from "./components/Conversation";
+import { TeamChat, TeamChatNavigation, useTeamChatUnread } from "./components/TeamChat";
+import type { TeamChatDraft } from "@lumo/protocol/team-chat";
 import { GlobalSearch } from "./components/GlobalSearch";
 import {
   formatShortcut,
@@ -78,7 +87,7 @@ const TaskInboxPage = lazyView(() =>
 const TeamManagementPage = lazyView(() =>
   import("./components/TeamManagement").then((m) => ({ default: m.TeamManagementPage })),
 );
-import { initCollaboration, useTeamCollaboration } from "./lib/team-collaboration";
+import { initCollaboration, teamsWithAccess, useTeamCollaboration } from "./lib/team-collaboration";
 import { initTaskInbox } from "./lib/task-inbox";
 import { taskInboxNeedsAttention } from "./lib/task-inbox-attention";
 import { teamTaskInbox, teamTaskNeedsAttention } from "./lib/team-task-inbox";
@@ -218,22 +227,20 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const locale = useLocale();
   const computerTaskPage = useComputerTaskPage();
   const taskItems = computerTaskPage.page.items;
-  const team = useTeamCollaboration((state) => state.snapshot);
   const teamLoaded = useTeamCollaboration((state) => state.loaded);
+  const teamScopes = useTeamManagementScopes();
+  const taskTeamDevice = teamComputer(computerTaskPage.scope);
+  const { snapshot: taskTeam } = useComputerTeam(taskTeamDevice);
   const inboxCount = useMemo(() => {
-    const { rows, byRow } = teamTaskInbox(
-      taskItems,
-      team,
-      ["local", "all"].includes(computerTaskPage.scope),
-    );
+    const { rows, byRow } = teamTaskInbox(taskItems, taskTeam, true, undefined, taskTeamDevice);
     return rows.filter((item) => {
       if (item.management?.archivedAt) return false;
       const shared = byRow.get(item.id);
       return shared
-        ? teamTaskNeedsAttention(shared.task, team.memberId, shared.execution)
+        ? teamTaskNeedsAttention(shared.task, taskTeam.memberId, shared.execution)
         : taskInboxNeedsAttention(item);
     }).length;
-  }, [taskItems, team, computerTaskPage.scope]);
+  }, [taskItems, taskTeam, taskTeamDevice]);
   useEffect(
     () =>
       useHub.subscribe((state, previous) => {
@@ -359,6 +366,47 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       s.update({ page: "workbench", pluginSurface: "tool", tool: "files" });
   }, [s.page, s.pluginSurface, s.pluginId, s.plugins]);
   const chatPage = s.page === "workbench";
+  const chatDevice = teamComputer(computers.scopes.sessions) ?? remoteTarget?.deviceId;
+  const { snapshot: chatTeam } = useComputerTeam(chatDevice, chatPage);
+  const chatTeams = useMemo(() => teamsWithAccess(chatTeam), [chatTeam]);
+  const [teamChatDetails, setTeamChatDetails] = useState(false);
+  const teamChatUnread = useTeamChatUnread(chatPage && chatTeams.length > 0, chatDevice);
+  const [teamChatTarget, setTeamChatTarget] = useState<{
+    id: string;
+    sessionId: string;
+    deviceId?: string;
+  }>();
+  const [teamChatDrafts, setTeamChatDrafts] = useState<
+    Record<string, Omit<TeamChatDraft, "commandId">>
+  >({});
+  const selectedTeamChat =
+    teamChatTarget?.deviceId === chatDevice && teamChatTarget?.sessionId === activeSessionId
+      ? chatTeams.find(({ id }) => id === teamChatTarget?.id)
+      : undefined;
+  const selectedChatKey = selectedTeamChat && JSON.stringify([chatDevice, selectedTeamChat.id]);
+  useEffect(() => {
+    if (teamChatTarget && !selectedTeamChat) {
+      setTeamChatTarget(undefined);
+      setTeamChatDetails(false);
+    }
+  }, [teamChatTarget, selectedTeamChat]);
+  useEffect(() => {
+    const validDevices = new Set(computers.computers.map(({ id }) => id));
+    setTeamChatDrafts((previous) => {
+      const remaining = Object.entries(previous).filter(([key]) => {
+        const [deviceId, teamId] = JSON.parse(key) as [string | null, string];
+        if (deviceId && !validDevices.has(deviceId)) return false;
+        return (
+          deviceId !== (chatDevice ?? null) ||
+          !chatTeam.enabled ||
+          chatTeams.some(({ id }) => id === teamId)
+        );
+      });
+      return remaining.length === Object.keys(previous).length
+        ? previous
+        : Object.fromEntries(remaining);
+    });
+  }, [chatDevice, chatTeam.enabled, chatTeams, computers.computers]);
   const [desktopTarget, setDesktopTarget] = useState<string>();
   const desktopConnection = useComputerConnection(desktopTarget ?? "");
   const pairedDesktop = devices.state.devices?.find(({ id }) => id === desktopTarget);
@@ -373,6 +421,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   };
   const activeShare =
     chatPage &&
+    !selectedTeamChat &&
     shareTarget?.sessionId === (remoteTarget ? remoteTarget.sessionId : s.activeSession) &&
     shareTarget?.deviceId === remoteTarget?.deviceId
       ? shareTarget
@@ -381,12 +430,14 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     if (!activeShare) setShareTarget(undefined);
   }, [activeShare]);
   const taskBrowserSessionId = useTaskBrowser((state) => state.sessionId);
-  const toolsPage = chatPage || (s.page === "inbox" && taskBrowserSessionId !== undefined);
+  const toolsPage =
+    (chatPage && !selectedTeamChat) || (s.page === "inbox" && taskBrowserSessionId !== undefined);
   const toolSessionId =
     s.page === "inbox" ? (taskBrowserSessionId ?? activeSessionId) : activeSessionId;
   const subagentsOpen = useToolDock(
     (dock) =>
       chatPage &&
+      !selectedTeamChat &&
       !!s.tool &&
       !remoteTarget &&
       dock.tabs.some(
@@ -426,9 +477,10 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     setChatHistory({ ...chatHistory, index });
     selectChat(id);
   };
+  const hasTeams = teamScopes.length > 0;
   useEffect(() => {
-    if (teamLoaded && !team.enabled && s.page === "teams") s.update({ page: "inbox" });
-  }, [teamLoaded, team.enabled, s.page, s.update]);
+    if (teamLoaded && !hasTeams && s.page === "teams") s.update({ page: "inbox" });
+  }, [teamLoaded, hasTeams, s.page, s.update]);
   const [viewport, setViewport] = useState(() => ({
     width: window.innerWidth,
     height: window.innerHeight,
@@ -864,7 +916,10 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               <UiButton
                 className="icon-button"
                 title={t("新建会话", "New chat")}
-                onClick={() => newComputerSession()}
+                onClick={() => {
+                  setTeamChatTarget(undefined);
+                  newComputerSession();
+                }}
               >
                 <SquarePen size={17} />
               </UiButton>
@@ -880,12 +935,14 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
           >
             {chatPage ? (
               <>
-                <FolderOpen size={17} />
+                {selectedTeamChat ? <Hash size={17} /> : <FolderOpen size={17} />}
                 <span>
-                  {remoteTarget
-                    ? remoteTitle
-                    : s.sessions.find((item) => item.id === s.activeSession)?.name ||
-                      t("新会话", "New chat")}
+                  {selectedTeamChat
+                    ? selectedTeamChat.name
+                    : remoteTarget
+                      ? remoteTitle
+                      : s.sessions.find((item) => item.id === s.activeSession)?.name ||
+                        t("新会话", "New chat")}
                 </span>
                 {!remoteTarget &&
                   computers.computers.length > 0 &&
@@ -912,12 +969,23 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 <Search size={17} />
               </UiButton>
             )}
-            <UsageViewer showCurrentAgent remoteTarget={remoteTarget} />
-            {chatPage && !remoteTarget && s.activeSession && (
+            {!selectedTeamChat && <UsageViewer showCurrentAgent remoteTarget={remoteTarget} />}
+            {selectedTeamChat && (
+              <UiButton
+                className="icon-button"
+                aria-label={t("群聊详情", "Chat details")}
+                aria-expanded={teamChatDetails}
+                onClick={() => setTeamChatDetails((open) => !open)}
+              >
+                <PanelRight size={17} />
+              </UiButton>
+            )}
+            {chatPage && !selectedTeamChat && !remoteTarget && s.activeSession && (
               <SubagentsButton sessionId={s.activeSession} />
             )}
             {desktop &&
               chatPage &&
+              !selectedTeamChat &&
               (remoteTarget ? remoteTarget.sessionId && remoteCanShare : s.activeSession) && (
                 <UiButton
                   className={`icon-button${activeShare ? " selected" : ""}`}
@@ -953,7 +1021,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                   <Share2 size={16} />
                 </UiButton>
               )}
-            {chatPage && !remoteTarget && (
+            {chatPage && !selectedTeamChat && !remoteTarget && (
               <UiButton
                 className={`icon-button ${floatVisible ? "selected" : ""}`}
                 title={
@@ -972,7 +1040,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 <ListTree size={16} />
               </UiButton>
             )}
-            {chatPage && !s.tool && (
+            {chatPage && !selectedTeamChat && !s.tool && (
               <UiButton
                 className="icon-button"
                 title={t("展开工具面板", "Show tools panel")}
@@ -1047,20 +1115,41 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                     <Search size={16} />
                   </UiButton>
                 </div>
-                <div className="sidebar-actions">
-                  <LumoEntry
-                    deviceId={
-                      remoteTarget?.deviceId ||
-                      (["local", "all"].includes(computers.scopes.sessions)
-                        ? undefined
-                        : computers.scopes.sessions)
-                    }
-                    active={
-                      !remoteTarget &&
-                      s.sessions.find((item) => item.id === s.activeSession)?.kind === "lumo"
-                    }
+                {chatTeams.length > 0 && (
+                  <TeamChatNavigation
+                    key={chatDevice ?? "local"}
+                    teams={chatTeams}
+                    active={selectedTeamChat?.id}
+                    unread={teamChatUnread}
+                    select={(id) => {
+                      setDesktopTarget(undefined);
+                      if (selectedTeamChat?.id !== id) setTeamChatDetails(false);
+                      setTeamChatTarget({ id, sessionId: activeSessionId, deviceId: chatDevice });
+                    }}
                   />
-                  <UiButton onClick={() => newComputerSession()}>
+                )}
+                <div className="sidebar-actions">
+                  <div onClickCapture={() => setTeamChatTarget(undefined)}>
+                    <LumoEntry
+                      deviceId={
+                        remoteTarget?.deviceId ||
+                        (["local", "all"].includes(computers.scopes.sessions)
+                          ? undefined
+                          : computers.scopes.sessions)
+                      }
+                      active={
+                        !selectedTeamChat &&
+                        !remoteTarget &&
+                        s.sessions.find((item) => item.id === s.activeSession)?.kind === "lumo"
+                      }
+                    />
+                  </div>
+                  <UiButton
+                    onClick={() => {
+                      setTeamChatTarget(undefined);
+                      newComputerSession();
+                    }}
+                  >
                     <SquarePen size={16} />
                     <span>{t("新聊天", "New chat")}</span>
                   </UiButton>
@@ -1069,8 +1158,11 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 <SessionList
                   sessions={visibleNavigation.sessions}
                   workspaces={visibleNavigation.workspaces}
-                  activeId={activeSessionId}
-                  onSelect={selectChat}
+                  activeId={selectedTeamChat ? "" : activeSessionId}
+                  onSelect={(id) => {
+                    setTeamChatTarget(undefined);
+                    selectChat(id);
+                  }}
                   onAddProject={addProject}
                 />
               </aside>
@@ -1101,7 +1193,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             )}
             {s.page === "schedules" && <SchedulesPage />}
             {s.page === "inbox" && <TaskInboxPage />}
-            {s.page === "teams" && team.enabled && <TeamManagementPage />}
+            {s.page === "teams" && hasTeams && <TeamManagementPage scopes={teamScopes} />}
             <PluginPages plugins={s.plugins} activeId={s.page === "plugin" ? s.pluginId : ""} />
             {desktopDevice && (
               <RemoteDesk
@@ -1112,20 +1204,40 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               />
             )}
             <div ref={workbench} className="workbench" hidden={!chatPage || !!desktopDevice}>
-              <ConversationShare target={activeShare} onClose={() => setShareTarget(undefined)}>
-                <Conversation hidden={!!remoteTarget} />
-                {!remoteTarget && <ActivityFloat inert={!!activeShare} />}
-                {remoteTarget && chatPage && (
-                  <ComputerConversation
-                    key={computerObjectId(
-                      remoteTarget.deviceId,
-                      remoteTarget.sessionId || `new:${remoteTarget.workspaceId || ""}`,
-                    )}
-                    target={remoteTarget}
-                    inert={!!desktopDevice || toolsExpanded}
+              {chatPage && !desktopDevice && selectedTeamChat && selectedChatKey && (
+                <TeamComputer.Provider value={chatDevice}>
+                  <TeamChat
+                    key={selectedChatKey}
+                    team={selectedTeamChat}
+                    self={chatTeam.memberId}
+                    details={teamChatDetails}
+                    closeDetails={() => setTeamChatDetails(false)}
+                    tasks={chatTeam.tasks
+                      .filter(({ teamId }) => teamId === selectedTeamChat.id)
+                      .sort((a, b) => b.updatedAt - a.updatedAt)}
+                    draft={teamChatDrafts[selectedChatKey]}
+                    onDraft={(draft) => {
+                      setTeamChatDrafts((previous) => ({ ...previous, [selectedChatKey]: draft }));
+                    }}
                   />
-                )}
-              </ConversationShare>
+                </TeamComputer.Provider>
+              )}
+              <div className="workbench" hidden={!!selectedTeamChat}>
+                <ConversationShare target={activeShare} onClose={() => setShareTarget(undefined)}>
+                  <Conversation hidden={!!remoteTarget || !!selectedTeamChat} />
+                  {!remoteTarget && <ActivityFloat inert={!!activeShare} />}
+                  {remoteTarget && chatPage && (
+                    <ComputerConversation
+                      key={computerObjectId(
+                        remoteTarget.deviceId,
+                        remoteTarget.sessionId || `new:${remoteTarget.workspaceId || ""}`,
+                      )}
+                      target={remoteTarget}
+                      inert={!!desktopDevice || toolsExpanded}
+                    />
+                  )}
+                </ConversationShare>
+              </div>
             </div>
           </div>
         </div>

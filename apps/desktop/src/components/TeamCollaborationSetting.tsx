@@ -3,10 +3,18 @@ import { useState } from "react";
 import { desktop, errorText } from "../lib/bridge";
 import { t } from "../lib/i18n";
 import { useHub } from "../lib/store";
-import { setCollaborationEnabled, useTeamCollaboration } from "../lib/team-collaboration";
+import {
+  setCollaborationEnabled,
+  teamsWithAccess,
+  useTeamCollaboration,
+} from "../lib/team-collaboration";
+import { TeamMembershipDialog, type TeamMembershipAction } from "./TeamMembershipDialog";
 
 export function TeamCollaborationSetting() {
-  const enabled = useTeamCollaboration((state) => state.snapshot.enabled);
+  const snapshot = useTeamCollaboration((state) => state.snapshot);
+  const { enabled } = snapshot;
+  const needsTeam = enabled && !teamsWithAccess(snapshot).length;
+  const [membership, setMembership] = useState<TeamMembershipAction>();
   const loaded = useTeamCollaboration((state) => state.loaded);
   const notify = useHub((state) => state.notify);
   const [busy, setBusy] = useState(false);
@@ -15,6 +23,7 @@ export function TeamCollaborationSetting() {
     setBusy(true);
     try {
       await setCollaborationEnabled(!enabled);
+      if (enabled) setMembership(undefined);
     } catch (error) {
       notify(errorText(error));
     } finally {
@@ -48,6 +57,33 @@ export function TeamCollaborationSetting() {
           <span />
         </Button>
       </div>
+      {needsTeam && (
+        <div className="setting-row">
+          <div>
+            <strong>{t("创建或加入团队", "Create or join a team")}</strong>
+            <p>
+              {t(
+                "加入团队后，可在侧栏打开团队管理。",
+                "Team management appears in the sidebar once you join a team.",
+              )}
+            </p>
+          </div>
+          <div className="modal-actions">
+            <Button onClick={() => setMembership("create-team")}>
+              {t("创建团队", "Create team")}
+            </Button>
+            <Button onClick={() => setMembership("join")}>{t("加入团队", "Join team")}</Button>
+          </div>
+        </div>
+      )}
+      {enabled && membership && (
+        <TeamMembershipDialog
+          key={membership}
+          action={membership}
+          profile={snapshot.profile}
+          onClose={() => setMembership(undefined)}
+        />
+      )}
     </section>
   );
 }

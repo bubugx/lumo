@@ -1,4 +1,5 @@
-import { ThemedTextInput } from "./MobileControls";
+import { Action, ChoiceChip } from "./MobileControls";
+import { FieldInput } from "./MobileFormControls";
 import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -437,23 +438,13 @@ function TeamDecision({ session, connected }: { session: MobileSession; connecte
     }
   };
   const button = (label: string, approve: boolean, roleId?: string) => (
-    <Pressable
+    <Action
       key={roleId || label}
-      accessibilityRole="button"
-      accessibilityLabel={label}
+      title={label}
+      secondary={!approve}
       disabled={!connected || busy || (question && !answer.trim())}
       onPress={() => void respond(approve, roleId)}
-      style={{
-        padding: 11,
-        borderRadius: 9,
-        backgroundColor: colors.surface,
-        borderColor: colors.border,
-        borderWidth: 1,
-        opacity: busy ? 0.5 : 1,
-      }}
-    >
-      <Text style={{ color: colors.text }}>{label}</Text>
-    </Pressable>
+    />
   );
   return (
     <View
@@ -473,25 +464,19 @@ function TeamDecision({ session, connected }: { session: MobileSession; connecte
       <Text style={{ color: colors.text, lineHeight: 22 }}>{request.question}</Text>
       {question &&
         request.options.map((option) => (
-          <Pressable
+          <ChoiceChip
             key={option}
+            label={option}
+            selected={answer === option}
             onPress={() => setAnswer(option)}
-            style={{
-              padding: 10,
-              borderColor: colors.border,
-              borderWidth: 1,
-              borderRadius: 8,
-            }}
-          >
-            <Text style={{ color: colors.text }}>{option}</Text>
-          </Pressable>
+          />
         ))}
       {request.draft && (
         <Text style={{ color: colors.muted, lineHeight: 21 }}>
           {request.draft.name}：{request.draft.identity}
         </Text>
       )}
-      <ThemedTextInput
+      <FieldInput
         accessibilityLabel={localize("团队确认回答", "Team confirmation response")}
         value={answer}
         onChangeText={setAnswer}
@@ -500,18 +485,8 @@ function TeamDecision({ session, connected }: { session: MobileSession; connecte
             ? localize("输入需求细节", "Enter requirement details")
             : localize("补充说明（可选）", "Additional details (optional)")
         }
-        placeholderTextColor={colors.muted}
         multiline
         maxLength={12000}
-        style={{
-          minHeight: 64,
-          padding: 10,
-          color: colors.text,
-          borderColor: colors.border,
-          borderWidth: 1,
-          borderRadius: 8,
-          textAlignVertical: "top",
-        }}
       />
       {question
         ? button(localize("确认并继续", "Confirm and continue"), true)

@@ -1,4 +1,4 @@
-import { ThemedTextInput } from "./MobileControls";
+import { SearchInput } from "./MobileFormControls";
 import { NavigationModal } from "./NavigationModal";
 import { localize } from "./mobile-copy";
 import { messageFilePreviewLimit } from "@lumo/protocol/message-files";
@@ -576,22 +576,11 @@ export function ArtifactScope({
                   "Artifacts grouped by conversation turn",
                 )}
               >
-                <ThemedTextInput
+                <SearchInput
                   accessibilityLabel={localize("搜索会话产物", "Search conversation artifacts")}
                   placeholder={localize("搜索产物或本轮需求…", "Search artifacts or requests…")}
-                  placeholderTextColor={colors.muted}
                   value={search}
                   onChangeText={setSearch}
-                  style={[
-                    filePreviewStyles.text,
-                    {
-                      minHeight: 44,
-                      borderWidth: 1,
-                      borderColor: colors.border,
-                      borderRadius: 8,
-                      paddingHorizontal: 12,
-                    },
-                  ]}
                 />
                 {orderedGroups
                   .map((group) => ({

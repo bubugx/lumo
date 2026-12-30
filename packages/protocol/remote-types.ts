@@ -362,6 +362,8 @@ export type Snapshot = {
   providerInstances?: { id: string; agentId: string; name: string }[];
   device?: { id: string; name: string };
   capabilities?: string[];
+  teamCollaborationEnabled?: boolean;
+  teamCollaborationHasTeams?: boolean;
   roles?: { id: string; name: string; agentId: string }[];
   sessions: MobileSession[];
   agents: { id: string; name: string; customModels?: boolean }[];
