@@ -3177,6 +3177,7 @@ pub fn run() {
             team_collaboration::team_collaboration_set_enabled,
             team_collaboration::team_collaboration_command,
             team_collaboration::team_collaboration_context_access,
+            team_collaboration::team_collaboration_delivery_access,
             team_collaboration::team_collaboration_set_profile,
             task_inbox::task_inbox_list,
             task_inbox::concierge::lumo_work_list,

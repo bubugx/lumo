@@ -158,9 +158,11 @@ export function ApprovalRemote({
                 <Pressable
                   key={o}
                   onPress={() => setAnswers((a) => ({ ...a, [q.id]: o }))}
-                  style={[styles.choice, answers[q.id] === o && styles.choiceActive]}
+                  style={styles.choiceTarget}
                 >
-                  <Text style={styles.choiceText}>{o}</Text>
+                  <View style={[styles.choice, answers[q.id] === o && styles.choiceActive]}>
+                    <Text style={styles.choiceText}>{o}</Text>
+                  </View>
                 </Pressable>
               ))}
             </View>
@@ -169,7 +171,7 @@ export function ApprovalRemote({
               onChangeText={(text) => setAnswers((a) => ({ ...a, [q.id]: text }))}
               placeholder={localize("输入你的回答…", "Enter your answer…")}
               placeholderTextColor={colors.muted}
-              style={styles.linkInput}
+              containerStyle={styles.linkInput}
             />
           </View>
         ))

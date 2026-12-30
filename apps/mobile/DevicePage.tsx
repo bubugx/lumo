@@ -48,7 +48,6 @@ export function DevicePage({
                 : localize("连接一台电脑", "Connect a computer")}
         </Text>
         <Action
-          compact
           title={
             paired ? localize("添加设备", "Add device") : localize("扫码连接", "Scan to connect")
           }
@@ -77,7 +76,6 @@ export function DevicePage({
         {paired &&
           (canDisconnect ? (
             <Action
-              compact
               title={localize("断开本次连接", "Disconnect")}
               accessibilityLabel={localize("断开本次连接", "Disconnect this session")}
               secondary
@@ -86,7 +84,6 @@ export function DevicePage({
             />
           ) : (
             <Action
-              compact
               title={localize("重新连接", "Reconnect")}
               secondary
               disabled={busy}

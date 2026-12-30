@@ -1,11 +1,11 @@
 import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, StyleSheet, Switch, Text, View } from "react-native";
+import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import type { LumoSettings, LumoSettingsView } from "@lumo/protocol/lumo";
 import { usesCursorModelVariants } from "@lumo/protocol/reasoning-effort";
 import type { ConnectionState } from "./connection";
 import { connection } from "./connection";
-import { Pressable, ThemedTextInput } from "./MobileControls";
+import { Action, ControlSwitch, Pressable, ThemedTextInput } from "./MobileControls";
 import Ionicons from "./MobileIcon";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import { ModelOptions, useModelCatalog } from "./ModelOptions";
@@ -324,13 +324,11 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
               <Text style={[s.label, { flex: 1 }]}>
                 {localize("每次派发前确认", "Confirm before each dispatch")}
               </Text>
-              <Switch
+              <ControlSwitch
                 accessibilityLabel={localize("每次派发前确认", "Confirm before each dispatch")}
                 value={!!form.confirmDispatch}
                 disabled={disabled}
                 onValueChange={(value) => patch({ confirmDispatch: value })}
-                trackColor={{ false: nav.separator, true: nav.accent }}
-                thumbColor={colors.surface}
               />
             </View>
           </View>
@@ -349,7 +347,6 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
               )}
               placeholderTextColor={colors.muted}
               onChangeText={(value) => patch({ instructions: value })}
-              style={s.input}
             />
           </View>
           <View style={s.section}>
@@ -360,12 +357,10 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
               <Text style={[s.label, { flex: 1 }]}>
                 {localize("使用全部可用角色", "Use all available roles")}
               </Text>
-              <Switch
+              <ControlSwitch
                 accessibilityLabel={localize("使用全部可用角色", "Use all available roles")}
                 value={form.roleIds === undefined}
                 disabled={disabled}
-                trackColor={{ false: nav.separator, true: nav.accent }}
-                thumbColor={colors.surface}
                 onValueChange={(all) =>
                   patch({ roleIds: all ? undefined : state.snapshot.roles?.map((r) => r.id) || [] })
                 }
@@ -410,20 +405,13 @@ export function LumoSettingsForm({ state }: { state: ConnectionState }) {
               {notice}
             </Text>
           )}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={localize("保存管家设置", "Save Assistant settings")}
+          <Action
+            title={localize("保存管家设置", "Save Assistant settings")}
+            variant="accent"
+            pending={saving}
             disabled={disabled || !form.agentId}
             onPress={() => void save()}
-            style={s.save}
-          >
-            {saving && <ActivityIndicator color={colors.onAccent} size="small" />}
-            <Text style={s.saveText}>
-              {saving
-                ? localize("正在保存…", "Saving…")
-                : localize("保存管家设置", "Save Assistant settings")}
-            </Text>
-          </Pressable>
+          />
         </>
       )}
     </View>
@@ -442,28 +430,8 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   option: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 12 },
   optionText: { flex: 1, color: colors.text, fontSize: 14 },
   hint: { color: nav.secondary, fontSize: 13, lineHeight: 21 },
-  input: {
-    minHeight: 100,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    borderRadius: 10,
-    padding: 12,
-    fontSize: 16,
-    lineHeight: 24,
-    color: colors.text,
-  },
   feedback: { gap: 4 },
   error: { color: colors.danger, fontSize: 14, lineHeight: 22 },
   reload: { minHeight: 44, justifyContent: "center" },
   link: { color: nav.accent, fontSize: 14, lineHeight: 22 },
-  save: {
-    minHeight: 48,
-    borderRadius: 12,
-    backgroundColor: nav.accent,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-  },
-  saveText: { fontSize: 15, fontWeight: "600", color: colors.onAccent },
 }));

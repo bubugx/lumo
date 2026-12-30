@@ -1,4 +1,5 @@
 import { createThemedStyles } from "./mobile-theme";
+import { compactControl } from "./mobile-control-size";
 
 export const useDeviceLayout = createThemedStyles(({ colors }) => ({
   card: { padding: 12, marginTop: 10, gap: 8, borderRadius: 12 },
@@ -39,7 +40,11 @@ export const useDeviceLayout = createThemedStyles(({ colors }) => ({
   },
   error: { fontSize: 12, lineHeight: 18, color: colors.danger },
   link: { fontSize: 12, lineHeight: 18, color: colors.accent },
-  linkButton: { minHeight: 36, paddingHorizontal: 4, justifyContent: "center" },
+  linkButton: {
+    minHeight: compactControl.targetSize,
+    paddingHorizontal: 4,
+    justifyContent: "center",
+  },
   divider: { borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 8 },
   metadata: {
     flexDirection: "row",
@@ -88,15 +93,14 @@ export const useDeviceLayout = createThemedStyles(({ colors }) => ({
     paddingVertical: 4,
   },
   chip: {
-    minHeight: 36,
-    maxWidth: "100%",
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 8,
+    ...compactControl.face,
+    paddingVertical: compactControl.face.paddingVertical - 1,
     borderWidth: 1,
     borderColor: colors.border,
     justifyContent: "center",
   },
+  chipTarget: { minHeight: compactControl.targetSize, maxWidth: "100%", justifyContent: "center" },
+  chipLabel: { ...compactControl.label, color: colors.text },
   selected: { borderColor: colors.accent, backgroundColor: colors.brandSoft },
   input: {
     minHeight: 40,

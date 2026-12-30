@@ -1,4 +1,4 @@
-import { ThemedTextInput } from "./MobileControls";
+import { Action, ThemedTextInput } from "./MobileControls";
 import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -437,23 +437,13 @@ function TeamDecision({ session, connected }: { session: MobileSession; connecte
     }
   };
   const button = (label: string, approve: boolean, roleId?: string) => (
-    <Pressable
+    <Action
       key={roleId || label}
-      accessibilityRole="button"
-      accessibilityLabel={label}
+      title={label}
       disabled={!connected || busy || (question && !answer.trim())}
       onPress={() => void respond(approve, roleId)}
-      style={{
-        padding: 11,
-        borderRadius: 9,
-        backgroundColor: colors.surface,
-        borderColor: colors.border,
-        borderWidth: 1,
-        opacity: busy ? 0.5 : 1,
-      }}
-    >
-      <Text style={{ color: colors.text }}>{label}</Text>
-    </Pressable>
+      variant={approve ? "primary" : "default"}
+    />
   );
   return (
     <View
@@ -473,18 +463,7 @@ function TeamDecision({ session, connected }: { session: MobileSession; connecte
       <Text style={{ color: colors.text, lineHeight: 22 }}>{request.question}</Text>
       {question &&
         request.options.map((option) => (
-          <Pressable
-            key={option}
-            onPress={() => setAnswer(option)}
-            style={{
-              padding: 10,
-              borderColor: colors.border,
-              borderWidth: 1,
-              borderRadius: 8,
-            }}
-          >
-            <Text style={{ color: colors.text }}>{option}</Text>
-          </Pressable>
+          <Action key={option} title={option} onPress={() => setAnswer(option)} variant="default" />
         ))}
       {request.draft && (
         <Text style={{ color: colors.muted, lineHeight: 21 }}>
@@ -503,15 +482,6 @@ function TeamDecision({ session, connected }: { session: MobileSession; connecte
         placeholderTextColor={colors.muted}
         multiline
         maxLength={12000}
-        style={{
-          minHeight: 64,
-          padding: 10,
-          color: colors.text,
-          borderColor: colors.border,
-          borderWidth: 1,
-          borderRadius: 8,
-          textAlignVertical: "top",
-        }}
       />
       {question
         ? button(localize("确认并继续", "Confirm and continue"), true)

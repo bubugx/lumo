@@ -106,6 +106,7 @@ type BoardProps = {
   workflowOwner?: string;
   onQueue?: (item: TaskInboxItem, columnId?: string) => void;
   isReadOnly?: (item: TaskInboxItem) => boolean;
+  canMoveShared?: (item: TaskInboxItem, stage: InboxBoardStage) => boolean;
   sharedCard?: (item: TaskInboxItem) => SharedCard | undefined;
   selectedId?: string;
   checked: string[];
@@ -327,7 +328,7 @@ export function TaskInboxBoard(props: BoardProps) {
   const preview = useRef<HTMLDivElement>(null);
   const suppressClick = useRef(false);
   const canMove = (item: TaskInboxItem, stage: InboxBoardStage) =>
-    !props.isReadOnly?.(item) && canMoveInboxTask(item, stage);
+    props.isReadOnly?.(item) ? !!props.canMoveShared?.(item, stage) : canMoveInboxTask(item, stage);
   const draggingValid = (stage: InboxBoardStage) =>
     !props.busy && !!dragged && canMove(dragged, stage);
   const clear = () => {
@@ -339,9 +340,13 @@ export function TaskInboxBoard(props: BoardProps) {
     setDrop(undefined);
   };
   const destination = (x: number, y: number, item: TaskInboxItem): BoardDropTarget | undefined => {
-    if (props.busy || props.isReadOnly?.(item)) return;
+    if (props.busy) return;
     const hit = document.elementFromPoint(x, y);
-    if (recycle.current && hit?.closest("[data-board-delete]") === recycle.current)
+    if (
+      !props.isReadOnly?.(item) &&
+      recycle.current &&
+      hit?.closest("[data-board-delete]") === recycle.current
+    )
       return { stage: "delete" };
     const collapsed = hit?.closest<HTMLElement>("[data-collapsed-column]");
     const collapsedStage = collapsed?.dataset.collapsedColumn as InboxBoardStage | undefined;
@@ -349,7 +354,8 @@ export function TaskInboxBoard(props: BoardProps) {
       return canMove(item, collapsedStage) ? { stage: collapsedStage } : undefined;
     const column = hit?.closest<HTMLElement>("[data-board-column]");
     const stage = column?.dataset.boardColumn as InboxBoardStage | undefined;
-    if (!stage || props.busy || !canMove(item, stage)) return;
+    if (!stage || !canMove(item, stage)) return;
+    if (props.isReadOnly?.(item)) return { stage };
     const target = hit?.closest<HTMLElement>("[data-inbox-card]");
     let before = target?.dataset.inboxCard;
     if (target && y > target.getBoundingClientRect().top + target.offsetHeight / 2) {
@@ -598,6 +604,16 @@ export function TaskInboxBoard(props: BoardProps) {
                         {items.map((item) => {
                           const readOnly = !!props.isReadOnly?.(item);
                           const stageIndex = items.findIndex((entry) => entry.id === item.id);
+                          const moves = inboxStages
+                            .filter(
+                              (target) =>
+                                target.id !== stage.id && (!readOnly || canMove(item, target.id)),
+                            )
+                            .map((target) => ({
+                              label: translate("移至{0}", "Move to {0}", target.label),
+                              disabled: props.busy || !canMove(item, target.id),
+                              onSelect: () => props.onMove(item, target.id),
+                            }));
                           return (
                             <article
                               key={item.id}
@@ -616,7 +632,7 @@ export function TaskInboxBoard(props: BoardProps) {
                                   !event.isPrimary ||
                                   gesture.current ||
                                   !!columnDrag.dragging ||
-                                  readOnly ||
+                                  (readOnly && !moves.length) ||
                                   props.busy ||
                                   props.selecting ||
                                   item.controlPending ||
@@ -697,6 +713,7 @@ export function TaskInboxBoard(props: BoardProps) {
                                                 : translate("查看任务", "View task"),
                                               onSelect: () => props.onOpen(item),
                                             },
+                                            ...moves,
                                           ]
                                         : [
                                             {
@@ -764,17 +781,7 @@ export function TaskInboxBoard(props: BoardProps) {
                                                   props.busy,
                                                 )
                                               : []),
-                                            ...inboxStages
-                                              .filter((target) => target.id !== stage.id)
-                                              .map((target) => ({
-                                                label: translate(
-                                                  "移至{0}",
-                                                  "Move to {0}",
-                                                  target.label,
-                                                ),
-                                                disabled: props.busy || !canMove(item, target.id),
-                                                onSelect: () => props.onMove(item, target.id),
-                                              })),
+                                            ...moves,
                                             {
                                               label: translate("永久删除", "Permanently delete"),
                                               danger: true,
@@ -993,7 +1000,7 @@ export function TaskInboxBoard(props: BoardProps) {
       >
         {columnDrag.announcement}
       </span>
-      {dragged && (
+      {dragged && !props.isReadOnly?.(dragged) && (
         <div
           ref={recycle}
           className={`inbox-board-recycle${drop?.stage === "delete" ? " is-active" : ""}`}

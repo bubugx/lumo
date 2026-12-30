@@ -7,7 +7,6 @@
 }
 
 .team-collaboration-toolbar,
-.team-task-heading,
 .team-member-list li {
   display: flex;
   align-items: center;
@@ -61,17 +60,8 @@
   margin-top: 6px;
 }
 
-.team-review-summary {
-  margin: 0 0 12px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-
-  > .team-review-version {
-    margin-inline-end: 5px;
-    color: var(--text-secondary);
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
-  }
+.team-collaboration-modal .team-delivery-card {
+  margin-block-end: 12px;
 }
 
 .team-review-feedback {
@@ -86,7 +76,8 @@
 
 .team-collaboration-muted,
 .team-task-detail small,
-.team-member-list small {
+.team-member-list small,
+.inbox-team-browser small {
   color: var(--muted);
 }
 
@@ -120,7 +111,14 @@
   font: inherit;
 }
 
-:is(.team-task-detail, .team-management-page, .team-management-task-dialog) {
+:is(
+  .team-task-detail,
+  .team-task-header,
+  .team-collaboration-modal,
+  .team-management-page,
+  .team-management-task-dialog,
+  .inbox-team-browser
+) {
   --team-flow-blue: #315e84;
   --team-flow-teal: #277465;
   --team-flow-copper: #925b38;
@@ -180,20 +178,12 @@
   display: grid;
   gap: 20px;
   min-width: 0;
-  padding: 16px 20px 28px 24px;
+  padding: 4px 20px 28px;
 
-  h2,
   h3,
   p {
     margin: 0;
     overflow-wrap: anywhere;
-  }
-
-  h2 {
-    margin-top: 4px;
-    font-size: 21px;
-    font-weight: 650;
-    line-height: 1.35;
   }
 
   h3 {
@@ -205,22 +195,6 @@
   p {
     white-space: pre-wrap;
     line-height: 1.6;
-  }
-
-  .team-task-stage {
-    padding: 5px 9px;
-    font-size: 12px;
-  }
-}
-
-.team-task-heading {
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-
-  > div {
-    min-width: 0;
-    overflow-wrap: anywhere;
   }
 }
 
@@ -434,7 +408,7 @@
   gap: 12px;
   margin: 0;
   padding: 12px 0;
-  border-block: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
 
   dt,
   dd {
@@ -519,15 +493,19 @@
 }
 
 .team-task-history {
-  --team-history-center: 6px;
-  display: grid;
-  gap: 0;
+  --team-history-axis: 7.5px;
+  --team-history-marker-size: 9px;
+  --team-history-line-width: 1px;
+  --team-history-row-top: 4px;
+  --team-history-marker-center: calc(var(--team-history-row-top) + 0.75em);
+  line-height: 1.5;
 
   li {
     position: relative;
     display: grid;
     gap: 2px;
-    padding: 4px 0 12px 20px;
+    padding-block: var(--team-history-row-top) 12px;
+    padding-inline-start: 20px;
     overflow-wrap: anywhere;
 
     &::before,
@@ -537,9 +515,9 @@
     }
 
     &::before {
-      inset-block: 12px -12px;
-      inset-inline-start: var(--team-history-center);
-      inline-size: 1px;
+      inset-block: var(--team-history-marker-center) calc(-1 * var(--team-history-marker-center));
+      inset-inline-start: calc(var(--team-history-axis) - var(--team-history-line-width) / 2);
+      inline-size: var(--team-history-line-width);
       background: var(--border);
     }
 
@@ -548,10 +526,14 @@
     }
 
     &::after {
-      inset-block-start: 8px;
-      inset-inline-start: calc(var(--team-history-center) - 3px);
-      inline-size: 7px;
-      block-size: 7px;
+      z-index: 1;
+      box-sizing: border-box;
+      inset-block-start: calc(
+        var(--team-history-marker-center) - var(--team-history-marker-size) / 2
+      );
+      inset-inline-start: calc(var(--team-history-axis) - var(--team-history-marker-size) / 2);
+      inline-size: var(--team-history-marker-size);
+      block-size: var(--team-history-marker-size);
       border: 1px solid var(--muted);
       border-radius: 50%;
       background: var(--surface);
@@ -565,5 +547,172 @@
     small {
       font-variant-numeric: tabular-nums;
     }
+  }
+}
+
+.team-delivery-card {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+
+  p {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 1.6;
+  }
+
+  > .team-delivery-artifacts {
+    margin: 0;
+  }
+}
+
+.team-delivery-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+
+  > p {
+    min-width: 0;
+  }
+}
+
+.team-delivery-card-tags {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 6px;
+  max-inline-size: 56%;
+
+  .team-task-status {
+    flex: 0 1 auto;
+    min-width: 0;
+    white-space: normal;
+  }
+
+  svg {
+    flex: none;
+  }
+}
+
+.team-delivery-version {
+  flex: none;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--hover);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}
+
+.team-delivery-feedback {
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.team-delivery-options {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  legend {
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+}
+
+.team-delivery-artifacts {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding-inline-start: 0;
+  list-style: none;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.team-delivery-artifacts > .team-delivery-artifact {
+  box-sizing: border-box;
+  gap: 0;
+  padding: 0;
+
+  .message-artifact-icon {
+    width: 32px;
+    height: 32px;
+  }
+}
+
+.team-delivery-artifact-choice,
+.team-delivery-artifact > .team-delivery-artifact-action {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 8px;
+  min-height: 44px;
+  padding: 5px 8px;
+  border-radius: inherit;
+}
+
+.team-delivery-artifact-choice {
+  cursor: pointer;
+
+  > .lumo-checkbox:checked {
+    background-color: color-mix(in srgb, var(--accent) 30%, #404040);
+  }
+
+  &:has(input:focus-visible) {
+    box-shadow: inset 0 0 0 1px var(--ui-button-focus);
+  }
+
+  &:has(input:disabled) {
+    cursor: default;
+  }
+}
+
+.team-delivery-artifact > .team-delivery-artifact-action {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  text-decoration: none;
+  text-align: start;
+
+  > .message-artifact-name {
+    color: var(--text);
+  }
+
+  > svg {
+    flex-shrink: 0;
+    margin-inline: 2px;
+    order: 1;
+  }
+
+  &:is(a):focus-visible {
+    outline: 1px solid var(--ui-button-focus);
+    outline-offset: -2px;
+  }
+}
+
+.team-delivery-artifact-choice + .team-delivery-artifact-action {
+  flex: none;
+  justify-content: center;
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
+  margin-inline-end: 4px;
+
+  &:is(a, :enabled):hover {
+    background: var(--surface);
+    color: var(--text);
   }
 }

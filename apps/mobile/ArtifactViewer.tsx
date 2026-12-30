@@ -582,16 +582,6 @@ export function ArtifactScope({
                   placeholderTextColor={colors.muted}
                   value={search}
                   onChangeText={setSearch}
-                  style={[
-                    filePreviewStyles.text,
-                    {
-                      minHeight: 44,
-                      borderWidth: 1,
-                      borderColor: colors.border,
-                      borderRadius: 8,
-                      paddingHorizontal: 12,
-                    },
-                  ]}
                 />
                 {orderedGroups
                   .map((group) => ({

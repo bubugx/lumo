@@ -4,9 +4,8 @@ import { useEffect, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import type { Snapshot } from "./connection";
 import { ModelOptions, useModelCatalog } from "./ModelOptions";
-import { Pressable } from "./MobileControls";
-import Ionicons from "./MobileIcon";
-import { useMobileTheme, createThemedStyles } from "./mobile-theme";
+import { Action, Pressable, SelectTrigger } from "./MobileControls";
+import { createThemedStyles } from "./mobile-theme";
 import { reasoningEffortLabel, selectedReasoningModel } from "./model-catalog";
 import { usesCursorModelVariants } from "@lumo/protocol/reasoning-effort";
 import { taskModelPatch, taskModelValue, type TaskModelSelection } from "./task-model-settings";
@@ -28,7 +27,6 @@ export function TaskModelSettings({
   disabled: boolean;
   onChange: (patch: Partial<TaskModelSelection>) => void;
 }) {
-  const { colors } = useMobileTheme();
   const s = useStyles();
   const [picker, setPicker] = useState<"model" | "effort">();
   const cursorModelVariants = usesCursorModelVariants(value.agentId);
@@ -60,8 +58,8 @@ export function TaskModelSettings({
   const button = (kind: "model" | "effort", label: string, name: string) => (
     <View style={s.field}>
       <Text style={s.label}>{label}</Text>
-      <Pressable
-        accessibilityRole="button"
+      <SelectTrigger
+        label={name}
         accessibilityLabel={
           kind === "model"
             ? localize("选择模型", "Choose a model")
@@ -69,13 +67,7 @@ export function TaskModelSettings({
         }
         disabled={disabled || !value.agentId}
         onPress={() => setPicker(kind)}
-        style={s.picker}
-      >
-        <Text numberOfLines={2} ellipsizeMode="tail" style={s.pickerText}>
-          {name}
-        </Text>
-        <Ionicons name="chevron-down" size={13} color={colors.muted} />
-      </Pressable>
+      />
     </View>
   );
   return (
@@ -146,14 +138,12 @@ export function TaskModelSettings({
                 onRefresh={refresh}
               />
             </ScrollView>
-            <Pressable
-              accessibilityRole="button"
+            <Action
+              title={localize("完成", "Done")}
               accessibilityLabel={localize("完成模型选择", "Confirm model selection")}
               onPress={() => setPicker(undefined)}
-              style={s.close}
-            >
-              <Text style={s.label}>{localize("完成", "Done")}</Text>
-            </Pressable>
+              variant="default"
+            />
           </View>
         </View>
       </NavigationModal>
@@ -166,17 +156,6 @@ const useStyles = createThemedStyles(({ colors }) => ({
   columns: { flexDirection: "row", gap: 12 },
   field: { flex: 1, minWidth: 0, gap: 7 },
   label: { fontSize: 12, fontWeight: "500", color: colors.text },
-  picker: {
-    minHeight: 44,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    borderRadius: 7,
-    paddingHorizontal: 10,
-    flexDirection: "row",
-    gap: 6,
-    alignItems: "center",
-  },
-  pickerText: { flex: 1, minWidth: 0, fontSize: 12, color: colors.text },
   hint: { fontSize: 11, color: colors.secondary, lineHeight: 18 },
   overlay: {
     flex: 1,
@@ -195,5 +174,4 @@ const useStyles = createThemedStyles(({ colors }) => ({
     paddingBottom: 30,
   },
   sheetTitle: { fontSize: 16, fontWeight: "600", color: colors.text, marginBottom: 12 },
-  close: { minHeight: 44, alignItems: "center", justifyContent: "center" },
 }));

@@ -5,6 +5,7 @@ import { View, Text, Pressable, ActivityIndicator, ScrollView } from "react-nati
 import * as Crypto from "expo-crypto";
 import { connection, type MobileSession } from "./connection";
 import { Glass, Action, ThemedTextInput } from "./MobileControls";
+import { compactControl } from "./mobile-control-size";
 import { useMobileTheme } from "./mobile-theme";
 import { useMobileStyles } from "./mobile-styles";
 import Ionicons from "./MobileIcon";
@@ -245,7 +246,7 @@ export function TaskQueue({
             flexDirection: "row",
             alignItems: "center",
             gap: 8,
-            minHeight: 36,
+            minHeight: compactControl.targetSize,
           }}
         >
           <Ionicons name="list-outline" size={18} color={colors.accent} />
@@ -380,10 +381,7 @@ export function TaskQueue({
               maxLength={100000}
               onChangeText={(text) => setEditor((e) => (e ? { ...e, text } : e))}
               accessibilityLabel={localize("待执行任务内容", "Queued task content")}
-              style={[
-                styles.composerInput,
-                { minHeight: 140, maxHeight: 280, textAlignVertical: "top" },
-              ]}
+              style={{ minHeight: 140, maxHeight: 280 }}
             />
             {!!editor?.item.attachments?.length && (
               <Text style={styles.smallMuted}>

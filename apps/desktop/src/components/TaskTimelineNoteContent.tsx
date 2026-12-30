@@ -16,6 +16,7 @@ import {
 import type { Attachment } from "../lib/types";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { MessageMarkdown } from "./MessageMarkdown";
+import { PanelLoading } from "./PanelLoading";
 
 export function TaskTimelineNoteContent({
   item,
@@ -209,7 +210,7 @@ function TimelineAttachmentImage({
       {error ? (
         <MessageFeedback>{error}</MessageFeedback>
       ) : (
-        !url && <p role="status">{translate("正在加载图片…", "Loading pictures...")}</p>
+        !url && <PanelLoading label={translate("正在加载图片", "Loading image")} />
       )}
     </>
   );

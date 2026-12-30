@@ -3,20 +3,52 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { createApp } from "../apps/server/src/app.ts";
+import { LocalRelayRouter } from "../apps/server/src/relay-router.ts";
 
 const root = await mkdtemp(join(tmpdir(), "lumo-team-edge-"));
 const binary = resolve(
   process.env.LUMO_HEADLESS_BINARY || "apps/desktop/src-tauri/target/debug/lumo",
 );
 const database = join(root, "relay.sqlite");
-const service = await createApp({ database });
+class ObservedRelay extends LocalRelayRouter {
+  packets = 0;
+  faults = new Map();
+
+  async join(room, role, ...args) {
+    const handle = await super.join(room, role, ...args);
+    return {
+      ...handle,
+      send: async (packet) => {
+        if (room.startsWith("edge:") && packet.type === "packet") this.packets++;
+        const fault = packet.type === "packet" && this.faults.get(room);
+        if (fault) {
+          if (role === "mobile") fault.requested = true;
+          else if (fault.release) fault.newHint = true;
+          else if (fault.requested) {
+            fault.release = () => handle.send(packet);
+            return;
+          }
+        }
+        return handle.send(packet);
+      },
+    };
+  }
+
+  connectedEdges() {
+    return [...this.rooms]
+      .filter(([room, slots]) => room.startsWith("edge:") && slots.desktop && slots.mobile)
+      .map(([room]) => room);
+  }
+}
+const observedRelay = new ObservedRelay();
+const service = await createApp({ database, relayRouter: observedRelay });
 const nodes = [];
 
 async function launch(name) {
@@ -93,8 +125,48 @@ async function update(node, action, id, input = {}) {
   const task = taskOf(await state(node, true), id);
   return command(node, action, { taskId: id, revision: task.revision, ...input });
 }
+async function cachedTask(node, id, stage) {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    const task = (await state(node)).tasks.find((entry) => entry.id === id);
+    if (task && (stage === undefined || task.stage === stage)) return task;
+    await delay(50);
+  }
+  throw Error(`Task ${id} did not update through the relay to ${stage || "the local cache"}`);
+}
+
+async function waitForRelay(predicate, timeout = 8_000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const value = predicate();
+    if (value) return value;
+    await delay(25);
+  }
+  throw Error("Expected notification traffic did not reach the relay");
+}
+
+async function finishPushedTask(sender, recipient, id) {
+  const offered = await cachedTask(recipient, id, "offered");
+  const accepted = await command(recipient, "accept", { taskId: id, revision: offered.revision });
+  await command(recipient, "deliver", {
+    taskId: id,
+    revision: taskOf(accepted.state, id).revision,
+    summary: "Verified the assignment in the local cache",
+    artifacts: [],
+  });
+  const delivery = await cachedTask(sender, id, "review");
+  await command(sender, "review", {
+    taskId: id,
+    revision: delivery.revision,
+    version: 1,
+    verdict: "accept",
+  });
+  await cachedTask(recipient, id, "done");
+}
 function insertNote(node, id, text) {
-  const database = new DatabaseSync(join(node.directory, "host-runtime", "host.sqlite"));
+  const database = new DatabaseSync(join(node.directory, "host-runtime", "host.sqlite"), {
+    timeout: 3_000,
+  });
   try {
     const at = Date.now();
     database
@@ -143,6 +215,7 @@ try {
   const workerId = (
     await command(worker, "join", { code: workerInvite.inviteCode, memberName: "Worker" })
   ).state.memberId;
+  const workerChannel = await waitForRelay(() => observedRelay.connectedEdges()[0]);
   await assert.rejects(
     command(observer, "join", { code: workerInvite.inviteCode, memberName: "Observer" }),
     /邀请已被使用/,
@@ -151,6 +224,104 @@ try {
   const observerId = (
     await command(observer, "join", { code: observerInvite.inviteCode, memberName: "Observer" })
   ).state.memberId;
+
+  // Read only the receiving Host's cache throughout. No explicit refresh is
+  // allowed to satisfy an assignment, delivery or review notification.
+  const pushTask = (sender, assignee, title) =>
+    command(sender, "create-task", {
+      teamId,
+      title,
+      instruction: "Verify event-driven assignment",
+      assignee,
+    }).then(({ result }) => result.taskId);
+  const pushStarted = Date.now();
+  const ownerPush = await pushTask(owner, workerId, "Owner relay notification");
+  await cachedTask(worker, ownerPush, "offered");
+  const ownerPushMs = Date.now() - pushStarted;
+  assert.equal((await cachedTask(observer, ownerPush)).summaryOnly, true);
+  await finishPushedTask(owner, worker, ownerPush);
+  const memberPush = await pushTask(worker, observerId, "Member relay notification");
+  assert.equal((await cachedTask(owner, memberPush)).summaryOnly, true);
+  await finishPushedTask(worker, observer, memberPush);
+
+  // The former polling interval was 12 seconds. Count opaque relay packets,
+  // including requests that receive an unchanged response and write nothing.
+  await delay(350);
+  const packetsBeforeIdle = observedRelay.packets;
+  const channels = observedRelay.connectedEdges();
+  assert.equal(channels.length, 2, "Expected one standing notification connection per member");
+  const subscribersBeforeIdle = channels.map((room) => observedRelay.rooms.get(room)?.mobile);
+  await delay(13_000);
+  assert.equal(observedRelay.packets, packetsBeforeIdle, "Idle teams must not check for updates");
+  for (const [index, room] of channels.entries()) {
+    assert.equal(
+      observedRelay.rooms.get(room)?.mobile,
+      subscribersBeforeIdle[index],
+      "Idle teams must reuse the standing relay connection",
+    );
+  }
+
+  // Delay an already-computed reply, then forward a newer invalidation first.
+  // The receiver must apply the reply and immediately read the newer state.
+  const overlap = {};
+  observedRelay.faults.set(workerChannel, overlap);
+  const subscriberBeforeOverlap = observedRelay.rooms.get(workerChannel)?.mobile;
+  const firstVersion = await pushTask(owner, workerId, "Notification with a delayed reply");
+  await waitForRelay(() => overlap.release);
+  const newerVersion = await pushTask(owner, workerId, "Notification ahead of the delayed reply");
+  await waitForRelay(() => overlap.newHint);
+  observedRelay.faults.delete(workerChannel);
+  await overlap.release();
+  await cachedTask(worker, firstVersion, "offered");
+  await cachedTask(worker, newerVersion, "offered");
+  assert.equal(
+    observedRelay.rooms.get(workerChannel)?.mobile,
+    subscriberBeforeOverlap,
+    "Overlapping hints reuse the socket",
+  );
+  await finishPushedTask(owner, worker, firstVersion);
+  await finishPushedTask(owner, worker, newerVersion);
+
+  // Lose the reply after the notification was received. The subscriber's own
+  // read deadline must recover even when the relay socket remains open.
+  const previousSubscriber = observedRelay.rooms.get(workerChannel)?.mobile;
+  assert.ok(previousSubscriber);
+  const missingReply = {};
+  observedRelay.faults.set(workerChannel, missingReply);
+  const interrupted = await pushTask(owner, workerId, "Notification whose reply is lost");
+  await waitForRelay(() => missingReply.release);
+  observedRelay.faults.delete(workerChannel);
+  assert.equal(
+    (await state(worker)).tasks.some(({ id }) => id === interrupted),
+    false,
+  );
+  // Six seconds for the lost response plus the staggered reconnect delay.
+  await waitForRelay(() => {
+    const subscriber = observedRelay.rooms.get(workerChannel)?.mobile;
+    return subscriber && subscriber !== previousSubscriber;
+  }, 13_000);
+  await cachedTask(worker, interrupted, "offered");
+  await finishPushedTask(owner, worker, interrupted);
+
+  await Promise.all(channels.map((room) => observedRelay.revoke(room)));
+  const missedPush = await pushTask(
+    owner,
+    workerId,
+    "Assignment while notification channel is down",
+  );
+  assert.equal(
+    observedRelay.connectedEdges().length,
+    0,
+    "The update must land before reconnection",
+  );
+  assert.equal(
+    (await state(worker)).tasks.some((task) => task.id === missedPush),
+    false,
+  );
+  await finishPushedTask(owner, worker, missedPush);
+  console.log(
+    `Verified relay-driven assignment (${ownerPushMs} ms), zero state packets while idle, overlapping hints, lost-response recovery, and reconnection catch-up.`,
+  );
 
   // A second team has a separate authority. The same member keeps one profile.
   const separate = await command(observer, "create-team", {
@@ -187,7 +358,9 @@ try {
     assert.equal(member.name, "Worker across teams");
     assert.equal(member.role, "member");
   }
-  const replicaDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"));
+  const replicaDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"), {
+    timeout: 3_000,
+  });
   try {
     replicaDb.exec(`
       CREATE TABLE qa_team_replica_writes(team_id TEXT NOT NULL);
@@ -342,7 +515,9 @@ try {
 
   // Seed existing personal records in the isolated Host. The handoff uses the
   // public command, and the receiving Host materializes its own execution.
-  const existingDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"));
+  const existingDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"), {
+    timeout: 3_000,
+  });
   try {
     const template = JSON.parse(
       existingDb.prepare("SELECT document FROM task_inbox WHERE id=?").get(localId).document,
@@ -462,7 +637,9 @@ try {
   await assert.rejects(context(owner, "read", childId, { contextId: grant.id }), /不可达|断开/);
   await setEnabled(worker, true);
   await state(worker, true);
-  const sourceDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"));
+  const sourceDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"), {
+    timeout: 3_000,
+  });
   try {
     sourceDb
       .prepare(
@@ -574,6 +751,178 @@ try {
   } finally {
     local.close();
   }
+
+  {
+    const delivered = await command(owner, "create-task", {
+      ...fields,
+      title: "Approve the generated report",
+      assignee: workerId,
+    });
+    const deliveryTask = delivered.result.taskId;
+    const taken = await update(worker, "accept", deliveryTask);
+    const executionId = taken.state.bindings.find(
+      (binding) => binding.taskId === deliveryTask,
+    ).localId;
+    const sessionId = "report-execution";
+    const runId = "report-attempt";
+    const workspace = join(worker.directory, "report-workspace");
+    const runOutput = join(workspace, ".lumo", "sessions", sessionId, "artifacts", runId);
+    await mkdir(runOutput, { recursive: true });
+    const report = Buffer.from("Reviewed actual result.\n".repeat(10_000));
+    await writeFile(join(runOutput, "report.md"), report);
+    await writeFile(join(runOutput, "exclude.md"), "Unchecked intermediary");
+    await writeFile(join(workspace, "unrelated.md"), "Unrelated project file");
+    const stateFile = join(worker.directory, "workspace.json");
+    const stored = await readFile(stateFile, "utf8").then(JSON.parse, () => ({
+      version: 1,
+      agents: [],
+      profiles: [],
+      workspaces: [],
+      sessions: [],
+    }));
+    stored.sessions.push({
+      id: sessionId,
+      name: "Report execution",
+      agentId: "codex",
+      profileId: "",
+      workspaceId: "",
+      mode: "single",
+      status: "completed",
+      created: Date.now(),
+      directory: workspace,
+      messages: [
+        {
+          id: "previous",
+          role: "assistant",
+          runId: "old-attempt",
+          time: 1,
+          status: "completed",
+          blocks: [{ id: "old-body", type: "text", text: "Previous attempt output" }],
+        },
+        {
+          id: "reply",
+          role: "assistant",
+          runId,
+          time: Date.now(),
+          status: "completed",
+          blocks: [
+            { id: "hidden", type: "thought", text: "Private deliberation" },
+            { id: "summary", type: "text", text: "Completed the report and verified the checks." },
+          ],
+        },
+      ],
+    });
+    await writeFile(stateFile, JSON.stringify(stored));
+    const deliveryDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"), {
+      timeout: 3_000,
+    });
+    try {
+      const item = JSON.parse(
+        deliveryDb.prepare("SELECT document FROM task_inbox WHERE id=?").get(executionId).document,
+      );
+      item.state = "started";
+      item.sessionId = sessionId;
+      item.runId = runId;
+      item.management.workspace = {
+        path: workspace,
+        source: "",
+        kind: "isolated",
+        status: "ready",
+        outputRoot: runOutput,
+      };
+      deliveryDb
+        .prepare("UPDATE task_inbox SET state='started',document=? WHERE id=?")
+        .run(JSON.stringify(item), executionId);
+      deliveryDb
+        .prepare(
+          "INSERT INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at) VALUES(?,?,'agent.run','fixture','completed',?,?)",
+        )
+        .run(runId, sessionId, Date.now(), Date.now());
+    } finally {
+      deliveryDb.close();
+    }
+
+    const draft = await rpc(worker, "collaboration.delivery", {
+      taskId: deliveryTask,
+      action: "draft",
+    });
+    assert.equal(draft.summary, "Completed the report and verified the checks.");
+    assert.deepEqual(draft.artifacts.map((file) => file.name).sort(), ["exclude.md", "report.md"]);
+    await assert.rejects(
+      rpc(observer, "collaboration.delivery", { taskId: deliveryTask, action: "draft" }),
+      /无法访问/,
+    );
+    const selectedFile = draft.artifacts.find((file) => file.name === "report.md");
+    const sample = await rpc(worker, "collaboration.delivery", {
+      taskId: deliveryTask,
+      action: "preview",
+      artifact: selectedFile.id,
+      offset: 0,
+    });
+    assert.deepEqual(Buffer.from(sample.data, "base64"), report.subarray(0, sample.nextOffset));
+    assert.equal(taskOf(await state(owner, true), deliveryTask).deliveries.length, 0);
+
+    const idempotencyKey = randomUUID();
+    const request = {
+      taskId: deliveryTask,
+      revision: taskOf(await state(worker, true), deliveryTask).revision,
+      summary: draft.summary,
+      artifactIds: [selectedFile.id],
+    };
+    const receipt = await command(worker, "deliver", request, idempotencyKey);
+    const refs = taskOf(receipt.state, deliveryTask).deliveries[0].artifacts;
+    assert.equal(refs.length, 1);
+    assert.match(refs[0], /\/report\.md$/);
+    await rm(join(runOutput, "report.md"));
+    const retry = await command(worker, "deliver", request, idempotencyKey);
+    assert.equal(taskOf(retry.state, deliveryTask).deliveries.length, 1);
+    let offset = 0;
+    const parts = [];
+    do {
+      const page = await rpc(owner, "collaboration.delivery", {
+        taskId: deliveryTask,
+        action: "read",
+        artifact: refs[0],
+        offset,
+      });
+      assert.equal(page.name, "report.md");
+      parts.push(Buffer.from(page.data, "base64"));
+      offset = page.nextOffset;
+    } while (offset !== null);
+    assert.deepEqual(Buffer.concat(parts), report);
+    const summaryOnly = taskOf(await state(observer, true), deliveryTask);
+    assert.equal(summaryOnly.summaryOnly, true);
+    assert.deepEqual(summaryOnly.deliveries, []);
+    await assert.rejects(
+      rpc(observer, "collaboration.delivery", {
+        taskId: deliveryTask,
+        action: "read",
+        artifact: refs[0],
+        offset: 0,
+      }),
+      /无法访问/,
+    );
+    await update(owner, "review", deliveryTask, { version: 1, verdict: "accept" });
+
+    const textTask = (
+      await command(owner, "create-task", {
+        ...fields,
+        title: "Deliver a text conclusion",
+        assignee: workerId,
+      })
+    ).result.taskId;
+    await update(worker, "accept", textTask);
+    const textDelivery = await update(worker, "deliver", textTask, {
+      summary: "Verified the behavior. No file was required.",
+      artifactIds: [],
+    });
+    assert.deepEqual(taskOf(textDelivery.state, textTask).deliveries[0].artifacts, []);
+    await update(owner, "review", textTask, { version: 1, verdict: "accept" });
+    console.log(
+      "Verified drafts from the current run, optional files, confirmed private download, retry and text-only delivery.",
+    );
+  }
+
   const manualRecovery = await command(owner, "create-task", {
     ...fields,
     title: "Deliver after local execution stopped",
@@ -584,7 +933,9 @@ try {
   const recoveryLocalId = recovery.state.bindings.find(
     (binding) => binding.taskId === recoveryId,
   ).localId;
-  const recoveryDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"));
+  const recoveryDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"), {
+    timeout: 3_000,
+  });
   try {
     recoveryDb
       .prepare(

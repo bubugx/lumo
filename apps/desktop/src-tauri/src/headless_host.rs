@@ -108,6 +108,7 @@ async fn dispatch(app: &AppHandle, method: &str, params: Value) -> Result<Value,
             crate::team_collaboration::refresh(app).await
         }
         "collaboration.state" => crate::team_collaboration::state(app),
+        "collaboration.delivery" => crate::team_collaboration::delivery_access(app, &params).await,
         "collaboration.context" => {
             crate::team_collaboration::private_context::dispatch(app, &params).await
         }

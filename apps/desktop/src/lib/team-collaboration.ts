@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import {
   emptyCollaboration,
-  type CollaborationCommand,
+  type CollaborationCommandInput,
   type CollaborationState,
   type CollaborationTask,
   type CollaborationTeam,
@@ -11,10 +11,7 @@ import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
 import { call, desktop, uid } from "./bridge";
 import { t } from "./i18n";
 
-type CommandInput<T = CollaborationCommand> = T extends CollaborationCommand
-  ? Omit<T, "commandId">
-  : never;
-export type TeamCommand = CommandInput;
+export type TeamCommand = CollaborationCommandInput;
 type CommandReceipt = {
   result: { teamId: string; taskId?: string; expires?: number };
   state: CollaborationState;
@@ -24,10 +21,12 @@ type CommandReceipt = {
 export const useTeamCollaboration = create<{
   snapshot: CollaborationState;
   loaded: boolean;
+  version: number;
   selectedTeamId?: string;
 }>(() => ({
   snapshot: emptyCollaboration(),
   loaded: false,
+  version: 0,
 }));
 
 export function teamsWithAccess(snapshot: CollaborationState) {
@@ -43,7 +42,12 @@ export async function refreshCollaboration(refreshNow = false) {
   if (!desktop) return;
   const sequence = ++request;
   const snapshot = await call<CollaborationState>("team_collaboration_state", { refreshNow });
-  if (sequence === request) useTeamCollaboration.setState({ snapshot, loaded: true });
+  if (sequence === request)
+    useTeamCollaboration.setState((state) => ({
+      snapshot,
+      loaded: true,
+      version: state.version + 1,
+    }));
 }
 
 export function initCollaboration() {

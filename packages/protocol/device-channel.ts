@@ -108,6 +108,10 @@ const replayableReads = new Set([
   "task_inbox_note_attachment",
   "task_inbox_note_catalog",
   "task_inbox_note_mentions",
+  "member_teams_list",
+  "member_team_task_get",
+  "member_team_delivery_draft",
+  "member_team_delivery_file",
   "schedule_list",
   "schedule_get",
 ]);

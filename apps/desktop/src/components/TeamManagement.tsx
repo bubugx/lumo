@@ -31,6 +31,7 @@ import {
   useTeamCollaboration,
 } from "../lib/team-collaboration";
 import { Modal } from "./Modal";
+import { PanelLoading } from "./PanelLoading";
 import { Menu, Select } from "./Select";
 import { Field, read, useTeamAction } from "./TeamCollaborationForm";
 import { TeamManagementGroups } from "./TeamManagementGroups";
@@ -230,7 +231,7 @@ export function TeamManagementPage() {
                   label={t("创建或加入团队", "Create or join a team")}
                   trigger={
                     <Button
-                      className="plain"
+                      className="secondary"
                       aria-label={t("创建或加入团队", "Create or join a team")}
                     >
                       <Plus size={16} aria-hidden="true" />
@@ -251,7 +252,7 @@ export function TeamManagementPage() {
                   ]}
                 />
                 {role && role !== "owner" && (
-                  <Button className="plain" onClick={() => void leave(team)} disabled={busy}>
+                  <Button className="secondary" onClick={() => void leave(team)} disabled={busy}>
                     <LogOut size={15} aria-hidden="true" /> {t("退出团队", "Leave team")}
                   </Button>
                 )}
@@ -472,9 +473,7 @@ export function TeamManagementPage() {
             ) : null}
           </>
         ) : initializing ? (
-          <p className="team-management-sync-status" role="status">
-            {t("正在读取团队…", "Loading teams…")}
-          </p>
+          <PanelLoading label={t("正在读取团队", "Loading teams")} />
         ) : problem ? (
           <ErrorState title={t("无法读取团队", "Could not load teams")} error={problem}>
             <Button className="secondary" loading={refreshing} onClick={() => void sync()}>
@@ -490,7 +489,7 @@ export function TeamManagementPage() {
               "Create a team and invite colleagues, or join with an invitation code.",
             )}
           >
-            <Button className="primary" onClick={() => setDialog("create-team")}>
+            <Button className="secondary" onClick={() => setDialog("create-team")}>
               <Plus size={15} aria-hidden="true" /> {t("创建团队", "Create team")}
             </Button>
             <Button className="secondary" onClick={() => setDialog("join")}>

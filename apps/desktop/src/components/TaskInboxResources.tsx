@@ -8,6 +8,7 @@ import { taskInbox } from "../lib/task-inbox";
 import { useHub } from "../lib/store";
 import type { DeliverySnapshot, SessionDelivery } from "../lib/session-deliveries";
 import { DeliveryCard, SessionDeliveries } from "./SessionDeliveries";
+import { PanelLoading } from "./PanelLoading";
 import { RefreshButton } from "./RefreshButton";
 import { Select } from "./Select";
 import "./task-connections.less";
@@ -153,9 +154,7 @@ function LocalTaskInboxResources({
         </ErrorState>
       )}
       {!resources && !error && (
-        <p role="status" className="task-connection-hint">
-          {translate("正在读取关联资源…", "Reading associated resources…")}
-        </p>
+        <PanelLoading label={translate("正在读取关联资源", "Reading associated resources")} />
       )}
       {resources?.length === 0 && !picker && (
         <Empty
@@ -228,9 +227,7 @@ function LocalTaskInboxResources({
             </ErrorState>
           )}
           {source && !available && !sourceError && (
-            <p className="task-connection-hint" role="status">
-              {translate("正在读取插件资源…", "Reading plugin resources…")}
-            </p>
+            <PanelLoading label={translate("正在读取插件资源", "Reading plugin resources")} />
           )}
           {available?.errors.map((e) => (
             <p className="task-connection-error" role="alert" key={e.pluginId}>

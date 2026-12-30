@@ -64,6 +64,11 @@ import { manageTaskCenter } from "./task-center";
 import { manageRemoteLumo, remoteLumoAppearance } from "./remote-lumo";
 import { remoteContentVersion, remoteSessionVersion } from "./remote-session-version";
 import { useTaskInbox } from "./task-inbox";
+import {
+  memberTeamDeliveryCapability,
+  memberTeamTasksCapability,
+} from "@lumo/protocol/team-collaboration";
+import { useTeamCollaboration } from "./team-collaboration";
 import { syncPluginState } from "./plugin-state-sync";
 import { searchConversations } from "./conversation-search";
 import { coalesceBroadcast } from "./remote-broadcast";
@@ -219,6 +224,7 @@ export function createRemote(
         defaultPermissionMode: unknown;
         lumoAppearance?: string;
         inboxPage: unknown;
+        teamVersion: number;
         selectedSession: string;
         sideSession: string;
         device: unknown;
@@ -571,9 +577,11 @@ export function createRemote(
       hub = useHub.getState();
     }
     const inboxPage = useTaskInbox.getState().page;
+    const { version: teamVersion, snapshot: teamCollaboration } = useTeamCollaboration.getState();
     if (
       !history &&
       snapshotCache &&
+      snapshotCache.teamVersion === teamVersion &&
       snapshotCache.sessions === hub.sessions &&
       snapshotCache.schedules === hub.schedules &&
       snapshotCache.roles === hub.roles &&
@@ -879,6 +887,8 @@ export function createRemote(
         sessionIndexVersion: index.version,
         sessionIndexTotal: index.total,
         taskInboxCounts: inboxPage.counts,
+        teamCollaborationEnabled: teamCollaboration.enabled,
+        teamCollaborationVersion: teamVersion,
         taskCenterVersion: JSON.stringify([
           inboxPage.items.map((i) => [
             i.id,
@@ -969,6 +979,8 @@ export function createRemote(
           "desktop_ping",
           "host_queue",
           "task_center",
+          memberTeamTasksCapability,
+          memberTeamDeliveryCapability,
           "host_team",
           "desktop_workspace_v1",
           "task_default_permission_v1",
@@ -1001,6 +1013,7 @@ export function createRemote(
         defaultPermissionMode: hub.defaultPermissionMode,
         lumoAppearance: hub.lumoAppearance,
         inboxPage,
+        teamVersion,
         selectedSession,
         sideSession,
         device: deviceInfo,
@@ -1479,6 +1492,15 @@ export function createRemote(
       return pairingDelegation.dispatch(request.method, args, assertPhone, channel);
     }
     if (request.method === "desktop_ping") return { ok: true };
+    if (request.method?.startsWith("member_team")) {
+      const epoch = peerEpoch;
+      const { manageRemoteMemberTeams } = await import("./remote-member-teams");
+      // The renderer can suspend while loading this module. Recheck the pairing
+      // before crossing into the local Host command surface.
+      if (epoch !== peerEpoch || !useRemote.getState().approved || !allowsCollaboration(scope()))
+        throw Error("当前设备未授权 Lumo 远程连接");
+      return manageRemoteMemberTeams(request.method, args);
+    }
     if (request.method?.startsWith("lumo_")) {
       const result = await manageRemoteLumo(request.method, args, async (value) => {
         const selected = await remoteAgentSelection(hub, value);
@@ -2841,6 +2863,16 @@ export function createRemote(
         broadcast.schedule();
       }
     });
+    const unsubscribeTeams = useTeamCollaboration.subscribe((state, previous) => {
+      if (
+        state.version !== previous.version &&
+        useRemote.getState().approved &&
+        allowsCollaboration(scope())
+      ) {
+        snapshotCache = undefined;
+        broadcast.schedule();
+      }
+    });
     const onOnline = () => {
       const config = useRemote.getState().config;
       if (!stopped && config && useRemote.getState().status === "disconnected")
@@ -2873,6 +2905,7 @@ export function createRemote(
     cleanupListeners = () => {
       unlistenRelay();
       unlistenScreen();
+      unsubscribeTeams();
       unsubscribeHub?.();
       unsubscribeTasks();
       unsubscribeAccess();
