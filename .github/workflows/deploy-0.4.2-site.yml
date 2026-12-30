@@ -67,8 +67,11 @@ jobs:
           const get = async (path) => {
             for (let attempt = 1; ; attempt += 1) {
               try {
-                const result = await fetch(new URL(path, origin), { signal: AbortSignal.timeout(35000) });
-                if (result.status < 500 || attempt === 3) return result;
+                const result = await fetch(new URL(path, origin), { signal: AbortSignal.timeout(120000) });
+                if (result.status < 500 || attempt === 3) {
+                  const bytes = Buffer.from(await result.arrayBuffer());
+                  return { status: result.status, headers: result.headers, bytes };
+                }
                 await result.body?.cancel();
               } catch (error) {
                 if (attempt === 3) throw Error('Public request failed: ' + path, { cause: error });
@@ -79,7 +82,7 @@ jobs:
           async function matchFile(route, file) {
             const response = await get(route);
             assert.equal(response.status, 200, route);
-            const bytes = Buffer.from(await response.arrayBuffer());
+            const { bytes } = response;
             assert.equal(createHash('sha256').update(bytes).digest('hex'), hashes.get(file), route);
             checked.push(route);
             console.log('PASS ' + route);
@@ -87,7 +90,7 @@ jobs:
           }
           const health = await get('/health');
           assert.equal(health.status, 200);
-          assert.equal((await health.json()).ok, true);
+          assert.equal(JSON.parse(health.bytes).ok, true);
           checked.push('/health');
           assert.equal((await get('/v1/admin/analytics')).status, 401);
           checked.push('/v1/admin/analytics requires authentication');
@@ -105,7 +108,7 @@ jobs:
           assert.equal(assets.length, 6);
           for (const asset of assets) await matchFile(asset.replace(/^apps\/web\/dist/, ''), asset);
           const expected = JSON.parse(remote('cat /opt/lumo/current/apps/server/scripts/official-package.json'));
-          const {plugins} = await (await get('/v1/plugins')).json();
+          const {plugins} = JSON.parse((await get('/v1/plugins')).bytes);
           for (const {name,version} of expected) {
             assert.ok(plugins.some(plugin => plugin.packageName === name && plugin.version === version && plugin.official));
           }
