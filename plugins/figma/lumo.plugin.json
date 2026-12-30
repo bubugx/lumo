@@ -71,18 +71,10 @@
           "properties": {
             "format": {
               "type": "string",
-              "enum": [
-                "fig",
-                "sketch",
-                "svg",
-                "design",
-                "tokens"
-              ]
+              "enum": ["fig", "sketch", "svg", "design", "tokens"]
             }
           },
-          "required": [
-            "format"
-          ],
+          "required": ["format"],
           "additionalProperties": false
         }
       }
