@@ -8,7 +8,8 @@ import { useArtifactMedia } from "../lib/use-artifact-media";
 import type { PreviewProgress, PreviewTransfer } from "../lib/remote-preview";
 import { useHub } from "../lib/store";
 import { ErrorState, Button as UiButton } from "@lumo/ui";
-import { MermaidDiagram, isMermaid } from "@lumo/ui/mermaid";
+import { isMermaid } from "@lumo/protocol/mermaid";
+import { MermaidDiagram } from "./MermaidDiagram";
 import { readMarkdownCode } from "@lumo/markdown/render";
 import {
   lazy,

@@ -27,6 +27,7 @@ type Options = {
   error: (error: unknown) => void;
   snapshot?: () => Promise<HostCheckpoint>;
   restore?: (snapshot: Snapshot) => void;
+  recover?: (event: StoredHostEvent, error: unknown) => Promise<boolean>;
 };
 
 const sliceExpired = (started: number, count: number) =>
@@ -47,6 +48,7 @@ export function createHostStream(options: Options) {
   let lastLiveAt = -Infinity;
   let polling = false;
   let dirty = false;
+  let lastFailure: string | undefined;
   const pending = new Map<number, StoredHostEvent>();
   const cursor = () => options.cursor() || 0;
   const apply = (event: StoredHostEvent) => {
@@ -56,6 +58,13 @@ export function createHostStream(options: Options) {
     if (event.sequence !== cursor() + 1) throw new Error("宿主事件缺失，正在重新读取执行记录");
     options.apply(event);
     if (cursor() !== event.sequence) throw new Error("执行投影未保存对应游标");
+  };
+  const recover = async (event: StoredHostEvent, error: unknown) => {
+    if (!options.recover || !(await options.recover(event, error))) throw error;
+    if (stopped) return;
+    // An authoritative snapshot can also contain events after this one.
+    if (cursor() < event.sequence) apply(event);
+    dirty = true;
   };
   const replay = (): Promise<void> => {
     if (stopped) return Promise.resolve();
@@ -80,7 +89,13 @@ export function createHostStream(options: Options) {
               continue;
             }
             const next = pending.get(cursor() + 1)!;
-            apply(next);
+            try {
+              apply(next);
+            } catch (error) {
+              await recover(next, error);
+              pending.delete(next.sequence);
+              break;
+            }
             pending.delete(next.sequence);
             sliceCount++;
           }
@@ -112,8 +127,15 @@ export function createHostStream(options: Options) {
           }
           if (page.hasMore && !page.events.length) throw new Error("宿主事件分页没有进展");
           resetSlice();
+          let recovered = false;
           for (let i = 0; i < page.events.length; i++) {
-            apply(page.events[i]);
+            try {
+              apply(page.events[i]);
+            } catch (error) {
+              await recover(page.events[i], error);
+              recovered = true;
+              break;
+            }
             sliceCount++;
             if (i + 1 < page.events.length && sliceExpired(sliceStarted, sliceCount)) {
               await yieldToInput();
@@ -121,6 +143,7 @@ export function createHostStream(options: Options) {
             }
             if (stopped) return;
           }
+          if (recovered) continue;
           if (page.nextCursor !== cursor()) throw new Error("宿主事件游标与分页内容不一致");
           await drain();
           dirty ||= page.hasMore;
@@ -133,7 +156,18 @@ export function createHostStream(options: Options) {
   };
   // Live delivery keeps polling on errors. Startup and structural mutations
   // await replay directly so they can stop if the projection is incomplete.
-  const sync = () => replay().catch(options.error);
+  const sync = () =>
+    replay().then(
+      () => {
+        lastFailure = undefined;
+      },
+      (error) => {
+        const failure = `${cursor()}:${error instanceof Error ? error.message : String(error)}`;
+        if (failure === lastFailure || stopped) return;
+        lastFailure = failure;
+        options.error(error);
+      },
+    );
   const takeLiveSlot = () => {
     if (liveTimer === undefined) {
       liveStarted = performance.now();
@@ -160,8 +194,8 @@ export function createHostStream(options: Options) {
         pending.delete(event.sequence);
         lastLiveAt = performance.now();
         if (!pending.size) return;
-      } catch (error) {
-        options.error(error);
+      } catch {
+        // Replay first, so a recoverable projection conflict never becomes a toast.
       }
     }
     // Discarded previews are already durable and are recovered by replay.

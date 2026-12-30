@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createApp } from "../src/app.ts";
 import { validateClientRelease } from "../src/client-updates.ts";
 const admin = { email: "updates-admin@test.invalid", password: "Lumo-updates-test-2026" };
@@ -199,4 +202,193 @@ test("client updates reject unprivileged and cross-origin mutations, invalid pac
   } finally {
     await app.close();
   }
+});
+
+test("client release prerelease versions use the exact -beta suffix", () => {
+  assert.throws(() => validateClientRelease(body("0.5.0-rc-beta")), /正式版或 Beta/);
+});
+
+test("beta updates require opt-in, respect platform and withdrawal, and advance to the matching stable version", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "lumo-beta-updates-"));
+  const app = await createApp({ database: ":memory:", admin, downloadDirectory: directory });
+  t.after(async () => {
+    await app.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const login = await app.inject({
+    method: "POST",
+    url: "/v1/auth/admin/login",
+    headers,
+    payload: admin,
+  });
+  assert.equal(login.statusCode, 200, login.body);
+  const auth = { ...headers, cookie: `lumo_session=${login.cookies[0].value}` };
+  async function draft(version: string, target?: string) {
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/admin/client-releases",
+      headers: auth,
+      payload: body(version, target),
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json().release.id;
+  }
+  async function setStatus(id: string, status: "published" | "withdrawn" = "published") {
+    const response = await app.inject({
+      method: "POST",
+      url: `/v1/admin/client-releases/${id}/status`,
+      headers: auth,
+      payload: { status },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+  }
+  const check = (version: string, channel = "", arch = "aarch64") =>
+    app.inject(`/v1/client-updates/darwin/${arch}/${version}${channel && `?channel=${channel}`}`);
+  const beta = "0.5.0-beta";
+  const installers = [
+    { platform: "mac-arm64", version: beta },
+    { platform: "android", version: "0.2.23" },
+  ].map((item) => ({
+    ...item,
+    url: `/downloads/${item.platform}.zip`,
+    downloadUrl: `https://github.com/example/lumo/releases/download/v${beta}/${item.platform}.zip`,
+  }));
+  await writeFile(join(directory, "preview.json"), JSON.stringify({ artifacts: installers }));
+  await setStatus(await draft("0.4.2"));
+  const preview = await draft(beta);
+  assert.equal((await check("0.4.2", "beta")).statusCode, 204);
+  assert.deepEqual((await app.inject("/downloads/preview.json")).json().artifacts, []);
+  await setStatus(preview);
+  assert.deepEqual((await app.inject("/downloads/preview.json")).json().artifacts, installers);
+  assert.equal((await check("0.4.1")).json().version, "0.4.2");
+  assert.equal((await check("0.4.2", "stable")).statusCode, 204);
+  const offered = (await check("0.4.2", "beta")).json();
+  assert.equal(offered.version, beta);
+  assert.equal(offered.signature, signature(beta));
+  assert.equal((await check("0.4.2", "beta", "x86_64")).statusCode, 204);
+  assert.equal((await check("0.4.2", "unknown")).statusCode, 400);
+  await setStatus(preview, "withdrawn");
+  assert.equal((await check("0.4.1", "beta")).json().version, "0.4.2");
+  assert.equal((await check(beta, "beta")).statusCode, 204);
+  assert.deepEqual((await app.inject("/downloads/preview.json")).json().artifacts, []);
+  await setStatus(preview);
+  const stable = await draft("0.5.0");
+  await setStatus(stable);
+  assert.deepEqual((await app.inject("/downloads/preview.json")).json().artifacts, []);
+  assert.equal((await check(beta)).json().version, "0.5.0");
+  assert.equal((await check(beta, "beta")).json().version, "0.5.0");
+  assert.equal((await check("0.5.0", "beta")).statusCode, 204);
+  await setStatus(stable, "withdrawn");
+  const superseded = await app.inject({
+    method: "POST",
+    url: `/v1/admin/client-releases/${preview}/status`,
+    headers: auth,
+    payload: { status: "published" },
+  });
+  assert.equal(superseded.statusCode, 409, superseded.body);
+  assert.equal((await check("0.4.2", "beta")).statusCode, 204);
+  assert.deepEqual((await app.inject("/downloads/preview.json")).json().artifacts, []);
+  const newer = await draft("0.5.1-beta");
+  await setStatus(newer);
+  assert.equal((await check("0.4.2", "beta")).json().version, "0.5.1-beta");
+});
+
+test("website and Android downloads follow withdrawal and fall back per platform, including pre-history releases", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "lumo-downloads-"));
+  const installer = (platform: string, version: string, release = version) => {
+    const filename = `lumo-${platform}-${version}.${platform === "android" ? "apk" : "zip"}`;
+    return {
+      platform,
+      version,
+      url: `/downloads/${filename}`,
+      downloadUrl: `https://github.com/example/lumo/releases/download/v${release}/${filename}`,
+      bytes: 42,
+      sha256: "a".repeat(64),
+    };
+  };
+  const arm = installer("mac-arm64", "0.4.2");
+  const android = installer("android", "0.2.22", "0.4.2");
+  const oldArm = installer("mac-arm64", "0.4.1");
+  const oldAndroid = installer("android", "0.2.21", "0.4.1");
+  const intel = installer("mac-x64", "0.4.0");
+  const { downloadUrl: _downloadUrl, ...localArtifact } = oldAndroid;
+  const localAndroid = { ...localArtifact, releaseVersion: "0.4.1" };
+  const writeManifest = (history = []) =>
+    writeFile(
+      join(directory, "latest.json"),
+      JSON.stringify({ artifacts: [arm, android, intel], history }),
+    );
+  await writeManifest([oldArm, localAndroid]);
+  const requests: string[] = [];
+  const app = await createApp({
+    database: ":memory:",
+    admin,
+    downloadDirectory: directory,
+    fetch: async (url) => {
+      requests.push(String(url));
+      assert.equal(url, "https://github.com/example/lumo/releases/download/v0.4.1/latest.json");
+      return Response.json({ artifacts: [oldArm, oldAndroid, installer("mac-x64", "0.4.1")] });
+    },
+  });
+  t.after(async () => {
+    await app.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const login = await app.inject({
+    method: "POST",
+    url: "/v1/auth/admin/login",
+    headers,
+    payload: admin,
+  });
+  assert.equal(login.statusCode, 200, login.body);
+  const auth = { ...headers, cookie: `lumo_session=${login.cookies[0].value}` };
+  async function draft(version: string) {
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/admin/client-releases",
+      headers: auth,
+      payload: body(version),
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json().release.id;
+  }
+  async function setStatus(id: string, status: "published" | "withdrawn") {
+    const response = await app.inject({
+      method: "POST",
+      url: `/v1/admin/client-releases/${id}/status`,
+      headers: auth,
+      payload: { status },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+  }
+  async function downloads() {
+    const response = await app.inject("/downloads/latest.json");
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.headers["cache-control"], "no-store");
+    return response.json().artifacts;
+  }
+  const old = await draft("0.4.1");
+  await setStatus(old, "published");
+  const latest = await draft("0.4.2");
+  assert.deepEqual(await downloads(), [oldArm, localAndroid, intel]);
+  await setStatus(latest, "published");
+  assert.deepEqual(await downloads(), [arm, android, intel]);
+
+  await setStatus(latest, "withdrawn");
+  assert.deepEqual(await downloads(), [oldArm, localAndroid, intel]);
+  assert.deepEqual(requests, []);
+  const update = await app.inject("/v1/client-updates/darwin/aarch64/0.4.0");
+  assert.equal(update.json().version, "0.4.1");
+  assert.equal((await app.inject("/v1/client-updates/darwin/aarch64/0.4.1")).statusCode, 204);
+
+  // The previous website publisher discarded installers when overwriting the manifest.
+  await writeManifest();
+  assert.deepEqual(await downloads(), [intel, oldArm, oldAndroid]);
+  assert.equal(requests.length, 1);
+  await setStatus(old, "withdrawn");
+  assert.deepEqual(await downloads(), [intel]);
+  await writeManifest([oldArm, localAndroid]);
+  assert.deepEqual(await downloads(), [intel]);
+  await setStatus(latest, "published");
+  assert.deepEqual(await downloads(), [arm, android, intel]);
 });

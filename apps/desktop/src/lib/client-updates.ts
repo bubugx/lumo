@@ -72,12 +72,21 @@ export type UpdateStatus = {
 };
 export const updateBusy = (phase: UpdateStatus["phase"]) =>
   ["checking", "downloading", "verifying", "installing"].includes(phase);
+const channelKey = "lumo.updates.includeBeta";
+function readIncludeBeta() {
+  try {
+    return localStorage.getItem(channelKey) === "true";
+  } catch {
+    return false;
+  }
+}
 type Updates = {
   status: UpdateStatus;
   opened: boolean;
+  includeBeta: boolean;
   close: () => void;
   open: () => void;
-  check: (manual?: boolean) => Promise<void>;
+  check: (manual?: boolean, includeBeta?: boolean) => Promise<void>;
   download: () => Promise<void>;
   install: () => Promise<{ activeSessionIds: string[] } | undefined>;
   discard: () => Promise<void>;
@@ -85,11 +94,12 @@ type Updates = {
 export const useClientUpdates = create<Updates>((set, get) => ({
   status: { phase: "idle", currentVersion: "0.1.0", downloaded: 0 },
   opened: false,
+  includeBeta: readIncludeBeta(),
   open: () => set({ opened: true }),
   close: () => {
     if (get().status.phase !== "installing") set({ opened: false });
   },
-  async check(manual = false) {
+  async check(manual = false, includeBeta = get().includeBeta) {
     if (manual) set({ opened: true });
     if (!desktop) {
       set({
@@ -102,9 +112,24 @@ export const useClientUpdates = create<Updates>((set, get) => ({
       return;
     }
     if (updateBusy(get().status.phase)) return;
-    set({ status: { ...get().status, phase: "checking", error: undefined } });
+    if (includeBeta !== get().includeBeta) {
+      try {
+        localStorage.setItem(channelKey, String(includeBeta));
+      } catch {
+        // The preference still applies to this window when storage is unavailable.
+      }
+    }
+    set({
+      includeBeta,
+      status: {
+        phase: "checking",
+        currentVersion: get().status.currentVersion,
+        downloaded: 0,
+        checkedAt: get().status.checkedAt,
+      },
+    });
     try {
-      const status = await call<UpdateStatus>("client_update_check");
+      const status = await call<UpdateStatus>("client_update_check", { includeBeta });
       set({
         status,
         opened: manual || ["available", "ready"].includes(status.phase),

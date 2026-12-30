@@ -92,6 +92,18 @@ fn linked_on(db: &Connection, item: &Item) -> Result<bool, String> {
             return Ok(true);
         }
     }
+    // Older tasks can predate the ownership flag and have compacted creation
+    // deltas. The original deterministic run receipt still proves a task-owned chat.
+    if session == format!("inbox-thread-{}", item.id) {
+        let run = format!("inbox-run-{}", item.id);
+        let owned: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND command_id=?2 AND kind='agent.run')
+                OR EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j USING(message_id)
+                    WHERE q.session_id=?1 AND COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=?2)",
+            params![session, run], |row| row.get(0),
+        ).map_err(error)?;
+        if owned { return Ok(true); }
+    }
     let snapshot: Option<Value> = db
         .query_row("SELECT snapshot FROM host_checkpoint WHERE id=1", [], |r| {
             crate::startup_payload::sqlite_json(r, 0)
@@ -195,6 +207,15 @@ pub(super) fn project_on(db: &Connection, item: &mut Item) -> Result<(), String>
                 }
             }
         }
+    }
+    // A legacy task can still have an active-looking cached status after its
+    // conversation was removed. Only a real outstanding execution blocks recovery.
+    if item.execution_session_missing
+        && matches!(item.execution_status.as_deref(), Some("queued" | "running" | "approval"))
+        && !is_active_on(db, item)?
+    {
+        item.execution_status = Some("interrupted".into());
+        item.execution_waiting = None;
     }
     // Queue completion and the executor receipt are written separately. Review
     // becomes available only after both are terminal, matching accept/rework.

@@ -3,6 +3,9 @@ import { ROLE_CATALOG_VERSION } from "../src/lib/role-catalog";
 import { openLumo, sendLumoMessage } from "../src/lib/lumo";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Session } from "../src/lib/types";
+import type { StoredHostEvent } from "../src/lib/host-stream";
+import { flushScheduledNotifications } from "../src/lib/schedule-notifications";
+import { SnapshotCommittedError } from "../src/lib/snapshot-delta";
 const mock = vi.hoisted(() => ({
   call: vi.fn(),
   outcome: vi.fn(),
@@ -38,6 +41,7 @@ import {
   publishPet,
   setSessionMode,
   setSessionPermission,
+  syncHostEvents,
   restoreHostSnapshot,
   refreshAgentDetections,
   syncTaskConfiguration,
@@ -1345,32 +1349,100 @@ describe("Agent execution lifecycle", () => {
     expect(message.agentFirstOutputAt).toBeGreaterThanOrEqual(message.agentReadyAt!);
     expect(JSON.stringify(mock.phase.mock.calls)).not.toContain("startup timing check");
   });
-  it("persists permission changes and restores the default for new conversations after restart", async () => {
-    useHub.setState({
-      sessions: [session(), { ...session(), id: "other", permissionMode: "ask" }],
+  it("replays a running Cursor permission switch before saving and restores the default after restart", async () => {
+    const running: Session = {
+      ...session(),
+      agentId: "cursor",
+      status: "approval",
+      permissionMode: "ask",
+      nativeIds: { cursor: "native-thread" },
+      messages: [
+        {
+          id: "reply",
+          role: "assistant",
+          name: "Cursor",
+          time: 1,
+          runId: "run",
+          status: "approval",
+          blocks: [],
+          approval: { id: "approval", title: "MCP tool", input: {}, question: false },
+        },
+      ],
+    };
+    const events: StoredHostEvent[] = [];
+    const record = (kind: string, data: Record<string, unknown>) => {
+      events.push({
+        kind,
+        data,
+        sequence: events.length + 1,
+        commandId: kind === "session.changed" ? "settings" : "run",
+        sessionId: "task",
+        at: events.length + 1,
+      });
+    };
+    let saved = {
+      ...seed,
+      sessions: [running, { ...session(), id: "other", permissionMode: "ask" as const }],
+    };
+    const beforePermissionChange = saved;
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "load_state") return saved;
+      if (command === "host_event_replay") {
+        return { ...emptyReplay(events.length), events: events.slice(args.cursor) };
+      }
+      if (command === "host_command_receipt") return { status: "running" };
+      if (command === "set_session_permission") {
+        record("session.changed", {
+          revision: 1,
+          mutation: {
+            create: [],
+            invalidateNative: ["task"],
+            changes: [{ collection: "sessions", id: "task", value: { permissionMode: "full" } }],
+          },
+        });
+        record("agent.approval_resolved", { id: "approval" });
+        record("agent.text", { id: "result", text: "MCP completed", delta: true });
+        record("agent.done", { status: "completed" });
+      }
+      if (command === "save_state") {
+        // The native writer rejects a renderer that has not consumed the settings event.
+        if (events.length && args.snapshot.hostSessionRevision !== 1)
+          throw Error("会话列表尚未同步宿主变更");
+        saved = structuredClone(args.snapshot);
+      }
+      if (command === "detect_agents" || command === "scan_resources") return [];
     });
+    await useHub.getState().init();
     await setSessionPermission("task", "full");
-    const saved = structuredClone(
-      mock.call.mock.calls.filter((c) => c[0] === "save_state").at(-1)![1].snapshot,
-    );
     expect(saved.defaultPermissionMode).toBe("full");
-    expect(saved.sessions.find((s: Session) => s.id === "task").permissionMode).toBe("full");
-    expect(saved.sessions.find((s: Session) => s.id === "other").permissionMode).toBe("ask");
+    expect(saved.hostSessionRevision).toBe(1);
+    expect(saved.hostEventCursor).toBe(4);
+    expect(saved.sessions[0]).toMatchObject({
+      permissionMode: "full",
+      nativeIds: {},
+      status: "completed",
+      messages: [{ id: "reply", status: "completed", blocks: [{ text: "MCP completed" }] }],
+    });
+    expect(saved.sessions[0].messages[0].approval).toBeUndefined();
+    expect(saved.sessions[1].permissionMode).toBe("ask");
     useHub.setState({ ...seed });
-    mock.call.mockImplementation(async (command, args) =>
-      command === "load_state"
-        ? saved
-        : command === "host_event_replay"
-          ? emptyReplay(args.cursor)
-          : command === "detect_agents"
-            ? []
-            : command === "scan_resources"
-              ? []
-              : "",
-    );
     await useHub.getState().init();
     expect(useHub.getState().defaultPermissionMode).toBe("full");
     expect(useHub.getState().newSession()?.permissionMode).toBe("full");
+
+    // A renderer that failed to save the settings event can still recover
+    // the old transcript, the permission change and the subsequent result.
+    saved = beforePermissionChange;
+    useHub.setState({ ...seed });
+    await useHub.getState().init();
+    expect(useHub.getState().hostSessionRevision).toBe(1);
+    expect(useHub.getState().hostEventCursor).toBe(4);
+    expect(useHub.getState().sessions[0]).toMatchObject({
+      permissionMode: "full",
+      status: "completed",
+      messages: [{ id: "reply", status: "completed" }],
+    });
+    expect(useHub.getState().sessions[0].messages[0].approval).toBeUndefined();
   });
   it("saves a permission preference before a conversation is created", async () => {
     useHub.setState({ sessions: [], activeSession: "" });
@@ -1378,12 +1450,522 @@ describe("Agent execution lifecycle", () => {
     expect(mock.call.mock.calls.some((c) => c[0] === "set_session_permission")).toBe(false);
     expect(useHub.getState().newSession()?.permissionMode).toBe("ask");
   });
+  it("serializes rapid permission changes and remembers the last confirmed mode", async () => {
+    const original = {
+      ...seed,
+      sessions: [
+        {
+          ...session(),
+          permissionMode: "ask",
+          messages: [{ id: "m", role: "user", name: "User", time: 1, blocks: [] }],
+        },
+      ],
+    };
+    const events: StoredHostEvent[] = [];
+    let finishFull!: () => void;
+    let disk = original;
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "load_state") return disk;
+      if (command === "host_event_replay")
+        return { ...emptyReplay(events.length), events: events.slice(args.cursor) };
+      if (command === "set_session_permission") {
+        const revision = events.length + 1;
+        events.push({
+          kind: "session.changed",
+          sequence: revision,
+          at: revision,
+          commandId: `c${revision}`,
+          sessionId: "task",
+          data: {
+            revision,
+            mutation: {
+              create: [],
+              invalidateNative: ["task"],
+              changes: [
+                { collection: "sessions", id: "task", value: { permissionMode: args.mode } },
+              ],
+            },
+          },
+        });
+        if (args.mode === "full")
+          await new Promise<void>((resolve) => {
+            finishFull = resolve;
+          });
+      }
+      if (command === "save_state") disk = structuredClone(args.snapshot);
+      if (command === "detect_agents" || command === "scan_resources") return [];
+    });
+    await useHub.getState().init();
+    const first = setSessionPermission("task", "full");
+    await vi.waitFor(() => expect(finishFull).toBeTypeOf("function"));
+    const second = setSessionPermission("task", "ask");
+    await Promise.resolve();
+    expect(events).toHaveLength(1);
+    finishFull();
+    await Promise.all([first, second]);
+    expect(disk.sessions[0].permissionMode).toBe("ask");
+    expect(disk.defaultPermissionMode).toBe("ask");
+    expect(useHub.getState().newSession()?.permissionMode).toBe("ask");
+  });
+  it("recovers a structural event that raced local removal and keeps unrelated edits", async () => {
+    const original = {
+      ...seed,
+      workspaces: [{ id: "work", name: "Original project", path: "/project" }],
+      sessions: [
+        { ...session(), permissionMode: "ask" as const },
+        { ...session(), id: "other" },
+      ],
+    };
+    const disk = {
+      ...original,
+      workspaces: [{ ...original.workspaces[0], name: "Persisted external change" }],
+      hostSessionRevision: 1,
+      sessions: [
+        {
+          ...original.sessions[0],
+          permissionMode: "full" as const,
+          nativeContextInvalidated: { commandId: "permission" },
+        },
+        original.sessions[1],
+      ],
+    };
+    const events: StoredHostEvent[] = [
+      {
+        sequence: 1,
+        commandId: "permission",
+        sessionId: "task",
+        kind: "session.changed",
+        at: 1,
+        data: {
+          revision: 1,
+          mutation: {
+            create: [],
+            invalidateNative: ["task"],
+            changes: [{ collection: "sessions", id: "task", value: { permissionMode: "full" } }],
+          },
+        },
+      },
+      {
+        sequence: 2,
+        commandId: "other-event",
+        sessionId: "other",
+        kind: "agent.notice",
+        at: 2,
+        data: { message: "next event" },
+      },
+    ];
+    let committed = false;
+    let savedWorkspaces = original.workspaces;
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "load_state") {
+        if (!args.reconcile) return original;
+        args.reconcile(disk);
+        return disk;
+      }
+      if (command === "host_event_replay")
+        return committed
+          ? { ...emptyReplay(events.length), events: events.slice(args.cursor) }
+          : emptyReplay(args.cursor);
+      if (command === "save_state") savedWorkspaces = args.snapshot.workspaces;
+      if (command === "detect_agents" || command === "scan_resources") return [];
+    });
+    await useHub.getState().init();
+    await useHub.getState().save();
+    expect(syncTaskConfiguration()).toBeUndefined();
+    useHub.getState().removeSession("task");
+    useHub.getState().renameSession("other", "Unrelated local edit");
+    committed = true;
+    await syncHostEvents();
+    const state = useHub.getState();
+    expect(state.workspaces).toEqual(disk.workspaces);
+    savedWorkspaces = disk.workspaces;
+    state.update({ workspaces: original.workspaces });
+    const beforeDispatch = syncTaskConfiguration();
+    expect(beforeDispatch).toBeInstanceOf(Promise);
+    await beforeDispatch;
+    expect(savedWorkspaces).toEqual(original.workspaces);
+    expect(state.hostEventCursor).toBe(2);
+    expect(state.hostSessionRevision).toBe(1);
+    expect(state.sessions.find((s) => s.id === "task")?.permissionMode).toBe("full");
+    expect(state.sessions.find((s) => s.id === "other")?.name).toBe("Unrelated local edit");
+  });
+  it("replays a settings revision that raced a save and retries with the latest state", async () => {
+    const saved = { ...seed, sessions: [{ ...session(), permissionMode: "ask" }] };
+    const event: StoredHostEvent = {
+      sequence: 1,
+      commandId: "permission",
+      sessionId: "task",
+      kind: "session.changed",
+      at: 1,
+      data: {
+        revision: 1,
+        mutation: {
+          create: [],
+          invalidateNative: ["task"],
+          changes: [{ collection: "sessions", id: "task", value: { permissionMode: "full" } }],
+        },
+      },
+    };
+    let committed = false;
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "load_state") return saved;
+      if (command === "host_event_replay")
+        return committed && args.cursor === 0
+          ? { ...emptyReplay(1), events: [event] }
+          : emptyReplay(args.cursor);
+      if (command === "save_state" && args.snapshot.hostSessionRevision === 0) {
+        committed = true;
+        throw Error("会话列表尚未同步宿主变更，请同步后重试；已发布会话未被覆盖");
+      }
+      if (command === "detect_agents" || command === "scan_resources") return [];
+    });
+    await useHub.getState().init();
+    useHub.getState().update({ defaultPermissionMode: "ask" });
+    await useHub.getState().save();
+    const saves = mock.call.mock.calls.filter(([command]) => command === "save_state");
+    expect(saves).toHaveLength(2);
+    expect(saves[1][1].snapshot).toMatchObject({
+      hostSessionRevision: 1,
+      hostEventCursor: 1,
+      defaultPermissionMode: "ask",
+      sessions: [{ permissionMode: "full" }],
+    });
+  });
+  it("preserves another conversation when a permission revision races a newer history generation", async () => {
+    const original = {
+      ...seed,
+      sessions: [
+        { ...session(), permissionMode: "ask" as const },
+        { ...session(), id: "other" },
+      ],
+    };
+    const event: StoredHostEvent = {
+      sequence: 1,
+      commandId: "permission",
+      sessionId: "task",
+      kind: "session.changed",
+      at: 1,
+      data: {
+        revision: 1,
+        mutation: {
+          create: [],
+          invalidateNative: ["task"],
+          changes: [{ collection: "sessions", id: "task", value: { permissionMode: "full" } }],
+        },
+      },
+    };
+    const updatedOther = {
+      ...original.sessions[1],
+      name: "New title",
+      messages: [
+        {
+          id: "new",
+          role: "user",
+          name: "User",
+          time: 3,
+          blocks: [{ id: "content", type: "text", text: "New message" }],
+        },
+      ],
+    };
+    const disk = {
+      ...original,
+      hostSessionRevision: 1,
+      sessions: [
+        {
+          ...original.sessions[0],
+          permissionMode: "full",
+          nativeContextInvalidated: { commandId: "permission" },
+        },
+        updatedOther,
+      ],
+    };
+    let committed = false;
+    let refreshed = false;
+    let final: any;
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "load_state") {
+        if (!args.reconcile) return original;
+        args.reconcile(disk);
+        refreshed = true;
+        return disk;
+      }
+      if (command === "host_event_replay")
+        return committed && args.cursor === 0
+          ? { ...emptyReplay(1), events: [event] }
+          : emptyReplay(args.cursor);
+      if (command === "save_state") {
+        if (!committed) {
+          committed = true;
+          throw Error("会话列表尚未同步宿主变更");
+        }
+        if (!refreshed) throw "会话已由其他操作更新，请重新载入后重试，原数据未被覆盖";
+        final = args.snapshot;
+      }
+      if (command === "detect_agents" || command === "scan_resources") return [];
+    });
+    await useHub.getState().init();
+    useHub.getState().update({ defaultPermissionMode: "full" });
+    await useHub.getState().save();
+    expect(final.hostSessionRevision).toBe(1);
+    expect(final.hostEventCursor).toBe(1);
+    expect(final.sessions[0].permissionMode).toBe("full");
+    expect(final.sessions[1]).toEqual(updatedOther);
+  });
+  it("persists the real notification receipt together with a concurrent edit to its plan", async () => {
+    const task = {
+      id: "plan",
+      name: "Daily",
+      prompt: "fixture",
+      agentId: "codex",
+      profileId: "",
+      workspaceId: "work",
+      permissionMode: "ask" as const,
+      frequency: "once" as const,
+      time: "2020-01-01T00:00",
+      intervalMinutes: 5,
+      nextRun: 0,
+      enabled: false,
+      runs: [
+        {
+          id: "receipt",
+          sessionId: "task",
+          started: 1,
+          status: "completed" as const,
+          notification: { state: "pending" as const, channelIds: ["webhook"] },
+          result: { text: "Done", files: [] },
+        },
+      ],
+    };
+    let disk = { ...seed, sessions: [session()], schedules: [task] };
+    let conflict = false;
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "load_state") {
+        args.reconcile?.(disk);
+        conflict = false;
+        return disk;
+      }
+      if (command === "host_event_replay") return emptyReplay(args.cursor);
+      if (command === "notification_deliver") {
+        disk = {
+          ...disk,
+          schedules: [{ ...disk.schedules[0], name: "Renamed by another operation" }],
+        };
+        conflict = true;
+        return [{ channelId: "webhook", name: "Local webhook", status: "sent", at: 2 }];
+      }
+      if (command === "save_state") {
+        if (conflict) throw "会话已由其他操作更新，请重新载入后重试，原数据未被覆盖";
+        disk = structuredClone(args.snapshot);
+      }
+      if (command === "detect_agents" || command === "scan_resources") return [];
+    });
+    await useHub.getState().init();
+    await flushScheduledNotifications();
+    await flushScheduledNotifications();
+    expect(disk.schedules[0]).toMatchObject({
+      name: "Renamed by another operation",
+      runs: [
+        { notification: { state: "sent", receipts: [{ channelId: "webhook", status: "sent" }] } },
+      ],
+    });
+    expect(
+      mock.call.mock.calls.filter(([command]) => command === "notification_deliver"),
+    ).toHaveLength(1);
+  });
+  it.each([
+    "会话已由其他操作更新，请重新载入后重试，原数据未被覆盖",
+    "保存期间会话发生变化，请同步后重试",
+  ])(
+    "refreshes the guarded disk generation and merges disjoint edits after %s",
+    async (conflict) => {
+      const original = { ...seed, sessions: [session()] };
+      const disk = {
+        ...original,
+        sessions: [session(), { ...session(), id: "other", name: "Saved by the host" }],
+      };
+      let refreshed = false;
+      mock.call.mockImplementation(async (command, args) => {
+        if (command === "load_state") {
+          if (!args.reconcile) return original;
+          args.reconcile(disk);
+          refreshed = true;
+          return disk;
+        }
+        if (command === "host_event_replay") return emptyReplay(args.cursor);
+        if (command === "save_state" && !refreshed) throw conflict;
+        if (command === "detect_agents" || command === "scan_resources") return [];
+      });
+      await useHub.getState().init();
+      useHub.getState().update({
+        activeSession: "task",
+        defaultPermissionMode: "full",
+        sessions: [{ ...useHub.getState().sessions[0], name: "Local conversation edit" }],
+      });
+      await useHub.getState().save();
+      const writes = mock.call.mock.calls.filter(([command]) => command === "save_state");
+      expect(writes).toHaveLength(2);
+      expect(writes[1][1].snapshot).toMatchObject({
+        activeSession: "task",
+        defaultPermissionMode: "full",
+        sessions: [{ id: "task", name: "Local conversation edit" }, { id: "other" }],
+      });
+      expect(useHub.getState().sessions.map((s) => s.id)).toEqual(["task", "other"]);
+      expect(useHub.getState().notice).toBe("");
+    },
+  );
+  it("keeps the local edit and refuses to overwrite a concurrent edit to the same field", async () => {
+    const original = { ...seed, sessions: [session()] };
+    const disk = { ...original, sessions: [{ ...session(), name: "Other writer" }] };
+    const conflict = "会话已由其他操作更新，请重新载入后重试，原数据未被覆盖";
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "load_state") {
+        if (!args.reconcile) return original;
+        args.reconcile(disk);
+        return disk;
+      }
+      if (command === "host_event_replay") return emptyReplay(args.cursor);
+      if (command === "save_state") throw conflict;
+      if (command === "detect_agents" || command === "scan_resources") return [];
+    });
+    await useHub.getState().init();
+    useHub.getState().update({ sessions: [{ ...session(), name: "Local edit" }] });
+    await expect(useHub.getState().save()).rejects.toBe(conflict);
+    expect(mock.call.mock.calls.filter(([command]) => command === "save_state")).toHaveLength(1);
+    expect(useHub.getState().sessions[0].name).toBe("Local edit");
+    expect(disk.sessions[0].name).toBe("Other writer");
+  });
+  it("preserves concurrent conversation changes when opening an unread result", async () => {
+    const completed: Session = {
+      ...session(),
+      status: "completed",
+      messages: [
+        {
+          id: "reply",
+          role: "assistant",
+          name: "Agent",
+          time: 1,
+          finishedAt: 2,
+          status: "completed",
+          blocks: [{ id: "text", type: "text", text: "Original result" }],
+        },
+      ],
+    };
+    const original = { ...seed, sessions: [completed] };
+    const disk = { ...original, sessions: [{ ...completed, name: "Renamed while opening" }] };
+    let refreshed = false;
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "load_state") {
+        if (!args.reconcile) return original;
+        args.reconcile(disk);
+        refreshed = true;
+        return disk;
+      }
+      if (command === "host_event_replay") return emptyReplay(args.cursor);
+      if (command === "save_state" && !refreshed)
+        throw "会话已由其他操作更新，请重新载入后重试，原数据未被覆盖";
+      if (command === "detect_agents" || command === "scan_resources") return [];
+    });
+    await useHub.getState().init();
+    expect(useHub.getState().markSessionViewed("task")).toBe(true);
+    const viewedResultId = useHub.getState().sessions[0].viewedResultId;
+    expect(viewedResultId).toBeTruthy();
+    await useHub.getState().save();
+    expect(useHub.getState().sessions[0]).toMatchObject({
+      name: "Renamed while opening",
+      viewedResultId,
+      messages: completed.messages,
+    });
+  });
   it("does not change the remembered mode when the native permission update fails", async () => {
-    mock.call.mockImplementation(async (command) => {
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "host_event_replay") return emptyReplay(args.cursor);
       if (command === "set_session_permission") throw Error("failed");
     });
     await expect(setSessionPermission("task", "full")).rejects.toThrow("failed");
     expect(useHub.getState().defaultPermissionMode).toBe("auto");
+  });
+  it("reconciles an already committed permission event even if a live process update failed", async () => {
+    const original = {
+      ...seed,
+      sessions: [
+        {
+          ...session(),
+          permissionMode: "ask",
+          messages: [{ id: "m", role: "user", name: "User", time: 1, blocks: [] }],
+        },
+      ],
+    };
+    let committed = false;
+    const event: StoredHostEvent = {
+      sequence: 1,
+      commandId: "permission",
+      sessionId: "task",
+      kind: "session.changed",
+      at: 1,
+      data: {
+        revision: 1,
+        mutation: {
+          create: [],
+          invalidateNative: ["task"],
+          changes: [{ collection: "sessions", id: "task", value: { permissionMode: "full" } }],
+        },
+      },
+    };
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "load_state") return original;
+      if (command === "host_event_replay")
+        return committed && args.cursor === 0
+          ? { ...emptyReplay(1), events: [event] }
+          : emptyReplay(args.cursor);
+      if (command === "set_session_permission") {
+        committed = true;
+        throw Error("live process disconnected");
+      }
+      if (command === "detect_agents" || command === "scan_resources") return [];
+    });
+    await useHub.getState().init();
+    await expect(setSessionPermission("task", "full", { rememberDefault: false })).rejects.toThrow(
+      "live process disconnected",
+    );
+    expect(useHub.getState().sessions[0].permissionMode).toBe("full");
+    expect(useHub.getState().hostEventCursor).toBe(1);
+    expect(useHub.getState().defaultPermissionMode).toBe(original.defaultPermissionMode);
+    await useHub.getState().save();
+    expect(
+      mock.call.mock.calls.filter(([command]) => command === "save_state").at(-1)?.[1].snapshot
+        .hostSessionRevision,
+    ).toBe(1);
+  });
+  it("uses the committed baseline when a later host projection failed before a history conflict", async () => {
+    let disk = { ...seed, sessions: [session()] };
+    let first = true,
+      conflict = false;
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "load_state") {
+        args.reconcile?.(disk);
+        conflict = false;
+        return disk;
+      }
+      if (command === "host_event_replay") return emptyReplay(args.cursor);
+      if (command === "save_state") {
+        if (conflict) throw "会话已由其他操作更新，请重新载入后重试，原数据未被覆盖";
+        disk = structuredClone(args.snapshot);
+        if (first) {
+          first = false;
+          throw new SnapshotCommittedError("projection unavailable");
+        }
+      }
+      if (command === "detect_agents" || command === "scan_resources") return [];
+    });
+    await useHub.getState().init();
+    useHub.getState().renameSession("task", "Committed title");
+    await expect(useHub.getState().save()).rejects.toThrow("projection unavailable");
+    disk = { ...disk, sessions: [{ ...disk.sessions[0], name: "External title after commit" }] };
+    conflict = true;
+    useHub.getState().update({ sidebarWidth: 321 });
+    await useHub.getState().save();
+    expect(disk.sessions[0].name).toBe("External title after commit");
+    expect(disk.sidebarWidth).toBe(321);
   });
   it("migrates only the selected old conversation's explicit preference", () => {
     expect(

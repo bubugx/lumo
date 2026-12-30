@@ -20,6 +20,7 @@ const now = Date.now();
 const scenarios = new URLSearchParams(location.search);
 const sessionLinks = scenarios.has("session-links");
 const manualReview = scenarios.has("manual-review");
+const sessionRecovery = scenarios.has("session-recovery");
 let settings = {
   revision: 0,
   enabled: false,
@@ -130,6 +131,10 @@ if (sessionLinks)
       sessionId: undefined,
       runId: undefined,
     })) as typeof items;
+if (sessionRecovery) {
+  items = items.filter((item) => item.id === "review-task");
+  Object.assign(items[0], { executionSessionMissing: true });
+}
 if (scenarios.has("scrolling")) {
   for (const stage of ["clarify", "ready"]) {
     const sample = items.find((item) => item.stage === stage)!;
@@ -227,6 +232,30 @@ const qa = {
       items = [...items, entry];
       return structuredClone(entry);
     }
+    if (command === "task_inbox_start" && sessionRecovery) {
+      const entry = items.find((item) => item.id === args.id)!;
+      Object.assign(entry, {
+        revision: entry.revision + 1,
+        sessionId: "replacement-session",
+        runId: "replacement-run",
+        stage: "running",
+        executionStatus: "queued",
+        executionSessionMissing: false,
+      });
+      useHub.setState({
+        sessions: [
+          {
+            ...linkSessions[0],
+            id: "replacement-session",
+            name: entry.title,
+            inboxId: entry.id,
+            messages: [],
+          },
+        ],
+      });
+      writes.push({ action: "start", ...args });
+      return structuredClone(entry);
+    }
     if (command === "task_inbox_start" && scenarios.has("start-failure")) {
       writes.push({ action: "start", ...args });
       throw Error("已达到任务并发上限");
@@ -268,11 +297,12 @@ const qa = {
         (entry as TaskInboxItem).recordedStage = stage;
         entry.revision++;
       }
-      if (args.request.action === "reorder") {
+      if (args.request.action === "reorder" || args.request.place) {
         items = items.filter((item) => item !== entry);
         const index = items.findIndex((item) => item.id === args.request.beforeId);
         items.splice(index < 0 ? items.length : index, 0, entry);
-        entry.revision++;
+        items.forEach((task, order) => ((task as TaskInboxItem).order = order));
+        if (args.request.action === "reorder") entry.revision++;
       }
       if (args.request.action === "queue") {
         (entry as TaskInboxItem).automation = {

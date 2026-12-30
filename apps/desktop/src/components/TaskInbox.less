@@ -787,6 +787,7 @@
   .inbox-project-task-list > button {
     display: flex;
     align-items: flex-start;
+    justify-content: flex-start;
     gap: 7px;
     width: 100%;
     min-height: 29px;
@@ -797,6 +798,8 @@
     text-align: left;
   }
   .inbox-project-task-list > button > span:last-child {
+    flex: 1;
+    min-width: 0;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;

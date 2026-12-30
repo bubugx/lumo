@@ -200,18 +200,11 @@ async fn handle_client_request(p: &Arc<Process>, v: &Value) -> bool {
                 return true;
             }
             let id = v["id"].to_string();
-            p.approvals.lock().await.insert(id.clone(), v.clone());
-            if *p.permission_mode.lock().await == PermissionMode::Full
-                && method != "item/tool/requestUserInput"
-            {
-                let _ = p.approve(&id, true, None).await;
-                return true;
-            }
             let mut input = params.clone();
             if let Some(fields) = input.as_object_mut() {
                 fields.insert("approvalMethod".into(), json!(method));
             }
-            p.emit("approval",json!({"id":id,"title":params["reason"].as_str().or(params["toolCall"]["title"].as_str()).or(params["message"].as_str()).or(params["title"].as_str()).unwrap_or(method),"input":input,"question":method=="item/tool/requestUserInput"}));
+            p.register_protocol_approval(id.clone(),v.clone(),json!({"id":id,"title":params["reason"].as_str().or(params["toolCall"]["title"].as_str()).or(params["message"].as_str()).or(params["title"].as_str()).unwrap_or(method),"input":input,"question":method=="item/tool/requestUserInput"})).await;
         } else {
             let _=p.write(json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"Lumo does not implement this client capability"}})).await;
         }

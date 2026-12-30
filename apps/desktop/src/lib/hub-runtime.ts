@@ -2294,35 +2294,6 @@ export function createHubRuntime(get: () => Hub) {
     );
   }
 
-  async function setSessionPermission(
-    sessionId: string,
-    mode: import("./types").PermissionMode,
-    { rememberDefault = true } = {},
-  ) {
-    const session = get().sessions.find((s) => s.id === sessionId);
-    if (!session) {
-      if (sessionId) return;
-      if (rememberDefault) {
-        get().update({ defaultPermissionMode: mode });
-        await get().save();
-      }
-      return;
-    }
-    if (desktop) {
-      if (!session.messages.length) await get().save();
-      await call("set_session_permission", { sessionId, mode });
-    }
-    patchSession(sessionId, (s) => ({
-      ...s,
-      permissionMode: mode,
-      nativeIds: {},
-    }));
-    if (rememberDefault) get().update({ defaultPermissionMode: mode });
-    await get().save();
-    if (sessionBusy(session))
-      get().notify("审批模式已切换；运行中 Agent 的沙箱权限从下一轮任务生效。");
-  }
-
   function reconcileWaiters() {
     // A restored projection may already contain the terminal event. Settle
     // the JS caller without applying billing/output a second time.
@@ -2349,7 +2320,6 @@ export function createHubRuntime(get: () => Hub) {
     handleEvent,
     publishPet,
     currentDirectory,
-    setSessionPermission,
     startTeam,
     respondTeam,
     resumeTeam,

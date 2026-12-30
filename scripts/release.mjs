@@ -69,7 +69,7 @@ if (values.help || !values.tag) {
       );
     // The download publisher rejects stale versions before the update DB changes.
     await run("scripts/publish-downloads.mjs", ...(beta ? ["--preview"] : []));
-    if (!beta) await run("scripts/publish-client-update-over-ssh.mjs");
+    await run("scripts/publish-client-update-over-ssh.mjs");
     if (values.verify)
       await verifyDistribution({
         ...release,

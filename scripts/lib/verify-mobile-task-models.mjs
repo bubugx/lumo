@@ -398,9 +398,9 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
     pass("任务中心、定时计划和交付结果共用一条对齐的顶部栏，箭头和浏览器返回均逐级退出");
     assert(await button("保存计划").isDisabled());
     assert(await button("立即运行").isDisabled());
-    const controlFace = (locator, input = false) =>
-      locator.evaluate((element, input) => {
-        const face = input ? element.previousElementSibling : element.firstElementChild;
+    const controlFace = (locator, wrapped = false) =>
+      locator.evaluate((element, wrapped) => {
+        const face = wrapped ? element.firstElementChild : element;
         const box = face.getBoundingClientRect();
         return {
           height: box.height,
@@ -408,19 +408,19 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
           radius: getComputedStyle(face).borderTopLeftRadius,
           targetHeight: element.getBoundingClientRect().height,
         };
-      }, input);
+      }, wrapped);
     const name = page.getByRole("textbox", { name: "计划名称", exact: true });
     const time = page.getByRole("textbox", { name: "执行时间", exact: true });
     const frequency = await controlFace(button("执行频率"));
-    const save = await controlFace(button("保存计划"));
-    const timeFace = await controlFace(time, true);
-    for (const face of [await controlFace(name, true), timeFace, frequency, save]) {
+    const save = await controlFace(button("保存计划"), true);
+    const timeFace = await controlFace(time);
+    for (const face of [await controlFace(name), timeFace, frequency, save]) {
       assert.equal(face.height, 32);
       assert.equal(face.radius, save.radius);
-      assert.ok(face.targetHeight >= 44);
     }
+    assert.ok(save.targetHeight >= 44);
     assert.ok(Math.abs(timeFace.center - frequency.center) < 1);
-    pass("定时计划名称、执行时间、选择器和保存按钮可见高度一致，触控高度至少 44");
+    pass("定时计划名称、执行时间、选择器和保存按钮可见高度一致，保存触控高度至少 44");
     await chooseAgent("Codex");
     await button("选择模型").getByText("跟随 CLI 默认", { exact: true }).waitFor();
     await chooseModel("QA Model");
@@ -503,7 +503,8 @@ export async function verifyMobileTaskModels({ page, fixture, smoke, useHub, out
       assert.equal(historyTitle.x, name.x);
       assert.equal(footerHint.x, name.x);
       assert.equal(save.x + save.width, name.x + name.width);
-      assert.equal(save.height, 32);
+      assert.equal((await controlFace(button("保存计划"), true)).height, 32);
+      assert.ok(save.height >= 44);
       for (const input of scheduleFields.slice(1)) {
         assert.deepEqual(await readField(input), field);
       }

@@ -34,6 +34,7 @@ import {
   type ScheduleSettings,
 } from "@lumo/protocol/task-center";
 import { scheduleExclusionText } from "@lumo/protocol/schedule-exclusions";
+import { teamWorkspaceCapability } from "@lumo/protocol/team-chat";
 import { connection, type Snapshot } from "./connection";
 import { Action, ChoiceChip, Pressable } from "./MobileControls";
 import { FormField, FormInput, FormRow, FormSelect, SearchInput } from "./MobileFormControls";
@@ -356,7 +357,10 @@ export function TaskCenter({
     return (
       shared === undefined ||
       visibleTeamTasks?.has(shared) === true ||
-      (fromTeam && teamsEnabled && authorized)
+      (fromTeam &&
+        teamsEnabled &&
+        authorized &&
+        !snapshot.capabilities?.includes(teamWorkspaceCapability))
     );
   };
   const showTarget = (entry: TaskCenterTarget, fromTeam = false) => {
@@ -1164,7 +1168,15 @@ export function TaskCenter({
                       />
                     ) : (
                       <View style={s.rowActions}>
-                        {item?.sessionId && (
+                        {item?.executionSessionMissing && taskCanStart(item) && (
+                          <Action
+                            title={localize("重新创建会话并执行", "Create conversation and resume")}
+                            icon="play-outline"
+                            disabled={disabled}
+                            onPress={() => void start(item)}
+                          />
+                        )}
+                        {item?.sessionId && !item.executionSessionMissing && (
                           <Action
                             title={localize("查看执行会话", "View execution conversation")}
                             icon="open-outline"
@@ -1634,9 +1646,14 @@ export function TaskCenter({
                                   ? localize("补充后执行", "Add details and run")
                                   : modelError
                                     ? localize("调整后执行", "Revise and run")
-                                    : entry.state === "started"
-                                      ? localize("继续执行", "Resume execution")
-                                      : localize("执行", "Run")
+                                    : entry.executionSessionMissing
+                                      ? localize(
+                                          "重新创建会话并执行",
+                                          "Create conversation and resume",
+                                        )
+                                      : entry.state === "started"
+                                        ? localize("继续执行", "Resume execution")
+                                        : localize("执行", "Run")
                               }
                               icon={
                                 missing || modelError || taskInboxStage(entry) === "clarify"
@@ -1662,7 +1679,7 @@ export function TaskCenter({
                               disabled={disabled}
                               onPress={() => setManagedTask(entry)}
                             />
-                            {entry.sessionId && (
+                            {entry.sessionId && !entry.executionSessionMissing && (
                               <Action
                                 plain
                                 title={
@@ -1922,7 +1939,7 @@ export function TaskCenter({
           error={error ? connectionMessage(error) : undefined}
           onClose={() => setManagedTask(undefined)}
         >
-          {managedTask.sessionId && (
+          {managedTask.sessionId && !managedTask.executionSessionMissing && (
             <MobileActionSheetItem
               label={localize("查看执行会话", "View execution conversation")}
               disabled={disabled}

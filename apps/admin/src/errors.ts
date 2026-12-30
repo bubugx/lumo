@@ -21,6 +21,9 @@ const english: Record<string, string> = {
   "更新包需要 HTTPS 地址；本地开发仅允许回环 HTTP":
     "Use an HTTPS package URL. HTTP is only allowed on localhost.",
   "请输入正式语义版本号，例如 0.1.1": "Enter a stable semantic version such as 0.1.1.",
+  "请输入正式版或 Beta 版本号，例如 0.1.1 或 0.1.1-beta":
+    "Enter a stable or beta version, such as 0.1.1 or 0.1.1-beta.",
+  对应的正式版已经发布: "The matching stable version has already been published.",
   "请填写更新说明，最多 12000 字": "Enter release notes up to 12,000 characters.",
   至少添加一个平台的签名更新包: "Add a signed package for at least one platform.",
   更新平台不支持或重复: "Remove duplicate or unsupported platforms.",

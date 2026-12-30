@@ -110,7 +110,7 @@ fn verify(file: &Path, item: &Item, workspace: &Workspace) -> Result<PathBuf, St
     {
         return Err("工作区清单不匹配，未修改目录".into());
     }
-    let session = item.session_id.as_deref().unwrap_or("");
+    let session = item.management.workspace_session_id.as_deref().or(item.session_id.as_deref()).unwrap_or("");
     if !session.is_empty() {
         let output = PathBuf::from(&workspace.output_root);
         let legacy = if workspace.source.is_empty() {
@@ -131,6 +131,12 @@ fn verify(file: &Path, item: &Item, workspace: &Workspace) -> Result<PathBuf, St
         }
     }
     Ok(path)
+}
+pub(super) fn verify_ready(file: &Path, item: &Item, workspace: &Workspace) -> Result<(), String> {
+    if workspace.status != "ready" || !verify(file, item, workspace)?.is_dir() {
+        return Err("原工作区不可用，请恢复工作区后继续".into());
+    }
+    Ok(())
 }
 fn output_root(file: &Path, item: &Item, source: &str, session: &str) -> Result<PathBuf, String> {
     host_store::valid_id(session)?;

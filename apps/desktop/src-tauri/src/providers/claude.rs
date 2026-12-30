@@ -286,14 +286,7 @@ impl Process {
             "control_request" => {
                 if v["request"]["subtype"] == "can_use_tool" {
                     let id = v["request_id"].as_str().unwrap_or("").to_string();
-                    self.approvals.lock().await.insert(id.clone(), v.clone());
-                    if *self.permission_mode.lock().await == PermissionMode::Full
-                        && v["request"]["tool_name"] != "AskUserQuestion"
-                    {
-                        let _ = self.approve(&id, true, None).await;
-                        return;
-                    }
-                    self.emit("approval",json!({"id":id,"title":v["request"]["tool_name"],"input":v["request"]["input"],"question":v["request"]["tool_name"]=="AskUserQuestion"}));
+                    self.register_protocol_approval(id.clone(),v.clone(),json!({"id":id,"title":v["request"]["tool_name"],"input":v["request"]["input"],"question":v["request"]["tool_name"]=="AskUserQuestion"})).await;
                 } else {
                     let _=self.write(json!({"type":"control_response","response":{"subtype":"error","request_id":v["request_id"],"error":"Unsupported request"}})).await;
                 }

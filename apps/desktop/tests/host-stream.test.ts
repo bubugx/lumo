@@ -25,6 +25,66 @@ const page = (events: StoredHostEvent[], cursor = 0, hasMore = false): HostRepla
   snapshotRequired: false,
 });
 
+it("restarts durable replay after recovering a blocked mutation from a newer snapshot", async () => {
+  let cursor = 0;
+  const records = [event(1), event(2), event(3)];
+  const errors = vi.fn();
+  const applied: number[] = [];
+  const stream = createHostStream({
+    cursor: () => cursor,
+    replay: async (from) =>
+      page(
+        records.filter((record) => record.sequence > from),
+        from,
+      ),
+    apply: (record) => {
+      if (record.sequence === 1) throw Error("missing conversation");
+      applied.push(record.sequence);
+      cursor = record.sequence;
+    },
+    recover: async () => {
+      cursor = 2;
+      return true;
+    },
+    error: errors,
+  });
+  try {
+    await stream.sync();
+    expect(cursor).toBe(3);
+    expect(applied).toEqual([3]);
+    expect(errors).not.toHaveBeenCalled();
+  } finally {
+    stream.stop();
+  }
+});
+
+it("reports a repeated blocked event once and resumes when its projection is repaired", async () => {
+  let cursor = 0;
+  let repaired = false;
+  const errors = vi.fn();
+  const stream = createHostStream({
+    cursor: () => cursor,
+    replay: async (from) => page(from === 0 ? [event(1)] : [], from),
+    apply: (record) => {
+      if (!repaired) throw Error("invalid projection");
+      cursor = record.sequence;
+    },
+    recover: async () => false,
+    error: errors,
+  });
+  try {
+    await stream.sync();
+    await stream.sync();
+    expect(cursor).toBe(0);
+    expect(errors).toHaveBeenCalledTimes(1);
+    repaired = true;
+    await stream.sync();
+    expect(cursor).toBe(1);
+  } finally {
+    stream.stop();
+  }
+});
+
 it("backs off at rest and catches a missing final live event when work starts", async () => {
   vi.useFakeTimers();
   try {

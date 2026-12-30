@@ -109,7 +109,7 @@ fn allowed_url(url: &reqwest::Url) -> bool {
             || (url.scheme() == "http"
                 && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))))
 }
-fn updater(app: &AppHandle) -> Result<Updater, String> {
+fn updater(app: &AppHandle, include_beta: bool) -> Result<Updater, String> {
     let key = app
         .config()
         .plugins
@@ -123,16 +123,22 @@ fn updater(app: &AppHandle) -> Result<Updater, String> {
     let endpoint = option_env!("LUMO_UPDATE_SERVICE")
         .unwrap_or_else(crate::remote::configured_service)
         .trim_end_matches('/');
-    let url: reqwest::Url =
+    let mut url: reqwest::Url =
         format!("{endpoint}/v1/client-updates/{{{{target}}}}/{{{{arch}}}}/{{{{current_version}}}}")
             .parse()
             .map_err(|_| "应用更新服务配置无效")?;
     if !allowed_url(&url) {
         return Err("更新服务必须使用 HTTPS".into());
     }
+    if include_beta {
+        url.set_query(Some("channel=beta"));
+    }
     let builder = app
         .updater_builder()
-        .version_comparator(|current, release| release.version > current)
+        .version_comparator(move |current, release| {
+            (include_beta || release.version.pre.is_empty())
+                && release.version.cmp_precedence(&current).is_gt()
+        })
         .on_before_exit({
             let app = app.clone();
             move || {
@@ -207,15 +213,11 @@ fn assign(app: &AppHandle, update: Update, cached_bytes: Option<u64>) -> Status 
         s.version = Some(version);
         s.notes = notes;
         s.error = None;
-        if let Some(size) = cached_bytes {
-            s.downloaded = size;
-            s.total = Some(size);
-        }
+        s.downloaded = cached_bytes.unwrap_or(0);
+        s.total = cached_bytes;
     })
 }
-fn restore(app: &AppHandle) -> Result<bool, String> {
-    #[cfg(windows)]
-    cleanup_windows_installers(app);
+fn restore(app: &AppHandle, updater: &Updater, offered: Option<&Update>) -> Result<bool, String> {
     let dir = cache(app);
     // An interrupted download is never treated as an installable package.
     let _ = fs::remove_file(dir.join("package.part"));
@@ -233,12 +235,16 @@ fn restore(app: &AppHandle) -> Result<bool, String> {
         let raw: Value =
             serde_json::from_slice(&fs::read(dir.join("release.json")).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-        let Some(update) = updater(app)?
-            .restore_update(raw)
-            .map_err(|e| e.to_string())?
-        else {
+        let Some(update) = updater.restore_update(raw).map_err(|e| e.to_string())? else {
             return Ok(false);
         };
+        if offered.is_some_and(|offered| {
+            offered.version != update.version
+                || offered.signature != update.signature
+                || offered.download_url != update.download_url
+        }) {
+            return Ok(false);
+        }
         if !allowed_url(&update.download_url) {
             return Err("更新包地址无效".into());
         }
@@ -357,44 +363,58 @@ pub async fn client_update_active_sessions(
     Ok(active_session_ids(&app.state::<crate::Hub>()).await)
 }
 #[tauri::command]
-pub async fn client_update_check(window: Webview, app: AppHandle) -> Result<Status, String> {
+pub async fn client_update_check(
+    window: Webview,
+    app: AppHandle,
+    include_beta: Option<bool>,
+) -> Result<Status, String> {
     main_only(&window)?;
     let state = app.state::<Updates>();
     let _guard = state.operation.try_lock().map_err(|_| "更新操作正在进行")?;
-    if status(&app).phase == "ready" {
-        return Ok(status(&app));
-    }
+    *state.update.lock().unwrap() = None;
     change(&app, |s| {
         s.phase = "checking".into();
+        s.version = None;
+        s.notes = None;
+        s.downloaded = 0;
+        s.total = None;
         s.error = None;
     });
-    // Restore signed downloads after closing / reopening the application, even offline.
-    let handle = app.clone();
-    match tauri::async_runtime::spawn_blocking(move || restore(&handle)).await {
-        Ok(Ok(true)) => return Ok(status(&app)),
-        Ok(Err(error)) => {
-            change(&app, |s| s.error = Some(error));
-        }
-        Err(error) => return Err(failure(&app, format!("读取更新缓存失败：{error}"))),
-        _ => {}
-    }
+    #[cfg(windows)]
+    cleanup_windows_installers(&app);
     let result = async {
-        let update = updater(&app)?
-            .check()
+        let updater = updater(&app, include_beta.unwrap_or(false))?;
+        let offered = updater.check().await;
+        // A successful online check decides which release may be restored. A
+        // verified download can still be restored when the service is offline.
+        let offline = matches!(&offered, Err(tauri_plugin_updater::Error::Reqwest(error))
+            if error.is_connect() || error.is_timeout());
+        if offline || matches!(&offered, Ok(Some(_))) {
+            let handle = app.clone();
+            let expected = offered.as_ref().ok().cloned().flatten();
+            match tauri::async_runtime::spawn_blocking(move || {
+                restore(&handle, &updater, expected.as_ref())
+            })
             .await
-            .map_err(|_| "检查更新失败，请检查网络后重试".to_string())?;
+            {
+                Ok(Ok(true)) => return Ok(change(&app, |s| s.checked_at = Some(now()))),
+                Ok(Err(error)) => {
+                    change(&app, |s| s.error = Some(error));
+                }
+                Err(error) => return Err(format!("读取更新缓存失败：{error}")),
+                _ => {}
+            }
+        }
+        let update = offered.map_err(|_| "检查更新失败，请检查网络后重试".to_string())?;
         if let Some(update) = update {
             if !allowed_url(&update.download_url) {
                 return Err("更新包必须使用 HTTPS 地址".into());
             }
             assign(&app, update, None);
         } else {
-            *state.update.lock().unwrap() = None;
+            clear_cache(&cache(&app))?;
             change(&app, |s| {
                 s.phase = "latest".into();
-                s.version = None;
-                s.notes = None;
-                s.error = None;
             });
         }
         Ok(change(&app, |s| s.checked_at = Some(now())))

@@ -151,19 +151,19 @@ export async function verifyDistribution({
         fetch: request,
         consume: (response) => (response.status === 204 ? null : response.json()),
       });
-      if (feed?.version && isBetaRelease(feed.version))
+      if (feed?.version && feed.version.includes("-"))
         throw Error(`Stable update feed contains a beta: ${item.target}`);
       onCheck(`Verified stable feed excludes beta releases: ${item.target}`);
-      continue;
     }
-    const feed = await json(path + "0.0.0");
+    const channel = beta ? "?channel=beta" : "";
+    const feed = await json(path + "0.0.0" + channel);
     if (
       feed.version !== updates.version ||
       feed.url !== item.url ||
       feed.signature !== item.signature
     )
       throw Error(`Update feed differs from the signed release: ${item.target}`);
-    const current = await readWithRetry(new URL(path + updates.version, origin), {
+    const current = await readWithRetry(new URL(path + updates.version + channel, origin), {
       fetch: request,
       consume: (response) => response.status,
     });

@@ -17,6 +17,15 @@ pub(crate) fn reconcile(
     file: &Path,
     session_id: &str,
 ) -> Result<Vec<host_store::StoredEvent>, String> {
+    reconcile_with_snapshot(store, file, session_id, None)
+}
+
+pub(super) fn reconcile_with_snapshot(
+    store: &HostStore,
+    file: &Path,
+    session_id: &str,
+    snapshot: Option<&Value>,
+) -> Result<Vec<host_store::StoredEvent>, String> {
     let db = store.connection()?;
     let initialized: bool = db
         .query_row(
@@ -43,7 +52,14 @@ pub(crate) fn reconcile(
         .chain(original.additional.iter())
         .map(removed)
         .collect::<Result<Vec<_>, _>>()?;
-    let mut snapshot = host_snapshot::load_headers(file, store)?;
+    let loaded;
+    let snapshot = match snapshot {
+        Some(snapshot) => snapshot,
+        None => {
+            loaded = host_snapshot::load_headers(file, store)?;
+            &loaded
+        }
+    };
     let session = snapshot["sessions"]
         .as_array()
         .into_iter()
@@ -110,6 +126,7 @@ pub(crate) fn reconcile(
     );
     // The relocation is a structural delta. Its commit validates the session
     // list and never writes the transcript index as a full snapshot.
+    let mut snapshot = snapshot.clone();
     snapshot["version"] = json!(1);
     let committed =
         host_sessions::commit_relocation(&tx, &command, session_id, &snapshot, location)?;

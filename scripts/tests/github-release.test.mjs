@@ -34,7 +34,7 @@ test("GitHub registration copies only metadata and preserves old Android downloa
   let app;
   try {
     await mkdir(published);
-    for (const version of ["0.1.60", "0.1.61"]) {
+    for (const version of ["0.1.60", "0.1.61", "0.1.61"]) {
       const incoming = await mkdtemp(join(dir, "incoming-"));
       const filename = `Lumo-${version}-android.apk`;
       const url = "/downloads/" + filename;
@@ -48,7 +48,14 @@ test("GitHub registration copies only metadata and preserves old Android downloa
     assert.deepEqual((await readdir(published)).sort(), ["github-redirects.json", "latest.json"]);
     const latest = JSON.parse(await readFile(join(published, "latest.json"), "utf8"));
     assert.equal(latest.artifacts[0].version, "0.1.61");
+    assert.deepEqual(
+      latest.history.map((item) => item.version),
+      ["0.1.60"],
+    );
     app = await createApp({ database: ":memory:", downloadDirectory: published });
+    assert.deepEqual((await app.inject("/downloads/latest.json")).json(), {
+      artifacts: latest.artifacts,
+    });
     const legacy = await app.inject("/downloads/Lumo-0.1.60-android.apk");
     assert.equal(legacy.statusCode, 302);
     assert.equal(

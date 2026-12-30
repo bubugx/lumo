@@ -293,6 +293,36 @@ fn linked_run_boundary(
     Ok((linked_at, linked_run))
 }
 
+// The same projection supplies live records and preserves them when a chat is replaced.
+const RUN_ENTRIES: &str = "SELECT 'run/'||command_id AS id,created_at AS at,
+                 json_object('kind','run','status',status,
+                   'finishedAt',CASE WHEN status NOT IN ('accepted','running') THEN updated_at END,
+                   'error',CASE WHEN status IN ('failed','interrupted') THEN
+                      substr(COALESCE(json_extract(result,'$.message'),json_extract(result,'$.error')),1,600) END) AS document
+               FROM host_commands WHERE session_id=:session AND kind='agent.run'
+                 AND (created_at>=:linked_at OR command_id IN (:run,:linked_run))
+             UNION ALL
+             SELECT 'run/'||COALESCE(j.run_id,json_extract(j.document,'$.request.runId')),q.created_at,
+                 json_object('kind','run','status',q.status,
+                   'finishedAt',CASE WHEN q.status NOT IN ('queued','running') THEN q.updated_at END)
+               FROM host_queue q JOIN host_queue_jobs j USING(message_id)
+               WHERE q.session_id=:session AND (q.created_at>=:linked_at OR COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=:run)
+                 AND COALESCE(j.run_id,json_extract(j.document,'$.request.runId')) IS NOT NULL
+                 AND NOT EXISTS(SELECT 1 FROM host_commands c WHERE c.command_id=COALESCE(j.run_id,json_extract(j.document,'$.request.runId')) AND c.kind='agent.run')";
+
+pub(super) fn preserve_runs(db: &Connection, item: &Item) -> Result<(), String> {
+    let session = item.session_id.as_deref().filter(|_| item.execution_linked);
+    let (linked_at, linked_run) = linked_run_boundary(db, item, session)?;
+    db.execute(&format!(
+        "INSERT OR IGNORE INTO task_inbox_timeline(task_id,id,at,updated_at,kind,document)
+         SELECT :id,id,at,at,'run',document FROM ({RUN_ENTRIES})"
+    ), rusqlite::named_params! {
+        ":id": item.id, ":session": session, ":linked_at": linked_at,
+        ":run": item.run_id, ":linked_run": linked_run,
+    }).map_err(error)?;
+    Ok(())
+}
+
 fn read(store: &HostStore, id: &str, before: Option<Cursor>) -> Result<Page, String> {
     let first = before.is_none();
     let mut db = store.connection()?;
@@ -304,41 +334,22 @@ fn read(store: &HostStore, id: &str, before: Option<Cursor>) -> Result<Page, Str
         at: i64::MAX,
         id: String::new(),
     });
-    let mut stmt = tx.prepare(
+    let mut stmt = tx.prepare(&format!(
         "WITH entries AS (
-             SELECT id,at,document FROM task_inbox_timeline WHERE task_id=?1
+             SELECT id,at,document FROM task_inbox_timeline WHERE task_id=:id
                AND json_extract(document,'$.parentId') IS NULL
              UNION ALL
-             SELECT 'run/'||command_id,created_at,
-                 json_object('kind','run','status',status,
-                   'finishedAt',CASE WHEN status NOT IN ('accepted','running') THEN updated_at END,
-                   'error',CASE WHEN status IN ('failed','interrupted') THEN
-                      substr(COALESCE(json_extract(result,'$.message'),json_extract(result,'$.error')),1,600) END)
-               FROM host_commands WHERE session_id=?2 AND kind='agent.run'
-                 AND (created_at>=?3 OR command_id IN (?4,?8))
-             UNION ALL
-             SELECT 'run/'||COALESCE(j.run_id,json_extract(j.document,'$.request.runId')),q.created_at,
-                 json_object('kind','run','status',q.status,
-                   'finishedAt',CASE WHEN q.status NOT IN ('queued','running') THEN q.updated_at END)
-               FROM host_queue q JOIN host_queue_jobs j USING(message_id)
-               WHERE q.session_id=?2 AND (q.created_at>=?3 OR COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=?4)
-                 AND COALESCE(j.run_id,json_extract(j.document,'$.request.runId')) IS NOT NULL
-                 AND NOT EXISTS(SELECT 1 FROM host_commands c WHERE c.command_id=COALESCE(j.run_id,json_extract(j.document,'$.request.runId')) AND c.kind='agent.run')
-         ) SELECT id,at,document FROM entries WHERE (at,id)<(?5,?6) ORDER BY at DESC,id DESC LIMIT ?7",
-    ).map_err(error)?;
+             {RUN_ENTRIES}
+         ) SELECT id,at,document FROM entries WHERE (at,id)<(:at,:before_id) ORDER BY at DESC,id DESC LIMIT :limit",
+    )).map_err(error)?;
     let mut entries = Vec::new();
     let rows = stmt
         .query_map(
-            params![
-                id,
-                session,
-                linked_at,
-                item.run_id,
-                at,
-                before_id,
-                (PAGE_SIZE + 1) as i64,
-                linked_run
-            ],
+            rusqlite::named_params! {
+                ":id": id, ":session": session, ":linked_at": linked_at,
+                ":run": item.run_id, ":at": at, ":before_id": before_id,
+                ":limit": (PAGE_SIZE + 1) as i64, ":linked_run": linked_run,
+            },
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -452,8 +463,9 @@ fn reply_thread(db: &Connection, item: &Item, parent: &str) -> Result<String, St
         item.execution_linked && db.query_row(
             "SELECT EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND kind='agent.run' AND command_id=?2)
                  OR EXISTS(SELECT 1 FROM host_queue q JOIN host_queue_jobs j USING(message_id)
-                    WHERE q.session_id=?1 AND COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=?2)",
-            params![item.session_id, run], |row| row.get(0),
+                    WHERE q.session_id=?1 AND COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=?2)
+                 OR EXISTS(SELECT 1 FROM task_inbox_timeline WHERE task_id=?3 AND id=?4 AND kind='run')",
+            params![item.session_id, run, item.id, parent], |row| row.get(0),
         ).map_err(error)?
     } else {
         (parent == "recorded-progress" && item.recorded_stage.as_deref() == Some("running"))

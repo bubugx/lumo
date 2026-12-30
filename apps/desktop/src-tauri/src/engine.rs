@@ -140,6 +140,15 @@ struct HostApprovalResponse {
     allow: bool,
     answer: Option<String>,
 }
+
+pub(crate) async fn update_permissions(processes: Vec<Arc<Process>>, mode: PermissionMode) -> Result<(), String> {
+    let mut failure = None;
+    for process in processes {
+        if let Err(error) = process.set_permission(mode).await { failure.get_or_insert(error); }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
 impl Process {
     pub(crate) fn a2a_endpoint(&self) -> Result<&crate::a2a::Endpoint, String> {
         self.connection
@@ -414,7 +423,8 @@ impl Process {
             .await
     }
     pub async fn set_permission(&self, mode: PermissionMode) -> Result<(), String> {
-        *self.permission_mode.lock().await = mode;
+        let mut permission = self.permission_mode.lock().await;
+        *permission = mode;
         if mode == PermissionMode::Full {
             let pending: Vec<_> = self
                 .approvals
@@ -429,11 +439,28 @@ impl Process {
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
+            let mut failure = None;
             for id in pending {
-                self.approve(&id, true, None).await?;
+                if let Err(error) = self.resolve_approval(&id, true, None, false, true).await {
+                    failure.get_or_insert(error);
+                }
             }
+            if let Some(error) = failure { return Err(error); }
         }
         Ok(())
+    }
+
+    pub(crate) async fn register_protocol_approval(&self, id: String, record: Value, presentation: Value) {
+        // Register and publish under the same lock as a permission change. An
+        // approval cannot appear after the switch has already resolved it.
+        let permission = self.permission_mode.lock().await;
+        if *self.done.borrow() || *self.cancel.borrow() { return; }
+        self.approvals.lock().await.insert(id.clone(), record);
+        if *permission == PermissionMode::Full && presentation["question"] != true {
+            let _ = self.resolve_approval(&id, true, None, false, true).await;
+        } else {
+            self.emit("approval", presentation);
+        }
     }
     #[cfg(target_os = "macos")]
     pub async fn authorize_screen_capture(&self) -> Result<(), String> {
@@ -450,9 +477,6 @@ impl Process {
         if *self.done.borrow() || *self.cancel.borrow() {
             return Err("任务已停止".into());
         }
-        if *self.permission_mode.lock().await == PermissionMode::Full {
-            return Ok(());
-        }
         self.request_host_approval(title, input, false).await.map(|_| ())
     }
     pub async fn authorize_host_confirmation(&self, title: &str, input: Value) -> Result<(), String> {
@@ -465,20 +489,26 @@ impl Process {
         if *self.done.borrow() || *self.cancel.borrow() {return Err("任务已停止".into());}
         let id = format!("host-{}", uuid::Uuid::new_v4());
         let (tx, rx) = oneshot::channel();
-        self.host_approvals.lock().await.insert(id.clone(), tx);
-        self.approvals
-            .lock()
-            .await
-            .insert(id.clone(), json!({"method":if explicit { "lumo/confirmation" } else { "lumo/terminal" },"params":input}));
-        self.emit(
-            "approval",
-            json!({"id":id,"title":title,"input":input,"question":false}),
-        );
+        {
+            let permission = self.permission_mode.lock().await;
+            if *self.done.borrow() || *self.cancel.borrow() { return Err("任务已停止".into()); }
+            if !explicit && *permission == PermissionMode::Full { return Ok(None); }
+            self.host_approvals.lock().await.insert(id.clone(), tx);
+            self.approvals
+                .lock()
+                .await
+                .insert(id.clone(), json!({"method":if explicit { "lumo/confirmation" } else { "lumo/terminal" },"params":input}));
+            self.emit("approval", json!({"id":id,"title":title,"input":input,"question":false}));
+        }
         let mut cancel = self.cancel.subscribe();
         let mut done = self.done.subscribe();
         let response = tokio::select! {result=rx=>result.ok(), _=cancel.wait_for(|v|*v)=>None, _=done.wait_for(|v|*v)=>None};
-        self.host_approvals.lock().await.remove(&id);
-        self.approvals.lock().await.remove(&id);
+        {
+            let mut waiting = self.host_approvals.lock().await;
+            let mut approvals = self.approvals.lock().await;
+            waiting.remove(&id);
+            approvals.remove(&id);
+        }
         response.filter(|response| response.allow && !*self.done.borrow() && !*self.cancel.borrow())
             .map(|response| response.answer).ok_or_else(|| "工具操作未获授权或任务已结束".into())
     }
@@ -497,31 +527,40 @@ impl Process {
         answer: Option<String>,
         allow_screen_capture_for_run: bool,
     ) -> Result<(), String> {
-        let host_sender = {
+        self.resolve_approval(id, allow, answer, allow_screen_capture_for_run, false).await
+    }
+    async fn resolve_approval(
+        &self,
+        id: &str,
+        allow: bool,
+        answer: Option<String>,
+        allow_screen_capture_for_run: bool,
+        already_resolved_ok: bool,
+    ) -> Result<(), String> {
+        // Atomically claim the record and its host response channel. A manual
+        // answer racing an automatic sweep is allowed to win exactly once.
+        let (host_sender, record) = {
             let mut waiting = self.host_approvals.lock().await;
+            let mut approvals = self.approvals.lock().await;
             if allow && allow_screen_capture_for_run {
-                let capture = self.approvals.lock().await.get(id).is_some_and(|record|
+                let capture = approvals.get(id).is_some_and(|record|
                     record["method"] == "lumo/terminal" && record["params"]["tool"] == "computer_screenshot");
                 if !capture || !waiting.contains_key(id) || *self.done.borrow() || *self.cancel.borrow() {
                     return Err("此操作无法授权本次任务继续截图".into());
                 }
                 self.screen_capture_allowed.store(true, Ordering::Release);
             }
-            waiting.remove(id)
+            (waiting.remove(id), approvals.remove(id))
         };
         if let Some(sender) = host_sender {
-            self.approvals.lock().await.remove(id);
             let _ = sender.send(HostApprovalResponse { allow, answer });
             self.emit("approval_resolved", json!({"id":id}));
             self.emit("status", json!({"status":"thinking"}));
             return Ok(());
         }
-        let record = self
-            .approvals
-            .lock()
-            .await
-            .remove(id)
-            .ok_or("授权请求已失效")?;
+        let Some(record) = record else {
+            return if already_resolved_ok { Ok(()) } else { Err("授权请求已失效".into()) };
+        };
         let response = self.adapter.approval_response(&record, allow, answer)?;
         self.write(response).await?;
         self.emit("approval_resolved", json!({"id":id}));

@@ -2382,6 +2382,55 @@ async fn running_permission_switch_resolves_tools_but_never_answers_questions() 
 }
 
 #[tokio::test]
+async fn manual_approval_racing_full_access_resolves_every_remaining_tool_once() {
+    for protocol in ["codex", "claude", "acp", "zcode"] {
+        let (p, mut rx) = configured_peer(protocol, "permission-switch", None, PermissionMode::Ask, None).await;
+        let native_id = loop {
+            let event = timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+            if event.kind == "approval" { break event.data["id"].as_str().unwrap().to_owned(); }
+        };
+        let operations: Vec<_> = ["Manual", "Remaining"].into_iter().map(|title| {
+            let p = p.clone();
+            tokio::spawn(async move { p.authorize_host_operation(title, json!({"tool":"fixture"})).await })
+        }).collect();
+        let mut manual_id = None;
+        let mut remaining_id = None;
+        while manual_id.is_none() || remaining_id.is_none() {
+            let event = timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+            if event.kind == "approval" {
+                let id = event.data["id"].as_str().unwrap().to_owned();
+                match event.data["title"].as_str() {
+                    Some("Manual") => manual_id = Some(id),
+                    Some("Remaining") => remaining_id = Some(id),
+                    _ => panic!("unexpected approval: {event:?}"),
+                }
+            }
+        }
+        let manual_id = manual_id.unwrap();
+        let remaining_id = remaining_id.unwrap();
+        // Queue both real operations behind the response-channel lock. The
+        // permission sweep observes the pending record before the manual answer wins it.
+        let gate = p.host_approvals.lock().await;
+        let mut manual = Box::pin(p.approve(&manual_id, true, None));
+        assert!(futures_util::poll!(manual.as_mut()).is_pending());
+        let mut switching = Box::pin(p.set_permission(PermissionMode::Full));
+        assert!(futures_util::poll!(switching.as_mut()).is_pending());
+        drop(gate);
+        let (manual_result, switch_result) = timeout(Duration::from_secs(5), async { tokio::join!(manual, switching) }).await.unwrap();
+        manual_result.unwrap();
+        switch_result.unwrap();
+        for operation in operations { timeout(Duration::from_secs(5), operation).await.unwrap().unwrap().unwrap(); }
+        assert!(p.approvals.lock().await.is_empty());
+        p.write(json!({"fixture":"permission-switched"})).await.unwrap();
+        let events = collect(&p, rx, true).await;
+        for id in [native_id, manual_id, remaining_id] {
+            assert_eq!(events.iter().filter(|e| e.kind == "approval_resolved" && e.data["id"] == id).count(), 1, "{protocol} {id}");
+        }
+        assert_eq!(events.last().unwrap().data["status"], "completed", "{protocol}");
+    }
+}
+
+#[tokio::test]
 async fn logged_out_cursor_model_discovery_returns_login_hint_without_authenticating() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let fixture = root.join("tests/fixtures/agent.py");

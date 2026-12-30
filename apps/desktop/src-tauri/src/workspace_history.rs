@@ -55,6 +55,9 @@ struct DeltaBase {
 
 impl DeltaBase {
     fn matches(&self, path: &Path) -> Result<bool, String> {
+        if self.digest.is_empty() {
+            return path.try_exists().map(|exists| !exists).map_err(failure);
+        }
         #[cfg(unix)]
         if let Some(before) = self.stamp.as_ref() {
             if stamp(path).as_ref() == Some(before) {
@@ -321,11 +324,12 @@ pub(crate) fn verified_index(file: &Path) -> Option<Value> {
 // Externally edited metadata can still be loaded, but requires a full save.
 pub(crate) fn load_index(
     file: &Path,
+    raw: &[u8],
     snapshot: &mut Value,
-    pages: Option<&mut StartupPages>,
+    mut pages: Option<&mut StartupPages>,
 ) -> Result<Option<String>, String> {
     if snapshot["version"] != 2 {
-        return Ok(None);
+        return Ok(Some(format!("raw:{}", digest(raw))));
     }
     let id = snapshot
         .as_object_mut()
@@ -335,9 +339,12 @@ pub(crate) fn load_index(
     let matches = id == digest(&serde_json::to_vec(snapshot).map_err(failure)?);
     snapshot["_historyGeneration"] = id.clone();
     let before = sidecar(file);
-    hydrate_inner(file, snapshot, None, pages)?;
+    hydrate_inner(file, snapshot, None, pages.as_deref_mut())?;
     if !matches {
-        return Ok(None);
+        // Old or externally edited headers may be readable despite a stale
+        // semantic generation. Guard a full rewrite by the exact file bytes.
+        if let Some(pages) = pages.as_deref_mut() { *pages = StartupPages::default(); }
+        return Ok(Some(format!("raw:{}", digest(raw))));
     }
     let generation = id.as_str().ok_or(INVALID)?.to_owned();
     if before == sidecar(file) {
@@ -410,7 +417,15 @@ fn apply_delta(
     delta: &Delta,
     pages: &mut HashMap<String, Vec<u8>>,
 ) -> Result<DeltaBase, String> {
-    let mut handle = File::open(file).map_err(failure)?;
+    let full = delta.reuse.is_empty() && delta.histories.is_empty() && delta.prefixes.is_empty();
+    let mut handle = match File::open(file) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if delta.base != "missing" || !full { return Err(STALE.into()); }
+            return Ok(DeltaBase { digest: String::new(), #[cfg(unix)] stamp: None });
+        }
+        Err(error) => return Err(failure(error)),
+    };
     #[cfg(unix)]
     let before = handle.metadata().ok().as_ref().and_then(stamp_metadata);
     let mut raw = Vec::new();
@@ -420,14 +435,15 @@ fn apply_delta(
         handle.metadata().ok().as_ref().and_then(stamp_metadata).as_ref() == Some(value)
     });
     let mut previous: Value = serde_json::from_slice(&raw).map_err(failure)?;
-    if previous["version"] != 2 || previous["_historyGeneration"] != delta.base {
-        return Err(STALE.into());
-    }
-    previous
-        .as_object_mut()
-        .unwrap()
-        .remove("_historyGeneration");
-    if digest(&serde_json::to_vec(&previous).map_err(failure)?) != delta.base {
+    let matches = if delta.base.starts_with("raw:") {
+        full && matches!(previous["version"].as_u64(), Some(1 | 2)) && format!("raw:{}", digest(&raw)) == delta.base
+    } else if previous["version"] == 2 && previous["_historyGeneration"] == delta.base {
+        previous.as_object_mut().unwrap().remove("_historyGeneration");
+        digest(&serde_json::to_vec(&previous).map_err(failure)?) == delta.base
+    } else {
+        false
+    };
+    if !matches {
         return Err(STALE.into());
     }
     let mut prefixed = HashSet::new();
@@ -609,8 +625,7 @@ pub(crate) fn prepare(file: &Path, snapshot: &Value) -> Result<Prepared, String>
         .transpose()?;
     let hashes = referenced(&index, delta.is_some())?;
     let mut pin = None;
-    let mut generation = None;
-    if !hashes.is_empty() {
+    let generation = if !hashes.is_empty() {
         fs::create_dir_all(file.parent().ok_or(INVALID)?).map_err(failure)?;
         let guard = private_file(&file.with_file_name("workspace-history.lock"))?;
         guard.lock_shared().map_err(failure)?;
@@ -664,8 +679,17 @@ pub(crate) fn prepare(file: &Path, snapshot: &Value) -> Result<Prepared, String>
             };
             *saved = stamp.map(|stamp| (stamp, id.clone()));
         }
-        generation = Some(id);
-    }
+        Some(id)
+    } else {
+        // Small, inline-only workspaces also need a generation guard. Match
+        // the bytes written by storage_files::prepare_save.
+        let bytes = if file.file_name().is_some_and(|name| name == "workspace.json") {
+            serde_json::to_vec(&index)
+        } else {
+            serde_json::to_vec_pretty(&index)
+        }.map_err(failure)?;
+        Some(format!("raw:{}", digest(&bytes)))
+    };
     // apply_delta validated the base contents above. If the resulting
     // generation is identical, commit only needs to recheck that base.
     // This avoids staging and syncing the whole index for a redundant save.
@@ -692,7 +716,8 @@ impl Prepared {
             if !base.matches(file)? {
                 return Err("保存期间会话发生变化，请同步后重试".into());
             }
-        } else if self.generation.is_some() {
+        }
+        if self._pin.is_some() {
             preserve_legacy(file)?;
         }
         if let Some(staged) = self.staged {
@@ -749,7 +774,14 @@ fn preserve_legacy(file: &Path) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn save(file: &Path, snapshot: &Value) -> Result<(), String> {
-    prepare(file, snapshot)?.commit(file, snapshot).map(|_| ())
+    save_with_generation(file, snapshot).map(|_| ())
+}
+
+pub(crate) fn save_with_generation(file: &Path, snapshot: &Value) -> Result<Option<String>, String> {
+    let prepared = prepare(file, snapshot)?;
+    let generation = prepared.generation.clone();
+    prepared.commit(file, snapshot)?;
+    Ok(generation)
 }
 
 // Scan potentially large recovery copies without blocking new saves. Once we

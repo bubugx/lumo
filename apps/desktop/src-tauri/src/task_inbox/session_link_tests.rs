@@ -293,3 +293,38 @@ fn session_links_reject_missing_archived_team_assigned_or_started_targets_atomic
         .session_id
         .is_none());
 }
+
+#[test]
+fn deleted_linked_chat_can_resume_in_its_original_directory() {
+    let (dir, store) = store();
+    let (file, mut snapshot) = snapshot_with_session(&dir, &store);
+    let cwd = dir.path().join("previous-chat-work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(cwd.join("existing.txt"), "work in progress").unwrap();
+    snapshot["sessions"][0]["directory"] = json!(cwd);
+    crate::storage::save(&file, &snapshot).unwrap();
+    let pending = submit(&store, ready_proposal("missing-linked-chat"), source()).unwrap();
+    let linked = link(&store, &snapshot, &pending, "link-before-deletion", "existing-chat").unwrap();
+
+    // Archiving a conversation is not deletion and does not create a new one.
+    snapshot["sessions"][0]["archivedAt"] = json!(host_store::now());
+    crate::storage::save(&file, &snapshot).unwrap();
+    assert!(reconcile_execution_sessions(&store, &snapshot).unwrap().is_empty());
+    assert!(dispatch::start(&store, &file, &linked.id, linked.revision, linked.draft.clone(), |_| unreachable!()).is_err());
+
+    snapshot["sessions"] = json!([]);
+    crate::host_snapshot::save(&file, &store, &mut snapshot).unwrap();
+    reconcile_execution_sessions(&store, &snapshot).unwrap();
+    let missing = get_on(&store.connection().unwrap(), &linked.id).unwrap();
+    assert!(missing.execution_session_missing);
+    assert_eq!(missing.stage.as_deref(), Some("ready"));
+    let (started, _) = dispatch::start(&store, &file, &missing.id, missing.revision, missing.draft.clone(), |_| unreachable!()).unwrap();
+    assert_ne!(started.session_id, linked.session_id);
+    assert_eq!(started.draft.permission_mode, "full");
+    assert!(started.management.workspace.is_none());
+    let db = store.connection().unwrap();
+    let raw: String = db.query_row("SELECT document FROM host_queue_jobs WHERE COALESCE(run_id,json_extract(document,'$.request.runId'))=?1", [started.run_id], |row| row.get(0)).unwrap();
+    let job: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(job["request"]["cwd"], json!(dunce::canonicalize(&cwd).unwrap().to_string_lossy()));
+    assert_eq!(std::fs::read_to_string(cwd.join("existing.txt")).unwrap(), "work in progress");
+}

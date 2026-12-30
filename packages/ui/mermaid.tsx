@@ -1,20 +1,48 @@
 import { uiText, useUiLocale } from "./locale.ts";
-import { useEffect, useId, useState } from "react";
-import { Check, Code2, Copy, Workflow } from "lucide-react";
+import { useEffect, useId, useRef, useState, type ComponentType } from "react";
+import { Check, Code2, Copy, Maximize2, Workflow } from "lucide-react";
 import { Button } from "./index";
 import { mermaidTheme } from "./mermaid-theme";
+import { MermaidPreview, type MermaidPreviewProps } from "./mermaid-preview";
+import "./mermaid-preview.css";
 
 let renderer: Promise<(typeof import("mermaid"))["default"]> | undefined;
 export { isMermaid } from "@lumo/protocol/mermaid";
-export function MermaidDiagram({ source }: { source: string }) {
+export { MermaidPreview, type MermaidPreviewProps } from "./mermaid-preview";
+export function MermaidDiagram({
+  source,
+  Preview = MermaidPreview,
+}: {
+  source: string;
+  Preview?: ComponentType<MermaidPreviewProps>;
+}) {
   useUiLocale();
   const id = useId().replace(/[^a-z0-9]/gi, "");
+  const openButton = useRef<HTMLButtonElement>(null);
+  const diagram = useRef<HTMLDivElement>(null);
   const [svg, setSvg] = useState("");
+  const [preview, setPreview] = useState<{
+    source: string;
+    width: number;
+    height: number;
+    inlineHeight: number;
+  }>();
   const [error, setError] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [copiedSource, setCopiedSource] = useState<string>();
   const [copyError, setCopyError] = useState(false);
   const copied = copiedSource === source;
+  const expanded = preview?.source === source ? preview : undefined;
+  const visible = svg && !showSource;
+  function openPreview() {
+    const container = diagram.current;
+    const vector = container?.querySelector("svg");
+    if (!container || !vector) return;
+    const { width, height } = vector.viewBox.baseVal;
+    if (!width || !height) return;
+    openButton.current?.focus({ preventScroll: true });
+    setPreview({ source, width, height, inlineHeight: container.offsetHeight });
+  }
   useEffect(() => {
     if (copiedSource === undefined) return;
     const timer = setTimeout(() => setCopiedSource(undefined), 2000);
@@ -32,6 +60,7 @@ export function MermaidDiagram({ source }: { source: string }) {
   useEffect(() => {
     let alive = true;
     setSvg("");
+    setPreview(undefined);
     setError(false);
     setCopyError(false);
     const timer = setTimeout(() => {
@@ -88,6 +117,19 @@ export function MermaidDiagram({ source }: { source: string }) {
       }}
     >
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 4, padding: "6px 8px" }}>
+        {visible && (
+          <Button
+            ref={openButton}
+            type="button"
+            aria-haspopup="dialog"
+            aria-label={uiText("全屏查看流程图", "View diagram full screen")}
+            title={uiText("全屏查看流程图", "View diagram full screen")}
+            onClick={openPreview}
+            style={{ padding: 6 }}
+          >
+            <Maximize2 size={14} aria-hidden="true" />
+          </Button>
+        )}
         <Button
           type="button"
           aria-label={
@@ -133,18 +175,33 @@ export function MermaidDiagram({ source }: { source: string }) {
           {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
         </Button>
       </div>
-      {svg && !showSource ? (
-        <div
-          role="img"
-          aria-label={uiText("Mermaid 流程图", "Mermaid diagram")}
-          style={{
-            overflow: "auto",
-            textAlign: "center",
-            maxHeight: 640,
-            padding: 16,
-          }}
-          dangerouslySetInnerHTML={{ __html: svg }}
-        />
+      {visible ? (
+        expanded ? (
+          <>
+            <div aria-hidden="true" style={{ height: expanded.inlineHeight }} />
+            <Preview
+              svg={svg}
+              width={expanded.width}
+              height={expanded.height}
+              onClose={() => setPreview(undefined)}
+            />
+          </>
+        ) : (
+          <div
+            ref={diagram}
+            role="img"
+            aria-label={uiText("Mermaid 流程图", "Mermaid diagram")}
+            style={{
+              overflow: "auto",
+              textAlign: "center",
+              maxHeight: 640,
+              padding: 16,
+              cursor: "zoom-in",
+            }}
+            onClick={openPreview}
+            dangerouslySetInnerHTML={{ __html: svg }}
+          />
+        )
       ) : (
         <pre
           aria-label={uiText("流程图源码", "Diagram source")}

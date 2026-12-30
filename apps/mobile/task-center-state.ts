@@ -65,4 +65,7 @@ export const taskCanStart = (item: TaskInboxItem) =>
   !taskArchived(item) &&
   !item.controlPending &&
   !item.recordedStage &&
-  ["clarify", "ready"].includes(taskInboxStage(item));
+  (["clarify", "ready"].includes(taskInboxStage(item)) ||
+    (!!item.executionLinked &&
+      !!item.executionSessionMissing &&
+      ["review", "done"].includes(taskInboxStage(item))));

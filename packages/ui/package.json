@@ -17,6 +17,7 @@
     "./visual-annotation": "./visual-annotation.tsx",
     "./select": "./select.tsx",
     "./dialog": "./dialog.tsx",
+    "./preview-header": "./preview-header.tsx",
     "./tooltip": "./tooltip.tsx",
     "./motion": "./motion.ts",
     "./rich-editor": "./rich-editor.tsx",

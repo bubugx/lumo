@@ -7,12 +7,14 @@ export function Modal({
   title,
   onClose,
   children,
+  header,
   initialFocus,
   className = "",
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  header?: ReactNode;
   initialFocus?: string;
   className?: string;
 }) {
@@ -34,6 +36,7 @@ export function Modal({
     <dialog
       ref={dialog}
       className={`lumo-dialog ${className}`}
+      role="dialog"
       aria-label={title}
       onCancel={(event) => {
         event.preventDefault();
@@ -41,17 +44,19 @@ export function Modal({
       }}
     >
       <div className="lumo-dialog-body">
-        <header>
-          <h2>{title}</h2>
-          <button
-            type="button"
-            className="lumo-button lumo-dialog-close"
-            aria-label={uiText("关闭窗口", "Close dialog")}
-            onClick={() => close.current()}
-          >
-            <X size={16} aria-hidden="true" />
-          </button>
-        </header>
+        {header ?? (
+          <header>
+            <h2>{title}</h2>
+            <button
+              type="button"
+              className="lumo-button lumo-dialog-close"
+              aria-label={uiText("关闭窗口", "Close dialog")}
+              onClick={() => close.current()}
+            >
+              <X size={16} aria-hidden="true" />
+            </button>
+          </header>
+        )}
         {children}
       </div>
     </dialog>

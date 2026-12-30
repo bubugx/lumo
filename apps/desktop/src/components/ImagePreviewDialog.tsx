@@ -1,6 +1,7 @@
 import { t as translate } from "../lib/i18n";
 import { useConversationSource } from "../lib/conversation-source";
 import { MessageFeedback } from "@lumo/ui";
+import { PreviewHeader } from "@lumo/ui/preview-header";
 import { ToolIconButton } from "./Tooltip";
 import {
   useEffect,
@@ -23,15 +24,12 @@ import {
   Eraser,
   ExternalLink,
   MessageSquarePlus,
-  Minus,
   Pencil,
-  Plus,
   Redo2,
   Scaling,
   Trash2,
   Undo2,
   WandSparkles,
-  X,
 } from "lucide-react";
 import { useOverlayScope } from "../lib/overlay-scope";
 import { call, desktop, errorText } from "../lib/bridge";
@@ -636,90 +634,59 @@ function ImageViewer({
         }
       }}
     >
-      <header className="image-viewer-header">
-        <div className="image-viewer-title">
-          <Dialog.Title>{name}</Dialog.Title>
-          {navigation && (
-            <span className="image-viewer-position" role="status" aria-live="polite">
-              {navigation.index + 1} / {navigation.total}
-            </span>
-          )}
-        </div>
-        <div
-          className="image-viewer-actions"
-          role="group"
-          aria-label={translate("图片操作", "Picture Operations")}
-        >
+      <PreviewHeader
+        title={<Dialog.Title>{name}</Dialog.Title>}
+        position={navigation && `${navigation.index + 1} / ${navigation.total}`}
+        scale={scale}
+        minScale={scales[0]}
+        maxScale={scales.at(-1)!}
+        labels={{
+          actions: translate("图片操作", "Picture Operations"),
+          zoomOut: translate("缩小图片", "Zoom Out Pictures"),
+          zoomIn: translate("放大图片", "Zoom In Pictures"),
+          close: translate("关闭图片预览", "Close image preview"),
+        }}
+        onZoom={zoomStep}
+        onFit={() => zoom(1)}
+        onClose={onClose}
+        closeDisabled={busy}
+      >
+        {openInSystem && (
           <ToolIconButton
-            className="icon-button"
-            tooltip={translate("缩小图片", "Zoom Out Pictures")}
-            disabled={scale <= scales[0]}
-            onClick={() => zoomStep(-1)}
-          >
-            <Minus size={16} aria-hidden="true" />
-          </ToolIconButton>
-          <ToolIconButton
-            className="image-viewer-fit"
-            tooltip={translate("适合窗口", "Fit Window")}
-            onClick={() => zoom(1)}
-          >
-            {Math.abs(scale - 1) > 0.001
-              ? `${Math.round(scale * 100)}%`
-              : translate("适合窗口", "Fit Window")}
-          </ToolIconButton>
-          <ToolIconButton
-            className="icon-button"
-            tooltip={translate("放大图片", "Zoom In Pictures")}
-            disabled={scale >= scales.at(-1)!}
-            onClick={() => zoomStep(1)}
-          >
-            <Plus size={16} aria-hidden="true" />
-          </ToolIconButton>
-          {openInSystem && (
-            <ToolIconButton
-              className="image-viewer-open"
-              tooltip={translate(
-                "在系统图片查看器中打开原图",
-                "Open the original image in the System Picture Viewer",
-              )}
-              disabled={busy}
-              onClick={() => void run(openInSystem)}
-            >
-              <ExternalLink size={16} aria-hidden="true" />
-              <span>{translate("系统打开", "System Open")}</span>
-            </ToolIconButton>
-          )}
-          <ToolIconButton
-            className="icon-button"
-            tooltip={translate("复制图片", "Copy Pictures")}
-            disabled={busy || !image || tool === "draw"}
-            onClick={() =>
-              void run(async () => {
-                await copyImage(readPng);
-                useHub.getState().notify(translate("图片已复制", "Image copied"));
-              })
-            }
-          >
-            <Copy size={16} aria-hidden="true" />
-          </ToolIconButton>
-          <ToolIconButton
-            className="icon-button"
-            tooltip={translate("导出 PNG 副本", "Export PNG Copy")}
-            disabled={busy || !image || tool === "draw"}
-            onClick={() => output(false)}
-          >
-            <Download size={16} aria-hidden="true" />
-          </ToolIconButton>
-          <ToolIconButton
-            className="icon-button"
-            tooltip={translate("关闭图片预览", "Close image preview")}
+            className="image-viewer-open"
+            tooltip={translate(
+              "在系统图片查看器中打开原图",
+              "Open the original image in the System Picture Viewer",
+            )}
             disabled={busy}
-            onClick={onClose}
+            onClick={() => void run(openInSystem)}
           >
-            <X size={18} aria-hidden="true" />
+            <ExternalLink size={16} aria-hidden="true" />
+            <span>{translate("系统打开", "System Open")}</span>
           </ToolIconButton>
-        </div>
-      </header>
+        )}
+        <ToolIconButton
+          className="icon-button"
+          tooltip={translate("复制图片", "Copy Pictures")}
+          disabled={busy || !image || tool === "draw"}
+          onClick={() =>
+            void run(async () => {
+              await copyImage(readPng);
+              useHub.getState().notify(translate("图片已复制", "Image copied"));
+            })
+          }
+        >
+          <Copy size={16} aria-hidden="true" />
+        </ToolIconButton>
+        <ToolIconButton
+          className="icon-button"
+          tooltip={translate("导出 PNG 副本", "Export PNG Copy")}
+          disabled={busy || !image || tool === "draw"}
+          onClick={() => output(false)}
+        >
+          <Download size={16} aria-hidden="true" />
+        </ToolIconButton>
+      </PreviewHeader>
       <div
         className="image-viewer-surface"
         onClick={(event) => {

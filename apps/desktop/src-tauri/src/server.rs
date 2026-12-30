@@ -788,6 +788,88 @@ mod task_defaults_tests {
     use crate::task_inbox::{self, automation, defaults};
 
     #[tokio::test]
+    async fn deleted_task_chat_recovers_with_a_real_executor_and_keeps_timeline() {
+        use std::time::Duration;
+        use tokio::time::{sleep, timeout};
+
+        let root = crate::data_paths::scratch(&format!("task-chat-recovery-{}", uuid::Uuid::new_v4())).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agent.py");
+        let file = root.path().join("workspace.json");
+        crate::storage::save(&file, &json!({
+            "version":1,"hostEventCursor":0,"sessions":[],"profiles":[],"roles":[],
+            "agents":[{"id":"fixture","name":"Fixture","command":"python3","protocol":"codex",
+                "args":[fixture,"codex","ok"]}],"workspaces":[],"resources":[],"plugins":[]
+        })).unwrap();
+        let server = Arc::new(Server::open(root.path()).unwrap());
+        let task = task_inbox::task_inbox_submit(server.clone(), serde_json::from_value(json!({
+            "idempotencyKey":"recover","draft":{"title":"Recover existing task","instruction":"Deliver a short result",
+                "agentId":"fixture","permissionMode":"full","automation":{"roleMode":"direct"}}
+        })).unwrap()).await.unwrap();
+        let first = task_inbox::task_inbox_start(server.clone(), task.id.clone(), task.revision, task.draft.clone())
+            .await.unwrap();
+        let wait_for_review = || {
+            let server = server.clone();
+            let id = task.id.clone();
+            async move {
+                timeout(Duration::from_secs(15), async {
+                    loop {
+                        let item = task_inbox::task_inbox_get(server.clone(), id.clone(), None).await.unwrap();
+                        if item.stage.as_deref() == Some("review") { break item; }
+                        assert_ne!(item.execution_status.as_deref(), Some("error"));
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                }).await.expect("the executor completed the task")
+            }
+        };
+        let review = wait_for_review().await;
+        let parent = format!("run/{}", first.run_id.as_deref().unwrap());
+        let note = |id: &str, text: &str| serde_json::from_value(json!({
+            "id":id,"text":text,"parentId":parent
+        })).unwrap();
+        let comment = uuid::Uuid::new_v4().to_string();
+        task_inbox::timeline::task_inbox_note_save(server.clone(), task.id.clone(), note(&comment, "Original run comment"))
+            .await.unwrap();
+        let work = review.management.workspace.as_ref().unwrap();
+        let preserved_file = Path::new(&work.path).join("retained.txt");
+        std::fs::write(&preserved_file, "retained").unwrap();
+        let delete = json!({"sessionId":first.session_id,"action":"delete"});
+        let db = server.store.connection().unwrap();
+        db.execute("INSERT INTO host_queue(message_id,session_id,revision,status,message,created_at,updated_at)
+            VALUES('waiting-fixture',?1,0,'queued','{}',0,0)", [&first.session_id]).unwrap();
+        let busy = crate::server_remote::workbench::manage_session(&server, delete.clone()).await;
+        assert!(busy.unwrap_err().contains("请先停止任务"));
+        db.execute("DELETE FROM host_queue WHERE message_id='waiting-fixture'", []).unwrap();
+        crate::server_remote::workbench::manage_session(&server, delete).await.unwrap();
+        let missing = task_inbox::task_inbox_get(server.clone(), task.id.clone(), None).await.unwrap();
+        assert!(missing.execution_session_missing);
+        assert_eq!(missing.stage.as_deref(), Some("review"));
+        let (one, two) = tokio::join!(
+            task_inbox::task_inbox_start(server.clone(), task.id.clone(), missing.revision, missing.draft.clone()),
+            task_inbox::task_inbox_start(server.clone(), task.id.clone(), missing.revision, missing.draft.clone())
+        );
+        let recovered = one.unwrap();
+        assert_eq!(two.unwrap().run_id, recovered.run_id);
+        assert_ne!(recovered.session_id, first.session_id);
+        assert!(!recovered.execution_session_missing);
+        let delivered = wait_for_review().await;
+        assert_eq!(delivered.run_id, recovered.run_id);
+        assert_eq!(delivered.management.workspace.as_ref().unwrap().path, work.path);
+        assert_eq!(std::fs::read_to_string(preserved_file).unwrap(), "retained");
+        assert_eq!(server.store.execution_result(delivered.run_id.as_deref().unwrap()).unwrap().unwrap().status, "succeeded");
+
+        let later = uuid::Uuid::new_v4().to_string();
+        task_inbox::timeline::task_inbox_note_save(server.clone(), task.id.clone(), note(&later, "Reply after recovery"))
+            .await.unwrap();
+        let history = serde_json::to_value(task_inbox::timeline::task_inbox_timeline(server.clone(), task.id.clone(), None)
+            .await.unwrap()).unwrap();
+        assert!(history["entries"].as_array().unwrap().iter().any(|entry| entry["id"] == parent));
+        let new_run = format!("run/{}", delivered.run_id.as_deref().unwrap());
+        assert!(history["entries"].as_array().unwrap().iter().any(|entry| entry["id"] == new_run));
+        assert!(history["replies"].as_array().unwrap().iter().any(|entry| entry["id"] == format!("note/{comment}")));
+        assert!(history["replies"].as_array().unwrap().iter().any(|entry| entry["id"] == format!("note/{later}")));
+    }
+
+    #[tokio::test]
     async fn task_executes_before_background_role_match_and_uses_the_match_on_rework() {
         use std::time::Duration;
         use tokio::time::{sleep, timeout};

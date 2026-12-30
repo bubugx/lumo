@@ -237,7 +237,7 @@ describe("scheduled notifications", () => {
     });
     expect(fixture.state.notify).toHaveBeenCalledWith(expect.stringContaining("未全部送达"));
   });
-  it("persist failure prevents external sending, and does not turn task completion into failure", async () => {
+  it("waits for a durable run before sending and retries a failed save", async () => {
     fixture.state.schedules = [
       plan({
         runs: [
@@ -251,11 +251,92 @@ describe("scheduled notifications", () => {
         ],
       }),
     ];
-    fixture.state.save.mockRejectedValue(new Error("disk full"));
+    fixture.state.save.mockRejectedValueOnce(new Error("disk full"));
     await flushScheduledNotifications();
     expect(fixture.call).not.toHaveBeenCalled();
     expect(record().status).toBe("completed");
     expect(record().notification?.detail).toContain("disk full");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30_001);
+    try {
+      await flushScheduledNotifications();
+      expect(fixture.call).toHaveBeenCalledTimes(1);
+      expect(record().notification?.state).toBe("sent");
+      expect(record().notification?.detail).toBeUndefined();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  it("keeps a terminal notification receipt recovered while saving a sending intent", async () => {
+    fixture.state.schedules = [
+      plan({
+        runs: [
+          {
+            id: "receipt-recovered",
+            sessionId: "s",
+            started: 1,
+            status: "completed",
+            notification: { channelIds: [], state: "sending" },
+          },
+        ],
+      }),
+    ];
+    const receipt = {
+      channelIds: [],
+      state: "sent",
+      receipts: [{ channelId: "system", name: "System", status: "sent", at: 2 }],
+    };
+    fixture.state.save.mockImplementationOnce(async () => {
+      fixture.state.schedules = [{ ...current(), runs: [{ ...record(), notification: receipt }] }];
+    });
+    fixture.call.mockRejectedValue(new Error("IPC unavailable"));
+
+    await flushScheduledNotifications();
+
+    expect(fixture.call).not.toHaveBeenCalled();
+    expect(record().notification).toEqual(receipt);
+    expect(fixture.state.notify).not.toHaveBeenCalled();
+  });
+  it("retries a failed receipt save without sending again or repeating the notice", async () => {
+    fixture.state.schedules = [
+      plan({
+        runs: [
+          {
+            id: "receipt-conflict",
+            sessionId: "s",
+            started: 1,
+            status: "completed",
+            notification: { channelIds: [], state: "pending" },
+          },
+        ],
+      }),
+    ];
+    const conflict = new Error("会话已由其他操作更新，请重新载入后重试，原数据未被覆盖");
+    fixture.state.save
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(conflict)
+      .mockRejectedValueOnce(conflict);
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      await flushScheduledNotifications();
+      expect(record().notification).toMatchObject({
+        state: "sent",
+        receipts: [{ status: "sent" }],
+      });
+      await flushScheduledNotifications();
+      expect(fixture.state.save).toHaveBeenCalledTimes(2);
+      for (let i = 0; i < 2; i++) {
+        now += 30_001;
+        await flushScheduledNotifications();
+      }
+      expect(fixture.state.save).toHaveBeenCalledTimes(4);
+      expect(fixture.state.notify).toHaveBeenCalledTimes(1);
+      expect(fixture.call).toHaveBeenCalledTimes(1);
+      await flushScheduledNotifications();
+      expect(fixture.state.save).toHaveBeenCalledTimes(4);
+    } finally {
+      clock.mockRestore();
+    }
   });
   it("unconfirmed IPC is visible and never automatically retried", async () => {
     fixture.call.mockRejectedValue(new Error("IPC unavailable"));

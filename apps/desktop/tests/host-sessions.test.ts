@@ -202,3 +202,47 @@ it("replays project and role edits while preserving conversation content", () =>
   expect(next.workspaces?.find(({ id }) => id === "added")?.name).toBe("项目");
   expect(projectHostSessions(next, changed).sessions).toBe(next.sessions);
 });
+
+it("projects host session settings without blocking the event cursor or replacing history", () => {
+  const { snapshot, event } = fixture();
+  const settings = {
+    name: "执行会话",
+    renamed: true,
+    archivedAt: null,
+    pinnedAt: 123,
+    agentId: "cursor",
+    profileId: "",
+    nativeModel: "fixture-model",
+    providerInstanceId: null,
+    reasoningEffort: "high",
+    permissionMode: "full",
+    mode: "single",
+    roleIds: [],
+    execution: null,
+  };
+  event.data.mutation = {
+    create: [],
+    invalidateNative: ["source"],
+    changes: [{ collection: "sessions", id: "source", value: settings }],
+  };
+  const projected = projectHostSessions(snapshot, event);
+  expect(projected.sessions[0]).toMatchObject({
+    ...settings,
+    archivedAt: undefined,
+    nativeIds: {},
+  });
+  expect(projected.sessions[0].messages).toBe(snapshot.sessions[0].messages);
+  expect(projected.sessions[1]).toBe(snapshot.sessions[1]);
+  expect(projected.hostEventCursor).toBe(event.sequence);
+  expect(projected.hostSessionRevision).toBe(1);
+  expect(projectHostSessions(projected, event).sessions).toBe(projected.sessions);
+
+  for (const value of [{ messages: [] }, { id: "another" }, { nativeIds: {} }]) {
+    event.data.mutation = {
+      create: [],
+      invalidateNative: [],
+      changes: [{ collection: "sessions", id: "source", value }],
+    };
+    expect(() => projectHostSessions(snapshot, event)).toThrow("宿主会话元数据无效");
+  }
+});

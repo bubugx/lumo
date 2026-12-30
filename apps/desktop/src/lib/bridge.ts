@@ -35,7 +35,7 @@ export async function call<T>(command: string, args?: Record<string, unknown>): 
     try {
       const value =
         command === "load_state"
-          ? await workspaceTransfer.load(() => loadWorkspaceSnapshot<T>(args))
+          ? await loadWorkspaceWithBase<T>(args)
           : command === "archive_transcript_message"
             ? await invoke<T>(command, await encodeSnapshot(args?.message))
             : command === "save_state"
@@ -98,6 +98,14 @@ function loadWorkspaceSnapshot<T>(args?: Record<string, unknown>): Promise<T> {
     onPreview: preview,
     gzip: typeof DecompressionStream === "function",
   }).then(decodeWorkspaceSnapshot<T>);
+}
+
+function loadWorkspaceWithBase<T>(args?: Record<string, unknown>) {
+  const { reconcile, ...request } = args || {};
+  return workspaceTransfer.load(
+    () => loadWorkspaceSnapshot<T>(request),
+    typeof reconcile === "function" ? (reconcile as (value: T) => void) : undefined,
+  );
 }
 
 const workspaceTransfer = createSnapshotTransfer(async (snapshot) => {

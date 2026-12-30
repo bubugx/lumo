@@ -55,11 +55,16 @@ if (
   (!isDeepStrictEqual(existing.artifacts, release.artifacts) || existing.notes !== release.notes)
 )
   throw new Error("An existing release with different content cannot be overwritten");
+if (existing?.status === "withdrawn")
+  throw new Error("This version was withdrawn; republish it in the admin console");
 const record = existing || (await request("/v1/admin/client-releases", release)).release;
 await request(`/v1/admin/client-releases/${record.id}/status`, { status: "published" });
+const channel = release.version.endsWith("-beta") ? "?channel=beta" : "";
 for (const artifact of release.artifacts) {
   const [os, arch] = artifact.target.split("-");
-  const response = await fetch(`${origin}/v1/client-updates/${os}/${arch}/0.1.2`);
+  const response = await fetch(`${origin}/v1/client-updates/${os}/${arch}/0.0.0${channel}`);
+  if (response.status !== 200)
+    throw new Error("Published update is unavailable: " + artifact.target);
   const feed = await response.json();
   if (
     feed.version !== release.version ||
@@ -67,6 +72,6 @@ for (const artifact of release.artifacts) {
     feed.url !== artifact.url
   )
     throw new Error("Published update feed did not match " + artifact.target);
-  console.log(`PASS update detection from 0.1.2 to ${feed.version}: ${artifact.target}`);
+  console.log(`PASS update detection for ${feed.version}: ${artifact.target}`);
 }
 console.log(`Published signed client update ${release.version}`);

@@ -19,17 +19,37 @@ beforeEach(() => {
   useClientUpdates.setState({
     status: { phase: "idle", currentVersion: "0.1.0", downloaded: 0 },
     opened: false,
+    includeBeta: false,
   });
 });
 describe("client update workflow", () => {
   it("startup check prompts for available release without downloading or installing", async () => {
     vi.mocked(call).mockResolvedValueOnce(available);
     await useClientUpdates.getState().check();
-    expect(call).toHaveBeenCalledExactlyOnceWith("client_update_check");
+    expect(call).toHaveBeenCalledExactlyOnceWith("client_update_check", { includeBeta: false });
     expect(useClientUpdates.getState().opened).toBe(true);
     useClientUpdates.getState().close();
     expect(useClientUpdates.getState().status.version).toBe("0.1.1");
     expect(useClientUpdates.getState().opened).toBe(false);
+  });
+  it("opts into beta checks and drops the beta offer if switching back fails", async () => {
+    vi.mocked(call).mockResolvedValueOnce({ ...available, version: "0.1.2-beta" });
+    await useClientUpdates.getState().check(true, true);
+    expect(call).toHaveBeenLastCalledWith("client_update_check", { includeBeta: true });
+    expect(useClientUpdates.getState().status.version).toBe("0.1.2-beta");
+
+    vi.mocked(call).mockResolvedValueOnce({ ...available, version: "0.1.2-beta" });
+    await useClientUpdates.getState().check();
+    expect(call).toHaveBeenLastCalledWith("client_update_check", { includeBeta: true });
+
+    vi.mocked(call).mockRejectedValueOnce(new Error("offline"));
+    await useClientUpdates.getState().check(true, false);
+    expect(call).toHaveBeenLastCalledWith("client_update_check", { includeBeta: false });
+    expect(useClientUpdates.getState()).toMatchObject({
+      includeBeta: false,
+      status: { phase: "error" },
+    });
+    expect(useClientUpdates.getState().status.version).toBeUndefined();
   });
   it("download errors remain retryable and duplicate downloads cannot run concurrently", async () => {
     useClientUpdates.setState({ status: available });
@@ -85,7 +105,7 @@ describe("client update workflow", () => {
     vi.mocked(call).mockResolvedValueOnce(blocked);
     await useClientUpdates.getState().check();
     await useClientUpdates.getState().install();
-    expect(call).toHaveBeenCalledExactlyOnceWith("client_update_check");
+    expect(call).toHaveBeenCalledExactlyOnceWith("client_update_check", { includeBeta: false });
     expect(useClientUpdates.getState().status).toEqual(blocked);
     expect(useClientUpdates.getState().opened).toBe(true);
 

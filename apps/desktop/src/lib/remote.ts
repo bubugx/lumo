@@ -909,6 +909,7 @@ export function createRemote(
             i.stage,
             i.executionStatus,
             i.executionWaiting,
+            i.executionSessionMissing,
             i.controlPending,
             i.notesUpdatedAt,
             i.management?.nextRole?.id,

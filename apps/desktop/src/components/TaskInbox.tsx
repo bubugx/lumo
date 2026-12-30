@@ -470,6 +470,7 @@ function TaskInboxWorkspace({
             summary.stage !== opened.stage ||
             summary.executionStatus !== opened.executionStatus ||
             summary.executionWaiting !== opened.executionWaiting ||
+            summary.executionSessionMissing !== opened.executionSessionMissing ||
             summary.notesUpdatedAt !== opened.notesUpdatedAt ||
             summary.management?.nextRole?.id !== opened.management?.nextRole?.id ||
             summary.management?.nextRole?.version !== opened.management?.nextRole?.version ||
@@ -1193,7 +1194,9 @@ function TaskInboxWorkspace({
   const session = item?.sessionId
     ? hub.sessions.find((entry) => entry.id === item.sessionId)
     : undefined;
-  const executionAvailable = item?.executionLinked && (session || remoteSession);
+  const executionMissing = !!(item?.executionLinked && item.executionSessionMissing);
+  const executionAvailable =
+    item?.executionLinked && !executionMissing && (session || remoteSession);
   const executionIsMainSession = !!panel && !!item?.sessionId && panel.sessionId === item.sessionId;
   const editable =
     !!item &&
@@ -1235,7 +1238,9 @@ function TaskInboxWorkspace({
     item &&
     mayExecute &&
     !editable &&
-    itemStage === "ready" &&
+    (itemStage === "ready" ||
+      (executionMissing && (itemStage === "review" || itemStage === "done"))) &&
+    !item.recordedStage &&
     item.executionLinked &&
     !item.management?.archivedAt;
   const executionUnavailable = item
@@ -1543,22 +1548,29 @@ function TaskInboxWorkspace({
                 <MessageSquare size={17} aria-hidden="true" />
                 <div>
                   <strong>
-                    {item.sessionId
-                      ? session?.name ||
-                        translate("已关联执行会话", "Associated with Executing Session")
-                      : translate("执行会话", "Execution session")}
+                    {executionMissing
+                      ? translate("原执行会话已删除", "Original execution conversation was deleted")
+                      : item.sessionId
+                        ? session?.name ||
+                          translate("已关联执行会话", "Associated with Executing Session")
+                        : translate("执行会话", "Execution session")}
                   </strong>
                   {(item.sessionId || !currentTeamTask) && (
                     <p>
-                      {item.sessionId
+                      {executionMissing
                         ? translate(
-                            "在原会话中查看进展、补充要求并继续跟进。",
-                            "View progress, supplemental requirements, and continue follow-up in the original session.",
+                            "可以重新创建会话继续原任务，任务记录仍保留。",
+                            "Create a new conversation to resume this task. Its records are retained.",
                           )
-                        : translate(
-                            "已有会话在跟进此任务，可直接关联。",
-                            "There is an ongoing session for this task, directly link to it.",
-                          )}
+                        : item.sessionId
+                          ? translate(
+                              "在原会话中查看进展、补充要求并继续跟进。",
+                              "View progress, supplemental requirements, and continue follow-up in the original session.",
+                            )
+                          : translate(
+                              "已有会话在跟进此任务，可直接关联。",
+                              "There is an ongoing session for this task, directly link to it.",
+                            )}
                     </p>
                   )}
                 </div>
@@ -1576,7 +1588,9 @@ function TaskInboxWorkspace({
                     className="secondary"
                     onClick={() => (executionIsMainSession ? panel.onClose() : setTab("session"))}
                   >
-                    {translate("查看会话", "View session")}
+                    {executionMissing
+                      ? translate("查看恢复选项", "View recovery options")
+                      : translate("查看会话", "View session")}
                   </Button>
                 )}
               </section>
@@ -1723,25 +1737,32 @@ function TaskInboxWorkspace({
             size="compact"
             image={<Inbox />}
             title={
-              item.sessionId
-                ? translate("关联会话暂不可用", "Session association is not available")
-                : translate("任务尚无执行会话", "Task has not been executed")
+              executionMissing
+                ? translate("原执行会话已删除", "Original execution conversation was deleted")
+                : item.sessionId
+                  ? translate("关联会话暂不可用", "Session association is not available")
+                  : translate("任务尚无执行会话", "Task has not been executed")
             }
             description={
-              item.sessionId
+              executionMissing
                 ? translate(
-                    "任务记录仍然保留，可刷新后重试。",
-                    "Task records are retained and can be refreshed to retry.",
+                    "重新创建会话后可继续跟进原任务，历史任务记录会保留。",
+                    "Create a new conversation to resume the task. Its history is retained.",
                   )
-                : item.recordedStage
+                : item.sessionId
                   ? translate(
-                      "可以在任务详情查看登记依据。",
-                      "You can view the registration basis in the task details.",
+                      "任务记录仍然保留，可刷新后重试。",
+                      "Task records are retained and can be refreshed to retry.",
                     )
-                  : translate(
-                      "可关联已有会话直接跟进，也可确认任务说明后开始执行。",
-                      "Direct follow-up to existing sessions may also be obtained from confirmation of mission statement implementation.",
-                    )
+                  : item.recordedStage
+                    ? translate(
+                        "可以在任务详情查看登记依据。",
+                        "You can view the registration basis in the task details.",
+                      )
+                    : translate(
+                        "可关联已有会话直接跟进，也可确认任务说明后开始执行。",
+                        "Direct follow-up to existing sessions may also be obtained from confirmation of mission statement implementation.",
+                      )
             }
           >
             {canLinkSession && (
@@ -1753,9 +1774,27 @@ function TaskInboxWorkspace({
                 onLink={linkSession}
               />
             )}
-            <Button className="secondary" onClick={() => void load()}>
-              {translate("刷新任务", "Task refresh failed:")}
-            </Button>
+            {executionMissing && canContinue ? (
+              <>
+                <Button
+                  className="primary"
+                  disabled={!!busy || !!executionHint}
+                  loading={busy === "start"}
+                  onClick={start}
+                >
+                  {translate("重新创建会话并执行", "Create conversation and resume")}
+                </Button>
+                {executionHint && (
+                  <p className="inbox-muted" role="status">
+                    {executionHint}
+                  </p>
+                )}
+              </>
+            ) : (
+              <Button className="secondary" onClick={() => void load()}>
+                {translate("刷新任务", "Refresh task")}
+              </Button>
+            )}
           </Empty>
         )}
         {tab === "source" && (
@@ -1808,7 +1847,9 @@ function TaskInboxWorkspace({
                 ? itemStage === "clarify"
                   ? translate("确认并执行", "Confirm and Execute")
                   : translate("开始执行", "Start")
-                : translate("继续执行", "Continue execution")}
+                : executionMissing
+                  ? translate("重新创建会话并执行", "Create conversation and resume")
+                  : translate("继续执行", "Continue execution")}
             </Button>
           </div>
           {executionHint && (

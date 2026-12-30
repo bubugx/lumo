@@ -129,7 +129,7 @@ pub(super) fn start_with_defaults(
     file: &Path,
     id: &str,
     revision: u64,
-    mut draft: Draft,
+    draft: Draft,
     defaults: &super::defaults::Settings,
     directory: impl FnOnce(&str) -> Result<String, String>,
     mode: StartMode,
@@ -137,7 +137,7 @@ pub(super) fn start_with_defaults(
     let automatic = mode == StartMode::Automatic;
     validate(&draft)?;
     let db = store.connection()?;
-    let mut item = get_on(&db, id)?;
+    let item = get_on(&db, id)?;
     if item.management.archived_at.is_some() { return Err("请先恢复归档任务再执行".into()); }
     if item.control_pending.is_some() {
         return Err("任务正在停止，请等待停止回执后操作".into());
@@ -148,7 +148,10 @@ pub(super) fn start_with_defaults(
     if item.state == "started" {
         // Retried acceptance never starts twice. A new current-revision start
         // after stop/error continues in the existing task conversation.
-        if mode == StartMode::Concierge || item.revision != revision || item.stage.as_deref() != Some("ready") {
+        if mode == StartMode::Concierge || item.revision != revision
+            || !matches!(item.stage.as_deref(), Some("ready" | "review" | "done"))
+            || (automatic && item.stage.as_deref() != Some("ready"))
+        {
             return Ok((item, vec![]));
         }
         drop(db);
@@ -158,14 +161,47 @@ pub(super) fn start_with_defaults(
         return Err("任务已更新或清理，请重新打开后执行".into());
     }
     let snapshot = load_dispatch_snapshot(file, store)?;
+    create_turn(store, file, &db, item, draft, defaults, directory, mode, &snapshot, None)
+}
+
+/// Create a conversation for a new task, or replace a confirmed missing one.
+fn create_turn(
+    store: &HostStore,
+    file: &Path,
+    db: &rusqlite::Connection,
+    mut item: Item,
+    mut draft: Draft,
+    defaults: &super::defaults::Settings,
+    directory: impl FnOnce(&str) -> Result<String, String>,
+    mode: StartMode,
+    snapshot: &Value,
+    review: Option<&super::board::Action>,
+) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
+    let id = item.id.clone();
+    let id = id.as_str();
+    let automatic = mode == StartMode::Automatic;
+    let replacing = item.state == "started";
+    let prior_session = item.session_id.clone();
+    let prior_run = item.run_id.clone();
+    if replacing && item.management.workspace.is_none() && draft.workspace_path.trim().is_empty() {
+        if let Some(run) = prior_run.as_deref() {
+            let cwd: Option<String> = db.query_row(
+                "SELECT json_extract(j.document,'$.request.cwd') FROM host_queue_jobs j
+                 JOIN host_queue q USING(message_id)
+                 WHERE q.session_id=?1 AND COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=?2",
+                params![prior_session, run], |row| row.get(0),
+            ).optional().map_err(error)?.flatten();
+            if let Some(cwd) = cwd { draft.workspace_path = cwd; }
+        }
+    }
     let saved_draft = draft.clone();
     super::defaults::apply(defaults, &mut draft);
     super::automation::snapshot_rules(store, &mut item, &draft)?;
     let permission = json!(draft.permission_mode);
-    for mention in super::automation::rule_mentions(store, &snapshot)? {
+    for mention in super::automation::rule_mentions(store, snapshot)? {
         if !draft.mention_ids.contains(&mention) { draft.mention_ids.push(mention); }
     }
-    super::roles::apply(&snapshot, &mut item, &mut draft, automatic)?;
+    super::roles::apply(snapshot, &mut item, &mut draft, automatic)?;
     if item.clarification_required
         || draft.instruction.trim().is_empty()
         || draft.agent_id.is_empty()
@@ -177,7 +213,7 @@ pub(super) fn start_with_defaults(
     {
         return Err("请补充任务说明、执行器、项目和必填参数".into());
     }
-    validate_inputs(file, &snapshot, &draft, None)?;
+    validate_inputs(file, snapshot, &draft, None)?;
     let agent = snapshot["agents"]
         .as_array()
         .into_iter()
@@ -196,24 +232,61 @@ pub(super) fn start_with_defaults(
     {
         return Err("模型配置已移除".into());
     }
-    let session_id = format!("inbox-thread-{id}");
-    let run_id = format!("inbox-run-{id}");
-    let message_id = format!("inbox.message.{id}");
-    let projects = super::projects::resolve(&snapshot, &draft)?;
+    let key = if replacing { uuid::Uuid::new_v4().to_string() } else { id.to_owned() };
+    let session_id = format!("inbox-thread-{key}");
+    let run_id = format!("inbox-run-{key}");
+    let message_id = format!("inbox.message.{key}");
+    let projects = super::projects::resolve(snapshot, &draft)?;
     let file_path = snapshot["workspaces"].as_array().into_iter().flatten()
         .find(|project| project["id"] == draft.workspace_id)
         .and_then(|project| project["filePath"].as_str()).map(String::from);
-    if draft.workspace_id.is_empty() { let _ = directory(&session_id)?; }
-    // Preparation must use the reviewed draft, including an edited execution path.
+    if draft.workspace_id.is_empty() && !replacing { let _ = directory(&session_id)?; }
+    // A replacement retains the original workspace and persistent output ownership.
     item.draft = saved_draft.clone();
-    let workspace = super::projects::prepare(file, &item, &projects, &session_id)?;
-    let cwd = workspace.path.clone();
-    let project_directories = super::projects::directories(&projects, &workspace);
-    item.management.workspace = Some(workspace);
+    let (cwd, project_directories) = if replacing && item.management.workspace.is_some() {
+        let workspace = item.management.workspace.as_ref().unwrap();
+        super::workspace::verify_ready(file, &item, workspace)?;
+        for (index, additional) in workspace.additional.iter().enumerate() {
+            super::workspace::verify_ready(file, &super::projects::companion(&item, Some(additional), index), additional)?;
+        }
+        if item.management.workspace_session_id.is_none() {
+            item.management.workspace_session_id = prior_session.clone();
+        }
+        (workspace.path.clone(), super::projects::directories(&projects, workspace))
+    } else if replacing && !saved_draft.workspace_path.trim().is_empty() {
+        // A task adopted from an ordinary chat may have no managed workspace.
+        // Reuse its recorded directory without taking ownership of its files.
+        let path = dunce::canonicalize(&saved_draft.workspace_path).map_err(|_| "原会话工作目录不可用")?;
+        if !path.is_dir() { return Err("原会话工作目录不可用".into()); }
+        (path.to_string_lossy().into_owned(), projects.iter().map(|project| json!({
+            "id":project["id"],"name":project["name"],"path":project["path"]
+        })).collect())
+    } else {
+        let workspace = super::projects::prepare(file, &item, &projects, &session_id)?;
+        if replacing { item.management.workspace_session_id = Some(session_id.clone()); }
+        let cwd = workspace.path.clone();
+        let directories = super::projects::directories(&projects, &workspace);
+        item.management.workspace = Some(workspace);
+        (cwd, directories)
+    };
     item.management.attempt += 1;
     item.management.checkpoint_error = None;
     let time = host_store::now();
     let mut text = draft.instruction.trim().to_owned();
+    if replacing {
+        text = format!("原执行会话已删除，现继续同一任务。请核对原工作目录及已有成果，处理尚未完成的工作。\n\n任务目标：\n{text}");
+        if let Some(run) = &prior_run {
+            if let Some(result) = store.execution_result(run)? {
+                let excerpt: String = result.text.chars().take(600).collect();
+                text.push_str(&format!("\n\n上一轮执行状态：{}\n结果摘录：{}", result.status, excerpt));
+            } else if let Some(status) = &item.execution_status {
+                text.push_str(&format!("\n\n上一轮执行状态：{status}"));
+            }
+        }
+        if let Some(review) = review {
+            text.push_str(&format!("\n\n本轮审核修改意见：\n{}", review.note.as_deref().unwrap_or_default()));
+        }
+    }
     if !draft.note.trim().is_empty() {
         text.push_str(&format!("\n\n补充要求：\n{}", draft.note.trim()));
     }
@@ -223,14 +296,14 @@ pub(super) fn start_with_defaults(
             text.push_str(&format!("\n{k}：{v}"));
         }
     }
-    text.push_str(&super::connections::resource_context(file, &snapshot, &item)?);
-    let message = user_message(&message_id, &format!("inbox.body.{id}"), time, text, &draft);
+    text.push_str(&super::connections::resource_context(file, snapshot, &item)?);
+    let message = user_message(&message_id, &format!("inbox.body.{key}"), time, text, &draft);
     let mut session = json!({"id":session_id,"workspaceId":draft.workspace_id,"name":draft.title,"renamed":true,"agentId":draft.agent_id,"profileId":draft.profile_id,"nativeModel":draft.native_model,"reasoningEffort":draft.reasoning_effort,"mode":"single","roleIds":[],"permissionMode":permission,"nativeIds":{},"messages":[],"status":"idle","created":time,"inboxId":id});
     if let Some(parent) = snapshot["sessions"].as_array().into_iter().flatten().find(|parent|
         parent["id"].as_str() == item.source.session_id.as_deref()
         && item.source.id == format!("lumo:{}", parent["id"].as_str().unwrap_or(""))) {
         let selected=item.management.role.as_ref().and_then(|r|r.id.as_deref());
-        session["providerInstanceId"]=super::concierge::policy::account(&snapshot,parent,selected,&draft.agent_id);
+        session["providerInstanceId"]=super::concierge::policy::account(snapshot,parent,selected,&draft.agent_id);
         let evidence:Value=item.source.evidence.as_deref().and_then(|s|serde_json::from_str(s).ok()).unwrap_or(Value::Null);
         session["lumoDelegation"]=json!({"parentSessionId":parent["id"],"sourceRunId":evidence["runId"],"sourceMessageId":evidence["sourceMessageId"],"kind":"task","roleId":selected,"reason":evidence["reason"]});
     }
@@ -248,13 +321,13 @@ pub(super) fn start_with_defaults(
     let mut logical = session.clone();
     logical["messages"] = json!([message]);
     let mut prepared = host_preparation::prepare(SingleTurnPreparation {
-        configuration: host_preparation::execution_configuration(&snapshot),
+        configuration: host_preparation::execution_configuration(snapshot),
         session: logical,
         agent_id: draft.agent_id.clone(),
         profile_id: draft.profile_id.clone(),
         cwd,
         run_id: run_id.clone(),
-        assistant_id: format!("inbox.assistant.{id}"),
+        assistant_id: format!("inbox.assistant.{key}"),
         time,
         retry: false,
         queued: true,
@@ -263,11 +336,16 @@ pub(super) fn start_with_defaults(
     item.management.dispatched_permission = Some(prepared.request.permission_mode);
     item.management.rules_run = Some(run_id.clone());
     super::automation::instructions(&item, &mut prepared.request);
-    let tx = write_transaction(&db)?;
+    let tx = write_transaction(db)?;
     crate::team_task_projection::guard_start_on(&tx, id)?;
     let current = get_on(&tx, id)?;
-    if current.state == "started" { return Ok((current, vec![])); }
-    if current.revision != item.revision || current.control_pending.is_some() {
+    if let Some(request) = review {
+        if let Some(prior) = super::board::command_replay(&tx, request)? { return Ok((prior, vec![])); }
+    }
+    if !replacing && current.state == "started" { return Ok((current, vec![])); }
+    if current.revision != item.revision || current.control_pending.is_some()
+        || (replacing && (current.session_id != prior_session || current.run_id != prior_run
+            || current.stage != item.stage || super::board::is_active_on(&tx, &current)?)) {
         return Err("任务已更新，请刷新后执行".into());
     }
     // A board rank rebase preserves peer revisions and can run during preparation.
@@ -279,12 +357,15 @@ pub(super) fn start_with_defaults(
     if mode == StartMode::Concierge {
         super::concierge::runtime::track_task_run_on(&tx, id, &run_id)?;
     }
+    if replacing {
+        super::timeline::preserve_runs(&tx, &current)?;
+    }
     let creation = host_sessions::commit_creation(
         &tx,
-        &format!("inbox.create.{id}"),
+        &format!("inbox.create.{key}"),
         &session_id,
         "inbox.session.create",
-        &snapshot,
+        snapshot,
         &host_sessions::Mutation {
             changes: vec![],
             create: vec![session],
@@ -306,12 +387,18 @@ pub(super) fn start_with_defaults(
     };
     let (_, mut events) = host_queue::mutate_on(
         &tx,
-        &format!("inbox.schedule.{id}"),
+        &format!("inbox.schedule.{key}"),
         &session_id,
         host_queue::Mutation::Schedule { message, spec },
     )?;
     if let Some(event) = creation.event {
         events.insert(0, event);
+    }
+    if let Some(request) = review {
+        item.reviews.push(Review {
+            id: request.command_id.clone(), run_id: prior_run, verdict: "rework".into(),
+            note: request.note.clone().unwrap_or_default(), at: time,
+        });
     }
     item.draft = saved_draft;
     item.state = "started".into();
@@ -320,10 +407,15 @@ pub(super) fn start_with_defaults(
     item.execution_status = Some("queued".into());
     item.stage = Some("running".into());
     item.execution_linked = true;
+    item.execution_session_missing = false;
+    item.execution_waiting = None;
     item.revision += 1;
     item.updated_at = time;
     write_on(&tx, &item)?;
     item = get_on(&tx, id)?;
+    if let Some(request) = review {
+        super::board::command_receipt(&tx, request, &item)?;
+    }
     tx.commit().map_err(error)?;
     Ok((item, events))
 }
@@ -399,7 +491,7 @@ fn continue_turn(
         return Err("任务已更新或仍在执行，请刷新后操作".into());
     }
     if review.is_some() && item.stage.as_deref() != Some("review")
-        || review.is_none() && item.stage.as_deref() != Some("ready")
+        || review.is_none() && !matches!(item.stage.as_deref(), Some("ready" | "review" | "done"))
     {
         return Err("任务状态已改变，未创建新执行".into());
     }
@@ -409,22 +501,32 @@ fn continue_turn(
         return Err("任务已经开始，重试与返工复用原工作目录；更换目录请创建后续任务".into());
     }
     let session_id = item.session_id.clone().ok_or("关联执行会话不存在")?;
-    let mut directory_events = super::relocation::reconcile(store, file, &session_id)?;
+    let mut snapshot = load_dispatch_snapshot(file, store)?;
+    let sessions = snapshot["sessions"].as_array().ok_or("会话列表不可用，请刷新后重试")?;
+    if !sessions.iter().any(|session| session["id"] == session_id) {
+        let mode = if automatic { StartMode::Automatic } else { StartMode::Manual };
+        return create_turn(store, file, &db, item, saved_draft, defaults,
+            |session| crate::data_paths::managed_directory(file, "chats", session), mode, &snapshot, review);
+    }
+    if review.is_none() && item.stage.as_deref() != Some("ready") {
+        return Ok((item, vec![]));
+    }
+    let mut directory_events = super::relocation::reconcile_with_snapshot(store, file, &session_id, Some(&snapshot))?;
     if !directory_events.is_empty() {
         item = get_on(&db, id)?;
         saved_draft.workspace_path = item.draft.workspace_path.clone();
         saved_draft.workspace_mode = item.draft.workspace_mode.clone();
         draft.workspace_path = saved_draft.workspace_path.clone();
         draft.workspace_mode = saved_draft.workspace_mode.clone();
+        snapshot = load_dispatch_snapshot(file, store)?;
     }
-    let snapshot = load_dispatch_snapshot(file, store)?;
     let revision = item.revision;
     let session = snapshot["sessions"]
         .as_array()
         .into_iter()
         .flatten()
         .find(|s| s["id"] == session_id && !s["archivedAt"].is_number() && item.execution_linked)
-        .ok_or("关联会话已移除，请保留任务记录并创建新任务")?;
+        .ok_or("关联会话已归档，请先恢复会话")?;
     if saved_draft.permission_mode == item.draft.permission_mode {
         if let Some(mode) = super::defaults::session_permission_override(&db, &item, session)? {
             saved_draft.permission_mode = mode.as_str().into();

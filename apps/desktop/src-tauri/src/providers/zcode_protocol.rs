@@ -12,14 +12,7 @@ impl Process {
                 "interaction/requestPermission" | "interaction/requestUserInput"
             ) {
                 let id = v["id"].to_string();
-                self.approvals.lock().await.insert(id.clone(), v.clone());
-                if *self.permission_mode.lock().await == PermissionMode::Full
-                    && method != "interaction/requestUserInput"
-                {
-                    let _ = self.approve(&id, true, None).await;
-                    return;
-                }
-                self.emit("approval",json!({"id":id,"title":params["toolName"].as_str().or(params["prompt"].as_str()).unwrap_or("ZCode 请求确认"),"input":params,"question":method=="interaction/requestUserInput"}));
+                self.register_protocol_approval(id.clone(),v.clone(),json!({"id":id,"title":params["toolName"].as_str().or(params["prompt"].as_str()).unwrap_or("ZCode 请求确认"),"input":params,"question":method=="interaction/requestUserInput"})).await;
             } else {
                 let _=self.write(json!({"id":v["id"],"error":{"code":-32601,"message":"Unsupported client request"}})).await;
             }

@@ -61,6 +61,8 @@ import {
 import { migrateLegacyQueue } from "./queue-migration";
 import { validateHostSnapshot } from "./host-recovery";
 import { projectHostSessions } from "./host-sessions";
+import { mergeWorkspaceSave, workspaceSaveConflict } from "./workspace-save-conflict";
+import { SnapshotCommittedError } from "./snapshot-delta";
 import {
   failedUserMessage,
   lastMessage,
@@ -74,7 +76,16 @@ import { parseExecutionCommand, pausedExecution, reconcileCompletedExecution } f
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { call, chooseDirectory, uid, desktop, errorText } from "./bridge";
-import type { AgentEvent, Detection, Message, Plugin, Resource, Session, Snapshot } from "./types";
+import type {
+  AgentEvent,
+  Detection,
+  Message,
+  PermissionMode,
+  Plugin,
+  Resource,
+  Session,
+  Snapshot,
+} from "./types";
 const scanResourceRoot = createResourceScanner((cwd) =>
   call<Resource[]>("scan_resources", { cwd }),
 );
@@ -125,28 +136,100 @@ const taskConfiguration = (state: Snapshot) => taskConfigurationKeys.map((key) =
 type TaskConfiguration = ReturnType<typeof taskConfiguration>;
 let savedTaskConfiguration: TaskConfiguration | undefined;
 let writingTaskConfiguration: TaskConfiguration | undefined;
+let savedWorkspace: Snapshot | undefined;
+let lastSaveConflict: string | undefined;
 function sameTaskConfiguration(a: TaskConfiguration, b: TaskConfiguration) {
   return a.every(
     (value, index) => value === b[index] || JSON.stringify(value) === JSON.stringify(b[index]),
   );
 }
+async function refreshWorkspaceBase(error: unknown, hostRevision?: number) {
+  if (!savedWorkspace) throw error;
+  savedWorkspace = await call<Snapshot>("load_state", {
+    pagedHistory: true,
+    reconcile: (disk: Snapshot) => {
+      assertActiveHub();
+      const base = savedWorkspace;
+      if (!base) throw error;
+      if (hostRevision !== undefined && (disk.hostSessionRevision || 0) < hostRevision) throw error;
+      const current = useHub.getState();
+      const patch = mergeWorkspaceSave(base, snapshot(current), disk, hostRevision !== undefined);
+      if (!patch) throw error;
+      const active = current.activeSession;
+      const localIds = new Set(current.sessions.map((session) => session.id));
+      const originalIds = new Set(base.sessions.map((session) => session.id));
+      const recoveredRemoval =
+        hostRevision !== undefined &&
+        patch.sessions?.some((session) => originalIds.has(session.id) && !localIds.has(session.id));
+      if (
+        active &&
+        patch.sessions &&
+        !patch.sessions.some((session) => session.id === active && !session.archivedAt)
+      ) {
+        patch.activeSession = "";
+        patch.activeWorkspace = "";
+      }
+      savedTaskConfiguration = undefined;
+      useHub.setState(patch);
+      if (patch.activeSession !== undefined) rememberNavigation(useHub.getState());
+      if (recoveredRemoval)
+        current.notify("会话删除期间发生宿主变更，已恢复会话，请重新确认删除。");
+    },
+  });
+  savedTaskConfiguration = taskConfiguration(savedWorkspace);
+  // A native snapshot may contain the terminal receipt before its live event.
+  runtime.reconcileWaiters();
+}
 const stateSave = createScheduledSave(
   async () => {
-    const current = useHub.getState();
-    const configuration = taskConfiguration(current);
-    writingTaskConfiguration = configuration;
-    try {
-      await call("save_state", { snapshot: snapshot(current) });
-      savedTaskConfiguration = configuration;
-    } catch (error) {
-      // Native storage may have committed before reporting a later failure.
-      savedTaskConfiguration = undefined;
-      throw error;
-    } finally {
-      writingTaskConfiguration = undefined;
+    for (let attempt = 0; ; attempt++) {
+      const current = useHub.getState();
+      const workspace = snapshot(current);
+      const configuration = taskConfiguration(current);
+      writingTaskConfiguration = configuration;
+      try {
+        await call("save_state", { snapshot: workspace });
+        savedWorkspace = workspace;
+        savedTaskConfiguration = configuration;
+        lastSaveConflict = undefined;
+        return;
+      } catch (error) {
+        // Native storage may have committed before reporting a later failure.
+        if (error instanceof SnapshotCommittedError) savedWorkspace = workspace;
+        savedTaskConfiguration = undefined;
+        const conflict = workspaceSaveConflict(errorText(error));
+        if (attempt >= 2 || !syncHostStream || !conflict) throw error;
+        await syncHostEvents();
+        const latest = useHub.getState();
+        if (
+          conflict === "host" &&
+          (latest.hostSessionRevision || 0) > (current.hostSessionRevision || 0)
+        )
+          continue;
+        if (conflict === "cursor" && (latest.hostEventCursor || 0) > (current.hostEventCursor || 0))
+          continue;
+        if (conflict !== "history" || !savedWorkspace) throw error;
+
+        // Another writer can change the disk generation without advancing the host revision.
+        // Refresh the actual save base and retain disjoint local and disk edits.
+        try {
+          await refreshWorkspaceBase(error);
+        } catch {
+          throw error;
+        }
+      } finally {
+        writingTaskConfiguration = undefined;
+      }
     }
   },
-  (error) => useHub.getState().notify(errorText(error)),
+  (error) => {
+    const message = errorText(error);
+    if (workspaceSaveConflict(message)) {
+      if (lastSaveConflict === message) return;
+      lastSaveConflict = message;
+    }
+    useHub.getState().notify(message);
+  },
   () => useHub.getState(),
 );
 let stopHostStream: (() => Promise<void>) | undefined;
@@ -334,14 +417,61 @@ function continueQueuePreparation(sessionId: string, messageId: string) {
       hub.notify("消息已入队，准备执行失败，可在队列中重试：" + errorText(error));
   });
 }
-export const {
-  patchSession,
-  transcript,
-  handleEvent,
-  publishPet,
-  currentDirectory,
-  setSessionPermission,
-} = runtime;
+export const { patchSession, transcript, handleEvent, publishPet, currentDirectory } = runtime;
+
+let permissionUpdates = Promise.resolve();
+export function setSessionPermission(
+  sessionId: string,
+  mode: PermissionMode,
+  { rememberDefault = true } = {},
+) {
+  // The remembered preference is global. Serialize desktop and remote changes
+  // through completion so a delayed response cannot restore an older mode.
+  const job = permissionUpdates.then(() =>
+    updateSessionPermission(sessionId, mode, rememberDefault),
+  );
+  permissionUpdates = job.catch(() => {});
+  return job;
+}
+
+async function updateSessionPermission(
+  sessionId: string,
+  mode: PermissionMode,
+  rememberDefault: boolean,
+) {
+  assertActiveHub();
+  const hub = useHub.getState();
+  const session = hub.sessions.find((s) => s.id === sessionId);
+  if (!session) {
+    if (!sessionId && rememberDefault) {
+      hub.update({ defaultPermissionMode: mode });
+      await hub.save();
+    }
+    return;
+  }
+  if (desktop) {
+    if (!session.messages.length) await syncHostProjection();
+    try {
+      await call("set_session_permission", { sessionId, mode });
+    } catch (error) {
+      // The native settings transaction may have committed before updating a
+      // live process failed. Consume that event even when the command fails.
+      await syncHostEvents().catch(() => {});
+      throw error;
+    }
+    // Permission changes are host-owned. Consume the committed metadata and
+    // any approval responses before saving or starting another turn.
+    await syncHostEvents();
+  } else {
+    patchSession(sessionId, (s) => ({ ...s, permissionMode: mode, nativeIds: {} }));
+  }
+  const applied = useHub.getState().sessions.find((s) => s.id === sessionId)?.permissionMode;
+  if (rememberDefault && applied) hub.update({ defaultPermissionMode: applied });
+  await hub.save();
+  const current = useHub.getState().sessions.find((s) => s.id === sessionId);
+  if (current && sessionBusy(current))
+    hub.notify("审批模式已切换；运行中 Agent 的沙箱权限从下一轮任务生效。");
+}
 const {
   startTeam,
   resumeTeam,
@@ -586,6 +716,8 @@ export const useHub = create<Hub>((set, get) => ({
     set({ ready: false });
     saveAfterRecovery = false;
     savedTaskConfiguration = undefined;
+    savedWorkspace = undefined;
+    lastSaveConflict = undefined;
     await stopHostStream?.();
     assertActiveHub();
     const loadStarted = performance.now();
@@ -600,6 +732,7 @@ export const useHub = create<Hub>((set, get) => ({
     startupPhase("load_state", loadStarted);
     const hydrateStarted = performance.now();
     if (saved && saved.version !== 1) throw new Error("工作空间格式无法识别。");
+    savedWorkspace = saved || initial;
     const initialTaskConfiguration = saved && taskConfiguration(saved);
     if (saved?.version === 1) saved = upgradeKimiSessions(migrateRoleCatalog(saved));
     // Versions before durable projection had no cursor. Keep their existing
@@ -692,6 +825,23 @@ export const useHub = create<Hub>((set, get) => ({
             localSnapshot: snapshot(get()),
           }),
         restore: restoreHostSnapshot,
+        recover: async (event, error) => {
+          // A structural event can race a local removal or a newer disk
+          // projection. Reconcile against the native snapshot instead of
+          // repeatedly trying to apply a mutation to the missing session.
+          const revision = event.data.revision;
+          if (
+            event.kind !== "session.changed" ||
+            typeof revision !== "number" ||
+            !Number.isSafeInteger(revision) ||
+            revision <= (get().hostSessionRevision || 0)
+          )
+            return false;
+          await refreshWorkspaceBase(error, revision);
+          if (get().ready) stateSave.schedule(false);
+          else saveAfterRecovery = true;
+          return true;
+        },
         apply: (event) => {
           // Only periodic progress can wait. A goal stopping or changing state
           // still follows the normal edit deadline.

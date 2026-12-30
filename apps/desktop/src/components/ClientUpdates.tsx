@@ -145,7 +145,7 @@ export function ClientUpdateDialog() {
 }
 
 function OpenClientUpdateDialog() {
-  const { status, close, check, download, install, discard } = useClientUpdates();
+  const { status, includeBeta, close, check, download, install, discard } = useClientUpdates();
   const [saving, setSaving] = useState(false),
     [saveError, setSaveError] = useState("");
   const [taskCheck, setTaskCheck] = useState<{
@@ -220,7 +220,9 @@ function OpenClientUpdateDialog() {
                     "更新包已下载并校验，等待安装。",
                     "Update package downloaded and verified pending installation.",
                   )
-                : labels[status.phase]}
+                : status.phase === "latest" && !includeBeta
+                  ? translate("暂无可用的正式版更新", "No stable updates available")
+                  : labels[status.phase]}
             </strong>
             <p>
               {translate("当前版本 v", "Current version v")}
@@ -228,6 +230,30 @@ function OpenClientUpdateDialog() {
               {status.version && ` → v${status.version}`}
             </p>
           </div>
+        </div>
+        <div className="setting-row client-update-channel">
+          <div>
+            <strong id="client-update-beta-label">
+              {translate("包含 Beta 预览版", "Include beta releases")}
+            </strong>
+            <p id="client-update-beta-description">
+              {translate(
+                "开启后，启动和手动检查都会包含 Beta 预览版。",
+                "Include beta releases in startup and manual update checks.",
+              )}
+            </p>
+          </div>
+          <UiButton
+            role="switch"
+            className={`toggle${includeBeta ? " on" : ""}`}
+            aria-labelledby="client-update-beta-label"
+            aria-describedby="client-update-beta-description"
+            aria-checked={includeBeta}
+            disabled={!desktop || busy || saving}
+            onClick={() => void check(true, !includeBeta)}
+          >
+            <span />
+          </UiButton>
         </div>
         {status.notes && (
           <div className="client-update-notes">
@@ -391,8 +417,7 @@ function OpenClientUpdateDialog() {
                 : translate("安装并重启", "Install and restart")}
             </UiButton>
           ) : (
-            !busy &&
-            status.phase !== "latest" && (
+            !busy && (
               <UiButton
                 className="primary"
                 onClick={() => void (status.version ? download() : check(true))}

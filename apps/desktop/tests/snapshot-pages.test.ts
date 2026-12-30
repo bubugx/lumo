@@ -75,11 +75,11 @@ it("keeps unopened pages cold across a metadata save and preserves the materiali
   expect(writes[2]).toMatchObject({ _historyDelta: { reuse: [] } });
   expect((writes[2] as Snapshot).sessions[0].messages[0].blocks).toEqual([]);
 });
-it("preserves edits to an unread message and serializes cold pages on a full replacement", async () => {
+it("preserves edits to an unread message and keeps the history guard after a host revision", async () => {
   let payload: Snapshot | undefined;
   const transfer = createSnapshotTransfer(async (value) => {
     payload = value as Snapshot;
-    return null;
+    return { generation: "b".repeat(64) };
   });
   const read = () => decodeWorkspaceSnapshot<Snapshot>(wire());
   const state = await transfer.load(read);
@@ -88,7 +88,64 @@ it("preserves edits to an unread message and serializes cold pages on a full rep
   expect(payload!.sessions[0].messages[0].blocks).toEqual([]);
   const reload = await transfer.load(read);
   await transfer.save({ ...reload, hostSessionRevision: 1 });
-  expect(JSON.parse(JSON.stringify(payload)).sessions[0].messages[0].blocks).toEqual(body.flat());
+  expect(payload).toMatchObject({
+    _historyDelta: { base: "a".repeat(64), histories: [[0, 0]], reuse: [] },
+  });
+  expect(payload!.sessions[0].messages).toEqual([]);
+});
+
+it("guards a new workspace and inline histories across revision changes without reusing pages", async () => {
+  const generation = `raw:${"a".repeat(64)}`;
+  const write = vi.fn(async (_payload: unknown) => ({ generation }));
+  const transfer = createSnapshotTransfer(write);
+  const state = {
+    version: 1,
+    sessions: [{ id: "s", messages: [{ id: "m", blocks: [{ text: "history" }] }] }],
+  };
+  await transfer.load(async () => null);
+  await transfer.save(state);
+  expect(write).toHaveBeenLastCalledWith({
+    ...state,
+    _historyDelta: { base: "missing", reuse: [] },
+  });
+  await transfer.save({ ...state, hostSessionRevision: 1 });
+  expect(write).toHaveBeenLastCalledWith({
+    ...state,
+    hostSessionRevision: 1,
+    _historyDelta: { base: generation, reuse: [] },
+  });
+  const loaded = await transfer.load(async () => ({ ...state, _historyBase: generation }));
+  await transfer.save(loaded);
+  expect(write).toHaveBeenLastCalledWith({
+    ...state,
+    _historyDelta: { base: generation, reuse: [] },
+  });
+});
+
+it("keeps the acknowledged base when rejecting a reload and guards writes with an accepted base", async () => {
+  const write = vi.fn(async (_payload: unknown) => ({ generation: "a".repeat(64) }));
+  const transfer = createSnapshotTransfer(write);
+  const read = (generation: string) => async () => ({
+    version: 1,
+    _historyBase: generation.repeat(64),
+    sessions: [],
+  });
+  const original = await transfer.load(read("a"));
+  await expect(
+    transfer.load(read("b"), () => {
+      throw Error("Conflicting edits");
+    }),
+  ).rejects.toThrow("Conflicting edits");
+  await transfer.save(original);
+  expect(write).toHaveBeenLastCalledWith(
+    expect.objectContaining({ _historyDelta: { base: "a".repeat(64), reuse: [] } }),
+  );
+
+  const fresh = await transfer.load(read("b"), () => {});
+  await transfer.save({ ...fresh, hostSessionRevision: 1 });
+  expect(write).toHaveBeenLastCalledWith(
+    expect.objectContaining({ _historyDelta: { base: "b".repeat(64), reuse: [] } }),
+  );
 });
 
 it("keeps history cold when encoding a full save and rejects a damaged page", async () => {

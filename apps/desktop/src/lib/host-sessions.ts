@@ -3,6 +3,22 @@ import type { Message, Session, Snapshot } from "./types";
 import type { StoredHostEvent } from "./host-stream";
 
 const collections = ["workspaces", "roles", "schedules", "plugins"] as const;
+// Keep the metadata patch contract aligned with host_sessions::validate_mutation.
+const sessionMetadataFields = [
+  "name",
+  "renamed",
+  "archivedAt",
+  "pinnedAt",
+  "agentId",
+  "profileId",
+  "nativeModel",
+  "providerInstanceId",
+  "reasoningEffort",
+  "permissionMode",
+  "mode",
+  "roleIds",
+  "execution",
+];
 type Catalog = Partial<Pick<Snapshot, (typeof collections)[number]>>;
 type Change = {
   collection: (typeof collections)[number] | "sessions" | "sessionMessages";
@@ -207,8 +223,7 @@ export function projectHostSessions(
     } else if (collection === "sessions") {
       if (
         !sessions.some((s) => s.id === id) ||
-        (value &&
-          Object.keys(value).some((key) => !["name", "renamed", "archivedAt"].includes(key)))
+        (value && Object.keys(value).some((key) => !sessionMetadataFields.includes(key)))
       )
         throw new Error(t("宿主会话元数据无效", "The host chat metadata is invalid."));
       sessions = value

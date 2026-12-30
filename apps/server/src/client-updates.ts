@@ -27,17 +27,15 @@ function artifactURL(value, production) {
     throw fail("更新包需要 HTTPS 地址；本地开发仅允许回环 HTTP");
   return url.href;
 }
-export function validateClientRelease(body, production = true, { allowPrerelease = false } = {}) {
+export function validateClientRelease(body, production = true) {
   if (!body || Object.keys(body).some((key) => !["version", "notes", "artifacts"].includes(key)))
     throw fail("版本配置包含未知字段");
   if (
     typeof body.version !== "string" ||
-    !semver.valid(body.version) ||
-    semver.clean(body.version) !== body.version ||
-    body.version.includes("+") ||
-    (!allowPrerelease && semver.prerelease(body.version))
+    !/^\d+\.\d+\.\d+(?:-beta)?$/.test(body.version) ||
+    !semver.valid(body.version)
   )
-    throw fail("请输入正式语义版本号，例如 0.1.1");
+    throw fail("请输入正式版或 Beta 版本号，例如 0.1.1 或 0.1.1-beta");
   if (typeof body.notes !== "string" || !body.notes.trim() || body.notes.length > 12000)
     throw fail("请填写更新说明，最多 12000 字");
   if (
@@ -92,6 +90,36 @@ export function validateClientRelease(body, production = true, { allowPrerelease
   return { version: body.version, notes: body.notes.trim(), artifacts };
 }
 
+// The deployment worker embeds this transaction step so older API images can use it.
+export function setClientReleaseStatus(db, release, status, audit) {
+  const { id, version } = release;
+  const published = status === "published";
+  const beta = version.endsWith("-beta");
+  if (
+    published &&
+    beta &&
+    db
+      .prepare("SELECT 1 FROM client_releases WHERE version=? AND published IS NOT NULL")
+      .get(version.slice(0, -5))
+  )
+    throw Object.assign(new Error("对应的正式版已经发布"), { statusCode: 409 });
+  if (status !== release.status) {
+    db.prepare(
+      "UPDATE client_releases SET status=?,published=COALESCE(published,?) WHERE id=?",
+    ).run(status, published ? Date.now() : null, id);
+    audit(`client_release_${status}`, version);
+  }
+  if (published && !beta) {
+    const betaVersion = version + "-beta";
+    const retired = db
+      .prepare(
+        "UPDATE client_releases SET status='withdrawn' WHERE version=? AND status='published'",
+      )
+      .run(betaVersion);
+    if (retired.changes) audit("client_release_withdrawn", betaVersion);
+  }
+}
+
 export function registerClientUpdates(app, { db, user, mutation, audit, production }) {
   db.exec(
     `CREATE TABLE IF NOT EXISTS client_releases(id TEXT PRIMARY KEY, version TEXT UNIQUE NOT NULL, notes TEXT NOT NULL, artifacts TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft', created INTEGER NOT NULL, published INTEGER);`,
@@ -134,41 +162,58 @@ export function registerClientUpdates(app, { db, user, mutation, audit, producti
     async (request) => {
       mutation(request);
       const actor = user(request, true);
-      const release = db.prepare("SELECT * FROM client_releases WHERE id=?").get(request.params.id);
-      if (!release) throw fail("版本不存在", 404);
-      db.prepare(
-        "UPDATE client_releases SET status=?,published=COALESCE(published,?) WHERE id=?",
-      ).run(request.body.status, Date.now(), release.id);
-      audit(actor, `client_release_${request.body.status}`, release.version);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const release = db
+          .prepare("SELECT * FROM client_releases WHERE id=?")
+          .get(request.params.id);
+        if (!release) throw fail("版本不存在", 404);
+        setClientReleaseStatus(db, release, request.body.status, (action, version) =>
+          audit(actor, action, version),
+        );
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
       return { ok: true };
     },
   );
-  // This endpoint receives only OS, CPU architecture and current application version.
+  // This endpoint receives only OS, CPU architecture, current version and update channel.
   // No installation identifier, conversation or user data is stored.
-  app.get("/v1/client-updates/:os/:arch/:version", async (request, reply) => {
-    const { os, arch, version } = request.params;
-    const target = `${os}-${arch}`;
-    if (!updateTargets.includes(target) || !semver.valid(version) || version.length > 80)
-      throw fail("客户端版本或平台无效");
-    const releases = db
-      .prepare("SELECT * FROM client_releases WHERE status='published'")
-      .all()
-      .map(unpack)
-      .filter(
-        (release) =>
-          semver.gt(release.version, version) &&
-          release.artifacts.some((artifact) => artifact.target === target),
-      )
-      .sort((a, b) => semver.rcompare(a.version, b.version));
-    const release = releases[0];
-    if (!release) return reply.code(204).send();
-    const artifact = release.artifacts.find((item) => item.target === target);
-    return {
-      version: release.version,
-      notes: release.notes,
-      pub_date: new Date(release.published).toISOString(),
-      url: artifact.url,
-      signature: artifact.signature,
-    };
-  });
+  app.get(
+    "/v1/client-updates/:os/:arch/:version",
+    {
+      schema: {
+        querystring: { type: "object", properties: { channel: { enum: ["stable", "beta"] } } },
+      },
+    },
+    async (request, reply) => {
+      const { os, arch, version } = request.params;
+      const target = `${os}-${arch}`;
+      if (!updateTargets.includes(target) || !semver.valid(version) || version.length > 80)
+        throw fail("客户端版本或平台无效");
+      const includeBeta = request.query.channel === "beta";
+      const release = db
+        .prepare("SELECT * FROM client_releases WHERE status='published'")
+        .all()
+        .map(unpack)
+        .filter(
+          (release) =>
+            (includeBeta || !semver.prerelease(release.version)) &&
+            semver.gt(release.version, version) &&
+            release.artifacts.some((artifact) => artifact.target === target),
+        )
+        .sort((a, b) => semver.rcompare(a.version, b.version))[0];
+      if (!release) return reply.code(204).send();
+      const artifact = release.artifacts.find((item) => item.target === target);
+      return {
+        version: release.version,
+        notes: release.notes,
+        pub_date: new Date(release.published).toISOString(),
+        url: artifact.url,
+        signature: artifact.signature,
+      };
+    },
+  );
 }

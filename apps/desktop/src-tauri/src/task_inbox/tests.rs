@@ -2514,3 +2514,71 @@ fn workspace_cleanup_keeps_the_site_while_a_registered_terminal_is_active() {
     workspace::release(&file, &mut item).unwrap();
     assert!(!std::path::Path::new(&workspace.path).exists());
 }
+
+#[test]
+fn deleted_execution_conversation_is_replaced_without_losing_task_or_workspace() {
+    let (dir, store) = store();
+    let (file, started) = started_fixture(&dir, &store, "deleted-chat");
+    let original_session = started.session_id.clone().unwrap();
+    let original_run = started.run_id.clone().unwrap();
+    let workspace = started.management.workspace.clone().unwrap();
+    let retained = std::path::Path::new(&workspace.path).join("retained.txt");
+    std::fs::write(&retained, "original work").unwrap();
+    complete_queue(&store, &started);
+    let db = store.connection().unwrap();
+    let reviewed = get_on(&db, &started.id).unwrap();
+    assert_eq!(reviewed.stage.as_deref(), Some("review"));
+    let done = board::apply(&store, &action(&reviewed, "accept-deleted-chat", "accept")).unwrap();
+
+    let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+    assert!(snapshot["sessions"].as_array().unwrap().iter().any(|s| s["id"] == original_session));
+    snapshot["sessions"].as_array_mut().unwrap().retain(|s| s["id"] != original_session);
+    crate::host_snapshot::save(&file, &store, &mut snapshot).unwrap();
+    assert_eq!(reconcile_execution_sessions(&store, &snapshot).unwrap(), vec![done.id.clone()]);
+    assert!(reconcile_execution_sessions(&store, &snapshot).unwrap().is_empty());
+    let missing = get_on(&db, &done.id).unwrap();
+    assert!(missing.execution_session_missing);
+    assert_eq!(missing.revision, done.revision);
+    assert_eq!(missing.stage.as_deref(), Some("done"));
+
+    let (restored, events) = dispatch::start(&store, &file, &missing.id, missing.revision,
+        missing.draft.clone(), |_| unreachable!()).unwrap();
+    assert!(!events.is_empty());
+    assert_eq!(restored.id, done.id);
+    assert_ne!(restored.session_id, done.session_id);
+    assert_ne!(restored.run_id, done.run_id);
+    assert!(!restored.execution_session_missing);
+    assert_eq!(restored.stage.as_deref(), Some("running"));
+    assert_eq!(restored.reviews.len(), done.reviews.len());
+    assert_eq!(restored.management.attempt, 2);
+    assert_eq!(restored.management.workspace.as_ref().unwrap().path, workspace.path);
+    assert_eq!(restored.management.workspace.as_ref().unwrap().output_root, workspace.output_root);
+    super::workspace::verify_ready(&file, &restored, restored.management.workspace.as_ref().unwrap()).unwrap();
+    assert_eq!(std::fs::read_to_string(retained).unwrap(), "original work");
+    let old_receipt: String = db.query_row(
+        "SELECT document FROM task_inbox_timeline WHERE task_id=?1 AND id=?2",
+        params![done.id, format!("run/{original_run}")], |r| r.get(0)
+    ).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&old_receipt).unwrap()["status"], "completed");
+    let (retried, events) = dispatch::start(&store, &file, &missing.id, missing.revision,
+        missing.draft.clone(), |_| unreachable!()).unwrap();
+    assert_eq!(retried.session_id, restored.session_id);
+    assert!(events.is_empty());
+
+    // A second deletion and review rework keep the first workspace's ownership.
+    complete_queue(&store, &restored);
+    let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+    snapshot["sessions"].as_array_mut().unwrap().retain(|s| s["id"].as_str() != restored.session_id.as_deref());
+    crate::host_snapshot::save(&file, &store, &mut snapshot).unwrap();
+    let review = get_on(&db, &done.id).unwrap();
+    let mut request = action(&review, "rework-deleted-chat", "rework");
+    request.note = Some("Check the preserved result".into());
+    let (replacement, _) = dispatch::rework(&store, &file, &request).unwrap();
+    assert_ne!(replacement.session_id, restored.session_id);
+    assert_eq!(replacement.management.workspace_session_id.as_deref(), Some(original_session.as_str()));
+    assert_eq!(replacement.reviews.last().unwrap().note, "Check the preserved result");
+    let (replay, events) = dispatch::rework(&store, &file, &request).unwrap();
+    assert_eq!(replay.session_id, replacement.session_id);
+    assert!(events.is_empty());
+    super::workspace::verify_ready(&file, &replacement, replacement.management.workspace.as_ref().unwrap()).unwrap();
+}

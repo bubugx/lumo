@@ -52,7 +52,7 @@ fn read_profiled(file: &Path, pages: Option<&mut crate::workspace_history::Start
             let mut snapshot:Value=serde_json::from_slice(&raw).map_err(|_| ReadFailure::Damaged("本地会话快照无法读取，原数据已保留".into()))?;
             phase("startup_json_parse",started);
             let started=std::time::Instant::now();
-            let generation = crate::workspace_history::load_index(file, &mut snapshot,pages).map_err(|error| {
+            let generation = crate::workspace_history::load_index(file, &raw, &mut snapshot,pages).map_err(|error| {
                 if crate::workspace_history::damaged(&error) { ReadFailure::Damaged(error) }
                 else { ReadFailure::Unavailable(error) }
             })?;
@@ -158,20 +158,23 @@ fn tool_permissions_at(
     same_generation(file, stamp).then_some(permissions)
 }
 
-pub fn load_profiled(file: &Path, store: &HostStore, pages: Option<&mut crate::workspace_history::StartupPages>, phase: impl Fn(&str,std::time::Instant)) -> Result<(Value,Option<String>),String> {
+pub fn load_profiled(file: &Path, store: &HostStore, mut pages: Option<&mut crate::workspace_history::StartupPages>, phase: impl Fn(&str,std::time::Instant)) -> Result<(Value,Option<String>),String> {
     let root = file.parent().ok_or("会话目录不存在")?;
-    let current = read_profiled(file,pages,&phase);
+    let current = read_profiled(file,pages.as_deref_mut(),&phase);
     let started=std::time::Instant::now();
     let failure = match current {
         Ok(Some((snapshot,generation))) => match crate::host_sessions::rebase_owned(store, snapshot) {
             Ok((mut projected, changed)) => {
                 phase("startup_projection",started);
                 let compacted = crate::transcript_payload::compact(root, &mut projected)?;
-                if changed {
-                    crate::workspace_history::save(file, &projected)?;
-                }
+                let generation = if changed || compacted {
+                    // The returned history base must describe the projected bytes.
+                    // Previously collected pages refer to the old index.
+                    if let Some(pages) = pages.as_deref_mut() { *pages = Default::default(); }
+                    crate::workspace_history::save_with_generation(file, &projected)?
+                } else { generation };
                 crate::host_role_policy::publish(store,&projected)?;
-                return Ok((projected, generation.filter(|_| !changed && !compacted)));
+                return Ok((projected, generation));
             }
             Err(error) => error.clone(),
         },
@@ -209,14 +212,15 @@ pub fn load_profiled(file: &Path, store: &HostStore, pages: Option<&mut crate::w
     } else {
         None
     };
-    crate::workspace_history::save(file, &snapshot)?;
+    if let Some(pages) = pages.as_deref_mut() { *pages = Default::default(); }
+    let generation = crate::workspace_history::save_with_generation(file, &snapshot)?;
     snapshot["recoveryNotice"] = json!(if backup.is_some() {
         "已从宿主快照恢复会话，原数据已另存为恢复备份；任务不会重复执行。"
     } else {
         "已从宿主快照恢复会话；任务不会重复执行。"
     });
     crate::host_role_policy::publish(store,&snapshot)?;
-    Ok((snapshot,None))
+    Ok((snapshot,generation))
 }
 pub(crate) struct PreparedSnapshot {
     staged: crate::workspace_history::Prepared,

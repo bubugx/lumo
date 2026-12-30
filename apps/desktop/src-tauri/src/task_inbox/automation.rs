@@ -60,6 +60,9 @@ pub struct Management {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_role: Option<super::roles::Choice>,
     pub workspace: Option<super::workspace::Workspace>,
+    // Persistent outputs belong to the conversation that first prepared the workspace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dispatched_permission: Option<crate::types::PermissionMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -121,6 +124,7 @@ pub struct Runtime {
     pub(crate) gate: Mutex<()>,
     starts: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     pub(super) role_matches: Mutex<HashSet<String>>,
+    pub(super) execution_sessions: std::sync::Mutex<Option<HashSet<String>>>,
     wake: Notify,
     retention_wake: Notify,
 }
@@ -1092,7 +1096,13 @@ pub fn start(app: Host) {
         let recovered = tokio::task::spawn_blocking(move || {
             let save = next.save_mutex();
             let _lock = save.blocking_lock();
-            super::cleanup::recover(&next.store(), &next.workspace_file())
+            super::cleanup::recover(&next.store(), &next.workspace_file())?;
+            if let Err(reason) = crate::host_snapshot::load_headers(&next.workspace_file(), &next.store())
+                .and_then(|snapshot| super::execution_sessions_changed(&next, &snapshot))
+            {
+                eprintln!("任务执行会话核对失败：{reason}");
+            }
+            Ok::<_, String>(())
         })
         .await
         .map_err(error)

@@ -13,8 +13,12 @@ type SessionHistory = {
   settled: WeakMap<Blocks, Position>;
   streaming: WeakMap<Blocks[number], Position & { blocks: Blocks }>;
 };
-type Base = { generation: string; revision: number; index: Map<string, SessionHistory> };
+type Base = {
+  generation: string;
+  index: Map<string, SessionHistory>;
+};
 export type SnapshotReceipt = { generation: string | null; postCommitError?: string } | null;
+export class SnapshotCommittedError extends Error {}
 
 // Matches PAGE_BLOCKS in workspace_history.rs. Leave both final pages out:
 // neither needs to be full and an inline message has no history reference.
@@ -134,45 +138,52 @@ export function createSnapshotTransfer(send: (snapshot: unknown) => Promise<Snap
 
   async function write(snapshot: unknown) {
     const current = snapshot as Snapshot | undefined;
-    // A new host session revision has already rebased the native projection.
-    // A change to the event cursor alone does not establish a new base.
-    const revision = current?.hostSessionRevision ?? 0;
     const next =
       current?.version === 1 && Array.isArray(current.sessions)
-        ? prepare(current, base && revision > base.revision ? undefined : base)
+        ? prepare(current, base)
         : undefined;
     // On conflict, preserve the last acknowledged generation. Retrying without
     // it could overwrite a newer state that shares the same event cursor.
     const receipt = await send(next?.payload ?? snapshot);
     const generation = receipt?.generation;
-    base =
-      next && typeof generation === "string" && generation.trim()
-        ? { generation, revision, index: next.index }
-        : undefined;
-    if (receipt?.postCommitError !== undefined) throw Error(receipt.postCommitError);
+    if (next && typeof generation === "string" && generation.trim()) {
+      base = { generation, index: generation.startsWith("raw:") ? new Map() : next.index };
+    } else if (next && base) {
+      // An unconfirmed receipt cannot authorize either history reuse or an unguarded overwrite.
+      base = { generation: base.generation, index: new Map() };
+      throw Error("会话保存回执未返回有效版本，请重新载入后重试");
+    }
+    if (receipt?.postCommitError !== undefined)
+      throw new SnapshotCommittedError(receipt.postCommitError);
   }
 
   return {
-    load<T>(read: () => Promise<T>) {
+    load<T>(read: () => Promise<T>, reconcile?: (snapshot: T) => void) {
       return ordered(async () => {
-        base = undefined;
         const value = await read();
+        let loaded: Base | undefined =
+          value === null ? { generation: "missing", index: new Map() } : undefined;
         const snapshot = value as (Snapshot & { _historyBase?: unknown }) | null;
         if (snapshot?.version === 1 && "_historyBase" in snapshot) {
           const generation = snapshot._historyBase;
           delete snapshot._historyBase;
           if (
             typeof generation === "string" &&
-            /^[0-9a-f]{64}$/.test(generation) &&
+            /^(?:raw:)?[0-9a-f]{64}$/.test(generation) &&
             Array.isArray(snapshot.sessions)
           ) {
-            base = {
+            loaded = {
               generation,
-              revision: snapshot.hostSessionRevision ?? 0,
-              index: prepare(snapshot).index,
+              index: generation.startsWith("raw:") ? new Map() : prepare(snapshot).index,
             };
           }
         }
+        if (reconcile) {
+          // A conflict retry must still be conditional on the exact disk generation.
+          if (!loaded || value === null) throw new Error("无法确认会话历史版本，请重新载入后重试");
+          reconcile(value);
+        }
+        base = loaded;
         return value;
       });
     },

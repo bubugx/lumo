@@ -556,7 +556,7 @@ test("publishes and verifies a signed preview without modifying the stable downl
     spawnSync(process.execPath, [publisher, incoming, published, ...args], { encoding: "utf8" });
   assert.match(run().stderr, /version does not match its channel/);
   await put(incoming, "updates.json", json(release.updates));
-  assert.match(run("preview.json").stderr, /cannot publish automatic updates/);
+  assert.match(run("preview.json").stderr, /registered separately from installers/);
   await rm(join(incoming, "updates.json"));
   const result = run("preview.json");
   assert.equal(result.status, 0, result.stderr);
@@ -593,7 +593,8 @@ test("publishes and verifies a signed preview without modifying the stable downl
     artifacts: stableWithNextBeta,
   });
 
-  let feedVersion = version;
+  let stableFeedVersion = version;
+  let betaFeedAvailable = true;
   const verify = () =>
     verifyDistribution({
       ...release,
@@ -603,15 +604,25 @@ test("publishes and verifies a signed preview without modifying the stable downl
         const url = new URL(raw);
         if (url.pathname === "/health") return Response.json({ ok: true });
         if (url.pathname === "/downloads/preview.json") return Response.json(release.latest);
-        if (url.pathname.startsWith("/v1/client-updates/"))
-          return Response.json({ version: feedVersion });
+        if (url.pathname.startsWith("/v1/client-updates/")) {
+          if (url.searchParams.get("channel") !== "beta")
+            return Response.json({ version: stableFeedVersion });
+          if (url.pathname.endsWith(`/${beta}`)) return new Response(null, { status: 204 });
+          const target = url.pathname.split("/").slice(3, 5).join("-");
+          return Response.json({
+            ...release.updates.artifacts.find((item) => item.target === target),
+            version: betaFeedAvailable ? beta : stableFeedVersion,
+          });
+        }
         const file = fixture.state.assets.find((item) => item.browser_download_url === url.href);
         assert.ok(file, url.href);
         return new Response(file.bytes);
       },
     });
   await verify();
-  feedVersion = beta;
+  betaFeedAvailable = false;
+  await assert.rejects(verify(), /Update feed differs/);
+  stableFeedVersion = beta;
   await assert.rejects(verify(), /Stable update feed contains a beta/);
 });
 

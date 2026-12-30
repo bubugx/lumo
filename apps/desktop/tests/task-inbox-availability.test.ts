@@ -145,5 +145,11 @@ describe("task execution preflight", () => {
     expect(taskInboxExecutionUnavailable(followed, { ...context(), sessions: [] })).toContain(
       "关联执行会话暂不可用",
     );
+    expect(
+      taskInboxExecutionUnavailable(
+        { ...followed, executionSessionMissing: true },
+        { ...context(), sessions: [] },
+      ),
+    ).toBe("");
   });
 });

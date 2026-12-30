@@ -47,7 +47,8 @@ if (
   )
 )
   throw Error("Download version does not match its channel");
-if (preview && updates) throw Error("Beta releases cannot publish automatic updates");
+if (preview && updates)
+  throw Error("Beta signed updates must be registered separately from installers");
 const compare = (left, right) => {
   if (preview) {
     left = left.replace(/-beta$/, "");
@@ -60,7 +61,8 @@ const compare = (left, right) => {
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i] ? 1 : -1;
   return 0;
 };
-const old = (await currentManifest(manifestName))?.artifacts ?? [];
+const previousManifest = await currentManifest(manifestName);
+const old = previousManifest?.artifacts ?? [];
 for (const item of incoming) {
   const current = old.find((a) => a.platform === item.platform);
   if (current && compare(item.version, current.version) < 0)
@@ -169,8 +171,26 @@ for (const filename of await readdir(source)) {
 if (Object.keys(redirects).length) await atomic("github-redirects.json", redirects);
 if (updates) await atomic("updates.json", updates);
 const platforms = new Set(incoming.map((item) => item.platform)),
-  merged = [...old.filter((item) => !platforms.has(item.platform)), ...incoming];
-await atomic("latest.json", { artifacts: merged });
+  merged = [
+    ...old.filter((item) => !platforms.has(item.platform)),
+    ...incoming.map((item) =>
+      item.platform === "android" && !item.downloadUrl && updates
+        ? { ...item, releaseVersion: updates.version }
+        : item,
+    ),
+  ];
+const artifactKey = (item) =>
+  JSON.stringify([item.platform, item.downloadUrl ?? item.url, item.releaseVersion]);
+const activeKeys = new Set(merged.map(artifactKey));
+const history = new Map();
+for (const item of [...(previousManifest?.history ?? []), ...old]) {
+  const key = artifactKey(item);
+  if (!activeKeys.has(key)) history.set(key, item);
+}
+await atomic("latest.json", {
+  artifacts: merged,
+  ...(history.size && { history: [...history.values()] }),
+});
 if (updates) {
   const preview = (await currentManifest("preview.json"))?.artifacts ?? [];
   const desktop = preview.filter((item) => item.platform !== "android");

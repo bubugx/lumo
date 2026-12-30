@@ -560,11 +560,11 @@ fn staged_unrelated_save_must_not_certify_damaged_pages_for_future_reuse() {
 }
 
 #[test]
-fn only_an_exact_reloaded_index_can_seed_the_next_delta() {
+fn reloaded_inline_or_edited_history_requires_a_guarded_full_rewrite() {
     let f = Fixture::new();
     crate::storage::save(&f.file, &f.snapshot).unwrap();
     let receipt = || host_snapshot::load_profiled(&f.file, &f.host, None, |_, _| {}).unwrap();
-    assert_eq!(receipt(), (f.snapshot.clone(), None));
+    assert_eq!(receipt(), (f.snapshot.clone(), Some(format!("raw:{}", digest(&fs::read(&f.file).unwrap())))));
     f.write(f.snapshot.clone());
     let mut disk = f.disk();
     assert_eq!(
@@ -577,15 +577,66 @@ fn only_an_exact_reloaded_index_can_seed_the_next_delta() {
     disk["settings"] = json!("changed outside");
     fs::write(&f.file, serde_json::to_vec(&disk).unwrap()).unwrap();
     let (state, base) = receipt();
-    assert_eq!(base, None);
+    assert_eq!(base.as_deref(), Some(format!("raw:{}", digest(&fs::read(&f.file).unwrap())).as_str()));
     assert_eq!(state["settings"], "changed outside");
+    let mut unsafe_reuse = f.delta();
+    unsafe_reuse["_historyDelta"]["base"] = json!(base);
+    assert_eq!(prepare(&f.file, &unsafe_reuse).err().unwrap(), STALE);
+    let mut rewrite = state;
+    rewrite["_historyDelta"] = json!({"base":base,"reuse":[]});
+    f.write(rewrite);
+    assert_eq!(f.load()["settings"], "changed outside");
     let mut initial = f.snapshot.clone();
     initial["sessions"][0]["messages"][0]["blocks"] =
         json!([{"type":"tool","text":"legacy".repeat(5000)}]);
     save(&f.file, &initial).unwrap();
     let (compact, base) = receipt();
     assert!(compact["sessions"][0]["messages"][0]["blocks"][0]["textSource"].is_string());
-    assert_eq!(base, None);
+    assert_eq!(base.as_deref(), f.disk()["_historyGeneration"].as_str());
+}
+
+#[test]
+fn decimal_usage_roundtrips_and_keeps_the_generation_on_repeated_saves() {
+    let f = Fixture::new();
+    let mut state = f.snapshot.clone();
+    let cost: Value = serde_json::from_str("7.509047293569893e-10").unwrap();
+    state["usageRecords"] = json!({"fixture":{"costUsd":cost}});
+    f.write(state.clone());
+    for width in [300, 301, 302] {
+        let (mut loaded, base) = host_snapshot::load_profiled(&f.file, &f.host, None, |_, _| {}).unwrap();
+        assert_eq!(loaded["usageRecords"], state["usageRecords"]);
+        assert_eq!(base.as_deref(), f.disk()["_historyGeneration"].as_str());
+        loaded["sidebarWidth"] = json!(width);
+        loaded["_historyDelta"] = json!({"base":base,"reuse":[]});
+        f.write(loaded);
+        assert_eq!(f.load()["sidebarWidth"], width);
+    }
+}
+
+#[test]
+fn missing_and_inline_generations_protect_other_writes_and_migrate_without_losing_history() {
+    let f = Fixture::new();
+    let mut small = f.snapshot.clone();
+    small["sessions"] = json!([{"id":"s","messages":[{"id":"m","blocks":[{"type":"text","text":"small"}]}]}]);
+    let mut first = small.clone();
+    first["_historyDelta"] = json!({"base":"missing","reuse":[]});
+    f.write(first.clone());
+    assert_eq!(prepare(&f.file, &first).err().unwrap(), STALE);
+    let (loaded, base) = host_snapshot::load_profiled(&f.file, &f.host, None, |_, _| {}).unwrap();
+    assert_eq!(loaded, small);
+    let mut latest = small.clone(); latest["note"] = json!("other writer");
+    f.write(latest.clone());
+    let mut stale = small;
+    stale["_historyDelta"] = json!({"base":base,"reuse":[]});
+    assert_eq!(prepare(&f.file, &stale).err().unwrap(), STALE);
+    assert_eq!(f.load(), latest);
+    let (_, base) = host_snapshot::load_profiled(&f.file, &f.host, None, |_, _| {}).unwrap();
+    let original = fs::read(&f.file).unwrap();
+    let mut large = f.snapshot.clone();
+    large["_historyDelta"] = json!({"base":base,"reuse":[]});
+    f.write(large);
+    assert_eq!(f.load(), f.snapshot);
+    assert_eq!(fs::read(f.file.with_file_name("workspace.before-history-v2.json")).unwrap(), original);
 }
 
 #[test]

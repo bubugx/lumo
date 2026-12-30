@@ -404,10 +404,7 @@ async fn refresh_locked(app: &AppHandle, source: Sync<'_>) -> Result<Value, Stri
     }
     ensure_listeners(app, &store, &token)?;
     if chat_changed || !attempted_sync {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = chat_reply::run(&app).await;
-        });
+        schedule_chat_replies(app);
     }
     state(app)
 }
@@ -508,6 +505,13 @@ fn ensure_listeners(app: &AppHandle, store: &HostStore, token: &str) -> Result<(
     Ok(())
 }
 
+fn schedule_chat_replies(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = chat_reply::run(&app).await;
+    });
+}
+
 pub(crate) fn start(app: AppHandle) {
     let local_changes = app.clone();
     app.listen("task-inbox-changed", move |_| {
@@ -528,6 +532,11 @@ pub(crate) fn start(app: AppHandle) {
                 _ = retry.tick() => {
                     if chat::has_pending(&app).unwrap_or(false) {
                         let _ = refresh(&app).await;
+                    }
+                    // Each reply pass processes one candidate per team. Drain
+                    // the local backlog even when no new notification arrives.
+                    if enabled(&app).unwrap_or(false) {
+                        schedule_chat_replies(&app);
                     }
                 }
             }

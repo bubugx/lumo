@@ -99,7 +99,6 @@ export function validateManifests(latest, updates, base, tag, { allowLegacy = fa
       })),
     },
     true,
-    { allowPrerelease: isBetaRelease(tag) },
   );
   return buildPlatforms;
 }

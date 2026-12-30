@@ -384,6 +384,7 @@ else {
       .getByText("已完成", { exact: true })
       .waitFor();
     await page.locator(".inbox-task-drag-preview").waitFor({ state: "detached" });
+    await done.locator("[data-task-id]").first().and(reviewCard).waitFor();
     assert.deepEqual(
       await done
         .locator("[data-task-id]")
@@ -393,10 +394,11 @@ else {
     const actions = await page.evaluate(() => window.taskManagementQA.writes);
     assert.deepEqual(
       actions.map(({ action }) => action),
-      ["accept", "reorder"],
+      ["accept"],
     );
     assert.equal(actions[0].runId, "run-review-task");
-    assert.equal(actions[1].beforeId, "done-task");
+    assert.equal(actions[0].place, true);
+    assert.equal(actions[0].beforeId, "done-task");
     assert.equal(await page.getByRole("button", { name: "关闭任务详情", exact: true }).count(), 0);
     await capture("review-drag-completed");
     checks.push(
@@ -444,6 +446,26 @@ else {
     assert.equal(manual.runId, "run-existing-session");
     checks.push(
       "A manually marked review shows its evidence and accepts while retaining the old run",
+    );
+    await page.goto(new URL("?session-recovery", address).href);
+    await reviewCard
+      .getByRole("button", { name: "查看任务：移动端任务详情调整", exact: true })
+      .click();
+    await detail.getByText("原执行会话已删除", { exact: true }).waitFor();
+    const recover = detail.getByRole("button", { name: "重新创建会话并执行", exact: true });
+    assert.ok(await recover.isEnabled());
+    await capture("deleted-execution-session");
+    await recover.click();
+    await page.locator('[data-board-column="running"] [data-task-id="review-task"]').waitFor();
+    const [recovery] = await page.evaluate(() => window.taskManagementQA.writes);
+    assert.equal(recovery.action, "start");
+    assert.equal(recovery.id, "review-task");
+    const [replacement] = await page.evaluate(() => window.taskManagementQA.items());
+    assert.equal(replacement.sessionId, "replacement-session");
+    assert.equal(replacement.executionSessionMissing, false);
+    await detail.getByText("原执行会话已删除", { exact: true }).waitFor({ state: "detached" });
+    checks.push(
+      "A deleted execution chat exposes recovery and starts a replacement on the same task.",
     );
     assert.deepEqual(errors, []);
     passed = true;

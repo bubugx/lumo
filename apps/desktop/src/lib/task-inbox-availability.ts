@@ -42,7 +42,15 @@ export function taskInboxExecutionUnavailable(
   draft: Pick<TaskInboxDraft, "agentId" | "workspaceId" | "profileId"> &
     Partial<Pick<TaskInboxDraft, "workspaceIds">> &
     Partial<
-      Pick<TaskInboxItem, "id" | "state" | "sessionId" | "controlPending" | "executionLinked">
+      Pick<
+        TaskInboxItem,
+        | "id"
+        | "state"
+        | "sessionId"
+        | "controlPending"
+        | "executionLinked"
+        | "executionSessionMissing"
+      >
     >,
   context: ExecutionContext,
 ) {
@@ -88,6 +96,7 @@ export function taskInboxExecutionUnavailable(
     );
   if (draft.state === "started") {
     const session = context.sessions.find((entry) => entry.id === draft.sessionId);
+    if (!session && draft.executionLinked && draft.executionSessionMissing) return "";
     if (!session || (session.inboxId !== draft.id && !draft.executionLinked))
       return t(
         "关联执行会话暂不可用，无法在其他会话中继续。",

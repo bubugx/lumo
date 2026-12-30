@@ -136,6 +136,7 @@ function sameExecution(a: TaskInboxItem, b: TaskInboxItem) {
     a.executionStatus === b.executionStatus &&
     a.executionWaiting === b.executionWaiting &&
     a.executionLinked === b.executionLinked &&
+    a.executionSessionMissing === b.executionSessionMissing &&
     a.controlPending === b.controlPending &&
     a.notesUpdatedAt === b.notesUpdatedAt &&
     a.management?.waitingSuspended === b.management?.waitingSuspended &&

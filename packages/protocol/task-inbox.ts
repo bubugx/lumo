@@ -227,6 +227,8 @@ export type TaskInboxItem = TaskInboxDraft & {
   executionWaiting?: "question" | "permission";
   /** Host-verified ownership, including an explicit link to an existing conversation. */
   executionLinked?: boolean;
+  /** The execution host confirmed that the linked conversation was removed. */
+  executionSessionMissing?: boolean;
   controlPending?: string;
   resources?: TaskInboxResource[];
   notesUpdatedAt?: number;

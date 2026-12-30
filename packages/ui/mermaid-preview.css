@@ -1,0 +1,66 @@
+.lumo-dialog.lumo-mermaid-preview {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  border-radius: 0;
+  background: var(--surface, #fff);
+  color: var(--text, #272727);
+  pointer-events: auto;
+}
+
+.lumo-mermaid-preview > .lumo-dialog-body {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  max-height: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+  overflow: hidden;
+  border-radius: 0;
+}
+
+.lumo-mermaid-preview > .lumo-dialog-body > .image-viewer-header {
+  gap: 12px;
+  margin: 0;
+}
+
+.lumo-mermaid-preview-viewport {
+  min-width: 0;
+  overflow: auto;
+  outline: none;
+  overscroll-behavior: contain;
+  user-select: none;
+}
+
+.lumo-mermaid-preview-viewport[data-pan] {
+  cursor: grab;
+}
+
+.lumo-mermaid-preview-viewport[data-pan]:active {
+  cursor: grabbing;
+}
+
+.lumo-mermaid-preview-stage {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  min-width: 100%;
+  min-height: 100%;
+  width: max-content;
+  height: max-content;
+}
+
+.lumo-mermaid-preview-art > svg {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+}

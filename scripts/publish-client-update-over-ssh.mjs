@@ -11,7 +11,10 @@ import {
   deploymentAdmin,
   deploymentSshArgs,
 } from "./deployment-environment.mjs";
-import { validateClientRelease } from "../apps/server/src/client-updates.ts";
+import {
+  setClientReleaseStatus,
+  validateClientRelease,
+} from "../apps/server/src/client-updates.ts";
 const environment = deploymentEnvironment();
 const origin = deploymentOrigin(environment);
 const metadata = JSON.parse(
@@ -43,6 +46,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {DatabaseSync} from 'node:sqlite';
 import {validateClientRelease} from './apps/server/src/client-updates.ts';
+const setClientReleaseStatus=${setClientReleaseStatus};
 const input=${JSON.stringify(input)};
 const release=validateClientRelease(input.release,true);
 for(const artifact of input.verifyFiles ? release.artifacts : []){
@@ -58,16 +62,14 @@ try{
  if(!admin)throw Error('Existing deployment administrator required');
  let row=db.prepare('SELECT * FROM client_releases WHERE version=?').get(release.version);
  if(row && (!isDeepStrictEqual(JSON.parse(row.artifacts),release.artifacts)||row.notes!==release.notes))throw Error('Immutable release conflict');
- const audit=action=>db.prepare('INSERT INTO audit(actor,action,target,created) VALUES(?,?,?,?)').run(admin.id,action,release.version,Date.now());
+ if(row?.status==='withdrawn')throw Error('This version was withdrawn; republish it in the admin console');
+ const audit=(action,version)=>db.prepare('INSERT INTO audit(actor,action,target,created) VALUES(?,?,?,?)').run(admin.id,action,version,Date.now());
  if(!row){
   const id=randomUUID();
   db.prepare('INSERT INTO client_releases(id,version,notes,artifacts,created) VALUES(?,?,?,?,?)').run(id,release.version,release.notes,JSON.stringify(release.artifacts),Date.now());
-  audit('client_release_created');row={id,status:'draft'};
+  audit('client_release_created',release.version);row={id,status:'draft',version:release.version};
  }
- if(row.status!=='published'){
-  db.prepare("UPDATE client_releases SET status='published',published=COALESCE(published,?) WHERE id=?").run(Date.now(),row.id);
-  audit('client_release_published');
- }
+ setClientReleaseStatus(db,row,'published',audit);
  db.exec('COMMIT');console.log(JSON.stringify({published:true,version:release.version,targets:release.artifacts.map(a=>a.target)}));
 }catch(e){db.exec('ROLLBACK');throw e;}finally{db.close();}
 `;

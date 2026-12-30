@@ -122,6 +122,8 @@ pub struct Item {
     pub execution_waiting: Option<String>,
     #[serde(default)]
     pub execution_linked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub execution_session_missing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_pending: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -532,6 +534,7 @@ fn submit_initial_with_permission_replay(
         reviews: vec![],
         execution_waiting: None,
         execution_linked: false,
+        execution_session_missing: false,
         control_pending: None,
         resources: vec![],
         notes_updated_at: None,
@@ -753,6 +756,75 @@ pub(crate) fn set_session_permission_on(
     write_on(db, &item)?;
     Ok(true)
 }
+pub(crate) fn set_execution_session_missing_on(
+    db: &rusqlite::Connection,
+    session: &str,
+    missing: bool,
+) -> Result<Vec<String>, String> {
+    let mut update = db.prepare("UPDATE task_inbox SET
+        document=json_set(document,'$.executionSessionMissing',json(CASE WHEN ?2 THEN 'true' ELSE 'false' END))
+        WHERE state='started' AND json_extract(document,'$.sessionId')=?1
+          AND COALESCE(json_extract(document,'$.executionSessionMissing'),0)<>?2
+        RETURNING id").map_err(error)?;
+    let rows = update.query_map(params![session, missing], |row| row.get(0)).map_err(error)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(error)
+}
+
+pub(crate) fn reconcile_execution_sessions(store: &HostStore, snapshot: &Value) -> Result<Vec<String>, String> {
+    let Some(sessions) = snapshot["sessions"].as_array() else { return Ok(vec![]); };
+    let existing: std::collections::HashSet<&str> = sessions.iter()
+        .filter_map(|session| session["id"].as_str()).collect();
+    let db = store.connection()?;
+    let changes = {
+        let mut query = db.prepare("SELECT json_extract(document,'$.sessionId'),
+            COALESCE(json_extract(document,'$.executionSessionMissing'),0)
+            FROM task_inbox WHERE state='started' AND json_extract(document,'$.sessionId') IS NOT NULL")
+            .map_err(error)?;
+        let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?,
+            row.get::<_, bool>(1)?))).map_err(error)?;
+        let mut changes = std::collections::HashSet::new();
+        for row in rows {
+            let (session, was_missing) = row.map_err(error)?;
+            let missing = !existing.contains(session.as_str());
+            if missing != was_missing { changes.insert((session, missing)); }
+        }
+        changes
+    };
+    if changes.is_empty() { return Ok(vec![]); }
+    let tx = write_transaction(&db)?;
+    let mut changed = Vec::new();
+    for (session, missing) in changes {
+        changed.extend(set_execution_session_missing_on(&tx, &session, missing)?);
+    }
+    tx.commit().map_err(error)?;
+    Ok(changed)
+}
+
+pub(crate) fn execution_sessions_changed(app: &Host, snapshot: &Value) -> Result<(), String> {
+    let Some(sessions) = snapshot["sessions"].as_array() else { return Ok(()); };
+    let runtime = app.task_automation_if_ready();
+    let mut cached = runtime.as_ref().map(|runtime| runtime.execution_sessions.lock().map_err(error)).transpose()?;
+    // Most workspace commits only update messages. Reconcile tasks once per
+    // change in the authoritative conversation membership, under the save lock.
+    if cached.as_ref().and_then(|cache| cache.as_ref()).is_some_and(|known| {
+        known.len() == sessions.len() && sessions.iter().all(|session| {
+            session["id"].as_str().is_some_and(|id| known.contains(id))
+        })
+    }) {
+        return Ok(());
+    }
+    let ids = reconcile_execution_sessions(&app.store(), snapshot)?;
+    if let Some(cache) = cached.as_mut() {
+        **cache = Some(sessions.iter().filter_map(|session| session["id"].as_str().map(str::to_owned)).collect());
+    }
+    drop(cached);
+    if !ids.is_empty() {
+        scheduling_changed(app);
+        for id in ids { publish_item_changed(app, &id); }
+    }
+    Ok(())
+}
+
 pub(crate) fn changed(app: &Host) {
     scheduling_changed(app);
     #[cfg(feature = "desktop")]

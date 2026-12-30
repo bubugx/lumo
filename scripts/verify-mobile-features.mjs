@@ -694,6 +694,17 @@ verification: try {
       scripts.some((path) => /\/flowDiagram-/.test(path)),
       false,
     );
+    const conversationUrl = page.url();
+    await page.getByRole("button", { name: "全屏查看流程图", exact: true }).click();
+    const preview = page.getByRole("dialog", { name: "流程图预览", exact: true });
+    await preview.waitFor();
+    await preview.getByRole("button", { name: "放大流程图", exact: true }).click();
+    assert.equal(await preview.getByRole("button", { name: "适合窗口" }).textContent(), "125%");
+    await page.screenshot({ path: capture("mobile-mermaid-fullscreen") });
+    await page.goBack();
+    await preview.waitFor({ state: "hidden" });
+    assert.equal(page.url(), conversationUrl);
+    await diagram.waitFor();
     await page.getByRole("button", { name: "查看流程图源码", exact: true }).click();
     assert.equal(await page.locator("figure pre").textContent(), mermaidSource);
     await page.getByRole("button", { name: "查看流程图", exact: true }).click();
@@ -701,6 +712,7 @@ verification: try {
     assert.deepEqual(errors, []);
     assert.deepEqual(alerts, []);
     console.log("PASS: mobile conversation renders the Mermaid flowchart from one runtime chunk");
+    console.log("PASS: full-screen Mermaid zoom and browser Back preserve the conversation");
     break verification;
   }
   await page.goto(sharesOnly ? address + "/#/chat/share-qa" : address);

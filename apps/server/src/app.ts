@@ -26,7 +26,7 @@ import { registerSponsors } from "./sponsors.ts";
 import { registerSponsorAnalytics } from "./sponsor-analytics.ts";
 import { registerFeedback } from "./feedback.ts";
 import { registerClientUpdates } from "./client-updates.ts";
-import { registerDownloadRedirects } from "./downloads.ts";
+import { registerDownloads } from "./downloads.ts";
 import { registerGitHubStars } from "./github-stars.ts";
 import { proxyTrust } from "./proxy-trust.ts";
 import { registerConversationShares } from "./conversation-shares.ts";
@@ -199,10 +199,11 @@ export async function createApp(options: AppOptions = {}) {
   registerFeedback(app, { db, user, mutation, audit });
   registerGitHubStars(app, fetcher);
   registerClientUpdates(app, { db, user, mutation, audit, production });
-  registerDownloadRedirects(
-    app,
-    options.downloadDirectory ?? process.env.LUMO_DOWNLOAD_DIR ?? "/downloads",
-  );
+  registerDownloads(app, {
+    db,
+    directory: options.downloadDirectory ?? process.env.LUMO_DOWNLOAD_DIR ?? "/downloads",
+    fetcher,
+  });
   function login(request, reply, u) {
     if (request.cookies.lumo_session)
       db.prepare("DELETE FROM sessions WHERE hash=?").run(hash(request.cookies.lumo_session));

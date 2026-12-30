@@ -556,6 +556,7 @@ async fn save_workspace(
             let projection_started = std::time::Instant::now();
             let snapshot = projection.as_ref().unwrap_or(&snapshot);
             let projections = host_team::role_policy::publish(&host, snapshot)
+                .and_then(|_| task_inbox::execution_sessions_changed(&app, snapshot))
                 .and_then(|_| host.execution_reconcile_completed(snapshot));
             let post_commit_error = match projections {
                 Ok(events) => {
@@ -1519,6 +1520,7 @@ async fn set_session_permission(
     session_id: String,
     mode: types::PermissionMode,
 ) -> Result<(), String> {
+    let _update = host_sessions::PERMISSION_UPDATE.lock().await;
     let store = state.host.clone();
     let file = state.file.clone();
     let save = state.save_lock.clone();
@@ -1550,10 +1552,7 @@ async fn set_session_permission(
         .filter(|p| p.request.session_id == session_id && !*p.done.borrow())
         .cloned()
         .collect();
-    for process in processes {
-        process.set_permission(mode).await?;
-    }
-    Ok(())
+    engine::update_permissions(processes, mode).await
 }
 #[tauri::command]
 async fn respond_approval(

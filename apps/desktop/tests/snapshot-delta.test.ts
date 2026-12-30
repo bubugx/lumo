@@ -41,7 +41,7 @@ beforeEach(async () => {
 it("moves acknowledged blocks with their message, preserving edits, deletions and the new cursor", async () => {
   const original = workspace(message("remove"), message("keep"), message("edit"));
   await save(original);
-  expect(wire(0)).toEqual(original);
+  expect(wire(0)).toEqual({ ...original, _historyDelta: { base: "missing", reuse: [] } });
   const [, keep, edit] = original.sessions[0].messages;
   const next = {
     ...original,
@@ -205,13 +205,13 @@ it("sends full blocks across changes of identity, first page, or active status",
 });
 
 it.each([null, { generation: "" }, { generation: 1 }])(
-  "keeps sending full snapshots until a usable receipt arrives (%j)",
+  "keeps the last guard and sends full snapshots until a usable receipt arrives (%j)",
   async (response) => {
     const state = workspace(message("a"));
     native.mockResolvedValueOnce(response);
+    await expect(save(state)).rejects.toThrow("会话保存回执未返回有效版本");
     await save(state);
-    await save(state);
-    expect(wire(1)).toEqual(state);
+    expect(wire(1)).toEqual({ ...state, _historyDelta: { base: "missing", reuse: [] } });
   },
 );
 
@@ -231,20 +231,21 @@ it.each(["HISTORY_BASE_CHANGED", "会话记录已改变，请重新加载"])(
     await load();
     native.mockResolvedValueOnce({ generation: "g3" });
     await save(edited);
-    expect(wire(4)).toEqual(edited);
+    expect(wire(4)).toEqual({ ...edited, _historyDelta: { base: "missing", reuse: [] } });
     native.mockResolvedValueOnce({ generation: "g4" });
     await save(edited);
     expect(wire(5)._historyDelta.base).toBe("g3");
   },
 );
 
-it("only resets the base for a newly published host session revision", async () => {
+it("retains the acknowledged generation across a newly published host session revision", async () => {
   const state = workspace(message("a"));
   await save(state);
   const published = { ...state, hostSessionRevision: 1 };
   native.mockResolvedValueOnce({ generation: "g2" });
   await save(published);
-  expect(wire(1)).toEqual(published);
+  expect(wire(1)._historyDelta).toEqual({ base: "g1", reuse: [], histories: [[0, 0]] });
+  expect(wire(1).hostSessionRevision).toBe(1);
   native.mockResolvedValueOnce({ generation: "g3" });
   await save({ ...published, hostEventCursor: 46 });
   expect(wire(2)._historyDelta.base).toBe("g2");
@@ -286,7 +287,7 @@ it("orders overlapping saves and invalidates a late receipt on reload", async ()
   pending.resolve({ generation: "stale" });
   await Promise.all([last, reloaded, next]);
   expect(native.mock.calls[3][0]).toBe("load_state_fast");
-  expect(wire(4)).toEqual(state);
+  expect(wire(4)).toEqual({ ...state, _historyDelta: { base: "missing", reuse: [] } });
 });
 
 it("avoids re-encoding a multi-megabyte history for an unrelated edit", async () => {
@@ -303,7 +304,7 @@ it("avoids re-encoding a multi-megabyte history for an unrelated edit", async ()
   await save({ ...state, activeSession: "a" });
   const full = native.mock.calls[0][1].byteLength;
   const delta = native.mock.calls[1][1].byteLength;
-  expect(wire(0)).toEqual(state);
+  expect(wire(0)).toEqual({ ...state, _historyDelta: { base: "missing", reuse: [] } });
   expect(wire(1).sessions).toEqual([{ id: "a", messages: [] }]);
   expect(wire(1)._historyDelta).toEqual({ base: "g1", reuse: [], histories: [[0, 0]] });
   expect(full).toBeGreaterThan(250_000);

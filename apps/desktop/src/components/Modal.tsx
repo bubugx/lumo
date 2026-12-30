@@ -125,12 +125,12 @@ export function Modal({
           }}
           aria-describedby={undefined}
           onEscapeKeyDown={(event) => {
-            const confirmation = document.querySelector<HTMLDialogElement>(
-              "dialog.lumo-confirm[open]",
+            const nestedDialog = document.querySelector<HTMLDialogElement>(
+              "dialog:is(.lumo-confirm, .lumo-mermaid-preview)[open]",
             );
-            if (confirmation) {
+            if (nestedDialog) {
               event.preventDefault();
-              confirmation.dispatchEvent(new Event("cancel", { cancelable: true }));
+              nestedDialog.dispatchEvent(new Event("cancel", { cancelable: true }));
               return;
             }
             // An open picker can reserve Escape for its own dismissal.

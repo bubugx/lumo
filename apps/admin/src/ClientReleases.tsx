@@ -188,7 +188,7 @@ export function ClientReleases({ request }) {
               {t("版本号", "Version")}{" "}
               <UiInput
                 aria-label={t("客户端版本号", "Client version")}
-                placeholder={t("例如 0.1.1", "e.g. 0.1.1")}
+                placeholder={t("例如 0.1.1 或 0.1.1-beta", "e.g. 0.1.1 or 0.1.1-beta")}
                 maxLength={40}
                 required
                 value={version}
@@ -344,13 +344,18 @@ export function ClientReleases({ request }) {
           <p>
             {action.status === "published"
               ? t(
-                  `下架 v${action.version} 后，检查更新接口将不再分发该版本。已下载的签名包仍可离线安装。`,
-                  `Withdrawing v${action.version} stops new update checks from offering it. Previously downloaded signed packages still work offline.`,
+                  `下架 v${action.version} 后，官网和客户端更新检查将回退到各平台最新可用版本。已下载的签名包仍可离线安装。`,
+                  `Withdrawing v${action.version} makes website downloads and update checks fall back to the latest available release for each platform. Previously downloaded signed packages still work offline.`,
                 )
-              : t(
-                  `发布 v${action.version} 后，对应平台的旧版客户端下次检查时会提示更新。`,
-                  `Clients on an earlier version will be offered v${action.version} on their next update check for the selected platforms.`,
-                )}
+              : action.version.endsWith("-beta")
+                ? t(
+                    `发布 v${action.version} 后，对应平台中已开启 Beta 更新的旧版客户端可以收到提示。`,
+                    `Earlier clients on the selected platforms can receive v${action.version} if beta updates are enabled.`,
+                  )
+                : t(
+                    `发布 v${action.version} 后，对应平台的旧版客户端下次检查时会提示更新。`,
+                    `Clients on an earlier version will be offered v${action.version} on their next update check for the selected platforms.`,
+                  )}
           </p>
           <p className="muted">{action.artifacts.map((a) => names[a.target]).join(" · ")}</p>
           {error && <MessageFeedback>{adminError(error)}</MessageFeedback>}

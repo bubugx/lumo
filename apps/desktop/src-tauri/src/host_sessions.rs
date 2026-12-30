@@ -10,6 +10,9 @@ use std::collections::BTreeSet;
 mod creations;
 pub(crate) use creations::{rebase, rebase_owned, rebase_owned_on};
 
+// Serialize durable permission changes with their live process updates on both hosts.
+pub(crate) static PERMISSION_UPDATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Mutation {

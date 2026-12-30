@@ -7,9 +7,6 @@ use crate::{
 };
 use rusqlite::TransactionBehavior;
 use serde_json::{json, Value};
-use tokio::sync::Mutex;
-
-static PERMISSION_UPDATE: Mutex<()> = Mutex::const_new(());
 
 pub(crate) const MODEL_FIELDS: [&str; 5] = [
     "agentId",
@@ -183,7 +180,7 @@ pub(super) async fn set_permission(
     id: String,
     mode: PermissionMode,
 ) -> Result<(), String> {
-    let _update = PERMISSION_UPDATE.lock().await;
+    let _update = host_sessions::PERMISSION_UPDATE.lock().await;
     let target = id.clone();
     let (events, task_changed) = read(app, move |file, store| {
         let snapshot = host_snapshot::load_compact(file, store)?;
@@ -211,10 +208,7 @@ pub(super) async fn set_permission(
         .filter(|process| process.request.session_id == id && !*process.done.borrow())
         .cloned()
         .collect();
-    for process in running {
-        process.set_permission(mode).await?;
-    }
-    Ok(())
+    crate::engine::update_permissions(running, mode).await
 }
 
 fn discovery_settings(

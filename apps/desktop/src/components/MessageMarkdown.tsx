@@ -14,7 +14,8 @@ import {
 import { urlAttributes } from "html-url-attributes";
 import type { Element, Root, RootContent } from "hast";
 import { parseLumoLink } from "@lumo/protocol/lumo-links";
-import { MermaidDiagram, isMermaid } from "@lumo/ui/mermaid";
+import { isMermaid } from "@lumo/protocol/mermaid";
+import { MermaidDiagram } from "./MermaidDiagram";
 import { markdownCache } from "../lib/markdown-cache";
 import { artifactPath, artifactUrlTransform } from "../lib/file-preview";
 import { ArtifactLink } from "./ArtifactPreview";

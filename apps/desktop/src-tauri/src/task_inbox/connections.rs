@@ -174,6 +174,7 @@ pub(crate) fn from_session(
         inheritance,
     )?;
     if linked {
+        item.draft.workspace_path = session["directory"].as_str().unwrap_or("").into();
         item.state = "started".into();
         item.session_id = Some(session_id.into());
         item.execution_linked = true;
