@@ -72,6 +72,14 @@ pub(crate) async fn dispatch(
 
     let result = run(app, room, operation, args).await?;
     let body = serde_json::to_vec(&result).map_err(|error| error.to_string())?;
+    // Delivery reads already have an application-level offset and revalidate
+    // access for every chunk. Keep these bytes out of the response cache.
+    if operation == "team_collaboration_delivery_access" {
+        if body.len() > 320 * 1024 {
+            return Err("团队交付响应超过远程读取上限".into());
+        }
+        return Ok(json!({"value":result}));
+    }
     if body.len() <= PAGE_BYTES {
         return Ok(json!({"value":result}));
     }
@@ -126,6 +134,7 @@ async fn run(app: &AppHandle, room: &str, operation: &str, args: &Value) -> Resu
         "team_collaboration_context_access" => {
             private_context::dispatch(app, &args["request"]).await
         }
+        "team_collaboration_delivery_access" => super::delivery_access(app, &args["request"]).await,
         "team_chat_state" => chat::state(
             app,
             args["teamId"].as_str().map(str::to_owned),

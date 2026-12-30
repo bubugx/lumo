@@ -5,6 +5,7 @@ import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
 import { teamTaskGroup, teamTaskGroupFields, teamTaskGroups } from "../src/lib/team-collaboration";
 import {
   collaborationInboxVisibility,
+  teamTaskBoardMove,
   teamTaskDeliveryPending,
   teamTaskInbox,
   teamTaskNeedsAttention,
@@ -65,6 +66,7 @@ const snapshot: CollaborationState = {
       types: [],
       members: [
         { id: "worker", name: "Worker", role: "member", updatedAt: 1 },
+        { id: "owner", name: "Owner", role: "owner", updatedAt: 1 },
         { id: "observer", name: "Observer", role: "member", updatedAt: 1 },
       ],
     },
@@ -224,4 +226,57 @@ test("remote team bindings decorate only the execution from the target computer"
     teamTaskInbox([other, execution], { ...snapshot, enabled: false }, true, undefined, "host")
       .rows,
   ).toEqual([other]);
+});
+
+test("board moves accept offers and route execution through the assignee's local task", () => {
+  const offered = { ...teamTask, stage: "offered" } as const;
+  const owner = { ...snapshot, memberId: "owner" };
+  expect(teamTaskBoardMove({ task: offered }, snapshot, "ready")).toBe("accept");
+  expect(teamTaskBoardMove({ task: offered }, snapshot, "running")).toBeUndefined();
+  expect(teamTaskBoardMove({ task: offered }, owner, "ready")).toBeUndefined();
+
+  const ready = { ...teamTask, stage: "ready" } as const;
+  const pending = { ...local, state: "pending", stage: "ready", agentId: "" } as const;
+  expect(teamTaskBoardMove({ task: ready, execution: pending }, snapshot, "running")).toBe(
+    "execute",
+  );
+  expect(teamTaskBoardMove({ task: ready, execution: pending }, snapshot, "clarify")).toBe(
+    "execute",
+  );
+  expect(teamTaskBoardMove({ task: ready, execution: pending }, snapshot, "ready")).toBeUndefined();
+  expect(teamTaskBoardMove({ task: ready, execution: local }, snapshot, "running")).toBeUndefined();
+  expect(teamTaskBoardMove({ task: ready, execution: pending }, owner, "running")).toBeUndefined();
+  const running = { ...local, stage: "running", executionStatus: "running" } as const;
+  expect(teamTaskBoardMove({ task: teamTask, execution: running }, snapshot, "ready")).toBe(
+    "execute",
+  );
+  expect(
+    teamTaskBoardMove({ task: teamTask, execution: running }, snapshot, "review"),
+  ).toBeUndefined();
+});
+
+test("board delivery and review keep the team's blockers, participants and approval steps", () => {
+  const submitted: CollaborationTask = {
+    ...teamTask,
+    stage: "review",
+    deliveries: [
+      { version: 1, author: "worker", summary: "Report exported", artifacts: [], at: 2 },
+    ],
+  };
+  const owner = { ...snapshot, memberId: "owner" };
+  expect(teamTaskBoardMove({ task: teamTask, execution: local }, snapshot, "review")).toBe(
+    "deliver",
+  );
+  expect(teamTaskBoardMove({ task: teamTask, execution: local }, snapshot, "done")).toBeUndefined();
+  expect(teamTaskBoardMove({ task: submitted }, snapshot, "done")).toBeUndefined();
+  expect(teamTaskBoardMove({ task: submitted }, owner, "done")).toBe("review");
+  expect(teamTaskBoardMove({ task: submitted }, owner, "running")).toBeUndefined();
+  const child = { ...teamTask, id: "child", parentId: teamTask.id };
+  expect(
+    teamTaskBoardMove({ task: submitted }, { ...owner, tasks: [submitted, child] }, "done"),
+  ).toBeUndefined();
+  expect(
+    teamTaskBoardMove({ task: { ...submitted, summaryOnly: true } }, owner, "done"),
+  ).toBeUndefined();
+  expect(teamTaskBoardMove({ task: submitted }, { ...owner, teams: [] }, "done")).toBeUndefined();
 });

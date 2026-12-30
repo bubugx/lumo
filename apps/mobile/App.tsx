@@ -5,6 +5,8 @@ import type { Locale } from "@lumo/i18n";
 import { useMobileLanguageLifecycle } from "./mobile-language";
 import { LanguageSettings } from "./LanguageSettings";
 import { AppearanceSettings } from "./AppearanceSettings";
+import { MemberTeamSettings } from "./MemberTeamSettings";
+import { memberTeamTasksCapability } from "@lumo/protocol/team-collaboration";
 import { isRecoverableConnectionError } from "@lumo/protocol/device-channel";
 import {
   ScopedSessionReads,
@@ -2271,6 +2273,15 @@ function Mobile({ locale }: { locale: Locale }) {
       <Text style={styles.utilitySection}>{localize("通用", "General")}</Text>
       <LanguageSettings />
       <AppearanceSettings />
+      {deviceId && state.snapshot.capabilities?.includes(memberTeamTasksCapability) && (
+        <MemberTeamSettings
+          key={deviceId}
+          deviceId={deviceId}
+          deviceName={deviceNameLabel}
+          enabled={state.snapshot.teamCollaborationEnabled === true}
+          connected={connected && state.authorization !== "revoked"}
+        />
+      )}
       <Glass style={[styles.settingsCard, { marginBottom: 16 }]}>
         <Pressable
           accessibilityRole="button"
@@ -3145,7 +3156,9 @@ function Mobile({ locale }: { locale: Locale }) {
                   style={[styles.scrollLatest, { bottom: composerOverlap + 12 }]}
                   onPress={scrollToLatest}
                 >
-                  <Ionicons name="arrow-down" size={20} color={colors.text} />
+                  <View style={styles.scrollLatestFace} pointerEvents="none">
+                    <Ionicons name="arrow-down" size={17} color={colors.text} />
+                  </View>
                 </Pressable>
               )}
             </View>
@@ -3241,16 +3254,16 @@ function Mobile({ locale }: { locale: Locale }) {
                               ? localize("管家正在执行", "Assistant is working")
                               : localize("Agent 正在执行", "Agent is working")}
                       </Text>
-                      <Pressable
-                        accessibilityRole="button"
+                      <Action
+                        title={localize("停止", "Stop")}
+                        destructive
+                        variant="quiet"
                         disabled={!connected || busy}
                         onPress={() =>
                           void run(() => connection.request("stop_run", { sessionId: current.id }))
                         }
                         style={styles.stopButton}
-                      >
-                        <Text style={styles.stopText}>{localize("停止", "Stop")}</Text>
-                      </Pressable>
+                      />
                     </View>
                   )}
                 {state.snapshot.capabilities?.includes("host_team") && (
@@ -3280,7 +3293,7 @@ function Mobile({ locale }: { locale: Locale }) {
                             "Remove reference: {1}",
                             reference.name,
                           )}
-                          style={[styles.attachmentChip, { minHeight: 36 }]}
+                          style={styles.attachmentTarget}
                           onPress={() => {
                             setReferences((items) =>
                               items.filter((item) => item.id !== reference.id),
@@ -3288,10 +3301,12 @@ function Mobile({ locale }: { locale: Locale }) {
                             setDraftText((text) => text.replace("@" + reference.name, ""));
                           }}
                         >
-                          <Text numberOfLines={1} style={styles.contextText}>
-                            @{reference.name}
-                          </Text>
-                          <Ionicons name="close" size={12} color={colors.muted} />
+                          <View style={styles.attachmentChip}>
+                            <Text numberOfLines={1} style={styles.contextText}>
+                              @{reference.name}
+                            </Text>
+                            <Ionicons name="close" size={12} color={colors.muted} />
+                          </View>
                         </Pressable>
                       ))}
                     </ScrollView>
@@ -3312,18 +3327,20 @@ function Mobile({ locale }: { locale: Locale }) {
                             "Remove @{1}",
                             target.deviceName,
                           )}
-                          style={[styles.attachmentChip, { minHeight: 34 }]}
+                          style={styles.attachmentTarget}
                           onPress={() =>
                             setMentions((previous) =>
                               previous.filter((item) => item.deviceId !== target.deviceId),
                             )
                           }
                         >
-                          <Ionicons name="desktop-outline" size={14} color={colors.accent} />
-                          <Text style={styles.contextText} numberOfLines={1}>
-                            @{target.deviceName}
-                          </Text>
-                          <Ionicons name="close" size={12} color={colors.muted} />
+                          <View style={styles.attachmentChip}>
+                            <Ionicons name="desktop-outline" size={14} color={colors.accent} />
+                            <Text style={styles.contextText} numberOfLines={1}>
+                              @{target.deviceName}
+                            </Text>
+                            <Ionicons name="close" size={12} color={colors.muted} />
+                          </View>
                         </Pressable>
                       ))}
                     </ScrollView>
@@ -3585,16 +3602,20 @@ function Mobile({ locale }: { locale: Locale }) {
                       }}
                       disabled={busy || sending || !!uploading || mobileVoice.pending}
                       onPress={mobileVoice.toggle}
-                      style={[
-                        styles.voiceButton,
-                        mobileVoice.recording && styles.voiceButtonActive,
-                      ]}
+                      style={styles.voiceButton}
                     >
-                      <Ionicons
-                        name={mobileVoice.recording ? "stop" : "mic-outline"}
-                        size={21}
-                        color={mobileVoice.recording ? nav.accent : nav.secondary}
-                      />
+                      <View
+                        style={[
+                          styles.voiceFace,
+                          mobileVoice.recording && styles.voiceButtonActive,
+                        ]}
+                      >
+                        <Ionicons
+                          name={mobileVoice.recording ? "stop" : "mic-outline"}
+                          size={21}
+                          color={mobileVoice.recording ? nav.accent : nav.secondary}
+                        />
+                      </View>
                     </Pressable>
                     <ComposerSend
                       label={localize("发送消息", "Send message")}
@@ -3696,103 +3717,100 @@ function Mobile({ locale }: { locale: Locale }) {
               else if (teamChatPage) navigate(entry.page, "");
               else setTab(entry.page);
             }}
-            style={{
-              minHeight: 46,
-              flex: 1,
-              minWidth: 0,
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 3,
-            }}
+            style={styles.bottomTab}
           >
-            <View
-              style={{
-                position: "relative",
-                width: 26,
-                height: 22,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              {entry.page === "lumo" ? (
-                <LumoAvatar
-                  appearance={lumo.appearance}
-                  state={connected ? lumo.motion : "paused"}
-                  reducedMotion={reduceMotion}
-                  size={28}
-                  testID="mobile-lumo-tab-avatar"
-                />
-              ) : (
-                <Ionicons
-                  name={entry.icon as never}
-                  size={18}
-                  color={contentTab === entry.page ? nav.accent : colors.muted}
-                />
-              )}
-              {entry.page === "lumo" && lumo.activity && (
-                <View
-                  testID="lumo-activity-badge"
-                  aria-hidden
-                  style={[
-                    styles.lumoTabBadge,
-                    {
-                      backgroundColor:
-                        lumo.activity.state === "approval"
-                          ? colors.warning
-                          : lumo.activity.state === "running"
-                            ? nav.accent
-                            : colors.muted,
-                    },
-                  ]}
-                />
-              )}
-              {entry.page === "tasks" && !!state.snapshot.taskInboxCounts?.pending && (
-                <View
-                  testID="task-pending-badge"
-                  accessible
-                  accessibilityLabel={localize(
-                    "{1} 项待处理任务",
-                    "Pending tasks: {1}",
-                    state.snapshot.taskInboxCounts.pending,
-                  )}
-                  style={{
-                    position: "absolute",
-                    top: -4,
-                    right: -9,
-                    minWidth: 16,
-                    height: 16,
-                    paddingHorizontal: 3,
-                    borderRadius: 8,
-                    backgroundColor: nav.accent,
-                    borderWidth: 1.5,
-                    borderColor: colors.surface,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Text
+            <View style={styles.bottomTabFace}>
+              <View
+                style={{
+                  position: "relative",
+                  width: 26,
+                  height: 19,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                {entry.page === "lumo" ? (
+                  <LumoAvatar
+                    appearance={lumo.appearance}
+                    state={connected ? lumo.motion : "paused"}
+                    reducedMotion={reduceMotion}
+                    size={24}
+                    testID="mobile-lumo-tab-avatar"
+                  />
+                ) : (
+                  <Ionicons
+                    name={entry.icon as never}
+                    size={18}
+                    color={contentTab === entry.page ? nav.accent : colors.muted}
+                  />
+                )}
+                {entry.page === "lumo" && lumo.activity && (
+                  <View
+                    testID="lumo-activity-badge"
+                    aria-hidden
+                    style={[
+                      styles.lumoTabBadge,
+                      {
+                        backgroundColor:
+                          lumo.activity.state === "approval"
+                            ? colors.warning
+                            : lumo.activity.state === "running"
+                              ? nav.accent
+                              : colors.muted,
+                      },
+                    ]}
+                  />
+                )}
+                {entry.page === "tasks" && !!state.snapshot.taskInboxCounts?.pending && (
+                  <View
+                    testID="task-pending-badge"
+                    accessible
+                    accessibilityLabel={localize(
+                      "{1} 项待处理任务",
+                      "Pending tasks: {1}",
+                      state.snapshot.taskInboxCounts.pending,
+                    )}
                     style={{
-                      fontSize: 9,
-                      fontWeight: "600",
-                      color: colors.onAccent,
-                      lineHeight: 12,
+                      position: "absolute",
+                      top: -4,
+                      right: -9,
+                      minWidth: 16,
+                      height: 16,
+                      paddingHorizontal: 3,
+                      borderRadius: 8,
+                      backgroundColor: nav.accent,
+                      borderWidth: 1.5,
+                      borderColor: colors.surface,
+                      alignItems: "center",
+                      justifyContent: "center",
                     }}
                   >
-                    {state.snapshot.taskInboxCounts.pending > 99
-                      ? "99+"
-                      : state.snapshot.taskInboxCounts.pending}
-                  </Text>
-                </View>
-              )}
+                    <Text
+                      style={{
+                        fontSize: 9,
+                        fontWeight: "600",
+                        color: colors.onAccent,
+                        lineHeight: 12,
+                      }}
+                    >
+                      {state.snapshot.taskInboxCounts.pending > 99
+                        ? "99+"
+                        : state.snapshot.taskInboxCounts.pending}
+                    </Text>
+                  </View>
+                )}
+              </View>
+              <Text
+                style={{
+                  fontSize: 10,
+                  lineHeight: 12,
+                  includeFontPadding: false,
+                  color: contentTab === entry.page ? nav.accent : colors.muted,
+                }}
+              >
+                {entry.title}
+              </Text>
             </View>
-            <Text
-              style={{
-                fontSize: 10,
-                color: contentTab === entry.page ? nav.accent : colors.muted,
-              }}
-            >
-              {entry.title}
-            </Text>
           </Pressable>
         ))}
       </View>

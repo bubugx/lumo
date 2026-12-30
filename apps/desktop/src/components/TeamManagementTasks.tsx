@@ -22,6 +22,7 @@ import { t, useLocale } from "../lib/i18n";
 import { collaborationStageName, teamTaskGroup } from "../lib/team-collaboration";
 import { Modal } from "./Modal";
 import { Select } from "./Select";
+import { TeamDeliveryCard } from "./TeamDelivery";
 import { TeamTaskStatus, TeamTaskTree, teamTaskForest } from "./TeamTaskFlow";
 
 const additionalStages = ["offered", "clarify", "ready", "done"] as const;
@@ -466,33 +467,11 @@ function TaskExecutionSummary({
             )}
             {tab === "delivery" &&
               (task.deliveries.length ? (
-                [...task.deliveries].reverse().map((delivery) => (
-                  <section
-                    className="team-management-task-note team-management-task-record"
-                    key={delivery.version}
-                  >
-                    <h5>
-                      v{delivery.version} <span>{memberName(delivery.author)}</span>
-                    </h5>
-                    <p>{delivery.summary}</p>
-                    {delivery.artifacts.length > 0 && (
-                      <ul>
-                        {delivery.artifacts.map((artifact, index) => (
-                          <li key={index}>
-                            {/^(https?):\/\//i.test(artifact) ? (
-                              <a href={artifact} target="_blank" rel="noreferrer">
-                                {artifact}
-                              </a>
-                            ) : (
-                              artifact
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {delivery.feedback && <p>{delivery.feedback}</p>}
-                  </section>
-                ))
+                [...task.deliveries]
+                  .reverse()
+                  .map((delivery) => (
+                    <TeamDeliveryCard key={delivery.version} taskId={task.id} delivery={delivery} />
+                  ))
               ) : (
                 <p className="team-management-task-visibility">
                   {t("此节点暂无交付产物。", "This task has no deliverables yet.")}

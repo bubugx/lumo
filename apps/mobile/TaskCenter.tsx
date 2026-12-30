@@ -37,13 +37,18 @@ import { scheduleExclusionText } from "@lumo/protocol/schedule-exclusions";
 import { connection, type Snapshot } from "./connection";
 import { Action, ChoiceChip, Pressable } from "./MobileControls";
 import { FormField, FormInput, FormRow, FormSelect, SearchInput } from "./MobileFormControls";
-import { MobileTabs } from "./MobileTabs";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
 import Ionicons from "./MobileIcon";
 import { TaskInboxGuide } from "./TaskInboxGuide";
 import { TaskIndicator, type TaskIndicators } from "./TaskIndicator";
 import { compactControl } from "./mobile-control-size";
 import { TaskModelSettings } from "./TaskModelSettings";
+import { MemberTeamTasks } from "./MemberTeamTasks";
+import { MobileTabs } from "./MobileTabs";
+import {
+  memberTeamDeliveryCapability,
+  memberTeamTasksCapability,
+} from "@lumo/protocol/team-collaboration";
 import { taskAgentPatch, taskModelUnavailable } from "./task-model-settings";
 import {
   taskArchived,
@@ -176,12 +181,13 @@ export function TaskCenter({
   target?: TaskCenterTarget;
   onTargetOpened?: () => void;
 }) {
-  const { colors, nav } = useMobileTheme();
+  const { colors } = useMobileTheme();
   const s = useStyles();
-  const [section, setSection] = useState<"inbox" | "schedules">("inbox"),
+  const [section, setSection] = useState<"inbox" | "schedules" | "teams">("inbox"),
     [state, setState] = useState<TaskFilter>("all");
   const [visibleCount, setVisibleCount] = useState(30);
   const [managedTask, setManagedTask] = useState<TaskInboxItem>();
+  const [personalAssignment, setPersonalAssignment] = useState<TaskInboxItem>();
   const [confirmation, setConfirmation] = useState<{
     item: TaskInboxItem;
     action: "stop" | "archive";
@@ -197,6 +203,7 @@ export function TaskCenter({
     [draft, setDraft] = useState<TaskInboxDraft>(),
     [schedule, setSchedule] = useState<RemoteSchedule>(),
     [plan, setPlan] = useState<ScheduleSettings & { revision?: string }>();
+  const scrollRef = useRef<ScrollView>(null);
   const [choice, setChoice] = useState<Choice>(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -232,6 +239,14 @@ export function TaskCenter({
     };
   }, []);
   const supported = snapshot.capabilities?.includes("task_center");
+  const teamsEnabled =
+    snapshot.capabilities?.includes(memberTeamTasksCapability) &&
+    snapshot.teamCollaborationEnabled === true;
+  useEffect(() => {
+    if (teamsEnabled && authorized) return;
+    setSection((current) => (current === "teams" ? "inbox" : current));
+    setPersonalAssignment(undefined);
+  }, [teamsEnabled, authorized]);
   const request = <T,>(method: string, args: Record<string, unknown> = {}) =>
     connection.request<T>(method, args);
   const refreshSchedule = async (entry: RemoteSchedule) => {
@@ -242,7 +257,7 @@ export function TaskCenter({
       );
   };
   const load = async (append = false) => {
-    if (!connected || !authorized || !supported) return;
+    if (!connected || !authorized || !supported || section === "teams") return;
     const token = ++generation.current;
     setLoading(true);
     try {
@@ -336,16 +351,20 @@ export function TaskCenter({
         : "ask",
     parameters: { ...entry?.parameters },
   });
-  const canViewTask = (entry?: TaskInboxItem) => {
+  const canViewTask = (entry?: TaskInboxItem, fromTeam = false) => {
     const shared = entry && inboxCollaborationTaskId(entry);
-    return shared === undefined || visibleTeamTasks?.has(shared) === true;
+    return (
+      shared === undefined ||
+      visibleTeamTasks?.has(shared) === true ||
+      (fromTeam && teamsEnabled && authorized)
+    );
   };
-  const showTarget = (entry: TaskCenterTarget) => {
+  const showTarget = (entry: TaskCenterTarget, fromTeam = false) => {
     const task = entry.kind === "task" ? entry.item : undefined;
-    if (!canViewTask(task)) return;
+    if (!canViewTask(task, fromTeam)) return;
     if (task) indicators.markViewed(indicators.task(task));
     const plan = entry.kind === "schedule" ? entry.item : undefined;
-    setSection(entry.kind === "task" ? "inbox" : "schedules");
+    setSection(fromTeam ? "teams" : entry.kind === "task" ? "inbox" : "schedules");
     setItem(task);
     setDraft(task ? taskDraft(task) : undefined);
     setSchedule(plan);
@@ -360,6 +379,22 @@ export function TaskCenter({
       const item = await readTask(deviceId, entry.id);
       if (mounted.current) showTarget({ kind: "task", item });
     });
+  const canAssignPersonal = (entry: TaskInboxItem) =>
+    teamsEnabled &&
+    entry.source.kind !== "team" &&
+    entry.state !== "dismissed" &&
+    !taskArchived(entry) &&
+    taskInboxStage(entry) !== "done";
+  const assignPersonal = (entry: TaskInboxItem) =>
+    perform(async () => {
+      const current = await readTask(deviceId, entry.id);
+      if (!mounted.current || !canAssignPersonal(current)) return;
+      setManagedTask(undefined);
+      setItem(undefined);
+      setDraft(undefined);
+      setPersonalAssignment(current);
+      setSection("teams");
+    }, false);
   const openSchedule = (entry: RemoteSchedule) =>
     perform(async () => {
       const item = await readSchedule(deviceId, entry.id);
@@ -373,7 +408,7 @@ export function TaskCenter({
     showTarget(target);
     onTargetOpened?.();
   }, [target, authorized, supported]);
-  const showItem = canViewTask(item);
+  const showItem = canViewTask(item, section === "teams");
   const showManagedTask = canViewTask(managedTask);
   const showConfirmation = canViewTask(confirmation?.item);
   const showReviewTask = canViewTask(reviewTask);
@@ -686,7 +721,7 @@ export function TaskCenter({
     });
     return () => listener.remove();
   }, [detail, closeDetail]);
-  const visibleItems = page.items.filter(canViewTask);
+  const visibleItems = page.items.filter((entry) => canViewTask(entry));
   const counts = taskFilterCounts(visibleItems);
   const filtered = visibleItems.filter((entry) => taskMatches(entry, state, query));
   useEffect(() => {
@@ -737,7 +772,7 @@ export function TaskCenter({
       ) : (
         <>
           {!detail && (
-            <View style={s.sectionBar}>
+            <View style={[s.sectionBar, teamsEnabled && { flexWrap: "wrap" }]}>
               <MobileTabs
                 id="task-center-section"
                 label={localize("任务中心分类", "Task Center sections")}
@@ -745,33 +780,39 @@ export function TaskCenter({
                   [
                     { value: "schedules", label: localize("定时任务", "Schedules") },
                     { value: "inbox", label: localize("收件箱", "Inbox") },
+                    ...(teamsEnabled
+                      ? [{ value: "teams" as const, label: localize("团队任务", "Team tasks") }]
+                      : []),
                   ] as const
                 }
                 value={section}
                 onChange={(next) => {
                   setSection(next);
+                  if (next !== "teams") setPersonalAssignment(undefined);
                   setQuery("");
                   setError("");
                 }}
                 variant="segmented"
                 trackTestID="task-center-section-track"
               />
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={localize("接入说明", "Setup guide")}
-                  onPress={() => setGuide(true)}
-                  style={s.iconTarget}
-                >
-                  <Ionicons name="help-circle-outline" size={17} color={colors.secondary} />
-                </Pressable>
-                <Action
-                  title={localize("新建", "New")}
-                  icon="add"
-                  disabled={disabled}
-                  onPress={section === "inbox" ? newItem : newSchedule}
-                />
-              </View>
+              {section !== "teams" && (
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={localize("接入说明", "Setup guide")}
+                    onPress={() => setGuide(true)}
+                    style={s.iconTarget}
+                  >
+                    <Ionicons name="help-circle-outline" size={17} color={colors.secondary} />
+                  </Pressable>
+                  <Action
+                    title={localize("新建", "New")}
+                    icon="add"
+                    disabled={disabled}
+                    onPress={section === "inbox" ? newItem : newSchedule}
+                  />
+                </View>
+              )}
             </View>
           )}
           {!connected && (
@@ -833,6 +874,7 @@ export function TaskCenter({
             </View>
           )}
           <ScrollView
+            ref={scrollRef}
             style={{ flex: 1 }}
             contentContainerStyle={[s.content, detail && s.detailContent]}
             keyboardShouldPersistTaps="handled"
@@ -877,7 +919,7 @@ export function TaskCenter({
                 )}
                 <Action
                   title={localize("查看执行会话", "View execution conversation")}
-                  icon="arrow-up-right"
+                  icon="open-outline"
                   disabled={!connected}
                   onPress={() => onOpenSession(result.sessionId)}
                 />
@@ -898,6 +940,16 @@ export function TaskCenter({
                     </Text>
                   )}
                 </View>
+                {item && canAssignPersonal(item) && (
+                  <View style={s.rowActions}>
+                    <Action
+                      title={localize("分派到团队", "Assign to a team")}
+                      icon="people-outline"
+                      disabled={disabled}
+                      onPress={() => void assignPersonal(item)}
+                    />
+                  </View>
+                )}
                 {editable ? (
                   <FormInput
                     label={localize("任务名称", "Task name")}
@@ -1115,7 +1167,7 @@ export function TaskCenter({
                         {item?.sessionId && (
                           <Action
                             title={localize("查看执行会话", "View execution conversation")}
-                            icon="arrow-up-right"
+                            icon="open-outline"
                             disabled={disabled}
                             onPress={() => onOpenSession(item!.sessionId!)}
                           />
@@ -1430,6 +1482,25 @@ export function TaskCenter({
                   </>
                 )}
               </View>
+            ) : section === "teams" ? (
+              teamsEnabled &&
+              authorized && (
+                <MemberTeamTasks
+                  deviceId={deviceId}
+                  connected={connected}
+                  deliveryAvailable={
+                    snapshot.capabilities?.includes(memberTeamDeliveryCapability) === true
+                  }
+                  version={snapshot.teamCollaborationVersion}
+                  personalTask={personalAssignment}
+                  clearPersonalTask={() => setPersonalAssignment(undefined)}
+                  scrollToTop={() => scrollRef.current?.scrollTo({ y: 0, animated: false })}
+                  openExecution={async (id) => {
+                    const next = await readTask(deviceId, id);
+                    if (mounted.current) showTarget({ kind: "task", item: next }, true);
+                  }}
+                />
+              )
             ) : section === "inbox" ? (
               <>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} style={s.stateTabs}>

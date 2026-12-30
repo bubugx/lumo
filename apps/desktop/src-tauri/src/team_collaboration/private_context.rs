@@ -1,7 +1,7 @@
 //! A reader can ask for one explicitly shared note or recorded result. The
 //! source resolves every read against its own task and checks the current team
 //! authorization before releasing a signed, end-to-end encrypted response.
-use super::{client, domain, edge, projection};
+use super::{client, delivery, domain, edge, projection};
 use crate::{
     host_store::{self, HostStore},
     task_inbox,
@@ -32,17 +32,71 @@ pub(super) fn schema(store: &HostStore) -> Result<(), String> {
     ).map_err(error)
 }
 
-pub(super) fn listeners(store: &HostStore) -> Result<Vec<(String, String)>, String> {
+pub(super) fn listeners(store: &HostStore, actor: &str) -> Result<Vec<(String, String)>, String> {
     let db = store.connection()?;
+    let snapshot = edge::reassemble(store, actor)?;
+    let published: std::collections::HashSet<_> = snapshot["tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|task| task["contexts"].as_array().into_iter().flatten())
+        .filter(|grant| !grant["deliveryId"].is_null() && grant["source"] == actor)
+        .filter_map(|grant| grant["id"].as_str())
+        .collect();
     let mut query = db
-        .prepare("SELECT route,listener FROM team_context_grants WHERE active=1 AND expires>?1")
+        .prepare("SELECT route,listener,id,source_id FROM team_context_grants WHERE active=1 AND expires>?1")
         .map_err(error)?;
     let rows = query
         .query_map([host_store::now() as i64], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
         })
         .map_err(error)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(error)
+    Ok(rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?
+        .into_iter()
+        .filter(|(_, _, id, source)| {
+            !source.starts_with(delivery::FILE_SOURCE) || published.contains(id.as_str())
+        })
+        .map(|(route, listener, _, _)| (route, listener))
+        .collect())
+}
+
+pub(super) fn stage_delivery_grants(
+    db: &Connection,
+    task: &str,
+    delivery_id: &str,
+    readers: Vec<&str>,
+) -> Result<Value, String> {
+    let mut grants = Vec::new();
+    for reader in readers {
+        let listener = client::secret()?;
+        let route = client::digest(&listener);
+        let key = client::random_key()?;
+        let id = domain::id();
+        let expires = delivery::GRANT_EXPIRY;
+        db.execute(
+            "INSERT INTO team_context_grants VALUES(?1,?2,?3,?4,?5,'',?6,?7,0,?8,1)",
+            params![
+                id,
+                route,
+                listener,
+                key,
+                task,
+                reader,
+                format!("{}{delivery_id}", delivery::FILE_SOURCE),
+                expires as i64
+            ],
+        )
+        .map_err(error)?;
+        grants.push(json!({"id":id,"reader":reader,"route":route,"key":key}));
+    }
+    Ok(json!(grants))
 }
 
 struct Source {
@@ -220,9 +274,9 @@ pub(super) async fn receive(
         .compute_public_key()
         .map_err(|_| "无法生成上下文传输公钥")?;
     let key = content_key(ephemeral, remote_key, id)?;
-    let result = read_at_source(store, token, route, &grant, id).await;
+    let result = read_at_source(store, token, route, &grant, id, payload).await;
     let content = match result {
-        Ok(source) => json!({"text":source.text,"sourceId":source.id,"revision":source.revision}),
+        Ok(content) => content,
         Err(error) => json!({"error":error}),
     };
     let payload = json!({"id":id,"contextId":grant.id,"taskId":grant.task_id,"reader":grant.reader,"route":route,
@@ -232,19 +286,13 @@ pub(super) async fn receive(
     client::seal(&grant.key, route, "response", response).map(Some)
 }
 
-async fn read_at_source(
+pub(super) async fn current_snapshot(
     store: &HostStore,
-    token: &str,
-    route: &str,
-    grant: &Grant,
-    request_id: &str,
-) -> Result<Source, String> {
-    if !grant.active || grant.expires <= host_store::now() {
-        return Err("授权已撤销或过期".into());
-    }
-    let actor = client::actor(token)?;
-    let snapshot = edge::reassemble(store, &actor)?;
-    let task = projection::task(&snapshot, &grant.task_id).ok_or("任务已不可访问")?;
+    actor: &str,
+    task_id: &str,
+) -> Result<Value, String> {
+    let snapshot = edge::reassemble(store, actor)?;
+    let task = projection::task(&snapshot, task_id).ok_or("任务已不可访问")?;
     let team = domain::field(task, "teamId")?;
     let remote = edge::peers(store)?
         .into_iter()
@@ -252,11 +300,27 @@ async fn read_at_source(
     if let Some(peer) = remote {
         // Current membership is mandatory for context access. A cached team
         // cannot authorize a private read when the team edge is offline.
-        client::pull(store, &actor, &peer, None)
+        client::pull(store, actor, &peer, None)
             .await
             .map_err(|e| e.message)?;
     }
-    let snapshot = edge::reassemble(store, &actor)?;
+    edge::reassemble(store, actor)
+}
+
+async fn read_at_source(
+    store: &HostStore,
+    token: &str,
+    route: &str,
+    grant: &Grant,
+    request_id: &str,
+    proof: &Value,
+) -> Result<Value, String> {
+    if !grant.active || grant.expires <= host_store::now() {
+        return Err("授权已撤销或过期".into());
+    }
+    let actor = client::actor(token)?;
+    let delivery_id = grant.source_id.strip_prefix(delivery::FILE_SOURCE);
+    let snapshot = current_snapshot(store, &actor, &grant.task_id).await?;
     let task = projection::task(&snapshot, &grant.task_id).ok_or("任务已不可访问")?;
     let team = snapshot["teams"]
         .as_array()
@@ -264,13 +328,18 @@ async fn read_at_source(
         .flatten()
         .find(|team| team["id"] == task["teamId"])
         .ok_or("任务团队不可访问")?;
-    if task["assignee"] != actor
+    if !domain::has_access(team, &actor)
+        || !domain::participant(task, &actor)
         || !domain::has_access(team, &grant.reader)
         || !domain::participant(task, &grant.reader)
         || descriptor(task, &grant.id).is_none_or(|d| {
-            d["route"] != route || d["reader"] != grant.reader || d["source"] != actor
+            d["route"] != route
+                || d["reader"] != grant.reader
+                || d["source"] != actor
+                || d["deliveryId"].as_str() != delivery_id
         })
-        || bound_local(store, &grant.task_id)? != grant.local_id
+        || (delivery_id.is_none()
+            && (task["assignee"] != actor || bound_local(store, &grant.task_id)? != grant.local_id))
     {
         return Err("当前任务或成员授权已变更".into());
     }
@@ -281,10 +350,22 @@ async fn read_at_source(
     {
         return Err("授权已撤销或过期".into());
     }
-    let source = source(&tx, &grant.local_id, &grant.source_id)?;
-    if source.revision != grant.source_revision {
-        return Err("来源内容已更新，需要重新授权".into());
-    }
+    let content = if let Some(delivery_id) = delivery_id {
+        delivery::page(
+            &tx,
+            task,
+            delivery_id,
+            domain::field(proof, "artifactId")?,
+            &actor,
+            proof["offset"].as_u64().ok_or("交付文件读取位置无效")?,
+        )?
+    } else {
+        let source = source(&tx, &grant.local_id, &grant.source_id)?;
+        if source.revision != grant.source_revision {
+            return Err("来源内容已更新，需要重新授权".into());
+        }
+        json!({"text":source.text,"sourceId":source.id,"revision":source.revision})
+    };
     let recorded = tx
         .execute(
             "INSERT OR IGNORE INTO team_context_reads VALUES (?1,?2,?3,?4)",
@@ -295,7 +376,7 @@ async fn read_at_source(
         return Err("此上下文请求已处理".into());
     }
     tx.commit().map_err(error)?;
-    Ok(source)
+    Ok(content)
 }
 
 fn descriptor<'a>(task: &'a Value, id: &str) -> Option<&'a Value> {
@@ -316,11 +397,25 @@ pub(super) async fn read(
     let task = projection::task(&snapshot, task_id).ok_or("团队任务不可访问")?;
     let grant = descriptor(task, context_id)
         .filter(|grant| {
-            grant["reader"] == actor && grant["expires"].as_u64().unwrap_or(0) > host_store::now()
+            grant["deliveryId"].is_null()
+                && grant["reader"] == actor
+                && grant["expires"].as_u64().unwrap_or(0) > host_store::now()
         })
         .ok_or("此内容未授权给当前成员，或已过期")?;
+    exchange_read(token, domain::field(task, "teamId")?, task_id, grant, None).await
+}
+
+pub(super) async fn exchange_read(
+    token: &str,
+    team_id: &str,
+    task_id: &str,
+    grant: &Value,
+    file: Option<(&str, u64)>,
+) -> Result<Value, String> {
+    let context_id = domain::field(grant, "id")?;
+    let actor = client::actor(token)?;
     let peer = edge::Peer {
-        team: domain::field(task, "teamId")?.into(),
+        team: team_id.into(),
         route: domain::field(grant, "route")?.into(),
         key: domain::field(grant, "key")?.into(),
     };
@@ -331,8 +426,12 @@ pub(super) async fn read(
     let public_key = ephemeral
         .compute_public_key()
         .map_err(|_| "无法生成上下文传输公钥")?;
-    let proof = json!({"id":id,"contextId":context_id,"taskId":task_id,"reader":actor,"route":peer.route,
+    let mut proof = json!({"id":id,"contextId":context_id,"taskId":task_id,"reader":actor,"route":peer.route,
         "purpose":"read-task-context","ephemeral":STANDARD.encode(public_key.as_ref())});
+    if let Some((artifact, offset)) = file {
+        proof["artifactId"] = json!(artifact);
+        proof["offset"] = json!(offset);
+    }
     let response = client::exchange(
         &peer,
         &peer.key,
@@ -363,6 +462,7 @@ pub(super) async fn read(
 }
 
 async fn grant(
+    app: &AppHandle,
     store: &HostStore,
     token: &str,
     actor: &str,
@@ -414,7 +514,7 @@ async fn grant(
         .map_err(error)?;
     let command = json!({"action":"share-context","commandId":id,"taskId":task_id,"revision":task["revision"],
         "grant":{"id":id,"reader":reader,"route":route,"key":key,"title":title,"expires":expires}});
-    match client::request(store, token, &command).await {
+    match client::request(app, store, token, &command).await {
         Ok(result) => Ok(result),
         Err(error) => {
             // Keep an uncertain grant disabled. A lost receipt must never
@@ -429,6 +529,7 @@ async fn grant(
 }
 
 async fn revoke(
+    app: &AppHandle,
     store: &HostStore,
     token: &str,
     actor: &str,
@@ -448,7 +549,7 @@ async fn revoke(
         )
         .map_err(error)?;
     let command = json!({"action":"revoke-context","commandId":domain::id(),"taskId":task_id,"revision":task["revision"],"contextId":context_id});
-    client::request(store, token, &command)
+    client::request(app, store, token, &command)
         .await
         .map_err(|error| format!("本机授权已撤销。团队状态同步待重试。{}", error.message))
 }
@@ -475,8 +576,8 @@ pub(crate) async fn dispatch(app: &AppHandle, request: &Value) -> Result<Value, 
     let task = projection::task(&snapshot, task_id).ok_or("团队任务不可访问")?;
     let response = match action {
         "sources" if task["assignee"] == actor => return sources(&store, task_id),
-        "grant" => grant(&store, &token, &actor, task, request).await,
-        "revoke" => revoke(&store, &token, &actor, task, request).await,
+        "grant" => grant(app, &store, &token, &actor, task, request).await,
+        "revoke" => revoke(app, &store, &token, &actor, task, request).await,
         _ => return Err("当前操作不在此任务的上下文授权范围内".into()),
     };
     super::ensure_listeners(app, &store, &token)?;

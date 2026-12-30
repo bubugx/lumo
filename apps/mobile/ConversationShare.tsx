@@ -159,14 +159,19 @@ function Expiry({
                 <Pressable
                   accessibilityRole="radio"
                   accessibilityState={{ checked: day === clock.day }}
+                  aria-checked={day === clock.day}
                   key={day}
                   onPress={() => setClock({ ...clock, day })}
-                  style={[styles.dateRow, day === clock.day && styles.selected]}
+                  style={styles.dateRow}
                 >
-                  <Text style={styles.text}>
-                    {new Date(`${day}T12:00`).toLocaleDateString(mobileLanguage.getLocale())}
-                  </Text>
-                  {day === clock.day && <Ionicons name="checkmark" size={17} color={colors.text} />}
+                  <View style={[styles.dateFace, day === clock.day && styles.selected]}>
+                    <Text style={styles.dateLabel}>
+                      {new Date(`${day}T12:00`).toLocaleDateString(mobileLanguage.getLocale())}
+                    </Text>
+                    {day === clock.day && (
+                      <Ionicons name="checkmark" size={14} color={colors.text} />
+                    )}
+                  </View>
                 </Pressable>
               ))}
             </ScrollView>
@@ -376,6 +381,7 @@ function NativeShareText({
   return (
     <View style={styles.nativeAnnotation}>
       <ThemedTextInput
+        variant="unstyled"
         ref={input}
         multiline
         scrollEnabled={false}
@@ -1007,7 +1013,12 @@ const useStyles = createThemedStyles(({ colors }) => ({
   row: { flexDirection: "row", alignItems: "flex-start" },
   selected: { backgroundColor: colors.canvas },
   inlineControls: { paddingHorizontal: 8, paddingVertical: 4, gap: 4 },
-  inlineActions: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 28 },
+  inlineActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minHeight: compactControl.face.minHeight,
+  },
   checkbox: {
     width: 20,
     height: 20,
@@ -1083,15 +1094,16 @@ const useStyles = createThemedStyles(({ colors }) => ({
     backgroundColor: colors.surface,
   },
   dates: { flexGrow: 0, maxHeight: 216 },
-  dateRow: {
+  dateRow: { minHeight: compactControl.targetSize, justifyContent: "center" },
+  dateFace: {
+    ...compactControl.face,
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    padding: 8,
-    minHeight: 36,
-    borderRadius: 8,
   },
-  clock: { width: 44, textAlign: "center" },
+  dateLabel: { ...compactControl.label, color: colors.text },
+  clockField: { width: compactControl.targetSize },
+  clock: { textAlign: "center" },
   records: { gap: 8, paddingTop: 12, paddingBottom: 24 },
   recordsEmpty: {
     flexGrow: 1,

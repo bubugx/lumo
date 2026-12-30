@@ -1,3 +1,4 @@
+import { compactControl } from "./mobile-control-size";
 import { NavigationModal } from "./NavigationModal";
 import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
@@ -246,7 +247,7 @@ export function TaskQueue({
             flexDirection: "row",
             alignItems: "center",
             gap: 8,
-            minHeight: 36,
+            minHeight: compactControl.targetSize,
           }}
         >
           <Ionicons name="list-outline" size={18} color={colors.accent} />

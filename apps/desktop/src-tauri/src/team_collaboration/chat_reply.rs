@@ -343,7 +343,11 @@ pub(super) async fn run(app: &AppHandle) -> Result<(), String> {
             if let Some(peer) = peer {
                 let _ = client::pull(&store, &actor, peer, Some(&command)).await;
             } else {
-                edge::apply_owned(&store, &team, &actor, &command)?;
+                if edge::apply_owned(&store, &team, &actor, &command)?
+                    .is_some_and(|(_, changed)| changed)
+                {
+                    super::owner_changed(app, team, false);
+                }
             }
             super::notify(app);
             break;

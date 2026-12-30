@@ -255,7 +255,11 @@ pub(super) fn sync_page(
             bytes <= SYNC_BYTES
         })
         .collect();
-    Ok(json!({"base":base,"messages":items}))
+    let cursor = items
+        .last()
+        .and_then(|item| item["seq"].as_i64())
+        .unwrap_or(after.max(base));
+    Ok(json!({"base":base,"messages":items,"more":cursor < latest(db, team)?}))
 }
 
 pub(super) fn apply_page(
@@ -263,9 +267,9 @@ pub(super) fn apply_page(
     team: &str,
     actor: &str,
     page: &Value,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let Some(items) = page["messages"].as_array() else {
-        return Ok(());
+        return Ok(false);
     };
     let base = page["base"]
         .as_i64()
@@ -275,12 +279,14 @@ pub(super) fn apply_page(
     let tx = task_inbox::write_transaction(&db)?;
     tx.execute("INSERT INTO team_chat_members VALUES (?1,?2,?3) ON CONFLICT(team,member) DO UPDATE SET after_seq=excluded.after_seq",
         params![team,actor,base]).map_err(db_error)?;
-    tx.execute(
-        "DELETE FROM team_chat_messages WHERE team=?1 AND seq<=?2",
-        params![team, base],
-    )
-    .map_err(db_error)?;
-    let mut cursor = latest(&tx, team)?.max(base);
+    let removed = tx
+        .execute(
+            "DELETE FROM team_chat_messages WHERE team=?1 AND seq<=?2",
+            params![team, base],
+        )
+        .map_err(db_error)?;
+    let previous = latest(&tx, team)?.max(base);
+    let mut cursor = previous;
     for item in items {
         let seq = item["seq"].as_i64().ok_or("群消息序号无效")?;
         if seq <= cursor {
@@ -320,7 +326,8 @@ pub(super) fn apply_page(
         cursor = seq;
     }
     clear_confirmed(&tx, team)?;
-    tx.commit().map_err(db_error)
+    tx.commit().map_err(db_error)?;
+    Ok(removed > 0 || cursor != previous)
 }
 
 fn clear_confirmed(db: &Connection, team: &str) -> Result<(), String> {
@@ -386,7 +393,24 @@ pub(super) fn identity(app: &AppHandle) -> Result<(HostStore, String), String> {
     Ok((store, actor))
 }
 
-pub(super) async fn flush(store: &HostStore, token: &str, actor: &str) -> Result<(), String> {
+pub(super) fn has_pending(app: &AppHandle) -> Result<bool, String> {
+    let (store, actor) = identity(app)?;
+    store
+        .connection()?
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM team_chat_outbox WHERE author=?1 AND error IS NULL)",
+            [&actor],
+            |row| row.get(0),
+        )
+        .map_err(db_error)
+}
+
+pub(super) async fn flush(
+    app: &AppHandle,
+    store: &HostStore,
+    token: &str,
+    actor: &str,
+) -> Result<bool, String> {
     let pending = {
         let db = store.connection()?;
         let mut query = db.prepare("SELECT id,team,command FROM team_chat_outbox WHERE author=?1 AND error IS NULL AND accepted=0 ORDER BY at,rowid LIMIT 8").map_err(db_error)?;
@@ -402,17 +426,19 @@ pub(super) async fn flush(store: &HostStore, token: &str, actor: &str) -> Result
         rows.collect::<Result<Vec<_>, _>>().map_err(db_error)?
     };
     let mut offline = std::collections::HashSet::new();
+    let mut changed = false;
     for (id, team, raw) in pending {
         if offline.contains(&team) {
             continue;
         }
         let command = serde_json::from_str(&raw).map_err(|_| "待发送群消息格式无效")?;
         let result = match chat_files::upload(store, &team, actor, &id, &command).await {
-            Ok(()) => client::request(store, token, &command).await,
+            Ok(()) => client::request(app, store, token, &command).await,
             Err(error) => Err(error),
         };
         match result {
             Ok(_) => {
+                changed = true;
                 let db = store.connection()?;
                 let tx = task_inbox::write_transaction(&db)?;
                 tx.execute("UPDATE team_chat_outbox SET accepted=1 WHERE id=?1", [&id])
@@ -421,6 +447,7 @@ pub(super) async fn flush(store: &HostStore, token: &str, actor: &str) -> Result
                 tx.commit().map_err(db_error)?;
             }
             Err(error) if error.rejected => {
+                changed = true;
                 store
                     .connection()?
                     .execute(
@@ -434,7 +461,7 @@ pub(super) async fn flush(store: &HostStore, token: &str, actor: &str) -> Result
             }
         }
     }
-    Ok(())
+    Ok(changed)
 }
 
 #[tauri::command]
@@ -611,19 +638,19 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        let team = ack["teamId"].as_str().unwrap();
+        let team = ack.0["teamId"].as_str().unwrap();
         let first = draft(team, "first", "Hello");
         assert!(edge::apply_owned(&store, team, "stranger", &first).is_err());
         let result = edge::apply_owned(&store, team, "owner", &first)
             .unwrap()
             .unwrap();
-        assert_eq!(result["seq"], 1);
-        assert_eq!(
-            edge::apply_owned(&store, team, "owner", &first)
-                .unwrap()
-                .unwrap(),
-            result
-        );
+        assert_eq!(result.0["seq"], 1);
+        assert!(result.1);
+        let replay = edge::apply_owned(&store, team, "owner", &first)
+            .unwrap()
+            .unwrap();
+        assert_eq!(replay.0, result.0);
+        assert!(!replay.1);
         assert!(
             edge::apply_owned(&store, team, "owner", &draft(team, "first", "Changed")).is_err()
         );
@@ -637,7 +664,8 @@ mod tests {
         assert_eq!(
             edge::apply_owned(&store, team, "owner", &reply)
                 .unwrap()
-                .unwrap()["seq"],
+                .unwrap()
+                .0["seq"],
             2
         );
         assert!(edge::reassemble(&store, "owner").unwrap()["tasks"]
@@ -672,8 +700,8 @@ mod tests {
         let missing = json!({"base":1,"messages":[items[0],items[2]]});
         assert!(apply_page(&peer, "team", "member", &missing).is_err());
         assert_eq!(latest(&peer.connection().unwrap(), "team").unwrap(), 0);
-        apply_page(&peer, "team", "member", &page).unwrap();
-        apply_page(&peer, "team", "member", &page).unwrap();
+        assert!(apply_page(&peer, "team", "member", &page).unwrap());
+        assert!(!apply_page(&peer, "team", "member", &page).unwrap());
         assert_eq!(
             messages(&peer.connection().unwrap(), "team", 1, i64::MAX, false).unwrap(),
             *items

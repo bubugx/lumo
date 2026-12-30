@@ -49,7 +49,11 @@ pub(super) fn profile(store: &HostStore) -> Result<Option<Value>, String> {
     .transpose()
 }
 
-pub(super) fn save_profile(store: &HostStore, actor: &str, value: &Value) -> Result<(), String> {
+pub(super) fn save_profile(
+    store: &HostStore,
+    actor: &str,
+    value: &Value,
+) -> Result<Vec<String>, String> {
     let profile = domain::profile(value)?;
     let db = store.connection()?;
     let tx = crate::task_inbox::write_transaction(&db)?;
@@ -61,6 +65,7 @@ pub(super) fn save_profile(store: &HostStore, actor: &str, value: &Value) -> Res
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
         .map_err(db_error)?;
+    let mut changed_teams = Vec::new();
     for row in rows {
         let (id, document) = row.map_err(db_error)?;
         let mut document = parse(document)?;
@@ -70,12 +75,14 @@ pub(super) fn save_profile(store: &HostStore, actor: &str, value: &Value) -> Res
                 params![id, document.to_string()],
             )
             .map_err(db_error)?;
+            changed_teams.push(id);
         }
     }
     drop(docs);
     tx.execute("INSERT INTO team_edge_profile VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET document=excluded.document",
         [profile.to_string()]).map_err(db_error)?;
-    tx.commit().map_err(db_error)
+    tx.commit().map_err(db_error)?;
+    Ok(changed_teams)
 }
 
 pub(super) fn listeners(store: &HostStore) -> Result<Vec<(String, String)>, String> {
@@ -102,6 +109,38 @@ pub(super) fn peers(store: &HostStore) -> Result<Vec<Peer>, String> {
         })
         .map_err(db_error)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(db_error)
+}
+
+pub(super) fn subscribers(store: &HostStore) -> Result<Vec<Peer>, String> {
+    let db = store.connection()?;
+    let mut query = db
+        .prepare(
+            "SELECT team_id,route,member_key FROM team_edge_channels WHERE member_key IS NOT NULL",
+        )
+        .map_err(db_error)?;
+    let rows = query
+        .query_map([], |r| {
+            Ok(Peer {
+                team: r.get(0)?,
+                route: r.get(1)?,
+                key: r.get(2)?,
+            })
+        })
+        .map_err(db_error)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(db_error)
+}
+
+pub(super) fn channel_active(store: &HostStore, route: &str) -> Result<bool, String> {
+    store
+        .connection()?
+        .query_row(
+            "SELECT active FROM team_edge_channels WHERE route=?1",
+            [route],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_error)
+        .map(|active| active.unwrap_or(false))
 }
 
 pub(super) fn owned(db: &Connection, team: &str) -> Result<Option<Value>, String> {
@@ -158,7 +197,7 @@ pub(super) fn apply_owned(
     team: &str,
     actor: &str,
     input: &Value,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<(Value, bool)>, String> {
     let db = store.connection()?;
     let tx = crate::task_inbox::write_transaction(&db)?;
     let mut doc = if input["action"] == "create-team" {
@@ -169,9 +208,17 @@ pub(super) fn apply_owned(
         };
         Some(doc)
     };
+    let before = doc.clone();
+    let chat_after = if input["action"] == "chat-send" {
+        Some(super::chat::latest(&tx, team)?)
+    } else {
+        None
+    };
     let result = command(&tx, &mut doc, actor, input)?;
+    let chat_changed =
+        chat_after.is_some_and(|before| result["seq"].as_i64().is_some_and(|seq| seq > before));
     tx.commit().map_err(db_error)?;
-    Ok(Some(result))
+    Ok(Some((result, doc != before || chat_changed)))
 }
 
 fn command(
@@ -344,18 +391,24 @@ pub(super) fn replica_check(
 pub(super) fn remove_replica(store: &HostStore, peer: &Peer) -> Result<(), String> {
     let db = store.connection()?;
     let tx = crate::task_inbox::write_transaction(&db)?;
-    tx.execute("DELETE FROM team_edge_joined WHERE route=?1", [&peer.route]).map_err(db_error)?;
+    tx.execute("DELETE FROM team_edge_joined WHERE route=?1", [&peer.route])
+        .map_err(db_error)?;
     super::chat::clear_replica(&tx, &peer.team)?;
     tx.commit().map_err(db_error)
 }
 
 /// Returns a response only for an authenticated packet. The key used to
 /// decrypt the packet selects its authorization scope independently of JSON.
+pub(super) struct Response {
+    pub packet: Value,
+    pub changed_team: Option<String>,
+}
+
 pub(super) fn receive(
     store: &HostStore,
     route: &str,
     packet: &Value,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<Response>, String> {
     let db = store.connection()?;
     let tx = crate::task_inbox::write_transaction(&db)?;
     let channel = tx.query_row("SELECT team_id,invite_key,expires,member_id,member_key,active FROM team_edge_channels WHERE route=?1",
@@ -383,6 +436,12 @@ pub(super) fn receive(
     };
     let request_id = domain::field(&request, "id")?;
     let mut doc = owned(&tx, &team)?;
+    let before = doc.clone();
+    let chat_after = if request["command"]["action"] == "chat-send" {
+        Some(super::chat::latest(&tx, &team)?)
+    } else {
+        None
+    };
     let mut snapshot = false;
     let outcome = if !active {
         json!({"revoked":true})
@@ -409,7 +468,12 @@ pub(super) fn receive(
         } else if request["chatFile"].is_object() {
             let doc = doc.as_ref().ok_or("团队不存在")?;
             if domain::has_access(&doc["team"], actor) {
-                reply(super::chat_files::wire(&tx, &team, actor, &request["chatFile"]))
+                reply(super::chat_files::wire(
+                    &tx,
+                    &team,
+                    actor,
+                    &request["chatFile"],
+                ))
             } else {
                 json!({"error":"团队访问权限已停用"})
             }
@@ -462,6 +526,12 @@ pub(super) fn receive(
     };
     let mut response = outcome;
     response["id"] = json!(request_id);
+    let chat_changed = chat_after.is_some_and(|before| {
+        response["result"]["seq"]
+            .as_i64()
+            .is_some_and(|seq| seq > before)
+    });
+    let changed_team = (snapshot && (doc != before || chat_changed)).then(|| team.clone());
     if snapshot {
         let actor = if joining {
             domain::field(&request, "member")?
@@ -488,14 +558,24 @@ pub(super) fn receive(
     }
     // Older team documents can approach the relay frame limit. The next
     // unchanged pull still carries the chat page without the document.
-    if response["document"].is_object() && response["chat"].is_object()
+    if response["document"].is_object()
+        && response["chat"].is_object()
         && response.to_string().len() > crate::relay_io::MAX_MESSAGE_BYTES * 2 / 3
     {
-        response.as_object_mut().expect("edge response is an object").remove("chat");
+        response["chatPending"] = json!(response["chat"]["messages"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()));
+        response
+            .as_object_mut()
+            .expect("edge response is an object")
+            .remove("chat");
     }
     let encrypted = client::seal(key, route, "response", response)?;
     tx.commit().map_err(db_error)?;
-    Ok(Some(encrypted))
+    Ok(Some(Response {
+        packet: encrypted,
+        changed_team,
+    }))
 }
 
 fn reply(result: Result<Value, String>) -> Value {

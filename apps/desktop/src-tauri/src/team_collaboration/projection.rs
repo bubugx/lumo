@@ -284,6 +284,14 @@ pub(super) fn materialize(store: &HostStore, snapshot: &Value) -> Result<bool, S
 
 // Native scheduler admission still uses the ordinary task lifecycle. A bound
 // team task additionally requires an accepted assignment and a known scope.
+pub(crate) fn delivery_instruction_on(db: &Connection, id: &str) -> Result<&'static str, String> {
+    Ok(if by_local(db, id)?.is_some_and(|binding| binding.mode == "execution") {
+        "\n\n最终答复请写清本轮实际结果和验证结论，供用户审核团队交付。需要文件时，把完成的产物保存到本轮产物目录，并在最终答复中链接；文字结论或代码修改已足以交付时，无需为了交付另造文件。用户审核后确认提交。"
+    } else {
+        ""
+    })
+}
+
 pub(crate) fn guard_start_on(db: &Connection, id: &str) -> Result<(), String> {
     let pending:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM team_collaboration_publish WHERE local_id=?1 AND mode='outgoing')",[id],|r|r.get(0)).map_err(error)?;
     if pending {

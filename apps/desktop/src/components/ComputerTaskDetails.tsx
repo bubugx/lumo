@@ -14,6 +14,7 @@ import { computerTaskClient } from "../lib/computer-tasks";
 import type { DeliverySnapshot, SessionDelivery } from "../lib/session-deliveries";
 import { errorText } from "../lib/bridge";
 import { useComputerConnection } from "./ComputerConversation";
+import { PanelLoading } from "./PanelLoading";
 import { Select } from "./Select";
 
 type Resource = SessionDelivery & { sessionId: string; unavailable?: boolean };
@@ -37,6 +38,7 @@ export function ComputerTaskResources({
   const [selectedSource, setSource] = useState<string>();
   const [picker, setPicker] = useState(false);
   const [error, setError] = useState("");
+  const [sourceError, setSourceError] = useState("");
   const [pending, setPending] = useState(false);
   const [revision, setRevision] = useState(0);
   const online = connection?.status === "connected";
@@ -72,6 +74,7 @@ export function ComputerTaskResources({
     let active = true;
     if (!picker || !source || !online) return;
     setDeliveries(undefined);
+    setSourceError("");
     void computerRequest<DeliverySnapshot>(deviceId, "session_deliveries", {
       sessionId: source,
     }).then(
@@ -79,13 +82,13 @@ export function ComputerTaskResources({
         if (active) setDeliveries({ sessionId: source, snapshot: value });
       },
       (error) => {
-        if (active) setError(errorText(error));
+        if (active) setSourceError(errorText(error));
       },
     );
     return () => {
       active = false;
     };
-  }, [deviceId, source, picker, online]);
+  }, [deviceId, source, picker, online, revision]);
   const update = async (resource: Pick<Resource, "sessionId" | "key">, remove = false) => {
     if (pending) return;
     setPending(true);
@@ -118,7 +121,10 @@ export function ComputerTaskResources({
           <Button
             className="secondary"
             disabled={!online || pending}
-            onClick={() => setRevision((value) => value + 1)}
+            onClick={() => {
+              setError("");
+              setRevision((value) => value + 1);
+            }}
           >
             {translate("刷新", "Refresh")}
           </Button>
@@ -141,6 +147,9 @@ export function ComputerTaskResources({
         )}
       </p>
       {error && <MessageFeedback>{error}</MessageFeedback>}
+      {online && !resources && !error && (
+        <PanelLoading label={translate("正在读取关联资源", "Reading associated resources")} />
+      )}
       {!online && (
         <p className="inbox-muted">
           {translate(
@@ -194,6 +203,10 @@ export function ComputerTaskResources({
               ...candidates.map((session) => ({ value: session.id, label: session.name })),
             ]}
           />
+          {sourceError && <MessageFeedback>{sourceError}</MessageFeedback>}
+          {online && source && !available && !sourceError && (
+            <PanelLoading label={translate("正在读取插件资源", "Reading plugin resources")} />
+          )}
           {available?.resources.map((resource) => (
             <div className="task-resource-row" key={resource.key}>
               <span>

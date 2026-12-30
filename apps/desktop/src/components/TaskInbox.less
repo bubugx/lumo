@@ -1520,7 +1520,7 @@
     color: var(--muted);
     margin-bottom: 6px;
   }
-  .inbox-detail-topline > div {
+  .inbox-detail-actions {
     display: flex;
     align-items: center;
     gap: 4px;
@@ -1548,6 +1548,103 @@
     line-height: 1.5;
     font-weight: 500;
     overflow-wrap: anywhere;
+  }
+  .team-task-header {
+    .inbox-detail-topline {
+      flex-wrap: wrap;
+      margin-bottom: 0;
+    }
+    .inbox-detail-actions {
+      flex-wrap: wrap;
+      max-width: 100%;
+      margin-inline-start: auto;
+    }
+    .inbox-team-task-heading {
+      display: flex;
+      flex: 1 1 300px;
+      align-items: center;
+      min-width: 0;
+      gap: 10px;
+      h2 {
+        flex: 1;
+        min-width: 0;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+        color: var(--text);
+        font-weight: 650;
+        line-height: 1.4;
+      }
+    }
+    .inbox-team-task-tags {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      max-inline-size: max(53%, 168px);
+      gap: 6px;
+    }
+    .inbox-team-name,
+    .team-task-stage {
+      padding: 4px 8px;
+      font-size: 12px;
+    }
+    .inbox-team-name {
+      display: inline-flex;
+      align-items: center;
+      min-width: 0;
+      gap: 5px;
+      border-radius: 5px;
+      background: var(--hover);
+      color: var(--text-secondary);
+      font-weight: 550;
+      line-height: 1.45;
+
+      svg {
+        flex: none;
+      }
+      > span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+  }
+  .team-shared-detail > .team-task-header {
+    border-bottom: 1px solid var(--border);
+  }
+  .inbox-team-browser {
+    &[hidden] {
+      display: none;
+    }
+
+    .inbox-task-detail-header,
+    .inbox-team-browser-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .inbox-team-browser-toolbar {
+      flex-wrap: wrap;
+      padding: 0 20px 12px;
+      border-bottom: 1px solid var(--border);
+
+      > .lumo-search-input {
+        flex: 1 1 180px;
+        min-width: 0;
+      }
+    }
+
+    .inbox-task-detail-body {
+      margin: 0;
+      padding: 12px 20px;
+    }
+
+    .team-flow-tree {
+      min-inline-size: 0;
+    }
   }
   .inbox-detail-tabs {
     display: flex;
@@ -1697,7 +1794,8 @@
     font-size: 12px;
     line-height: 1.8;
   }
-  .inbox-board-loading {
+  .inbox-board-connection-hint {
+    margin: 0;
     padding: 40px;
     color: var(--muted);
     font-size: 12px;
@@ -1767,7 +1865,8 @@
     }
     .inbox-detail-document,
     .inbox-editor-fields,
-    .inbox-editor-footer {
+    .inbox-editor-footer,
+    .team-task-detail {
       padding-inline: 16px;
     }
   }
@@ -1793,9 +1892,8 @@
   .inbox-detail-topline {
     flex-wrap: wrap;
   }
-  .inbox-detail-topline > div {
-    margin-left: auto;
-    flex-shrink: 0;
+  .inbox-detail-actions {
+    margin-inline-start: auto;
   }
   .inbox-open-management {
     font-size: 11px;
@@ -1811,7 +1909,8 @@
   }
   .inbox-detail-document,
   .inbox-editor-fields,
-  .inbox-editor-footer {
+  .inbox-editor-footer,
+  .team-task-detail {
     padding-inline: 16px;
   }
   .inbox-panel-refresh-error {
@@ -2196,6 +2295,7 @@
 }
 .inbox-create-kind {
   display: inline-flex;
+  width: fit-content;
   gap: 4px;
   padding: 3px;
   margin-bottom: 12px;

@@ -226,22 +226,33 @@ export function LumoPanel({
               <LumoSettingsForm key={state.activeDeviceId} state={state} />
             ) : (
               <>
-                <MobileTabs
-                  id="lumo-work-status"
-                  label={localize("工作状态", "Work status")}
-                  tabs={
-                    [
-                      { value: "all", label: localize("全部 {1}", "All {1}", work.length) },
-                      {
-                        value: "active",
-                        label: localize("进行中 {1}", "In progress {1}", active.length),
-                      },
-                    ] as const
-                  }
-                  value={filter}
-                  onChange={setFilter}
-                  variant="segmented"
-                />
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <MobileTabs
+                    id="lumo-work-status"
+                    label={localize("工作状态", "Work status")}
+                    tabs={
+                      [
+                        { value: "all", label: localize("全部 {1}", "All {1}", work.length) },
+                        {
+                          value: "active",
+                          label: localize("进行中 {1}", "In progress {1}", active.length),
+                        },
+                      ] as const
+                    }
+                    value={filter}
+                    onChange={setFilter}
+                    variant="segmented"
+                  />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={localize("刷新", "Refresh")}
+                    disabled={!connected}
+                    onPress={onRefresh}
+                    style={s.icon}
+                  >
+                    <Ionicons name="refresh-outline" size={19} color={nav.secondary} />
+                  </Pressable>
+                </View>
                 {!connected && (
                   <Text accessibilityLiveRegion="polite" style={s.hint}>
                     {localize(

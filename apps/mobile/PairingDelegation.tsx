@@ -1,3 +1,4 @@
+import { compactControl } from "./mobile-control-size";
 import { connectionMessage, localize, mobileLanguage } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
 import { AppState, Share, Text, View } from "react-native";
@@ -695,7 +696,7 @@ const useStyles = createThemedStyles(({ colors }) => ({
   invitation: { backgroundColor: colors.canvas, borderRadius: 9, padding: 12, gap: 7 },
   invitationTitle: { fontSize: 14, lineHeight: 21, fontWeight: "600", color: colors.text },
   code: { fontSize: 15, lineHeight: 23, color: colors.text, paddingVertical: 5 },
-  linkDisclosure: { minHeight: 36, justifyContent: "center" },
+  linkDisclosure: { minHeight: compactControl.targetSize, justifyContent: "center" },
   fullLink: { fontSize: 11, lineHeight: 18, color: colors.secondary },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   requestsHeading: {

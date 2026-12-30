@@ -67,6 +67,10 @@ import { manageTaskCenter } from "./task-center";
 import { manageRemoteLumo, remoteLumoAppearance } from "./remote-lumo";
 import { remoteContentVersion, remoteSessionVersion } from "./remote-session-version";
 import { useTaskInbox } from "./task-inbox";
+import {
+  memberTeamDeliveryCapability,
+  memberTeamTasksCapability,
+} from "@lumo/protocol/team-collaboration";
 import { syncPluginState } from "./plugin-state-sync";
 import { searchConversations } from "./conversation-search";
 import { coalesceBroadcast } from "./remote-broadcast";
@@ -223,6 +227,7 @@ export function createRemote(
         defaultPermissionMode: unknown;
         lumoAppearance?: string;
         inboxPage: unknown;
+        teamVersion: number;
         selectedSession: string;
         sideSession: string;
         device: unknown;
@@ -575,12 +580,13 @@ export function createRemote(
       hub = useHub.getState();
     }
     const inboxPage = useTaskInbox.getState().page;
-    const team = useTeamCollaboration.getState().snapshot;
+    const { version: teamVersion, snapshot: team } = useTeamCollaboration.getState();
     const teamCollaborationEnabled = team.enabled;
     const teamVisibility = collaborationInboxVisibility(team);
     if (
       !history &&
       snapshotCache &&
+      snapshotCache.teamVersion === teamVersion &&
       snapshotCache.sessions === hub.sessions &&
       snapshotCache.schedules === hub.schedules &&
       snapshotCache.teamVisibilityVersion === teamVisibility.version &&
@@ -893,6 +899,7 @@ export function createRemote(
         sessionIndexVersion: index.version,
         sessionIndexTotal: index.total,
         taskInboxCounts,
+        teamCollaborationVersion: teamVersion,
         taskCenterVersion: JSON.stringify([
           teamVisibility.version,
           inboxPage.items.map((i) => [
@@ -986,6 +993,8 @@ export function createRemote(
           "desktop_ping",
           "host_queue",
           "task_center",
+          memberTeamTasksCapability,
+          memberTeamDeliveryCapability,
           "host_team",
           "desktop_workspace_v1",
           teamWorkspaceCapability,
@@ -1023,6 +1032,7 @@ export function createRemote(
         defaultPermissionMode: hub.defaultPermissionMode,
         lumoAppearance: hub.lumoAppearance,
         inboxPage,
+        teamVersion,
         selectedSession,
         sideSession,
         device: deviceInfo,
@@ -1501,6 +1511,15 @@ export function createRemote(
       return pairingDelegation.dispatch(request.method, args, assertPhone, channel);
     }
     if (request.method === "desktop_ping") return { ok: true };
+    if (request.method?.startsWith("member_team")) {
+      const epoch = peerEpoch;
+      const { manageRemoteMemberTeams } = await import("./remote-member-teams");
+      // The renderer can suspend while loading this module. Recheck the pairing
+      // before crossing into the local Host command surface.
+      if (epoch !== peerEpoch || !useRemote.getState().approved || !allowsCollaboration(scope()))
+        throw Error("当前设备未授权 Lumo 远程连接");
+      return manageRemoteMemberTeams(request.method, args);
+    }
     if (request.method?.startsWith("lumo_")) {
       const result = await manageRemoteLumo(request.method, args, async (value) => {
         const selected = await remoteAgentSelection(hub, value);
@@ -2853,18 +2872,19 @@ export function createRemote(
       }
     };
     const unsubscribeHub = useHub.subscribe(scheduleSnapshot);
-    const unsubscribeTeam = useTeamCollaboration.subscribe((state, previous) => {
-      if (
-        useRemote.getState().approved &&
-        allowsCollaboration(scope()) &&
-        collaborationInboxVisibility(state.snapshot).version !==
-          collaborationInboxVisibility(previous.snapshot).version
-      )
-        broadcast.schedule();
-    });
     const unsubscribeTasks = useTaskInbox.subscribe((state, previous) => {
       if (
         state.page !== previous.page &&
+        useRemote.getState().approved &&
+        allowsCollaboration(scope())
+      ) {
+        snapshotCache = undefined;
+        broadcast.schedule();
+      }
+    });
+    const unsubscribeTeams = useTeamCollaboration.subscribe((state, previous) => {
+      if (
+        state.version !== previous.version &&
         useRemote.getState().approved &&
         allowsCollaboration(scope())
       ) {
@@ -2904,8 +2924,8 @@ export function createRemote(
     cleanupListeners = () => {
       unlistenRelay();
       unlistenScreen();
+      unsubscribeTeams();
       unsubscribeHub?.();
-      unsubscribeTeam();
       unsubscribeTasks();
       unsubscribeAccess();
       unsubscribePresence();

@@ -1,8 +1,9 @@
 import { localize } from "./mobile-copy";
 import React, { useEffect, useRef, useState } from "react";
-import { View, Text, Pressable, StyleSheet } from "react-native";
+import { View, Text, StyleSheet } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import ScannerGuide from "./ScannerGuide";
+import { Action } from "./MobileControls";
 
 export type ScannerProps = {
   onScan: (value: string) => void;
@@ -63,20 +64,16 @@ export default function PairingScanner({ onScan, onCancel }: ScannerProps) {
                 ))}
         </Text>
         {(error || (permission && !permission.granted)) && (
-          <Pressable
-            accessibilityRole="button"
-            style={styles.button}
+          <Action
+            title={localize("重试相机", "Retry camera")}
+            variant="default"
             onPress={() => {
               setError("");
               void requestPermission();
             }}
-          >
-            <Text style={styles.text}>{localize("重试相机", "Retry camera")}</Text>
-          </Pressable>
+          />
         )}
-        <Pressable accessibilityRole="button" style={styles.button} onPress={onCancel}>
-          <Text style={styles.text}>{localize("取消扫描", "Cancel scan")}</Text>
-        </Pressable>
+        <Action title={localize("取消扫描", "Cancel scan")} variant="default" onPress={onCancel} />
       </View>
     </View>
   );
@@ -95,11 +92,4 @@ const styles = StyleSheet.create({
   },
   title: { color: "#fff", fontSize: 22, fontWeight: "600" },
   text: { color: "#fff", fontSize: 16, lineHeight: 24 },
-  button: {
-    padding: 14,
-    borderWidth: 1,
-    borderColor: "#ffffff60",
-    borderRadius: 12,
-    alignItems: "center",
-  },
 });

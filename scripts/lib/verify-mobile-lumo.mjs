@@ -770,14 +770,25 @@ export async function verifyMobileLumo({
     await button("QA Model").click();
     await button("管家思考深度").click();
     await button("思考深度：高").click();
-    await page.getByRole("switch", { name: "每次派发前确认", exact: true }).click();
+    const confirmDispatch = page.getByRole("switch", { name: "每次派发前确认", exact: true });
+    await confirmDispatch.waitFor();
+    assert.deepEqual(
+      await confirmDispatch.evaluate((element) => [
+        element.firstElementChild.getBoundingClientRect().height,
+        element.getBoundingClientRect().height,
+      ]),
+      [32, 44],
+    );
+    await confirmDispatch.press("Space");
     await page
       .getByRole("textbox", { name: "管家工作偏好", exact: true })
       .fill("完成后说明手机验收结果");
     await page.getByRole("switch", { name: "使用全部可用角色", exact: true }).click();
     await page.getByRole("checkbox", { name: "写作成员", exact: true }).click();
+    const save = button("保存管家设置");
+    await save.scrollIntoViewIfNeeded();
     await capture("settings");
-    await button("保存管家设置").click();
+    await save.click();
     await page.getByText("已保存，下次执行生效", { exact: true }).waitFor();
     assert.deepEqual(useHub.getState().lumoSettings.roleIds, ["reviewer"]);
     assert.equal(useHub.getState().lumoSettings.nativeModel, "qa-model");

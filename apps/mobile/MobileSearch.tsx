@@ -1,6 +1,6 @@
 import type { TextInput } from "react-native";
 import { localize } from "./mobile-copy";
-import React, { useEffect, useLayoutEffect, useRef } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Animated,
   Easing,
@@ -84,6 +84,7 @@ export function MobileSearch({
   const progress = useRef(new Animated.Value(0)).current;
   const panel = useRef<View>(null);
   const input = useRef<TextInput>(null);
+  const [focused, setFocused] = useState(false);
   const wasCovered = useRef(false);
   const exited = useRef(onExited);
   exited.current = onExited;

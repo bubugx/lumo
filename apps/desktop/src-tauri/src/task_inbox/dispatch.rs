@@ -259,6 +259,7 @@ pub(super) fn start_with_defaults(
         retry: false,
         queued: true,
     })?;
+    prepared.request.prompt.push_str(crate::team_task_projection::delivery_instruction_on(&db, id)?);
     item.management.dispatched_permission = Some(prepared.request.permission_mode);
     item.management.rules_run = Some(run_id.clone());
     super::automation::instructions(&item, &mut prepared.request);
@@ -533,6 +534,7 @@ fn continue_turn(
         retry: false,
         queued: true,
     })?;
+    prepared.request.prompt.push_str(crate::team_task_projection::delivery_instruction_on(&db, id)?);
     item.management.dispatched_permission = Some(prepared.request.permission_mode);
     let permission = json!(prepared.request.permission_mode);
     item.management.rules_run = Some(run_id.clone());

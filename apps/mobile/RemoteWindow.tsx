@@ -1,5 +1,6 @@
 import type { TextInput } from "react-native";
 import { ThemedTextInput } from "./MobileControls";
+import { compactControl } from "./mobile-control-size";
 import { connectionMessage, localize, mobileDeviceLabel } from "./mobile-copy";
 import {
   useCallback,
@@ -89,17 +90,20 @@ function ScreenButton({
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
-        style,
-        pressed && styles.pressed,
+        pressed && styles.controlPressed,
         disabled && styles.disabled,
       ]}
     >
-      {icon && <Ionicons name={icon} size={19} color={tone.text} />}
-      {!iconOnly && (
-        <Text numberOfLines={1} style={styles.label}>
-          {label}
-        </Text>
-      )}
+      <View
+        style={[styles.buttonFace, style, iconOnly && styles.iconFace, selected && styles.pressed]}
+      >
+        {icon && <Ionicons name={icon} size={19} color={tone.text} />}
+        {!iconOnly && (
+          <Text numberOfLines={1} style={styles.label}>
+            {label}
+          </Text>
+        )}
+      </View>
     </Pressable>
   );
 }
@@ -897,34 +901,38 @@ export function RemoteWindow({
           ]}
         >
           <View style={styles.inputRow}>
-            <ThemedTextInput
-              ref={editor}
-              value={text}
-              onChangeText={setText}
-              maxLength={256}
-              autoFocus
-              returnKeyType="send"
-              enablesReturnKeyAutomatically
-              submitBehavior="submit"
-              blurOnSubmit={Platform.OS === "web" ? false : undefined}
-              underlineColorAndroid="transparent"
-              editable={live}
-              accessibilityLabel={localize("发送到电脑的文字", "Text to send to the computer")}
-              placeholder={localize("发送到电脑的文字", "Text to send to the computer")}
-              placeholderTextColor={tone.muted}
-              style={[
-                styles.input,
-                Platform.OS === "web" &&
-                  ({
-                    outlineStyle: "none",
-                    outlineWidth: 0,
-                    boxShadow: "none",
-                  } as unknown as ViewStyle),
-              ]}
-              autoComplete="off"
-              autoCorrect={false}
-              onSubmitEditing={() => void sendText()}
-            />
+            <View style={styles.inputField}>
+              <View pointerEvents="none" style={styles.inputFace} />
+              <ThemedTextInput
+                variant="inline"
+                ref={editor}
+                value={text}
+                onChangeText={setText}
+                maxLength={256}
+                autoFocus
+                returnKeyType="send"
+                enablesReturnKeyAutomatically
+                submitBehavior="submit"
+                blurOnSubmit={Platform.OS === "web" ? false : undefined}
+                underlineColorAndroid="transparent"
+                editable={live}
+                accessibilityLabel={localize("发送到电脑的文字", "Text to send to the computer")}
+                placeholder={localize("发送到电脑的文字", "Text to send to the computer")}
+                placeholderTextColor={tone.muted}
+                style={[
+                  styles.input,
+                  Platform.OS === "web" &&
+                    ({
+                      outlineStyle: "none",
+                      outlineWidth: 0,
+                      boxShadow: "none",
+                    } as unknown as ViewStyle),
+                ]}
+                autoComplete="off"
+                autoCorrect={false}
+                onSubmitEditing={() => void sendText()}
+              />
+            </View>
             <ScreenButton
               label={localize("关闭键盘", "Close keyboard")}
               icon="close"
@@ -974,15 +982,19 @@ const styles = StyleSheet.create({
   status: { color: tone.muted, fontSize: 12 },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: tone.muted },
   button: {
-    minHeight: 44,
-    minWidth: 44,
-    paddingHorizontal: 8,
-    borderRadius: 10,
+    minHeight: compactControl.targetSize,
+    minWidth: compactControl.targetSize,
+    justifyContent: "center",
+  },
+  buttonFace: {
+    ...compactControl.face,
+    paddingVertical: 6,
     flexDirection: "row",
     gap: 6,
     alignItems: "center",
     justifyContent: "center",
   },
+  iconFace: { paddingHorizontal: 0, minWidth: compactControl.face.minHeight },
   displayPicker: { ...StyleSheet.absoluteFillObject, zIndex: 2 },
   displayPanel: {
     position: "absolute",
@@ -996,8 +1008,9 @@ const styles = StyleSheet.create({
     padding: 4,
   },
   displayOption: { justifyContent: "flex-start" },
-  label: { color: tone.text, fontSize: 14 },
+  label: { ...compactControl.label, color: tone.text },
   pressed: { backgroundColor: tone.border },
+  controlPressed: { opacity: 0.65 },
   disabled: { opacity: 0.45 },
   viewport: { flex: 1, overflow: "hidden", marginHorizontal: 8 },
   landscapeViewport: { marginLeft: 42, marginBottom: 8 },
@@ -1039,18 +1052,20 @@ const styles = StyleSheet.create({
   wheelLabel: { color: tone.text, fontSize: 11 },
   keyboard: { backgroundColor: tone.panel, paddingTop: 10, gap: 6 },
   inputRow: { flexDirection: "row", alignItems: "center", gap: 4 },
-  input: {
-    flex: 1,
-    minWidth: 0,
-    height: 36,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
+  inputField: { flex: 1, minWidth: 0 },
+  inputFace: {
+    ...StyleSheet.absoluteFillObject,
+    top: compactControl.inset,
+    bottom: compactControl.inset,
+    borderRadius: compactControl.face.borderRadius,
     backgroundColor: tone.stage,
+  },
+  input: {
+    position: "relative",
+    paddingHorizontal: compactControl.face.paddingHorizontal,
     color: tone.text,
-    fontSize: 16,
   },
   keyStrip: { flexGrow: 0, flexShrink: 0 },
   keys: { alignItems: "center", gap: 4 },
-  shortcut: { minHeight: 40, flexShrink: 0 },
+  shortcut: { flexShrink: 0 },
 });

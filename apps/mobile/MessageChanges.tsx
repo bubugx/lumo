@@ -12,6 +12,8 @@ import Ionicons from "./MobileIcon";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { connection, type MobileSession } from "./connection";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
+import { Action } from "./MobileControls";
+import { compactControl } from "./mobile-control-size";
 type Message = MobileSession["messages"][number];
 type ChangeListProps = { message: Message; sessionId: string };
 
@@ -93,13 +95,11 @@ function ChangeList({ message, sessionId, count }: ChangeListProps & { count: nu
           </View>
         </View>
         {supportsDiff && !!files[0] && (
-          <Pressable
-            accessibilityRole="button"
+          <Action
+            title={localize("查看变更", "View changes")}
+            variant="default"
             onPress={() => setDiff(files[0].path)}
-            style={s.review}
-          >
-            <Text style={s.title}>{localize("查看变更", "View changes")}</Text>
-          </Pressable>
+          />
         )}
       </View>
       {changes.map((file, index) => {
@@ -113,7 +113,7 @@ function ChangeList({ message, sessionId, count }: ChangeListProps & { count: nu
                   accessibilityRole="button"
                   accessibilityLabel={localize("查看变更 {1}", "View changes to {1}", file.path)}
                   onPress={() => setDiff(file.path)}
-                  style={{ minHeight: 30, justifyContent: "center" }}
+                  style={s.fileTarget}
                 >
                   <Text numberOfLines={1} style={s.hint}>
                     {directory}
@@ -230,14 +230,7 @@ const useStyles = createThemedStyles(({ colors }) => ({
     justifyContent: "center",
   },
   totals: { flexDirection: "row", gap: 6, marginTop: 3 },
-  review: {
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 9,
-    minHeight: 36,
-    justifyContent: "center",
-  },
+  fileTarget: { minHeight: compactControl.targetSize, justifyContent: "center" },
   title: { fontSize: 13, fontWeight: "600", color: colors.text },
   name: { color: colors.text, fontWeight: "500" },
   row: {

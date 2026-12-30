@@ -2,7 +2,7 @@ import { t as translate } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@lumo/ui";
 import { ComposerAttachmentList } from "@lumo/ui/composer";
-import { Paperclip } from "lucide-react";
+import { Paperclip, X } from "lucide-react";
 import type { TaskInboxItem, TaskTimelineNoteInput } from "@lumo/protocol/task-inbox";
 import { desktop, errorText, uid } from "../lib/bridge";
 import { computerReference } from "../lib/computer-identity";
@@ -70,6 +70,7 @@ export function TaskTimelineComposer({
   const attach = () => (desktop ? void pickFiles() : fileInput.current?.click());
   const recording = mode === "record";
   const editing = mode === "edit";
+  const cancelLabel = translate("取消", "Cancel");
   const label = {
     edit: translate("记录内容", "Record content"),
     record: translate("补充记录", "Supplementary records"),
@@ -201,16 +202,17 @@ export function TaskTimelineComposer({
             {!editing && onClose && (
               <Button
                 type="button"
-                className="secondary"
+                className={recording ? "secondary" : "icon-button"}
                 disabled={busy}
                 onClick={onClose}
                 aria-label={
                   recording
                     ? translate("收起补充记录", "Collection of supplementary records")
-                    : undefined
+                    : cancelLabel
                 }
+                title={recording ? undefined : cancelLabel}
               >
-                {recording ? translate("收起", "Collapse") : translate("取消", "Cancel")}
+                {recording ? translate("收起", "Collapse") : <X size={16} aria-hidden="true" />}
               </Button>
             )}
             {!editing && (

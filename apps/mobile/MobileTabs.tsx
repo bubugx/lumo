@@ -4,7 +4,7 @@ import { Pressable } from "./MobileControls";
 import { compactControl } from "./mobile-control-size";
 import { createThemedStyles } from "./mobile-theme";
 
-type Tab<T> = { value: T; label: string };
+type Tab<T> = { value: T; label: string; accessibilityLabel?: string };
 
 export function MobileTabs<T extends string>({
   id,
@@ -13,6 +13,7 @@ export function MobileTabs<T extends string>({
   value,
   onChange,
   variant = "line",
+  panelId,
   trackTestID,
   scrollable = false,
 }: {
@@ -22,6 +23,7 @@ export function MobileTabs<T extends string>({
   value: T;
   onChange: (value: T) => void;
   variant?: "line" | "segmented";
+  panelId?: string;
   trackTestID?: string;
   scrollable?: boolean;
 }) {
@@ -65,9 +67,10 @@ export function MobileTabs<T extends string>({
             key={tab.value}
             nativeID={`${id}-${tab.value}`}
             accessibilityRole="tab"
-            accessibilityLabel={tab.label}
+            accessibilityLabel={tab.accessibilityLabel ?? tab.label}
             accessibilityState={{ selected }}
             aria-selected={selected}
+            aria-controls={panelId}
             {...(Platform.OS === "web" && {
               tabIndex: selected ? (0 as const) : (-1 as const),
               onKeyDown: (event: KeyboardEvent) => onKeyDown(event, index),

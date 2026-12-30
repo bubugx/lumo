@@ -20,6 +20,8 @@ export function PreferenceSelect<T extends string>({
   preference,
   options,
   onChange,
+  compact = false,
+  disabled = false,
 }: {
   id: string;
   icon: React.ComponentProps<typeof Ionicons>["name"];
@@ -27,6 +29,8 @@ export function PreferenceSelect<T extends string>({
   preference: T;
   options: readonly { value: T; label: string; language?: string }[];
   onChange: (value: T) => void;
+  compact?: boolean;
+  disabled?: boolean;
 }) {
   const { colors } = useMobileTheme();
   const dropdown = useStyles();
@@ -68,6 +72,19 @@ export function PreferenceSelect<T extends string>({
     options.length * Math.max(rowHeight, fontScale * 20 + 16) + menuPadding * 2;
   const above = availableBelow < estimatedHeight && availableAbove > availableBelow;
 
+  const trigger = {
+    nativeID: triggerId,
+    testID: triggerId,
+    accessibilityLabel: `${label}, ${selected.label}`,
+    accessibilityState: { expanded: !!anchor },
+    "aria-expanded": !!anchor,
+    ...(web && {
+      "aria-haspopup": "dialog" as const,
+      "aria-controls": anchor ? popupId : undefined,
+    }),
+    onPress: open,
+    disabled,
+  };
   return (
     <>
       <View ref={row} collapsable={false} style={dropdown.card}>
