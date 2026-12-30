@@ -3,8 +3,8 @@ FROM node:22-bookworm-slim AS node
 FROM ubuntu:22.04 AS verify
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    binutils dbus-daemon libfuse2 libgl1-mesa-dri libgtk-3-0 libnss3 \
-    python3 x11-utils xauth xvfb \
+    binutils dbus-daemon libegl1 libfuse2 libgbm1 libgl1-mesa-dri libgtk-3-0 libnss3 \
+    libatspi2.0-0 python3 x11-utils xauth xvfb \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home lumo-smoke
 
