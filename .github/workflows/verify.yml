@@ -26,11 +26,11 @@ jobs:
           VITE_LUMO_API: ${{ vars.LUMO_PUBLIC_ORIGIN }}
           LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
         run: bash scripts/linux-appimage.sh build "$RUNNER_TEMP/Lumo.AppImage"
-      - name: Verify glibc and launch offline on Ubuntu 22.04
-        run: bash scripts/linux-appimage.sh verify "$RUNNER_TEMP/Lumo.AppImage"
       - uses: actions/upload-artifact@v4
         with:
           name: checked-appimage-${{ runner.arch }}
           path: ${{ runner.temp }}/Lumo.AppImage
           compression-level: 0
           retention-days: 7
+      - name: Verify glibc and launch offline on Ubuntu 22.04
+        run: bash scripts/linux-appimage.sh verify "$RUNNER_TEMP/Lumo.AppImage"
