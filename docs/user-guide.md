@@ -27,6 +27,31 @@
 
 **验证连接**。进入工作台后发送一条短消息，收到答复就可以[做第一个任务](https://lumo.org.cn/docs/guide/first-task)。无法发送时，查看[找不到 Agent 或模型无法回复](https://lumo.org.cn/docs/guide/troubleshooting#agent)。
 
+### 桌面 Agent 与独立 CLI <!-- desktop-agents -->
+
+先确认连接的是哪一种原生客户端，再选择模型与外部工具。Kimi Code 与 Kimi 聊天桌面版、Pi Roam 与 Pi (ACP) 使用不同入口和账号配置，不能互相代替。
+
+| 连接 | 准备方式 | MCP 与资源范围 |
+| --- | --- | --- |
+| Cline | 优先使用 `cline --acp`；macOS 也可复用 Cline 桌面包内置 CLI，在 Cline 中配置供应商账号 | 支持 stdio、Streamable HTTP、SSE；当前会话配置与原生配置合并，原文件不改写 |
+| Hermes Agent | 优先使用 `hermes acp`；macOS 兼容桌面包可复用内置入口，无需另装 Python | 按原生 ACP 声明提供资源能力，不能据此保证任意版本的全部 MCP 传输均已实测 |
+| Kimi 聊天桌面版 | macOS 安装完整 Kimi 聊天包，先在其中登录并打开本地 Agent，再回到 Lumo 重新检测和刷新模型；不需要 Kimi Code CLI | 支持文本、Skill 和原生工具，不支持自定义 MCP；需要 MCP 时选择 Kimi Code |
+| Kimi Code | 使用官方 `kimi acp`，已有 `~/.kimi-code/bin/kimi` 时可直接检测；首次使用先完成 Code 登录 | 支持 stdio、HTTP、SSE MCP 和 Skill；这是独立 CLI 的能力，不代表 Kimi 聊天版的能力 |
+| Pi Roam | 打开官方桌面版并配置模型、保持默认本地服务运行；也可使用官方 `pi-roam` CLI | 当前私有会话支持 stdio、HTTP、SSE MCP，调用需经 Lumo 逐次确认 |
+| Pi (ACP) | 使用 `pi-acp` 适配器、官方 npm 安装的 Pi CLI 及 Node.js | 无自定义参数、无独立账号实例的兼容入口通过私有扩展注册会话级 MCP；自定义连接保留原行为 |
+
+Cline 与 Hermes 默认配置会检查 macOS 的 `~/Applications` 和 `/Applications`。Cline 还提供 Windows 默认安装目录与 Linux 系统入口的候选发现，但这些平台的桌面包仍需对应系统实机验证。客户端安装在其他位置时，在「配置」中填写兼容 Agent 的完整路径和原协议参数，不要填写 GUI 主程序。已配置的自定义命令、参数和账号实例不会被自动替换。
+
+Cline 的模型菜单按原生供应商显示模型，使用所选供应商的凭据；密钥仅传给 Agent 子进程，不复制到 Lumo 配置。修改供应商后重新检测并刷新模型；已有会话的旧模型选择需要重新确认。模型目录、额度和访问权限由原生客户端及供应商决定，详见 [Cline 指南](https://github.com/bubugx/lumo/blob/main/docs/agents/cline.md)。
+
+Kimi 聊天连接使用聊天桌面包，Kimi Code 使用独立的 `kimi acp`。旧默认 CLI 会话升级后归入 Kimi Code，保留原线程和账号环境；直接启动 Headless Host 也可续聊，无需先打开桌面。显式配置和迁移冲突的处理见 [Kimi 使用与升级指南](https://github.com/bubugx/lumo/blob/main/docs/agents/kimi.md)。
+
+Pi Roam 与 Pi (ACP) 的 MCP 路径各自独立，不修改全局 MCP 或登录配置。Pi Roam 的原生工具交互由 Pi Roam 管理，Lumo 注入的 MCP 则由 Lumo 确认；关闭 Lumo 连接会清理自身的临时 MCP，不停止共享后台。具体支持版本和已测路径见 [Pi Roam 指南](https://github.com/bubugx/lumo/blob/main/docs/agents/pi-roam.md)及 [Pi (ACP) 指南](https://github.com/bubugx/lumo/blob/main/docs/agents/pi-acp.md)。
+
+检测成功只表示找到兼容入口，不能替代登录或真实模型验收。先在对应客户端完成账号配置，再发送短消息验证；需要 MCP 时还应确认实际工具回执。已有 macOS 账号的实测结果不代表其他账号、客户端版本或系统都已通过。缺少兼容运行时时按安装管理提示处理；安装工具与登录账号是两个步骤。
+
+首次引导与设置页会保留已找到但缺少连接组件的 Agent，并显示补齐方式；组件就绪前不能开始任务，也不会加载模型。默认原生账号成功完成对话后，可显示「对话已验证」，表示已有成功记录；当前检测明确返回未登录或不可用时，仍优先显示当前结果。点击「重新检测」成功后会清除旧的内存和持久模型缓存，随后刷新模型重新读取目录；检测失败时保留已有目录。
+
 ### 调整语言与外观 <!-- appearance -->
 
 打开桌面端「设置 → 通用」。在「界面语言」中选择简体中文、English 或跟随系统，在「外观」中选择亮色、暗色或跟随系统。切换界面语言会保留原来的会话内容。

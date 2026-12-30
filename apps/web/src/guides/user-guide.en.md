@@ -27,6 +27,29 @@ Install the desktop app and connect an agent so you can send a message from the 
 
 **Verify the connection.** Send a short message from the workbench. Once you receive a reply, [try your first task](https://lumo.org.cn/docs/guide/first-task). If you cannot send a message, see [Agent or model issues](https://lumo.org.cn/docs/guide/troubleshooting#agent).
 
+### Desktop agents and standalone CLIs <!-- desktop-agents -->
+
+Check which native client the connection uses before selecting a model or adding tools. Kimi Code and Kimi Chat, and Pi Roam and Pi (ACP), each use separate entry points and account settings.
+
+| Connection | What you need | MCP and resources |
+| --- | --- | --- |
+| Cline | Prefer `cline --acp`. On macOS, Lumo can also use the CLI bundled with Cline Desktop. Set up your provider in Cline. | Supports stdio, Streamable HTTP, and SSE. Lumo merges session settings with Cline's MCP settings and leaves the original file intact. |
+| Hermes Agent | Prefer `hermes acp`. On macOS, a compatible Hermes Desktop bundle can supply the agent without a separate Python installation. | Resource support follows the client's ACP capabilities. Verified MCP transports depend on the client version. |
+| Kimi Chat | On macOS, install the full Kimi Chat app, sign in there, and open its local agent before rescanning and refreshing models in Lumo. | Supports text, skills, and native tools. Use Kimi Code for custom MCP servers. |
+| Kimi Code | Sign in to the official Kimi Code CLI and use `kimi acp`. Lumo can detect an existing `~/.kimi-code/bin/kimi` installation. | Supports stdio, Streamable HTTP, SSE, and skills through its own ACP entry point. |
+| Pi Roam | Open the official desktop app, configure a model, and keep the default local service running. The official `pi-roam` CLI also works. | Supports stdio, Streamable HTTP, and SSE for the private session. Lumo prompts for approval on each call to an MCP server it adds. |
+| Pi (ACP) | Use the `pi-acp` adapter with the official npm Pi CLI and Node.js. | The default compatible entry point uses a private extension to register session MCP. Custom arguments and separate account instances retain their existing behavior. |
+
+Lumo checks the standard macOS Applications folders for compatible Cline and Hermes runtimes. It also checks candidate Cline paths on Windows and Linux, where the desktop packages still need platform-specific verification. For a custom install location, configure the full path and protocol arguments for the compatible agent executable. Existing custom commands, arguments, and accounts remain available.
+
+Cline's model picker shows the provider for each model. Lumo passes that provider's credentials to the agent process. After editing providers in Cline, rescan and refresh the model list, then select a provider-qualified model for older chats. See the [Cline guide](https://github.com/bubugx/lumo/blob/main/docs/agents/cline.md).
+
+After upgrading, threads from the old default Kimi CLI connection move to Kimi Code with their original thread and account settings. The Headless Host can resume those threads directly. See the [Kimi upgrade guide](https://github.com/bubugx/lumo/blob/main/docs/agents/kimi.md) for custom configurations and conflicts.
+
+Pi Roam manages its native tools. Lumo handles approval for the MCP servers it adds and cleans up its session servers when the connection closes. See the [Pi Roam guide](https://github.com/bubugx/lumo/blob/main/docs/agents/pi-roam.md) and [Pi (ACP) guide](https://github.com/bubugx/lumo/blob/main/docs/agents/pi-acp.md) for supported versions and verification results.
+
+After detection, sign in to the relevant client and send a short message. If you use MCP, verify that the tool actually ran. Setup and Settings list detected agents that need a connection component and explain how to add it. Lumo waits for that component before starting tasks or loading models. **Conversation verified** reflects an earlier successful reply from the default native account. Current sign-in or availability errors take precedence. A successful rescan clears the in-memory and saved model lists so a refresh can retrieve the latest models. If the rescan fails, the previous list stays available.
+
 ### Change language and appearance <!-- appearance -->
 
 Open **Settings → General** on the desktop. Under **Display language**, choose English, Simplified Chinese, or Follow system. Under **Appearance**, choose Light, Dark, or Follow system. Existing messages stay in their original language.
