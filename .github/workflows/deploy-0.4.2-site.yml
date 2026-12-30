@@ -1,0 +1,123 @@
+name: Deploy Lumo website and services for 0.4.2
+
+on:
+  push:
+    branches: [ops/deploy-0.4.2-site]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: lumo-production-site-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    if: github.repository == 'bubugx/lumo'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ebc5f8e25cc156bfb8e2c8b436e3b984e20e60a9
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Configure the existing deployment SSH identity and host keys
+        env:
+          DEPLOY_KEY: ${{ secrets.LUMO_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.LUMO_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_KEY:?Set LUMO_DEPLOY_SSH_KEY}"
+          : "${KNOWN_HOSTS:?Set LUMO_DEPLOY_KNOWN_HOSTS}"
+          umask 077
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_KEY" > "$HOME/.ssh/id_ed25519"
+          printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          printf 'Host *\n  BatchMode yes\n  StrictHostKeyChecking yes\n  IdentitiesOnly yes\n' > "$HOME/.ssh/config"
+      - name: Deploy website, admin, mobile web, and API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LUMO_GITHUB_REPOSITORY: ${{ github.repository }}
+          LUMO_DEPLOY_HOST: ${{ secrets.LUMO_DEPLOY_HOST }}
+          LUMO_DEPLOY_ADMIN: ${{ secrets.LUMO_DEPLOY_ADMIN }}
+          LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+          LUMO_RELEASE: site-0.4.2-ebc5f8e25cc1
+        run: pnpm run deploy --validation verified
+      - name: Verify public HTML, guide assets, and API routes
+        env:
+          LUMO_PUBLIC_ORIGIN: ${{ vars.LUMO_PUBLIC_ORIGIN }}
+          LUMO_RELEASE: site-0.4.2-ebc5f8e25cc1
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          import { readFile, readdir, writeFile } from 'node:fs/promises';
+          const origin = new URL(process.env.LUMO_PUBLIC_ORIGIN);
+          const stage = 'work/deploy/' + process.env.LUMO_RELEASE;
+          const request = (path) => fetch(new URL(path, origin), {signal: AbortSignal.timeout(18000)});
+          const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
+          const checked = [];
+          async function matchFile(route, file) {
+            const response = await request(route);
+            assert.equal(response.status, 200, route);
+            assert.equal(sha(Buffer.from(await response.arrayBuffer())), sha(await readFile(stage+'/'+file)), route);
+            checked.push(route);
+          }
+          const health = await request('/health');
+          assert.equal(health.status, 200);
+          assert.equal((await health.json()).ok, true);
+          checked.push('/health');
+          assert.equal((await request('/v1/admin/analytics')).status, 401);
+          checked.push('/v1/admin/analytics rejects anonymous requests');
+          const expected = JSON.parse(await readFile(stage+'/apps/server/scripts/official-package.json','utf8'));
+          const {plugins} = await (await request('/v1/plugins')).json();
+          for (const {name,version} of expected) {
+            assert.ok(plugins.some((plugin) => plugin.packageName === name && plugin.version === version && plugin.official));
+          }
+          checked.push(expected.length + ' official plugin versions');
+          await matchFile('/', 'apps/web/dist/index.html');
+          await matchFile('/docs/guide/team-tasks', 'apps/web/dist/index.html');
+          await matchFile('/admin/', 'apps/admin/dist/index.html');
+          await matchFile('/mobile/', 'apps/mobile/dist/index.html');
+          const mobile = await readFile(stage+'/apps/mobile/dist/index.html','utf8');
+          const bundle = mobile.match(/src="((?:\/mobile)?\/_expo\/[^"]+\.js)"/)?.[1];
+          assert.ok(bundle, 'Expo entry script is missing');
+          const bundleRoute = bundle.replace(/^\/mobile\//, '/');
+          await matchFile(bundleRoute, 'apps/mobile/dist'+bundleRoute);
+          assert.match((await request(bundleRoute)).headers.get('cache-control') || '', /(?:^|,\s*)no-cache(?:,|$)/);
+          checked.push('Expo entry script uses revalidation');
+          const assets = (await readdir(stage+'/apps/web/dist/assets')).filter((name) => /^team-task-.+\.webp$/.test(name));
+          assert.equal(assets.length, 6);
+          await Promise.all(assets.map((name) => matchFile('/assets/'+name, 'apps/web/dist/assets/'+name)));
+          for (const route of ['/v1/relay','/v1/edge-relay']) {
+            const socket = new WebSocket(new URL(route, origin).href.replace(/^https:/,'wss:'));
+            try {
+              await new Promise((resolve, reject) => {
+                const timeout = setTimeout(() => reject(Error('WebSocket connect timeout: ' + route)), 12000);
+                socket.addEventListener('open', () => { clearTimeout(timeout); resolve(); }, {once:true});
+                socket.addEventListener('error', () => { clearTimeout(timeout); reject(Error('WebSocket connect failed: ' + route)); }, {once:true});
+              });
+            } finally { socket.close(); }
+            checked.push(route + ' WebSocket upgrade');
+          }
+          await writeFile(stage+'/public-verification.json', JSON.stringify({passed:true, checks:checked},null,2)+'\n');
+          console.log(checked);
+          NODE
+      - name: Remove the deployment identity
+        if: always()
+        run: rm -f "$HOME/.ssh/id_ed25519"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lumo-production-deployment
+          path: work/deploy/site-0.4.2-ebc5f8e25cc1/*.json
+          if-no-files-found: ignore
+          retention-days: 30
