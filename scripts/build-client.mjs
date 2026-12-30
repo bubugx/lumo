@@ -12,7 +12,12 @@ const platform = process.argv[2];
 const phase = process.argv[3];
 const prepareMacos = phase === "--prepare-macos";
 const stageMacos = phase === "--stage-macos";
-if (phase && ((!prepareMacos && !stageMacos) || !platform?.startsWith("mac-")))
+const jammyAppImage = phase === "--jammy-appimage";
+if (
+  phase &&
+  !((prepareMacos || stageMacos) && platform?.startsWith("mac-")) &&
+  !(jammyAppImage && platform?.startsWith("linux-"))
+)
   throw Error("Invalid client build phase");
 const targets = {
   "mac-arm64": "aarch64-apple-darwin",
@@ -161,7 +166,6 @@ if (platform in targets) {
     env.CARGO_TARGET_DIR = desktopTarget;
     env.NODE_OPTIONS ??= "--max-old-space-size=8192";
     env.LUMO_HEADLESS_PACKAGE_OUTPUT = output;
-    // This release entry point builds both native artifacts for the runner's architecture.
     delete env.LUMO_SERVER_TARGET;
     delete env.TAURI_SIGNING_PRIVATE_KEY;
     delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
@@ -169,14 +173,17 @@ if (platform in targets) {
     const architecture = process.arch === "arm64" ? "aarch64" : "amd64";
     const serverArchitecture = process.arch === "arm64" ? "arm64" : "amd64";
     const appImage = resolve(
-      desktopTarget,
-      "release/bundle/appimage",
+      jammyAppImage ? output : resolve(desktopTarget, "release/bundle/appimage"),
       `Lumo_${version}_${architecture}.AppImage`,
     );
-    env.APPIMAGE_EXTRACT_AND_RUN ??= "1";
-    const desktopArgs = ["run", "desktop:build", "--bundles", "appimage", "--", "--locked"];
-    if (env.LUMO_CARGO_TIMINGS === "1") desktopArgs.push("--timings");
-    await run("pnpm", desktopArgs);
+    if (jammyAppImage) {
+      await run("bash", ["scripts/linux-appimage.sh", "build", appImage]);
+    } else {
+      env.APPIMAGE_EXTRACT_AND_RUN ??= "1";
+      const desktopArgs = ["run", "desktop:build", "--bundles", "appimage", "--", "--locked"];
+      if (env.LUMO_CARGO_TIMINGS === "1") desktopArgs.push("--timings");
+      await run("pnpm", desktopArgs);
+    }
 
     for (const [id, extension] of Object.entries(installerExtensions[platform])) {
       const file =

@@ -510,8 +510,8 @@ export default function DownloadPage({ mobileOnly = false }) {
             <p>
               {linuxPackage.id === "appimage"
                 ? t(
-                    "在 Ubuntu 24.04 或兼容的 Linux 图形桌面上，为下载的 AppImage 添加执行权限后打开。直接运行需要 FUSE。",
-                    "On Ubuntu 24.04 or a compatible Linux desktop, make the downloaded AppImage executable and open it. Running it directly requires FUSE.",
+                    "从 Lumo 0.4.4 起，AppImage 支持 Ubuntu 22.04 或兼容的 Linux 图形桌面。为文件添加执行权限后打开，直接运行需要 FUSE。",
+                    "Starting with Lumo 0.4.4, the AppImage supports Ubuntu 22.04 or a compatible Linux desktop. Make the file executable before opening it. Running it directly requires FUSE.",
                   )
                 : linuxPackage.id === "rpm"
                   ? t("在 Fedora 上使用 dnf 安装 RPM。", "Install the RPM with dnf on Fedora.")

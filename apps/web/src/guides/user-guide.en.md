@@ -97,7 +97,7 @@ The `0.4.1` desktop release includes the Headless CLI. Run `lumo --version` and 
 
 - **macOS** Install Lumo in Applications and open it once to register `~/.local/bin/lumo`. Reopen your terminal and use `type -a lumo` to check which entry comes first on PATH. You can also run `/Applications/Lumo.app/Contents/MacOS/lumo` directly.
 - **Windows** The installer registers `lumo` for your Windows user account. Open a new PowerShell or Command Prompt from the Start menu and run `where.exe lumo` to check the command path. You can also run `cli\lumo.exe` from the Lumo installation directory.
-- **Linux** Run `uname -m` to identify the architecture. Select x86-64 for `x86_64` or ARM64 for `aarch64`. Use the AppImage in a graphical desktop session or install Lumo Server on a machine without a desktop. Both use Ubuntu 24.04 as the compatibility baseline. The Server requires glibc 2.39 or later. [Download Lumo for Linux](https://lumo.org.cn/download?platform=linux-x64)
+- **Linux** Run `uname -m` to identify the architecture. Select x86-64 for `x86_64` or ARM64 for `aarch64`. AppImages from Lumo 0.4.4 use Ubuntu 22.04 as the baseline for graphical desktops. For a machine without a desktop, install Lumo Server on Ubuntu 24.04 or a compatible system with glibc 2.39 or later. [Download Lumo for Linux](https://lumo.org.cn/download?platform=linux-x64)
 
 In a Linux desktop session, replace `FILE.AppImage` with the downloaded filename. Running it without arguments opens the desktop window. Use the AppImage path in place of `lumo` in the terminal examples in this chapter.
 

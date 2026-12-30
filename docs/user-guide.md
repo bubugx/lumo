@@ -99,7 +99,7 @@ Lumo 对同一个数据目录只启动一个实例。你可以打开桌面窗口
 
 - **macOS** 将 Lumo 安装到「应用程序」，打开一次以注册 `~/.local/bin/lumo`，然后重新打开终端。用 `type -a lumo` 确认 PATH 中先找到哪个版本，也可直接运行 `/Applications/Lumo.app/Contents/MacOS/lumo`。
 - **Windows** 安装器会自动为当前用户注册 `lumo`。安装完成后，从开始菜单重新打开 PowerShell 或命令提示符，用 `where.exe lumo` 确认入口。也可直接运行安装目录中的 `cli\lumo.exe`。
-- **Linux** 运行 `uname -m` 查看架构，`x86_64` 选 x86-64，`aarch64` 选 ARM64。在图形桌面上使用 AppImage，无桌面环境使用独立 Server。两者均以 Ubuntu 24.04 为兼容基线，Server 需要 glibc 2.39 或更新版本。[Linux 下载页](https://lumo.org.cn/download?platform=linux-x64) · [Linux Server 指南](headless-host-linux.md)
+- **Linux** 运行 `uname -m` 查看架构，`x86_64` 选 x86-64，`aarch64` 选 ARM64。在图形桌面上使用 AppImage，0.4.4 起以 Ubuntu 22.04 为兼容基线。无桌面环境使用独立 Server，需要 Ubuntu 24.04 或 glibc 2.39 及以上的兼容系统。[Linux 下载页](https://lumo.org.cn/download?platform=linux-x64) · [Linux Server 指南](headless-host-linux.md)
 
 在 Linux 图形会话中，用下载的文件名替换 `FILE.AppImage`。省略参数会打开桌面。在本章后续命令中，可用 AppImage 文件路径代替 `lumo`。
 

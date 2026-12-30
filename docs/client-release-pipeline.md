@@ -58,7 +58,7 @@ flowchart TD
 
 桌面 macOS ARM64、macOS Intel、Windows x64 的签名更新与 Android APK 同批分发。Android 保持现有独立移动版本和开发预览签名，不将其声明为正式应用商店签名包；Apple 持久应用身份签名与 Tauri 更新签名也继续分别校验。
 
-Linux x86-64 和 ARM64 各发布一个桌面版 AppImage，以及 Server 的 `.deb` 和 `.tar.gz`。两个架构都在 Ubuntu 24.04 原生 runner 上构建。上传前从 DEB 和 tar.gz 分别提取并比对 CLI 与 systemd 单元，检查动态库依赖，再在没有图形显示的条件下运行 Server 验收。AppImage 在虚拟显示中验证命令行的后台启动、连接和停止，同时验证无参数启动时窗口可见、工作台初始化完成。官网按架构和用途登记下载项，公网验收逐个下载核对字节数和 SHA-256。[Linux Server 指南](headless-host-linux.md)
+Linux x86-64 和 ARM64 在原生 runner 上构建。独立 Server 的 `.deb` 和 `.tar.gz` 使用 Ubuntu 24.04，上传前比对两种包内的 CLI 与 systemd 单元，检查动态库并验收无图形环境的运行。桌面 AppImage 从同一个 Git 提交在 Ubuntu 22.04 容器内编译和打包，检查主程序与包内 ELF 文件的 glibc 版本需求，在断开外网的 Ubuntu 22.04 容器中验证 CLI 后台生命周期、窗口显示和工作台初始化。官网按架构和用途登记下载项，公网验收核对字节数和 SHA-256。[Linux Server 指南](headless-host-linux.md)
 
 首次正式发布前，可在已通过 Verify 的 `main` 上手动运行 `Client release`，选择 `mode=check`。检查构建上传两种架构的 Linux 包，正式发布使用相同的构建和验收步骤。Windows 构建会运行安装器，通过 PATH 中注册的 `lumo.exe` 验证 CLI，并用伪终端检查直接进入会话和连接已有 Host。Linux 会检查独立 Server 和复制到 PATH 的 AppImage 的终端入口。macOS 构建在 runner 与包架构相同时运行包内的 CLI 和终端检查。
 
@@ -166,8 +166,8 @@ Intel macOS runner 可通过仓库变量 `LUMO_MACOS_INTEL_RUNNER` 统一选择�
 | macOS Intel | `macos-26-intel` | 原生 `x86_64-apple-darwin`，沿用已有 Rust 缓存 key |
 | Windows x64 | `windows-2025` | 原生 MSVC，沿用已有 Rust 缓存 key |
 | Android ARM64 | `ubuntu-24.04` | JDK 17、固定 SDK / NDK / CMake 版本；缓存项目 `.tools/gradle`，启用 Gradle build cache |
-| Linux x86-64 | `ubuntu-24.04` | 原生 GNU 目标 `x86_64-unknown-linux-gnu`，构建桌面版 AppImage 和独立 Server |
-| Linux ARM64 | `ubuntu-24.04-arm` | 原生 GNU 目标 `aarch64-unknown-linux-gnu`，构建桌面版 AppImage 和独立 Server |
+| Linux x86-64 | `ubuntu-24.04` | 原生 GNU 目标 `x86_64-unknown-linux-gnu`，在 Ubuntu 22.04 容器内构建 AppImage，在 runner 上构建独立 Server |
+| Linux ARM64 | `ubuntu-24.04-arm` | 原生 GNU 目标 `aarch64-unknown-linux-gnu`，在 Ubuntu 22.04 容器内构建 AppImage，在 runner 上构建独立 Server |
 
 Node 堆上限继续为 8 GiB，避免已经发生过的 Vite 默认堆内存溢出。pnpm 使用冻结 lockfile 和 store 缓存。Rust 禁用 release 增量编译；缓存按系统、架构、目标和依赖区分，不合并 Verify 的测试 profile 与 release profile。正式安装包、更新归档和 APK 已经压缩，Actions 上传使用 `compression-level: 0`，避免再次压缩消耗 CPU。
 

@@ -303,7 +303,10 @@ test("stages the Linux Server archive with the compound extension and verifies i
   const { artifacts } = JSON.parse(await readFile(join(work, "latest.json"), "utf8"));
   assert.equal(artifacts.length, 2);
   assert.ok(artifacts[0].url.endsWith(".tar.gz"));
-  assert.ok(artifacts[1].url.endsWith(".appimage"));
+  assert.equal(
+    artifacts[1].url,
+    `/downloads/Lumo-${version}-aarch64-${hash(bytes).slice(0, 12)}.AppImage`,
+  );
   for (const item of artifacts) {
     assert.equal(item.bytes, bytes.length);
     assert.equal(item.sha256, hash(bytes));

@@ -1,13 +1,12 @@
-<div align="center">
+# Lumo
 
-<h1 align="center">
+<div align="center">
   <a href="https://lumo.org.cn">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/lumo-lockup-dark.png" />
       <img src="https://raw.githubusercontent.com/bubugx/lumo/0faeb629fb4c755aea41ce002de1606accdfe33a/docs/assets/readme-20261216/lumo-lockup-light.png" alt="Lumo" width="420" />
     </picture>
   </a>
-</h1>
 
 [![Stable release](https://img.shields.io/github/v/release/bubugx/lumo?label=stable&color=296aaf)](https://github.com/bubugx/lumo/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-33765a)](LICENSE)
