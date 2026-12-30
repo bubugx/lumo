@@ -2,10 +2,14 @@
   "apiVersion": 1,
   "id": "lumo.git-workspace",
   "name": "代码托管",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "minimumClientVersion": "0.2.0",
   "description": "打开项目 Git 工作区，查看提交图与差异、管理分支和合并请求，并为 Agent 提供仓库工具与执行记录。",
-  "permissions": ["git.read", "git.write", "agent.tools"],
+  "permissions": [
+    "git.read",
+    "git.write",
+    "agent.tools"
+  ],
   "entry": "index.js",
   "panel": "panel.html",
   "icon": "icon.svg",
@@ -98,10 +102,17 @@
             },
             "section": {
               "type": "string",
-              "enum": ["index", "tree", "untracked"]
+              "enum": [
+                "index",
+                "tree",
+                "untracked"
+              ]
             }
           },
-          "required": ["path", "section"],
+          "required": [
+            "path",
+            "section"
+          ],
           "additionalProperties": false
         }
       },
@@ -143,10 +154,16 @@
             },
             "mode": {
               "type": "string",
-              "enum": ["direct", "mergeBase"]
+              "enum": [
+                "direct",
+                "mergeBase"
+              ]
             }
           },
-          "required": ["base", "target"],
+          "required": [
+            "base",
+            "target"
+          ],
           "additionalProperties": false
         }
       },
@@ -182,7 +199,9 @@
               "maxLength": 1024
             }
           },
-          "required": ["target"],
+          "required": [
+            "target"
+          ],
           "additionalProperties": false
         }
       },
@@ -241,10 +260,16 @@
               "maxLength": 160
             },
             "expectedHead": {
-              "type": ["string", "null"]
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "expectedBranch": {
-              "type": ["string", "null"]
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "expectedVersion": {
               "type": "string",

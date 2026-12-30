@@ -2,7 +2,7 @@
   "apiVersion": 1,
   "id": "lumo.requirements",
   "name": "需求空间",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "minimumClientVersion": "0.2.0",
   "description": "把需求、讨论与交付连接起来。产品角色撰写需求，团队围绕段落讨论，记录开发与验收的每次流转。",
   "permissions": [
@@ -79,7 +79,9 @@
               "maxLength": 100
             }
           },
-          "required": ["id"],
+          "required": [
+            "id"
+          ],
           "additionalProperties": false
         },
         "readOnly": true
@@ -122,7 +124,12 @@
             },
             "priority": {
               "type": "string",
-              "enum": ["low", "normal", "high", "urgent"]
+              "enum": [
+                "low",
+                "normal",
+                "high",
+                "urgent"
+              ]
             },
             "commandId": {
               "type": "string",
@@ -174,12 +181,18 @@
               }
             },
             "plannedStart": {
-              "type": ["integer", "null"],
+              "type": [
+                "integer",
+                "null"
+              ],
               "minimum": 0,
               "maximum": 4102444800000
             },
             "plannedEnd": {
-              "type": ["integer", "null"],
+              "type": [
+                "integer",
+                "null"
+              ],
               "minimum": 0,
               "maximum": 4102444800000
             },
@@ -207,7 +220,10 @@
                         "description": "完成状态；甘特图停止计时，仍可配置回退路径。"
                       }
                     },
-                    "required": ["id", "label"],
+                    "required": [
+                      "id",
+                      "label"
+                    ],
                     "additionalProperties": false
                   }
                 },
@@ -225,16 +241,25 @@
                         "type": "string"
                       }
                     },
-                    "required": ["from", "to"],
+                    "required": [
+                      "from",
+                      "to"
+                    ],
                     "additionalProperties": false
                   }
                 }
               },
-              "required": ["states", "transitions"],
+              "required": [
+                "states",
+                "transitions"
+              ],
               "additionalProperties": false
             }
           },
-          "required": ["title", "commandId"],
+          "required": [
+            "title",
+            "commandId"
+          ],
           "additionalProperties": false
         },
         "readOnly": false
@@ -271,7 +296,12 @@
             },
             "priority": {
               "type": "string",
-              "enum": ["low", "normal", "high", "urgent"]
+              "enum": [
+                "low",
+                "normal",
+                "high",
+                "urgent"
+              ]
             },
             "document": {
               "type": "object",
@@ -307,12 +337,18 @@
               }
             },
             "plannedStart": {
-              "type": ["integer", "null"],
+              "type": [
+                "integer",
+                "null"
+              ],
               "minimum": 0,
               "maximum": 4102444800000
             },
             "plannedEnd": {
-              "type": ["integer", "null"],
+              "type": [
+                "integer",
+                "null"
+              ],
               "minimum": 0,
               "maximum": 4102444800000
             },
@@ -340,7 +376,10 @@
                         "description": "完成状态；甘特图停止计时，仍可配置回退路径。"
                       }
                     },
-                    "required": ["id", "label"],
+                    "required": [
+                      "id",
+                      "label"
+                    ],
                     "additionalProperties": false
                   }
                 },
@@ -358,16 +397,26 @@
                         "type": "string"
                       }
                     },
-                    "required": ["from", "to"],
+                    "required": [
+                      "from",
+                      "to"
+                    ],
                     "additionalProperties": false
                   }
                 }
               },
-              "required": ["states", "transitions"],
+              "required": [
+                "states",
+                "transitions"
+              ],
               "additionalProperties": false
             }
           },
-          "required": ["id", "commandId", "expectedRevision"],
+          "required": [
+            "id",
+            "commandId",
+            "expectedRevision"
+          ],
           "additionalProperties": false
         },
         "readOnly": false
@@ -404,7 +453,13 @@
             },
             "kind": {
               "type": "string",
-              "enum": ["discussion", "development", "testing", "review", "delivery"]
+              "enum": [
+                "discussion",
+                "development",
+                "testing",
+                "review",
+                "delivery"
+              ]
             },
             "parentId": {
               "type": "string",
@@ -432,7 +487,11 @@
                   "maxLength": 100000
                 }
               },
-              "required": ["from", "to", "quote"],
+              "required": [
+                "from",
+                "to",
+                "quote"
+              ],
               "additionalProperties": false
             },
             "runId": {
@@ -446,7 +505,12 @@
               "maxLength": 2000
             }
           },
-          "required": ["id", "commandId", "expectedRevision", "body"],
+          "required": [
+            "id",
+            "commandId",
+            "expectedRevision",
+            "body"
+          ],
           "additionalProperties": false
         },
         "readOnly": false
@@ -485,7 +549,13 @@
               "type": "boolean"
             }
           },
-          "required": ["id", "commandId", "expectedRevision", "commentId", "resolved"],
+          "required": [
+            "id",
+            "commandId",
+            "expectedRevision",
+            "commentId",
+            "resolved"
+          ],
           "additionalProperties": false
         },
         "readOnly": false
@@ -526,7 +596,13 @@
               "maxLength": 10000
             }
           },
-          "required": ["id", "commandId", "expectedRevision", "status", "note"],
+          "required": [
+            "id",
+            "commandId",
+            "expectedRevision",
+            "status",
+            "note"
+          ],
           "additionalProperties": false
         },
         "readOnly": false
@@ -584,7 +660,11 @@
               "description": "只在已关联需求中设置当前会话默认打开的需求，不改变关联列表。"
             }
           },
-          "required": ["id", "commandId", "expectedRevision"],
+          "required": [
+            "id",
+            "commandId",
+            "expectedRevision"
+          ],
           "additionalProperties": false
         },
         "readOnly": false
@@ -618,7 +698,12 @@
               "type": "boolean"
             }
           },
-          "required": ["id", "commandId", "expectedRevision", "archived"],
+          "required": [
+            "id",
+            "commandId",
+            "expectedRevision",
+            "archived"
+          ],
           "additionalProperties": false
         },
         "readOnly": false
