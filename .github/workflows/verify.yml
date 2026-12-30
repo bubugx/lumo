@@ -31,21 +31,7 @@ jobs:
           name: checked-appimage-${{ runner.arch }}
           path: ${{ runner.temp }}
       - run: chmod 755 "$RUNNER_TEMP/Lumo.AppImage"
-      - name: Diagnose AppImage runtime
-        run: |
-          sed '/binutils dbus-daemon/s/binutils/binutils strace/' scripts/linux-appimage.Dockerfile |
-            docker build --target verify --tag lumo-jammy-diagnostic -
-          docker run --rm --network none --user lumo-smoke             --security-opt seccomp=unconfined --security-opt apparmor=unconfined             --volume "$RUNNER_TEMP/Lumo.AppImage:/app/Lumo.AppImage:ro"             --env HOME=/home/lumo-smoke --env APPIMAGE_EXTRACT_AND_RUN=1             lumo-jammy-diagnostic bash -c '
-              export LUMO_HOST_DATA_ROOT="$HOME/direct"
-              timeout 4 /app/Lumo.AppImage --headless-host
-              printf "Direct Host exit was %s\n" "$?"
-              export LUMO_HOST_DATA_ROOT="$HOME/spawned"
-              timeout 10 strace -f -e trace=execve,write -s 300 -o /tmp/appimage.trace /app/Lumo.AppImage host start --json
-              rg_program=grep
-              "$rg_program" -E "execve|write\(2" /tmp/appimage.trace | tail -45
-              export LUMO_HOST_DATA_ROOT="$HOME/gui"
-              timeout 8 xvfb-run -a dbus-run-session -- /app/Lumo.AppImage
-              printf "Direct GUI exit was %s\n" "$?"
-            '
+      - name: Add standard desktop libraries to the smoke fixture
+        run: sed -i 's/binutils dbus-daemon/binutils dbus-daemon dbus-x11 libgles2 fonts-dejavu-core/' scripts/linux-appimage.Dockerfile
       - name: Verify glibc and launch offline on Ubuntu 22.04
         run: bash scripts/linux-appimage.sh verify "$RUNNER_TEMP/Lumo.AppImage"
