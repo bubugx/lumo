@@ -5,8 +5,12 @@ on:
       revision:
         required: true
         type: string
+      artifact-run:
+        required: true
+        type: string
 permissions:
   contents: read
+  actions: read
 jobs:
   appimage:
     strategy:
@@ -20,17 +24,12 @@ jobs:
         with:
           ref: ${{ inputs.revision }}
           persist-credentials: false
-      - name: Build the native AppImage on Ubuntu 22.04
-        env:
-          LUMO_RELEASE_SHA: ${{ inputs.revision }}
-          VITE_LUMO_API: ${{ vars.LUMO_PUBLIC_ORIGIN }}
-          LUMO_UPDATER_PUBLIC_KEY: ${{ vars.LUMO_UPDATER_PUBLIC_KEY }}
-        run: bash scripts/linux-appimage.sh build "$RUNNER_TEMP/Lumo.AppImage"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
+          run-id: ${{ inputs.artifact-run }}
+          github-token: ${{ github.token }}
           name: checked-appimage-${{ runner.arch }}
-          path: ${{ runner.temp }}/Lumo.AppImage
-          compression-level: 0
-          retention-days: 7
+          path: ${{ runner.temp }}
+      - run: chmod 755 "$RUNNER_TEMP/Lumo.AppImage"
       - name: Verify glibc and launch offline on Ubuntu 22.04
         run: bash scripts/linux-appimage.sh verify "$RUNNER_TEMP/Lumo.AppImage"
