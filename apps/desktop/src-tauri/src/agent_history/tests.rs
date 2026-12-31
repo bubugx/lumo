@@ -601,6 +601,24 @@ async fn hermes_history_follows_the_active_launcher_unless_a_directory_is_select
         assert_eq!(preview.items[0].title, expected);
     }
 
+    #[cfg(unix)]
+    {
+        let alias = tmp.0.join("hermes-alias");
+        std::os::unix::fs::symlink(&managed, &alias).unwrap();
+        a.command = alias.to_str().unwrap().into();
+        for (directory, expected) in [(None, "managed"), (external_home.to_str(), "external")] {
+            let preview = discover(&a, directory, &path, &tmp.0).await.unwrap();
+            assert_eq!(preview.items.len(), 1, "{:?}", preview.warnings);
+            assert_eq!(preview.items[0].title, expected);
+        }
+
+        // Replacing the target must not keep the managed selection cached.
+        fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&external, &alias).unwrap();
+        let preview = discover(&a, None, &path, &tmp.0).await.unwrap();
+        assert_eq!(preview.items[0].title, "external");
+    }
+
     // A stale receipt alone must not redirect a working external CLI.
     fs::remove_file(managed).unwrap();
     a.command = "hermes".into();
