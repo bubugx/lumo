@@ -25,6 +25,7 @@ mod cline;
 pub(crate) mod context;
 #[path = "providers/mod.rs"]
 mod providers;
+pub(crate) use providers::display_acp_tool_name;
 #[cfg(feature = "desktop")]
 #[path = "skydive_apps.rs"]
 pub(crate) mod skydive_apps;
