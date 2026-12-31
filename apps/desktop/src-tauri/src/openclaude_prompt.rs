@@ -19,6 +19,10 @@ use windows_sys::Win32::{
 pub(super) type Prompt = NamedPipeServer;
 pub(super) const UNSUPPORTED: &str =
     "OpenClaude 无法读取多行系统指令。请更新到支持 --append-system-prompt-file 的版本后重试。";
+pub(super) const DISCONNECTED: &str =
+    "OpenClaude 系统指令传输中断，任务未发送。请检查 CLI 启动状态。";
+const CONFLICT: &str =
+    "OpenClaude 自定义参数中的 -- 或提示词选项与多行系统指令冲突。请检查启动参数。";
 pub(super) const TIMED_OUT: &str =
     "OpenClaude 读取系统指令超时，任务未发送。请检查 CLI 版本与启动状态。";
 
@@ -83,6 +87,22 @@ pub(super) fn configure(
     {
         return Ok(None);
     }
+    // Keep the user's arguments in order. Don't reinterpret positional text
+    // after `--` or override a prompt selected by the user.
+    for arg in cmd.as_std().get_args().filter_map(|arg| arg.to_str()) {
+        let option = arg.split_once('=').map_or(arg, |(name, _)| name);
+        if matches!(
+            option,
+            "--" | "--prompt"
+                | "--prompt-file"
+                | "--system-prompt"
+                | "--system-prompt-file"
+                | "--append-system-prompt"
+                | "--append-system-prompt-file"
+        ) {
+            return Err(CONFLICT.into());
+        }
+    }
     let name = format!(r"\\.\pipe\lumo-openclaude-{}", uuid::Uuid::new_v4());
     let server = private_pipe(&name)
         .map_err(|_| "无法为 OpenClaude 创建本地指令管道，任务未发送。请检查 Windows 权限。")?;
@@ -101,7 +121,7 @@ pub(super) async fn send(
     })
     .await
     .map_err(|_| TIMED_OUT)?
-    .map_err(|_| UNSUPPORTED)
+    .map_err(|_| DISCONNECTED)
 }
 
 #[cfg(test)]
@@ -154,6 +174,27 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn windows_openclaude_rejects_ambiguous_arguments_without_changing_them() {
+        for flag in [
+            "--",
+            "--prompt",
+            "--prompt-file",
+            "--system-prompt=custom",
+            "--system-prompt-file",
+            "--append-system-prompt",
+            "--append-system-prompt-file=custom",
+        ] {
+            let mut cmd = Command::new("openclaude.cmd");
+            cmd.args(["--model", "custom", flag, "text"]);
+            assert_eq!(configure(&mut cmd, "a\nb").unwrap_err(), CONFLICT);
+            assert!(cmd
+                .as_std()
+                .get_args()
+                .eq(["--model", "custom", flag, "text"]));
+        }
     }
 
     #[test]

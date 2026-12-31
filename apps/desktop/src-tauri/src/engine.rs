@@ -627,9 +627,18 @@ impl Process {
         {
             let prompt = self.connection.openclaude_prompt.lock().await.take();
             if let Some(prompt) = prompt {
+                let mut cancel = self.cancel.subscribe();
+                let mut stop = self.connection.stop.subscribe();
                 let mut exited = self.connection.exited.subscribe();
                 let sent = tokio::select! {
-                    _ = exited.wait_for(|done| *done) => Err(openclaude_prompt::UNSUPPORTED),
+                    // Cancellation must win even if the client has just connected.
+                    biased;
+                    _ = cancel.wait_for(|done| *done) => {
+                        self.connection.close();
+                        return Err("任务已停止，未发送任务内容".into());
+                    }
+                    _ = stop.wait_for(|done| *done) => Err(openclaude_prompt::DISCONNECTED),
+                    _ = exited.wait_for(|done| *done) => Err(openclaude_prompt::DISCONNECTED),
                     result = openclaude_prompt::send(prompt, &self.request.instructions, Duration::from_secs(20)) => result,
                 };
                 if let Err(reason) = sent {
@@ -1239,7 +1248,7 @@ async fn launch_context_mode(
         cmd.process_group(0);
     }
     #[cfg(windows)]
-    let prompt = if crate::agent_storage::is_openclaude(&req.agent) && req.agent.args.is_empty() {
+    let prompt = if crate::agent_storage::is_openclaude(&req.agent) {
         openclaude_prompt::configure(&mut cmd, &req.instructions)?
     } else {
         None

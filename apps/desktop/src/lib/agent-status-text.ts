@@ -20,6 +20,14 @@ const english = new Map<string, string>([
     "OpenClaude could not read multiline instructions. Update to a version supporting --append-system-prompt-file and try again.",
   ],
   [
+    "OpenClaude 系统指令传输中断，任务未发送。请检查 CLI 启动状态。",
+    "OpenClaude instruction transfer was interrupted. No task was sent. Check the CLI startup status.",
+  ],
+  [
+    "OpenClaude 自定义参数中的 -- 或提示词选项与多行系统指令冲突。请检查启动参数。",
+    "OpenClaude startup arguments contain -- or a prompt option that conflicts with multiline instructions. Check the launch arguments.",
+  ],
+  [
     "OpenClaude 读取系统指令超时，任务未发送。请检查 CLI 版本与启动状态。",
     "OpenClaude timed out reading instructions. No task was sent. Check the CLI version and startup status.",
   ],
