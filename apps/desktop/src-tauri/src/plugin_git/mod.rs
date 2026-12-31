@@ -597,3 +597,5 @@ pub async fn plugin_git(
 
 #[cfg(all(test, feature = "desktop"))]
 mod tests;
+#[cfg(all(test, windows))]
+mod windows_tests;

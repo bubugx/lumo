@@ -165,6 +165,28 @@ impl Repo {
         ])
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn deep_workspace_files_are_not_silently_omitted_from_the_checkpoint() {
+    let repo = Repo::new();
+    repo.baseline();
+    repo.git(&["config", "core.longpaths", "false"]);
+    let folder = format!("{0}/{0}/", "deep directory ".repeat(10).trim_end());
+    let path = format!("{folder}new.txt");
+    repo.write(&path, b"local changes\n");
+    repo.write(".gitignore", b"ignored.txt\n");
+    repo.write(&format!("{folder}ignored.txt"), b"ignored\n");
+    let checkpoint = repo.capture("deep", "before");
+    assert_eq!(checkpoint.state, "captured", "{:?}", checkpoint.reason);
+    assert_eq!(repo.blob(&checkpoint, &path), b"local changes\n");
+    assert!(!repo
+        .manifest(&checkpoint)
+        .entries
+        .iter()
+        .any(|entry| entry.path.ends_with("ignored.txt")));
+}
+
 #[test]
 fn captures_staged_unstaged_untracked_deleted_and_exact_index_without_changing_branch() {
     let r = Repo::new();
