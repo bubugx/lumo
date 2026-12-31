@@ -6,6 +6,41 @@
   }
 }
 
+.team-discussion-destination {
+  margin: 0 0 14px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.modal.team-collaboration-modal .modal-body > label.team-discussion-blocking {
+  align-items: center;
+  flex-direction: row;
+  width: fit-content;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.team-management-avatar {
+  display: grid;
+  --member-size: 30px;
+  flex: none;
+  width: var(--member-size);
+  height: var(--member-size);
+  overflow: hidden;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  font-size: 12px;
+
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+}
+
 .team-collaboration-toolbar,
 .team-member-list li {
   display: flex;
@@ -263,9 +298,22 @@
 }
 
 .team-flow-graph {
+  --team-flow-controls-width: 0px;
   container-type: inline-size;
   overflow: auto;
   scrollbar-width: thin;
+
+  &:is([data-disclosure], [data-task-actions]) {
+    --team-flow-controls-width: 34px;
+  }
+
+  &[data-disclosure][data-task-actions] {
+    --team-flow-controls-width: 68px;
+
+    .team-flow-toggle {
+      inset-inline-end: 38px;
+    }
+  }
 }
 
 .team-flow-tree {
@@ -273,12 +321,25 @@
   --team-flow-row-size: 44px;
   --team-flow-node-offset: 12px;
   --team-flow-lane: var(--team-flow-blue);
+  --team-flow-status-width: 8rem;
+  --team-flow-min-row-width: max(
+    224px,
+    calc(92px + var(--team-flow-status-width) + var(--team-flow-controls-width))
+  );
 
-  @supports (width: 1cqi) {
-    --team-flow-indent: clamp(10px, calc((100cqi - 224px) / max(1, var(--team-flow-depth))), 22px);
+  &:lang(zh) {
+    --team-flow-status-width: 66px;
   }
 
-  min-inline-size: calc(224px + 10px * var(--team-flow-depth));
+  @supports (width: 1cqi) {
+    --team-flow-indent: clamp(
+      10px,
+      calc((100cqi - var(--team-flow-min-row-width)) / max(1, var(--team-flow-depth))),
+      22px
+    );
+  }
+
+  min-inline-size: calc(var(--team-flow-min-row-width) + 10px * var(--team-flow-depth));
 
   > li > ul > li:nth-child(3n + 1) {
     --team-flow-lane: var(--team-flow-teal);
@@ -341,15 +402,22 @@
   button.team-flow-node {
     position: relative;
     display: grid;
-    grid-template-columns: calc(2 * var(--team-flow-node-offset)) minmax(0, 1fr) auto;
+    grid-template-columns: calc(2 * var(--team-flow-node-offset)) minmax(0, 1fr) var(
+        --team-flow-status-width
+      );
     align-items: center;
     gap: 8px;
     inline-size: 100%;
     block-size: var(--team-flow-row-size);
-    padding: 0 8px 0 0;
+    padding: 0;
+    padding-inline-end: calc(8px + var(--team-flow-controls-width));
     border-radius: 6px;
     background: transparent;
     text-align: start;
+
+    > .team-task-status {
+      justify-content: center;
+    }
 
     &:hover {
       background: color-mix(in srgb, var(--team-flow-lane) 7%, transparent);
@@ -368,6 +436,40 @@
       outline: 2px solid var(--team-flow-lane);
       outline-offset: -2px;
     }
+  }
+}
+
+.team-flow-row {
+  position: relative;
+}
+
+.team-flow-row-actions,
+button.team-flow-toggle {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-end: 4px;
+  transform: translateY(-50%);
+}
+
+button.team-flow-action-button.plain,
+button.team-flow-toggle {
+  display: grid;
+  width: 34px;
+  min-height: 34px;
+  place-items: center;
+  padding: 0;
+  color: var(--text-secondary);
+}
+
+button.team-flow-toggle {
+  color: var(--team-flow-lane);
+
+  > svg {
+    transition: transform var(--motion-fast) var(--motion-ease-out);
+  }
+
+  &[aria-expanded="false"] > svg {
+    transform: rotate(-90deg);
   }
 }
 
@@ -475,6 +577,53 @@
 
   &[open] .team-task-disclosure {
     transform: rotate(90deg);
+  }
+}
+
+.team-task-comments {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    display: grid;
+    gap: 4px;
+    padding-block: 8px;
+    border-bottom: 1px solid var(--border);
+    overflow-wrap: anywhere;
+  }
+
+  li > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+  }
+
+  time {
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+
+  p {
+    margin: 0;
+    white-space: pre-wrap;
+  }
+}
+
+.team-task-comment-form {
+  display: grid;
+  gap: 8px;
+
+  > textarea {
+    width: 100%;
+    resize: vertical;
+  }
+
+  > button {
+    justify-self: end;
   }
 }
 

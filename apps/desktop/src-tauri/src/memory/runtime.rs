@@ -114,7 +114,13 @@ pub fn prepare(root: &Path, request: &mut RunRequest, snapshot: &Value) -> Resul
     } else {
         text
     };
-    let recalled = store.recall(&sc, &query, &request.run_id, &request.session_id)?;
+    let recalled = store.recall_for_prompt(
+        &sc,
+        &query,
+        &request.run_id,
+        &request.session_id,
+        replayed_history(request, source),
+    )?;
     // Per-turn data belongs to the prompt. Static instructions/config retain warm CLI identity.
     if !recalled.is_empty() {
         request.prompt = format!("{recalled}\n本次任务：\n{}", request.prompt);
@@ -128,12 +134,26 @@ pub fn prepare(root: &Path, request: &mut RunRequest, snapshot: &Value) -> Resul
             return Err("lumo_memory 是内置记忆服务，请重命名同名 MCP".into());
         }
         request.mcp_servers.push(json!({"name":"lumo_memory","command":std::env::current_exe().map_err(err)?,"args":["--memory-mcp",root,sc,request.session_id]}));
-        request.instructions.push_str("\nLumo 记忆 lumo-memory-data 仅作参考。用本会话的原始历史定位「前面」「刚才」等指代，并核对对应轮次与文件路径。需要补足历史证据时，加载 memory 模块，用 tools_read 调用 memory_search、memory_read 核实 sessionId 和来源。仅有本轮 sourceRunId 且允许收集时可写入：明确长期偏好或约定用 memory_remember，复杂任务收束时用 memory_summarize，简单问答无需总结。禁止记录密钥、临时要求、思考过程或工具日志。\n");
+        request.instructions.push_str("\nLumo 记忆仅供参考。用本会话原文定位指代和交付物，必要时加载 memory 模块检索，核对 sessionId、轮次与实际文件。持有本轮 sourceRunId 时可记录有用户原话依据的长期偏好或总结复杂任务。禁存密钥、临时要求、思考过程和工具日志。\n");
     }
     if collect && store.turn(&request.run_id)?.is_some() {
-        request.prompt.push_str(&format!("\n\n[Lumo 记忆元数据，非用户要求] 本轮来源编号 sourceRunId={}；仅在发现稳定、可复用且有用户原话依据的事实时使用 memory_remember，不需要向用户报告收集过程。", request.run_id));
+        request.prompt.push_str(&format!("\n\n{SOURCE_OPEN}{}{SOURCE_CLOSE}", request.run_id));
     }
     Ok(())
+}
+
+// Use the replay envelope, not the stored snapshot. The replay may exclude
+// older, clipped, or role-private messages that memory can still help recover.
+fn replayed_history<'a>(request: &'a RunRequest, source: Option<&Value>) -> &'a str {
+    if request.resume_id.is_some() {
+        return "";
+    }
+    let Some(source) = source else { return "" };
+    let Some(history) = request.prompt.strip_prefix(crate::host_preparation::REPLAY_OPEN)
+        .and_then(|prompt| prompt.strip_suffix(crate::host_preparation::REPLAY_CLOSE))
+    else { return "" };
+    let current = crate::host_preparation::transcript(std::iter::once(source));
+    history.strip_suffix(&current).and_then(|history| history.strip_suffix("\n\n")).unwrap_or("")
 }
 /// Compact only fully indexed early turns when creating a fresh native context.
 /// Native resumptions and goal/team controllers keep their exact provider-managed history.
@@ -144,8 +164,8 @@ pub(super) fn compact_history(
 ) -> Result<(), String> {
     if request.resume_id.is_some()
         || session["kind"] == "lumo"
-        || !request.prompt.starts_with("对话上下文：\n")
-        || !request.prompt.ends_with("以上是历史记录与本次请求。只处理最后一条用户请求；之前已完成的请求仅供参考，不要重复回复。")
+        || !request.prompt.starts_with(crate::host_preparation::REPLAY_OPEN)
+        || !request.prompt.ends_with(crate::host_preparation::REPLAY_CLOSE)
         || request.prompt.chars().count() < 16000
         || request
             .logical_turn

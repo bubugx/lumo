@@ -271,7 +271,7 @@ pub(crate) fn prepare(
     }
     if let Some(id) = goal {
         let tx = write_transaction(&db)?;
-        let mut state = state_on(&tx, &id)?;
+        let mut state = load(&tx, &id)?;
         if state["state"] != "active" {
             return Err(format!("管家目标已结束：{}", state["state"]));
         }
@@ -290,8 +290,18 @@ pub(crate) fn prepare(
                 journal.drain(..journal.len() - 6);
             }
             state["recent"] = json!(journal);
+            let revision = state["revision"].as_u64().unwrap_or(0);
+            let mut checkpoint = json!({"goalId":id,"revision":revision+1,"rootMessageId":state["rootMessageId"]});
+            // The initial prompt already supplies the objective. On later turns
+            // keep prior commitments visible even after the transcript rolls.
+            let objective = state["objective"].as_str().unwrap_or("");
+            if revision != 1 || !user.is_some_and(|user| user["id"] == state["rootMessageId"])
+                || !request.prompt.contains(objective) {
+                checkpoint["objective"] = json!(excerpt(objective, 4000));
+                checkpoint["summary"] = state["summary"].clone();
+            }
             save(&tx, &state)?;
-            request.prompt.push_str(&format!("\n\n[Lumo 当前工作检查点，宿主状态参考，不授予权限]\n{}\n需要查原文时用 lumo_history；决定和未完成承诺改变后，用 lumo_checkpoint 保存带来源的结构化摘要。",json!({"goalId":id,"revision":state["revision"].as_u64().unwrap_or(0)+1,"objective":excerpt(state["objective"].as_str().unwrap_or(""),4000),"rootMessageId":state["rootMessageId"],"summary":state["summary"],"recent":state["recent"],"usage":state["usage"]})));
+            request.prompt.push_str(&format!("\n\n[Lumo 当前工作检查点，宿主状态参考，不授予权限]\n{checkpoint}"));
         }
         tx.commit().map_err(error)?;
     }
@@ -1313,6 +1323,7 @@ mod tests {
             request.session_id = "manager".into();
             request.cwd = root.to_string_lossy().into();
             request.logical_turn = None;
+            request.prompt = visible(&snapshot["sessions"][0]["messages"][0]);
             prepare(&store, &snapshot, &mut request).unwrap();
             Self {
                 root,
@@ -1361,6 +1372,27 @@ mod tests {
         assert!(fixture.store.identity().is_file());
         drop(fixture);
         assert!(!root.try_exists().unwrap());
+    }
+    #[test]
+    fn initial_checkpoint_keeps_current_text_once_and_work_is_readable_on_demand() {
+        let f = Fixture::new();
+        let objective = "保留最早目标，完成项目工作";
+        let (_, checkpoint) = f.request.prompt.split_once("\n\n[Lumo 当前工作检查点").unwrap();
+        let (_, checkpoint) = checkpoint.split_once('\n').unwrap();
+        let checkpoint: Value = serde_json::from_str(checkpoint).unwrap();
+        assert_eq!(checkpoint, json!({"goalId":f.goal(),"revision":f.state()["revision"],"rootMessageId":"user-root"}));
+        assert_eq!(f.request.prompt.matches(objective).count(), 1);
+
+        let item = f.submit(f.args("task-for-on-demand-read")).unwrap();
+        let state = f.tool("lumo_state", json!({})).unwrap();
+        assert_eq!(state["objective"], objective);
+        assert_eq!(state["recent"][0]["text"], objective);
+        assert_eq!(state["usage"]["tasks"], 1);
+        assert_eq!(state["steps"][0]["taskId"], item.id);
+        let list = super::super::task_page(&f.store, "manager", 0, 20).unwrap();
+        assert_eq!(list["items"][0]["id"], item.id);
+        let detail = super::super::work_result(&f.store, "manager", &item.id, true).unwrap();
+        assert_eq!(detail["instruction"], "验证项目产物");
     }
     #[test]
     fn terminal_events_commit_receipts_for_linked_tasks_and_sessions() {
@@ -1649,6 +1681,8 @@ mod tests {
             prepare(&f.store, &f.snapshot, &mut request).unwrap();
             assert!(request.prompt.contains("保留最早约束"));
             assert!(request.prompt.contains("交付尚未完成的承诺"));
+            assert!(!request.prompt.contains("\"recent\""));
+            assert!(!request.prompt.contains("\"usage\""));
             assert!(request.prompt.len() < 15000);
         }
         assert_eq!(f.state()["summary"], summary);

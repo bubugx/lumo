@@ -16,6 +16,7 @@ import {
   type RefObject,
 } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Animated,
   BackHandler,
@@ -865,15 +866,30 @@ export function ConversationShare({ share }: { share: MobileShareMode }) {
 
 export function ConversationShareManager({
   deviceId,
+  visible,
+  foreground,
   onBack,
 }: {
   deviceId: string;
+  visible: boolean;
+  foreground: boolean;
+  onBack: () => void;
+}) {
+  const list = useShareManager(shareCall(deviceId), visible && foreground);
+  return visible ? <ShareManagerPage list={list} onBack={onBack} /> : null;
+}
+
+function ShareManagerPage({
+  list,
+  onBack,
+}: {
+  list: ReturnType<typeof useShareManager>;
   onBack: () => void;
 }) {
   const { colors } = useMobileTheme();
   const mobileStyles = useMobileStyles();
   const styles = useStyles();
-  const list = useShareManager(shareCall(deviceId));
+  const loading = !list.shares && !list.error;
   const empty = list.shares?.length === 0 && !list.error;
   const [copied, setCopied] = useState("");
   function remove(id: string) {
@@ -910,15 +926,18 @@ export function ConversationShareManager({
       />
       <ScrollView
         style={styles.grow}
-        contentContainerStyle={empty ? styles.recordsEmpty : styles.records}
+        contentContainerStyle={empty || loading ? styles.recordsEmpty : styles.records}
       >
         {!!list.error && (
           <Text accessibilityRole="alert" style={styles.muted}>
             {list.error}
           </Text>
         )}
-        {list.working && !list.shares && (
-          <Text style={styles.muted}>{localize("正在读取分享…", "Loading shares…")}</Text>
+        {loading && (
+          <ActivityIndicator
+            accessibilityLabel={localize("正在读取分享…", "Loading shares…")}
+            color={colors.accent}
+          />
         )}
         {empty && (
           <>

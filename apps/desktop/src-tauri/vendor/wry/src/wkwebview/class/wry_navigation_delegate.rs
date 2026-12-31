@@ -3,8 +3,12 @@
 // SPDX-License-Identifier: MIT
 
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "macos")]
+use std::{cell::RefCell, rc::Rc};
 
 use objc2::{MainThreadOnly, define_class, msg_send, rc::Retained, runtime::NSObject};
+#[cfg(target_os = "macos")]
+use objc2_foundation::NSError;
 use objc2_foundation::{MainThreadMarker, NSObjectProtocol};
 use objc2_web_kit::{
   WKDownload, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
@@ -29,6 +33,17 @@ use crate::{
 
 use super::wry_download_delegate::WryDownloadDelegate;
 
+#[cfg(target_os = "macos")]
+type NavigationFailureHandler = Rc<dyn Fn(Option<String>, isize)>;
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub(crate) struct NavigationFailureState {
+  pub navigation: Option<Retained<WKNavigation>>,
+  pub handler: Option<NavigationFailureHandler>,
+  pub pending: Option<(Option<String>, isize)>,
+}
+
 pub struct WryNavigationDelegateIvars {
   pub pending_scripts: Arc<Mutex<Option<Vec<String>>>>,
   pub has_download_handler: bool,
@@ -36,6 +51,8 @@ pub struct WryNavigationDelegateIvars {
   pub download_delegate: Option<Retained<WryDownloadDelegate>>,
   pub on_page_load_handler: Option<Box<dyn Fn(PageLoadEvent)>>,
   pub on_web_content_process_terminate_handler: Option<Box<dyn Fn()>>,
+  #[cfg(target_os = "macos")]
+  pub(crate) navigation_failure: RefCell<NavigationFailureState>,
 }
 
 define_class!(
@@ -68,13 +85,45 @@ define_class!(
     }
 
     #[unsafe(method(webView:didFinishNavigation:))]
-    fn did_finish_navigation(&self, webview: &WKWebView, navigation: &WKNavigation) {
-      did_finish_navigation(self, webview, navigation);
+    fn did_finish_navigation(&self, _webview: &WKWebView, navigation: Option<&WKNavigation>) {
+      did_finish_navigation(self, navigation);
     }
 
     #[unsafe(method(webView:didCommitNavigation:))]
-    fn did_commit_navigation(&self, webview: &WKWebView, navigation: &WKNavigation) {
+    fn did_commit_navigation(&self, webview: &WKWebView, navigation: Option<&WKNavigation>) {
       did_commit_navigation(self, webview, navigation);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[unsafe(method(webView:didStartProvisionalNavigation:))]
+    fn did_start_provisional_navigation(
+      &self,
+      _webview: &WKWebView,
+      navigation: Option<&WKNavigation>,
+    ) {
+      crate::wkwebview::navigation::did_start_provisional_navigation(self, navigation);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+    fn did_fail_provisional_navigation(
+      &self,
+      _webview: &WKWebView,
+      navigation: Option<&WKNavigation>,
+      error: &NSError,
+    ) {
+      crate::wkwebview::navigation::did_fail_navigation(self, navigation, error);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[unsafe(method(webView:didFailNavigation:withError:))]
+    fn did_fail_navigation(
+      &self,
+      _webview: &WKWebView,
+      navigation: Option<&WKNavigation>,
+      error: &NSError,
+    ) {
+      crate::wkwebview::navigation::did_fail_navigation(self, navigation, error);
     }
 
     #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
@@ -124,7 +173,9 @@ impl WryNavigationDelegate {
 
     let on_page_load_handler = if let Some(handler) = on_page_load_handler {
       let custom_handler = Box::new(move |event| {
-        handler(event, url_from_webview(&webview).unwrap_or_default());
+        if let Ok(url) = url_from_webview(&webview) {
+          handler(event, url);
+        }
       }) as Box<dyn Fn(PageLoadEvent)>;
       Some(custom_handler)
     } else {
@@ -150,6 +201,8 @@ impl WryNavigationDelegate {
         download_delegate,
         on_page_load_handler,
         on_web_content_process_terminate_handler,
+        #[cfg(target_os = "macos")]
+        navigation_failure: RefCell::default(),
       });
 
     unsafe { msg_send![super(delegate), init] }

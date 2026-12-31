@@ -65,6 +65,42 @@ fn only_unreachable_tasks_expire_after_observation_and_git_cas_preserves_worktre
 }
 
 #[test]
+fn young_observations_do_not_take_the_write_locks_unless_a_reference_returns() {
+    let (r, _, _, mut snapshot, at) = setup();
+    observe(&r, &snapshot, at);
+    let young = at + RETAIN_MS - 1;
+    assert_eq!(
+        prepare_guarded(&r.store, &snapshot, young, || -> Option<()> {
+            panic!("a recent observation has no changes to publish")
+        })
+        .unwrap(),
+        0
+    );
+
+    snapshot["sessions"] = json!([{"id":"session","messages":[]}]);
+    let mut locked = false;
+    assert_eq!(
+        prepare_guarded(&r.store, &snapshot, young, || {
+            locked = true;
+            Some(())
+        })
+        .unwrap(),
+        0
+    );
+    assert!(locked);
+    assert_eq!(state(&r), "captured");
+    let observations: i64 = r
+        .store
+        .connection()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM task_checkpoint_retention", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(observations, 0);
+}
+
+#[test]
 fn expiring_one_task_keeps_shared_git_manifest_reachable_from_copied_history() {
     let (r, before, after, mut snapshot, at) = setup();
     // Two further task snapshots share the original after-state manifest.
@@ -148,6 +184,44 @@ fn idle_and_stale_indexes_skip_history_but_references_reset_only_after_validatio
 }
 
 #[test]
+fn stale_host_revision_and_checkpoint_cursor_skip_history_before_maintenance() {
+    let (r, _, _, mut snapshot, at) = setup();
+    let file = r.dir.join("workspace.json");
+    observe(&r, &snapshot, at);
+    let mut disk = snapshot.clone();
+    disk["version"] = json!(2);
+    disk["_historyGeneration"] = json!("generation");
+    disk["sessions"] = json!([{"id":"copy","messages":[{"_history":["0".repeat(64)]}]}]);
+    std::fs::write(&file, disk.to_string()).unwrap();
+    // A current projection would need the deliberately missing history.
+    assert!(scan(&file, &r.store).is_err());
+    let db = r.store.connection().unwrap();
+    db.execute(
+        "UPDATE host_meta SET value=1 WHERE key='session_revision'",
+        [],
+    )
+    .unwrap();
+    assert!(scan(&file, &r.store).unwrap().is_none());
+    assert_eq!(prepare(&r.store, &snapshot, at + RETAIN_MS).unwrap(), 0);
+
+    disk["hostSessionRevision"] = json!(1);
+    snapshot["hostSessionRevision"] = json!(1);
+    db.execute(
+        "INSERT INTO host_checkpoint(id,cursor,snapshot,created_at) VALUES(1,?1,?2,?3)",
+        params![
+            r.store.head().unwrap() as i64 + 1,
+            snapshot.to_string(),
+            at as i64
+        ],
+    )
+    .unwrap();
+    std::fs::write(&file, disk.to_string()).unwrap();
+    assert!(scan(&file, &r.store).unwrap().is_none());
+    assert_eq!(prepare(&r.store, &snapshot, at + RETAIN_MS).unwrap(), 0);
+    assert_eq!(state(&r), "captured");
+}
+
+#[test]
 fn saved_workspace_replacement_disqualifies_retention_scan_at_the_same_cursor() {
     let (r, before, _, mut snapshot, at) = setup();
     let file = r.dir.join("workspace.json");
@@ -209,7 +283,7 @@ fn a_concurrent_host_commit_during_pin_checks_cannot_expire_a_newly_referenced_c
         ).unwrap();
         Some(())
     });
-    assert!(result.is_err());
+    assert_eq!(result.unwrap(), 0);
     assert_eq!(state(&r), "captured");
     assert!(ref_exists(&r, &before));
     observe(&r, &snapshot, at + RETAIN_MS);

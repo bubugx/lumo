@@ -7,6 +7,7 @@ import { errorText } from "../lib/bridge";
 import { t } from "../lib/i18n";
 import { refreshCollaboration } from "../lib/team-collaboration";
 import { Modal } from "./Modal";
+import "./TeamCollaboration.less";
 
 export function TeamMemberAvatar({ name, avatar }: CollaborationProfile) {
   return (

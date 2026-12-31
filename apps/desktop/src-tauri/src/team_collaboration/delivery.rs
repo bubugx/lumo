@@ -81,7 +81,7 @@ fn local_task(
     }
     let binding = projection::bindings(store)?
         .into_iter()
-        .find(|binding| task["id"] == binding.task_id && binding.mode == "execution");
+        .find(|binding| binding.owns_execution(task, actor));
     let Some(binding) = binding else {
         return Ok(None);
     };

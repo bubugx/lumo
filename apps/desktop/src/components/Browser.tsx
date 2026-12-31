@@ -7,6 +7,7 @@ import { ArtifactPreview } from "./ArtifactPreview";
 import { WorkspaceCode } from "./WorkspaceCode";
 import { FileReferenceButton, FileReferenceMenu } from "./FileReferenceMenu";
 import { RefreshButton } from "./RefreshButton";
+import type { MirrorViewport } from "./ToolSurface";
 import { artifactPath, previewKind } from "../lib/file-preview";
 import { Button as UiButton, Input as UiInput } from "@lumo/ui";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -32,25 +33,32 @@ export type BrowserReference = {
 const hiddenBounds = { x: 0, y: 0, width: 0, height: 0 };
 const browserLoadTimeout = 15_000;
 const nativeOperations = new Map<string, Promise<unknown>>();
-const backgroundSnapshots = new Map<string, { url: string; capture: Promise<string | null> }>();
+const backgroundSnapshots = new Map<
+  string,
+  { url: string; snapshotWidth?: number; capture: Promise<string | null> }
+>();
 
-function backgroundSnapshot(tabId: string, url: string) {
+function backgroundSnapshot(tabId: string, url: string, snapshotWidth?: number) {
   const pending = backgroundSnapshots.get(tabId);
   if (pending) {
-    if (pending.url === url) return pending.capture;
-    // A previous document can still have a capture in WebKit. Keep only one
-    // in flight for this tab and never display its result for the new URL.
+    if (pending.url === url && pending.snapshotWidth === snapshotWidth) return pending.capture;
+    // Keep only one capture in flight and discard frames for a different URL or output width.
     return pending.capture.then(
       () => null,
       () => null,
     );
   }
-  const capture = call<string | null>("browser_snapshot", { tabId }).finally(() =>
+  const capture = call<string | null>("browser_snapshot", { tabId, snapshotWidth }).finally(() =>
     backgroundSnapshots.delete(tabId),
   );
-  backgroundSnapshots.set(tabId, { url, capture });
+  backgroundSnapshots.set(tabId, { url, snapshotWidth, capture });
   return capture;
 }
+
+const painted = () =>
+  new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
 
 async function overlaySnapshot(tabId: string, url: string) {
   let timer: number | undefined;
@@ -120,14 +128,21 @@ export function Browser({
   startTools,
   mirror = false,
   surfaceSize = { width: 960, height: 640 },
+  mirrorViewport,
 }: {
   visible: boolean;
   tab: ToolTab;
   startTools?: ReactNode;
   mirror?: boolean;
   surfaceSize?: { width: number; height: number };
+  mirrorViewport?: MirrorViewport;
 }) {
   const pixelMirror = mirror && desktop && /Mac/i.test(navigator.platform);
+  const mirrorWidth = mirrorViewport?.width;
+  const mirrorHeight = mirrorViewport?.height;
+  const snapshotWidth = mirrorViewport?.snapshotWidth;
+  const hasMirrorViewport = Boolean(mirrorViewport);
+  const mirrorFit = useRef<Promise<number | null> | undefined>(undefined);
   const mirrorImage = useRef<HTMLImageElement>(null);
   const [resizeSnapshot, setResizeSnapshot] = useState<string>();
   const mirrorRef = useRef(mirror);
@@ -156,6 +171,7 @@ export function Browser({
   const [revision, setRevision] = useState(0);
   const [showAllSites, setShowAllSites] = useState(false);
   const navigating = useRef("");
+  const navigationFailed = useRef(false);
   const localPreview = useRef("");
   const localSource = useRef<{ source: string; url: string } | null>(null);
   const filePath =
@@ -175,9 +191,12 @@ export function Browser({
   useEffect(() => {
     if (!loading) return;
     // Failed or superseded native navigations can omit the Finished event.
-    const timer = setTimeout(() => setLoading(false), browserLoadTimeout);
+    const timer = setTimeout(() => {
+      navigationFailed.current = true;
+      setLoading(false);
+    }, browserLoadTimeout);
     return () => clearTimeout(timer);
-  }, [loading]);
+  }, [current, loading]);
   useLayoutEffect(() => {
     setAnnotation(null);
     setCapturing(false);
@@ -186,18 +205,23 @@ export function Browser({
     };
   }, [current, visible, activeSession, tabId]);
   useEffect(() => {
-    if (!pixelMirror || !visible || !current || localFile || annotation) return;
+    if (!pixelMirror || !visible || !current || localFile || annotation || !hasMirrorViewport)
+      return;
     let disposed = false;
     const polling = pollBrowser(
       async () => {
-        const source = await backgroundSnapshot(tabId, current);
-        if (disposed || document.hidden) return;
+        const fit = mirrorFit.current;
+        const width = await fit;
+        if (!width || disposed || document.hidden || fit !== mirrorFit.current) return;
+        const source = await backgroundSnapshot(tabId, current, width);
+        if (disposed || document.hidden || fit !== mirrorFit.current) return;
         if (!source) throw Error("Browser frame unavailable");
         if (mirrorImage.current?.getAttribute("src") === source) return;
         const image = new Image();
         image.src = source;
         await image.decode();
-        if (!disposed && !document.hidden && mirrorImage.current) mirrorImage.current.src = source;
+        if (!disposed && !document.hidden && fit === mirrorFit.current && mirrorImage.current)
+          mirrorImage.current.src = source;
       },
       1000,
       () => !document.hidden,
@@ -208,7 +232,7 @@ export function Browser({
       polling.stop();
       document.removeEventListener("visibilitychange", polling.wake);
     };
-  }, [pixelMirror, visible, current, tabId, localFile, annotation]);
+  }, [pixelMirror, visible, current, tabId, localFile, annotation, hasMirrorViewport]);
   useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("lumo.browser-history") || "[]");
@@ -237,6 +261,7 @@ export function Browser({
     listenTo<{
       url: string;
       loading?: boolean;
+      failed?: boolean;
       title?: string;
       faviconUrls?: string[];
       restore?: boolean;
@@ -275,7 +300,10 @@ export function Browser({
         faviconUrls?.join("\n") !== existing.faviconUrls?.join("\n")
       )
         dock.patch(tab.id, { url: displayUrl, title, faviconUrls });
-      if (data.loading !== undefined) setLoading(data.loading);
+      if (data.loading !== undefined) {
+        navigationFailed.current = data.failed === true;
+        setLoading(data.loading);
+      }
     });
     listenTo<{ active: boolean }>("browser-picker", (data) => setPicking(data.active));
     listenTo<{ message: string }>("browser-notice", ({ message }) => {
@@ -339,6 +367,7 @@ export function Browser({
         void call("close_html_preview", { id: localPreview.current }).catch(() => {});
       localPreview.current = "";
       navigating.current = "";
+      navigationFailed.current = false;
     };
   }, [tabId, notify]);
   useLayoutEffect(() => {
@@ -348,12 +377,28 @@ export function Browser({
       return;
     }
     if (pixelMirror) {
+      if (!mirrorWidth || !mirrorHeight || !snapshotWidth) return;
       const park = () => {
-        void setNativeLayout(hiddenBounds, true, true).catch((e) => notify(errorText(e)));
+        // Capture after the parked view has had time to reflow at the new size.
+        mirrorFit.current = setNativeLayout(
+          { ...hiddenBounds, width: mirrorWidth, height: mirrorHeight },
+          true,
+          true,
+        ).then(
+          async () => {
+            await painted();
+            return snapshotWidth;
+          },
+          (e) => {
+            notify(errorText(e));
+            return null;
+          },
+        );
       };
       refreshLayout.current = park;
       park();
       return () => {
+        mirrorFit.current = undefined;
         refreshLayout.current = () => {};
         void setNativeLayout(hiddenBounds, false).catch(() => {});
       };
@@ -363,10 +408,6 @@ export function Browser({
     let revision = 0,
       disposed = false;
     let preparing: Promise<string | undefined> | undefined;
-    const painted = () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      );
     const update = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
@@ -446,7 +487,19 @@ export function Browser({
       window.removeEventListener("scroll", update, true);
       void setNativeLayout(hiddenBounds, false).catch(() => {});
     };
-  }, [current, visible, mirror, pixelMirror, notify, localFile, annotation, setNativeLayout]);
+  }, [
+    current,
+    visible,
+    mirror,
+    pixelMirror,
+    mirrorWidth,
+    mirrorHeight,
+    snapshotWidth,
+    notify,
+    localFile,
+    annotation,
+    setNativeLayout,
+  ]);
   const navigate = async (input = url, historyIndex?: number) => {
     const requestId = ++navigationId.current;
     try {
@@ -500,7 +553,8 @@ export function Browser({
       }
       if (requestId !== navigationId.current) return;
       setLocalFile(file);
-      if (navigating.current === target && !file) return;
+      if (navigating.current === target && !file && !navigationFailed.current) return;
+      navigationFailed.current = false;
       navigating.current = target;
       setUrl(requested);
       setCurrent(target);
@@ -515,7 +569,7 @@ export function Browser({
       });
       setPicking(false);
       if (historyIndex !== undefined) index.current = historyIndex;
-      else {
+      else if (history.current[index.current] !== requested) {
         history.current = [...history.current.slice(0, index.current + 1), requested];
         index.current = history.current.length - 1;
       }
@@ -554,9 +608,10 @@ export function Browser({
             bounds: {
               x: 0,
               y: 0,
-              width: mirror || !r?.width ? surfaceSize.width : r.width,
+              width: mirrorWidth ?? (mirror || !r?.width ? surfaceSize.width : r.width),
               height:
-                mirror || !r?.height ? Math.max(1, surfaceSize.height - toolbarHeight) : r.height,
+                mirrorHeight ??
+                (mirror || !r?.height ? Math.max(1, surfaceSize.height - toolbarHeight) : r.height),
             },
             mirror,
             visible: false,
@@ -567,6 +622,7 @@ export function Browser({
     } catch (e) {
       if (requestId !== navigationId.current) return;
       navigating.current = "";
+      navigationFailed.current = true;
       setLoading(false);
       notify(errorText(e));
     }
@@ -794,13 +850,8 @@ export function Browser({
             )}
           </div>
         )}
-        {pixelMirror && current && !localFile && (
-          <img
-            ref={mirrorImage}
-            className="browser-pixel-mirror"
-            alt={translate("网页实时镜像", "Real-time mirror of web pages")}
-            draggable={false}
-          />
+        {pixelMirror && current && !localFile && !annotation && (
+          <img ref={mirrorImage} className="browser-pixel-mirror" alt="" draggable={false} />
         )}
         {resizeSnapshot && !pixelMirror && (
           <img

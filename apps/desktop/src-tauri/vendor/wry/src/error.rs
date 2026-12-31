@@ -74,6 +74,12 @@ pub enum Error {
   #[cfg(any(target_os = "macos", target_os = "ios"))]
   UrlParse(#[from] url::ParseError),
   #[cfg(any(target_os = "macos", target_os = "ios"))]
+  #[error("WebKit did not return a URL for the webview")]
+  WebViewUrlUnavailable,
+  #[cfg(any(target_os = "macos", target_os = "ios"))]
+  #[error("The webview is detached from its window")]
+  WebViewDetached,
+  #[cfg(any(target_os = "macos", target_os = "ios"))]
   #[error("data store is currently opened")]
   DataStoreInUse,
   #[cfg(target_os = "android")]

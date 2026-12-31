@@ -1,13 +1,26 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Linking, Platform, StyleSheet, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  BackHandler,
+  Linking,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import * as Crypto from "expo-crypto";
 import {
+  collaborationAssignmentActions,
   memberTeamTaskPageSize,
   readTeamDeliveryFile,
   teamDeliveryFileName,
+  teamTaskCommentLimit,
   type CollaborationCommandInput,
   type CollaborationDeliveryDraft,
   type CollaborationDeliveryFilePage,
+  type CollaborationTask,
+  type CollaborationTeam,
   type CollaborationStage,
   type CollaborationTaskFilter,
   type RemoteCollaborationPage,
@@ -19,20 +32,26 @@ import { connection } from "./connection";
 import { Action, Pressable } from "./MobileControls";
 import { FieldInput } from "./MobileFormControls";
 import Ionicons from "./MobileIcon";
-import { connectionMessage, localize } from "./mobile-copy";
+import { MobilePageHeader } from "./MobilePageHeader";
+import { MobileTaskFooter } from "./MobileTaskFooter";
+import { TeamMemberAvatar } from "./TeamMemberAvatar";
+import { connectionMessage, localize, mobileLanguage } from "./mobile-copy";
 import { createThemedStyles, useMobileTheme } from "./mobile-theme";
 import { PreferenceSelect } from "./PreferenceSelect";
 import { MobileTabs } from "./MobileTabs";
 import { FileTypeIcon } from "./FileTypeIcon";
+import { useBrowserOverlayBack } from "./navigation";
 
-type DetailTab = "progress" | "delivery" | "discussion";
+type DetailTab = "progress" | "delivery" | "comment" | "discussion";
 type IconName = React.ComponentProps<typeof Ionicons>["name"];
 
 type Form = {
   heading: string;
+  description?: string;
   destructive?: boolean;
   fields?: { key: string; label: string; limit: number; multiline?: boolean; optional?: boolean }[];
   member?: boolean;
+  excludeMember?: string;
   group?: boolean;
   submit: string;
   command: (
@@ -46,9 +65,12 @@ type Form = {
   openedRevision?: number;
 };
 
-function stageName(stage: CollaborationStage) {
+function stageName(stage: CollaborationStage, assignee?: string) {
   return {
-    offered: localize("待接收", "Awaiting acceptance"),
+    offered:
+      assignee === ""
+        ? localize("未分派", "Unassigned")
+        : localize("待接收", "Awaiting acceptance"),
     clarify: localize("待澄清", "Clarifying"),
     ready: localize("待执行", "Ready"),
     running: localize("执行中", "In progress"),
@@ -143,9 +165,13 @@ export function MemberTeamTasks({
   visible,
   deliveryAvailable,
   version,
+  pageInset = 0,
+  teams,
   personalTask,
   clearPersonalTask,
-  scrollToTop,
+  listHeader,
+  notices,
+  chatTask,
   openExecution,
 }: {
   deviceId: string;
@@ -153,17 +179,30 @@ export function MemberTeamTasks({
   visible: boolean;
   deliveryAvailable: boolean;
   version?: number;
+  pageInset?: number;
+  teams?: readonly CollaborationTeam[];
   personalTask?: TaskInboxItem;
-  clearPersonalTask: () => void;
-  scrollToTop: () => void;
-  openExecution: (id: string) => Promise<void>;
+  clearPersonalTask?: () => void;
+  listHeader?: ReactNode;
+  notices?: ReactNode;
+  chatTask?: {
+    task: CollaborationTask;
+    team: CollaborationTeam;
+    memberId: string;
+    onBack: () => void;
+  };
+  openExecution?: (id: string) => Promise<void>;
 }) {
   const s = useStyles();
   const { colors } = useMobileTheme();
   const [page, setPage] = useState<RemoteCollaborationPage>();
-  const [teamId, setTeamId] = useState("");
-  const [taskId, setTaskId] = useState("");
+  const [teamId, setTeamId] = useState(chatTask?.team.id ?? "");
+  const [taskId, setTaskId] = useState(chatTask?.task.id ?? "");
+  const [parentTasks, setParentTasks] = useState<
+    { id: string; tab: DetailTab; detail?: RemoteCollaborationTask }[]
+  >([]);
   const [detail, setDetail] = useState<RemoteCollaborationTask>();
+  const [detailError, setDetailError] = useState("");
   const [filter, setFilter] = useState<CollaborationTaskFilter>("all");
   const [offset, setOffset] = useState(0);
   const [loadedScope, setLoadedScope] = useState("");
@@ -178,7 +217,9 @@ export function MemberTeamTasks({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [selectedTab, setSelectedTab] = useState<DetailTab>();
+  const [comment, setComment] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const scrollRef = useRef<ScrollView>(null);
   const syncPending = useRef(false);
   const active = useRef(true);
   const locked = useRef(false);
@@ -196,6 +237,7 @@ export function MemberTeamTasks({
   async function load(refresh = false) {
     if (!connected) return;
     const sequence = ++readSequence.current;
+    const replacingPage = !page || switchingTeam || loadedScope !== scope;
     try {
       const next = await connection.requestToDevice<RemoteCollaborationPage>(
         deviceId,
@@ -208,6 +250,7 @@ export function MemberTeamTasks({
         },
       );
       if (!active.current || readSequence.current !== sequence) return;
+      if (!chatTask && replacingPage) setError("");
       if (offset && offset >= next.total) {
         setOffset(
           Math.max(0, Math.floor((next.total - 1) / memberTeamTaskPageSize)) *
@@ -220,18 +263,14 @@ export function MemberTeamTasks({
       if (teamId && teamId !== next.team?.id) setTeamId(next.team?.id || "");
       if (refresh && taskId) setChange((value) => value + 1);
     } catch (error) {
-      if (
-        active.current &&
-        sequence === readSequence.current &&
-        (refresh || !page || switchingTeam || loadedScope !== scope)
-      )
+      if (active.current && sequence === readSequence.current && (refresh || replacingPage))
         setError(connectionMessage((error as Error).message));
     } finally {
       if (active.current && sequence === readSequence.current) setInitialLoading(false);
     }
   }
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || chatTask) return;
     void load();
     return () => {
       readSequence.current++;
@@ -243,16 +282,20 @@ export function MemberTeamTasks({
     void connection
       .requestToDevice<RemoteCollaborationTask>(deviceId, "member_team_task_get", { id: taskId })
       .then((next) => {
-        if (current)
-          setDetail((previous) =>
-            previous?.task.id === next.task.id && previous.task.revision > next.task.revision
-              ? previous
-              : next,
-          );
+        if (!current) return;
+        setDetailError("");
+        setDetail((previous) =>
+          previous?.task.id === next.task.id && previous.task.revision > next.task.revision
+            ? previous
+            : next,
+        );
       })
       .catch((error: Error) => {
         if (!current) return;
-        if (detail?.task.id !== taskId) setError(connectionMessage(error.message));
+        setDetail(undefined);
+        setDetailError(
+          connectionMessage(error.message) || localize("无法查看该团队任务", "Task unavailable"),
+        );
       })
       .finally(() => {
         if (current) setTaskLoading(false);
@@ -262,34 +305,93 @@ export function MemberTeamTasks({
     };
   }, [visible, connected, deviceId, taskId, version, change]);
 
-  useEffect(() => {
-    if (Platform.OS === "web" && form) {
-      document.getElementById("member-team-form-heading")?.focus({ preventScroll: true });
-    }
-  }, [form]);
-
   const switchingTeam = !!teamId && teamId !== page?.team?.id;
-  const team = switchingTeam ? undefined : page?.team;
-  const memberId = page?.memberId;
-  const memberName = (id: string) => team?.members.find((item) => item.id === id)?.name || id;
+  const team = chatTask?.team ?? (switchingTeam ? undefined : page?.team);
+  const memberId = chatTask?.memberId ?? page?.memberId;
+  const memberProfiles = teams?.find(({ id }) => id === team?.id)?.members;
+  const memberIdentity = (id: string, role?: string, compact = false) => {
+    const profile = team?.members.find((item) => item.id === id);
+    const avatar =
+      profile && (profile.avatar ?? memberProfiles?.find((item) => item.id === id)?.avatar);
+    const name =
+      profile?.name ||
+      (id ? localize("团队成员", "Team member") : localize("未分派", "Unassigned"));
+    return (
+      <View style={s.identity}>
+        {!!id && <TeamMemberAvatar name={name} avatar={avatar} size={compact ? 18 : 28} />}
+        <View style={s.identityCopy}>
+          {role && <Text style={s.identityRole}>{role}</Text>}
+          <Text numberOfLines={compact ? 1 : undefined} style={compact ? s.muted : s.label}>
+            {name}
+          </Text>
+        </View>
+      </View>
+    );
+  };
   const eligible = team?.members.filter((member) => !member.accessDisabled) ?? [];
   const commandDisabled = !connected || busy;
-  const task = detail?.task.id === taskId ? detail.task : undefined;
+  const task =
+    detail?.task.id === taskId
+      ? detail.task
+      : !detailError && chatTask?.task.id === taskId
+        ? chatTask.task
+        : undefined;
   const delivery = task?.deliveries.at(-1);
   const detailTab = selectedTab ?? (delivery && task?.stage === "review" ? "delivery" : "progress");
   const taskRevision = task && { taskId: task.id, revision: task.revision };
-  function openTask(id: string) {
+  const detailOpen = !!taskId && !personalTask;
+  const hasParent = parentTasks.length > 0;
+  const inPage = !!form || detailOpen;
+  useEffect(() => {
+    if (Platform.OS === "web" && visible && inPage) {
+      document.getElementById("member-team-page-heading")?.focus({ preventScroll: true });
+    }
+  }, [visible, inPage, taskId, form]);
+  function scrollToTop() {
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }
+  function showTask(id: string, tab?: DetailTab, cached?: RemoteCollaborationTask) {
     setTaskId(id);
-    setDetail(undefined);
-    setTaskLoading(true);
+    setDetail(cached);
+    setDetailError("");
+    setTaskLoading(!!id && !cached);
     setError("");
-    setSelectedTab(undefined);
+    setSelectedTab(tab);
+    setComment("");
     scrollToTop();
   }
+  function openTask(id: string) {
+    setParentTasks(detailOpen ? [...parentTasks, { id: taskId, tab: detailTab, detail }] : []);
+    showTask(id);
+  }
+  function backFromTask() {
+    const parent = parentTasks.at(-1);
+    if (!parent && chatTask) {
+      chatTask.onBack();
+      return;
+    }
+    setParentTasks(parentTasks.slice(0, -1));
+    showTask(parent?.id ?? "", parent?.tab, parent?.detail);
+  }
+  function closePage() {
+    if (busy) return;
+    if (form) cancelForm();
+    else backFromTask();
+  }
+  useBrowserOverlayBack(visible && inPage, closePage, busy || hasParent || (!!form && detailOpen));
+  useEffect(() => {
+    if (Platform.OS !== "android" || !visible || !inPage) return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => {
+      closePage();
+      return true;
+    });
+    return () => listener.remove();
+  });
   function selectTeam(id: string) {
     setTeamId(id);
     setOffset(0);
     setTaskId("");
+    setParentTasks([]);
     setError("");
     scrollToTop();
   }
@@ -397,7 +499,7 @@ export function MemberTeamTasks({
   }
   function cancelForm() {
     setForm(undefined);
-    clearPersonalTask();
+    clearPersonalTask?.();
     setError("");
     scrollToTop();
   }
@@ -411,6 +513,20 @@ export function MemberTeamTasks({
     } finally {
       syncPending.current = false;
       if (active.current) setSyncing(false);
+    }
+  }
+  async function enterExecution(id: string | undefined) {
+    if (!id || !openExecution || commandDisabled || locked.current) return;
+    locked.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await openExecution(id);
+    } catch (error) {
+      if (active.current) setError(connectionMessage((error as Error).message));
+    } finally {
+      locked.current = false;
+      if (active.current) setBusy(false);
     }
   }
   async function runCommand(command: CollaborationCommandInput, localId?: string) {
@@ -431,12 +547,16 @@ export function MemberTeamTasks({
       if (!active.current) return;
       lastCommand.current = undefined;
       if (command.action === "deliver") setSelectedTab("delivery");
+      if (command.action === "comment") setComment("");
       if (form) scrollToTop();
       setForm(undefined);
-      clearPersonalTask();
+      clearPersonalTask?.();
       if (command.action === "create-team" || command.action === "join") selectTeam(receipt.teamId);
       if (command.action === "leave-team") selectTeam("");
       if (command.action === "create-task" && receipt.taskId) openTask(receipt.taskId);
+      if (command.action === "delete-task") {
+        backFromTask();
+      }
       if (receipt.detail) {
         setDetail(receipt.detail);
         setTaskLoading(false);
@@ -536,12 +656,10 @@ export function MemberTeamTasks({
       pending?: boolean;
       destructive?: boolean;
       iconOnly?: boolean;
-      accessibilityLabel?: string;
     },
   ) => (
     <Action
       title={label}
-      accessibilityLabel={options?.accessibilityLabel}
       disabled={disabled || busy}
       pending={options?.pending}
       onPress={onPress}
@@ -557,8 +675,10 @@ export function MemberTeamTasks({
       {label}
     </Text>
   );
-  const status = (stage: CollaborationStage) => (
-    <Text style={[s.status, stage === "done" && s.completedStatus]}>{stageName(stage)}</Text>
+  const status = (stage: CollaborationStage, assignee?: string) => (
+    <Text style={[s.status, stage === "done" && s.completedStatus]}>
+      {stageName(stage, assignee)}
+    </Text>
   );
   const syncButton = button(
     localize("同步", "Sync"),
@@ -578,9 +698,9 @@ export function MemberTeamTasks({
   );
   const feedback = (
     <>
-      {!!error && (
+      {!!(detailError || error) && (
         <Text accessibilityRole="alert" style={s.error}>
-          {error}
+          {detailError || error}
         </Text>
       )}
       {connected && !!page?.error && <Text style={s.muted}>{connectionMessage(page.error)}</Text>}
@@ -591,21 +711,31 @@ export function MemberTeamTasks({
     !!form &&
     !taskChanged &&
     (!page?.accessDisabled || !form.member) &&
-    (!form.member || eligible.some(({ id }) => id === values.assignee)) &&
+    (!form.member ||
+      eligible.some(({ id }) => id === values.assignee && id !== form.excludeMember)) &&
     (form.fields ?? []).every(({ key, optional }) => optional || values[key]?.trim());
-  const roster = eligible.map(({ id, name }) => ({ value: id, label: name }));
+  const roster = eligible
+    .filter(({ id }) => id !== form?.excludeMember)
+    .map(({ id, name }) => ({ value: id, label: name }));
   let content: ReactNode;
+  let footerActions: ReactNode;
+  let header = listHeader;
   if (form) {
+    header = (
+      <MobilePageHeader
+        title={form.heading}
+        titleId="member-team-page-heading"
+        leading={{
+          icon: "chevron-back",
+          label: localize("返回", "Back"),
+          onPress: closePage,
+          disabled: busy,
+        }}
+      />
+    );
     content = (
       <>
-        <Text
-          nativeID="member-team-form-heading"
-          accessibilityRole="header"
-          {...(Platform.OS === "web" && { tabIndex: -1 as const })}
-          style={[s.heading, s.formHeading]}
-        >
-          {form.heading}
-        </Text>
+        {form.description && <Text style={s.muted}>{form.description}</Text>}
         {form.fields?.map((field) => (
           <View key={field.key} style={s.field}>
             <Text style={s.label}>
@@ -717,7 +847,7 @@ export function MemberTeamTasks({
         )}
         <View style={[s.actions, s.formActions]}>
           {button(localize("取消", "Cancel"), cancelForm, false, false, undefined, { quiet: true })}
-          {!!error &&
+          {!!(detailError || error) &&
             !!taskId &&
             button(localize("刷新任务", "Refresh task"), () => void load(true), false, !connected)}
           {button(
@@ -740,69 +870,107 @@ export function MemberTeamTasks({
         </View>
       </>
     );
-  } else if (taskId && !personalTask) {
+  } else if (detailOpen) {
     const offered = task?.stage === "offered";
     const assigned = task?.assignee === memberId;
     const working =
       task?.stage === "ready" || task?.stage === "running" || task?.stage === "clarify";
     const writable = !!task && !task.summaryOnly && task.stage !== "done";
+    const executionId = detail && detail.task.id === task?.id ? detail.localId : undefined;
+    const people = new Map<string, string[]>();
+    if (task) {
+      people.set(task.assignee, [localize("执行人", "Assignee")]);
+      const roles = [
+        [task.assigner, localize("分派人", "Assigned by")],
+        [task.reviewer, localize("验收人", "Reviewer")],
+      ];
+      for (const [id, role] of roles) {
+        if (id) people.set(id, [...(people.get(id) ?? []), role]);
+      }
+    }
+    const classification =
+      task && [...new Set([task.group, task.type].filter(Boolean))].join(" · ");
+    if (detailTab === "discussion" && writable && taskRevision) {
+      const label = localize("发起讨论", "Start discussion");
+      footerActions = button(
+        label,
+        () =>
+          textForm(label, localize("讨论内容", "Discussion"), 8000, (text) => ({
+            action: "discuss",
+            title: Array.from(text).slice(0, 80).join(""),
+            text,
+            anchor: "task",
+            blocking: false,
+            ...taskRevision,
+          })),
+        true,
+        commandDisabled,
+        "chatbubble-outline",
+      );
+    }
+    const progress = task?.progress?.trim();
+    const events = detailTab === "progress" ? (task?.events.slice(-12).reverse() ?? []) : [];
+    const updateProgress =
+      task && taskRevision && writable && assigned && working
+        ? button(
+            localize("更新进展", "Update progress"),
+            () =>
+              textForm(
+                localize("更新进展", "Update progress"),
+                localize("进展说明", "Progress note"),
+                4000,
+                (summary) => ({
+                  action: "progress",
+                  stage: task.stage as "ready" | "running" | "clarify",
+                  summary,
+                  ...taskRevision,
+                }),
+                task.progress,
+              ),
+            false,
+            commandDisabled,
+            "create-outline",
+            { quiet: true },
+          )
+        : null;
+    header = (
+      <MobilePageHeader
+        title={localize("任务详情", "Task details")}
+        titleId="member-team-page-heading"
+        leading={{
+          icon: "chevron-back",
+          label: hasParent
+            ? localize("返回上级任务", "Back to parent task")
+            : chatTask
+              ? localize("返回群聊", "Back to team chat")
+              : localize("返回团队任务", "Back to team tasks"),
+          onPress: closePage,
+          disabled: busy,
+        }}
+        actions={syncButton}
+      />
+    );
     content = (
       <>
-        <View style={s.toolbar}>
-          {button(
-            localize("返回列表", "Back to list"),
-            () => {
-              setTaskId("");
-              setError("");
-              scrollToTop();
-            },
-            false,
-            busy,
-            "chevron-back",
-            { quiet: true, accessibilityLabel: localize("返回团队任务", "Back to team tasks") },
-          )}
-          <View style={s.actions}>
-            {writable &&
-              assigned &&
-              detail?.localId &&
-              button(
-                localize("执行任务", "Execution"),
-                () => {
-                  void openExecution(detail.localId!).catch((error: Error) =>
-                    setError(connectionMessage(error.message)),
-                  );
-                },
-                false,
-                commandDisabled,
-                "arrow-forward-outline",
-                {
-                  quiet: true,
-                  accessibilityLabel: localize("查看执行任务", "Open execution task"),
-                },
-              )}
-            {syncButton}
-          </View>
-        </View>
         {feedback}
-        {taskLoading && loadingIndicator(localize("正在读取任务详情", "Reading task details"))}
+        {connected &&
+          taskLoading &&
+          loadingIndicator(localize("正在读取任务详情", "Reading task details"))}
         {task && taskRevision && (
           <>
             <View style={s.overview}>
               <View style={s.titleRow}>
                 <View style={s.grow}>{heading(task.title)}</View>
-                {status(task.stage)}
+                {status(task.stage, task.assignee)}
               </View>
               <View style={s.metadata}>
-                <Text style={s.muted}>
-                  {localize("执行人 {1}", "Assignee: {1}", memberName(task.assignee))}
-                </Text>
-                <Text style={s.muted}>
-                  {localize("分派人 {1}", "Assigned by {1}", memberName(task.assigner))}
-                </Text>
-                {!!(task.group || task.type) && (
-                  <Text style={s.muted}>{task.group || task.type}</Text>
-                )}
+                {Array.from(people, ([id, roles]) => (
+                  <View key={id} style={s.roleMember}>
+                    {memberIdentity(id, roles.join(" · "))}
+                  </View>
+                ))}
               </View>
+              {!!classification && <Text style={s.muted}>{classification}</Text>}
               {!!task.instruction && (
                 <Text selectable style={s.body}>
                   {task.instruction}
@@ -811,8 +979,8 @@ export function MemberTeamTasks({
               {task.summaryOnly && (
                 <Text style={s.muted}>
                   {localize(
-                    "任务参与人可以查看进展、交付和讨论。",
-                    "Task participants can view progress, deliveries and discussions.",
+                    "任务参与人可以查看进展、交付、评论和讨论。",
+                    "Task participants can view progress, deliveries, comments and discussions.",
                   )}
                 </Text>
               )}
@@ -825,18 +993,25 @@ export function MemberTeamTasks({
                   "return-up-back-outline",
                   { quiet: true },
                 )}
-              {writable && offered && (assigned || task.assigner === memberId) && (
+              {writable && assigned && (offered || openExecution) && (
                 <View style={s.actions}>
-                  {assigned &&
-                    button(
-                      localize("接收任务", "Accept task"),
-                      () => void runCommand({ action: "accept", ...taskRevision }),
-                      true,
-                      commandDisabled,
-                      "checkmark",
-                      { pending: busy },
-                    )}
-                  {assigned &&
+                  {offered
+                    ? button(
+                        localize("接收任务", "Accept task"),
+                        () => void runCommand({ action: "accept", ...taskRevision }),
+                        true,
+                        commandDisabled,
+                        "checkmark",
+                        { pending: busy },
+                      )
+                    : button(
+                        localize("执行任务", "Open execution"),
+                        () => void enterExecution(executionId),
+                        true,
+                        commandDisabled || !executionId,
+                        "arrow-forward-outline",
+                      )}
+                  {offered &&
                     task.assigner !== memberId &&
                     button(
                       localize("退回任务", "Return task"),
@@ -850,26 +1025,89 @@ export function MemberTeamTasks({
                       false,
                       commandDisabled,
                     )}
-                  {task.assigner === memberId &&
-                    button(
-                      localize("调整分派", "Reassign"),
-                      () =>
-                        showForm({
-                          heading: localize("调整分派", "Reassign"),
-                          member: true,
-                          initial: { assignee: task.assignee },
-                          submit: localize("保存分派", "Save assignment"),
-                          command: ({ assignee }) => ({
-                            action: "assign",
-                            assignee,
-                            ...taskRevision,
-                          }),
-                        }),
-                      false,
-                      commandDisabled,
-                    )}
                 </View>
               )}
+              {(() => {
+                const children = detail?.children ?? [];
+                const actions = collaborationAssignmentActions(
+                  task,
+                  memberId ?? "",
+                  !!children.length,
+                  children.some(({ stage }) => stage !== "done"),
+                );
+                if (!actions.assign && !actions.withdraw && !actions.delete) return null;
+                const label = task.assignee
+                  ? localize("转派任务", "Reassign task")
+                  : localize("分派任务", "Assign task");
+                return (
+                  <View style={s.actions}>
+                    {actions.assign &&
+                      button(
+                        label,
+                        () =>
+                          showForm({
+                            heading: label,
+                            description: task.assignee
+                              ? localize(
+                                  "原执行人的分派将被撤回，新的执行人需要接收任务。",
+                                  "The previous assignment will be withdrawn. The new assignee will receive the task.",
+                                )
+                              : undefined,
+                            member: true,
+                            excludeMember: task.assignee,
+                            openedRevision: task.revision,
+                            submit: label,
+                            command: ({ assignee }) => ({
+                              action: "assign",
+                              assignee,
+                              ...taskRevision,
+                            }),
+                          }),
+                        false,
+                        commandDisabled,
+                      )}
+                    {actions.withdraw &&
+                      button(
+                        localize("撤回分派", "Withdraw assignment"),
+                        () =>
+                          showForm({
+                            heading: localize("撤回分派", "Withdraw assignment"),
+                            description: localize(
+                              "任务将回到未分派状态。原执行人同步后会移除这项分派。",
+                              "The task will become unassigned. The previous assignee will lose the assignment after syncing.",
+                            ),
+                            openedRevision: task.revision,
+                            submit: localize("确认撤回", "Confirm withdrawal"),
+                            command: () => ({ action: "withdraw", ...taskRevision }),
+                          }),
+                        false,
+                        commandDisabled,
+                      )}
+                    {actions.delete &&
+                      button(
+                        localize("删除任务", "Delete task"),
+                        () =>
+                          showForm({
+                            heading: localize("删除任务", "Delete task"),
+                            description: localize(
+                              "任务及其分派将从团队移除。已生成的文件和执行会话仍保存在原节点。",
+                              "The task and assignment will be removed from the team. Existing files and execution conversations stay on their original computer.",
+                            ),
+                            destructive: true,
+                            openedRevision: task.revision,
+                            submit: localize("确认删除", "Confirm deletion"),
+                            command: () => ({
+                              action: "delete-task",
+                              teamId: task.teamId,
+                              ...taskRevision,
+                            }),
+                          }),
+                        false,
+                        commandDisabled,
+                      )}
+                  </View>
+                );
+              })()}
             </View>
             {!task.summaryOnly && (
               <>
@@ -880,6 +1118,7 @@ export function MemberTeamTasks({
                   tabs={[
                     { value: "progress", label: localize("进展", "Progress") },
                     { value: "delivery", label: localize("交付", "Delivery") },
+                    { value: "comment", label: localize("评论", "Comments") },
                     { value: "discussion", label: localize("讨论", "Discussion") },
                   ]}
                   value={detailTab}
@@ -893,50 +1132,65 @@ export function MemberTeamTasks({
                 >
                   {detailTab === "progress" && (
                     <>
-                      <View style={s.panelBar}>
-                        <Text selectable style={[task.progress ? s.body : s.muted, s.grow]}>
-                          {task.progress || localize("暂无进展说明", "No progress note yet")}
-                        </Text>
-                        {writable &&
-                          assigned &&
-                          working &&
-                          button(
-                            localize("更新进展", "Update progress"),
-                            () =>
-                              textForm(
-                                localize("更新进展", "Update progress"),
-                                localize("进展说明", "Progress note"),
-                                4000,
-                                (summary) => ({
-                                  action: "progress",
-                                  stage: task.stage as "ready" | "running" | "clarify",
-                                  summary,
-                                  ...taskRevision,
-                                }),
-                                task.progress,
-                              ),
-                            false,
-                            commandDisabled,
-                            "create-outline",
-                          )}
-                      </View>
-                      {!!task.events.length && (
-                        <View style={s.stack}>
-                          <Text style={s.label}>{localize("任务动态", "Activity")}</Text>
-                          {task.events
-                            .slice(-12)
-                            .reverse()
-                            .map((event, index, events) => (
-                              <View key={event.id} style={s.eventRow}>
-                                <View style={s.eventTrack} aria-hidden>
-                                  {index < events.length - 1 && <View style={s.eventLine} />}
-                                  <View style={s.eventDot} />
-                                </View>
-                                <Text style={[s.muted, s.grow, s.eventText]}>
-                                  {memberName(event.author)} · {event.text}
-                                </Text>
+                      {progress && (
+                        <View style={s.progressNote}>
+                          <View style={s.progressHeader}>
+                            <Text accessibilityRole="header" style={s.sectionHeading}>
+                              {localize("进展说明", "Progress note")}
+                            </Text>
+                            {updateProgress}
+                          </View>
+                          <Text selectable style={s.body}>
+                            {progress}
+                          </Text>
+                        </View>
+                      )}
+                      {(events.length > 0 || !progress) && (
+                        <View style={s.activity}>
+                          <View style={s.progressHeader}>
+                            {events.length ? (
+                              <Text accessibilityRole="header" style={s.sectionHeading}>
+                                {localize("任务动态", "Activity")}
+                              </Text>
+                            ) : (
+                              <Text style={s.muted}>
+                                {localize("暂无进展记录", "No progress recorded yet")}
+                              </Text>
+                            )}
+                            {!progress && updateProgress}
+                          </View>
+                          {events.map((event, index) => (
+                            <View key={event.id} style={s.eventRow}>
+                              <View style={s.eventTrack} aria-hidden>
+                                {index < events.length - 1 && <View style={s.eventLine} />}
+                                <View style={[s.eventDot, index === 0 && s.latestEventDot]} />
                               </View>
-                            ))}
+                              <View
+                                style={[
+                                  s.eventContent,
+                                  index < events.length - 1 && s.eventSpacing,
+                                ]}
+                              >
+                                <Text style={s.eventText}>{event.text}</Text>
+                                <View style={s.eventByline}>
+                                  {memberIdentity(event.author, undefined, true)}
+                                  {!!event.at && Number.isFinite(event.at) && (
+                                    <Text style={s.eventMeta}>
+                                      {new Date(event.at).toLocaleString(
+                                        mobileLanguage.getLocale(),
+                                        {
+                                          month: "numeric",
+                                          day: "numeric",
+                                          hour: "2-digit",
+                                          minute: "2-digit",
+                                        },
+                                      )}
+                                    </Text>
+                                  )}
+                                </View>
+                              </View>
+                            </View>
+                          ))}
                         </View>
                       )}
                       {writable &&
@@ -1051,46 +1305,56 @@ export function MemberTeamTasks({
                       )}
                     </>
                   )}
+                  {detailTab === "comment" && (
+                    <>
+                      {task.comments?.map((message) => (
+                        <View key={message.id} style={s.message}>
+                          {memberIdentity(message.author)}
+                          <Text selectable style={s.body}>
+                            {message.text}
+                          </Text>
+                        </View>
+                      ))}
+                      <FieldInput
+                        accessibilityLabel={localize("评论内容", "Comment")}
+                        placeholder={localize(
+                          "写下对这项任务的反馈…",
+                          "Leave feedback on this task…",
+                        )}
+                        value={comment}
+                        onChangeText={setComment}
+                        editable={!commandDisabled}
+                        maxLength={teamTaskCommentLimit}
+                        multiline
+                      />
+                      <View style={s.actions}>
+                        {button(
+                          localize("发送评论", "Post comment"),
+                          () =>
+                            void runCommand({
+                              action: "comment",
+                              taskId: task.id,
+                              text: comment.trim(),
+                            }),
+                          false,
+                          commandDisabled || !comment.trim(),
+                        )}
+                      </View>
+                    </>
+                  )}
                   {detailTab === "discussion" && (
                     <>
-                      {(!task.threads.length || writable) && (
-                        <View style={s.panelBar}>
-                          {!task.threads.length && (
-                            <Text style={[s.muted, s.grow]}>
-                              {localize("暂无讨论", "No discussion yet")}
-                            </Text>
-                          )}
-                          {writable &&
-                            button(
-                              localize("发起讨论", "Start discussion"),
-                              () =>
-                                textForm(
-                                  localize("发起讨论", "Start discussion"),
-                                  localize("讨论内容", "Discussion"),
-                                  8000,
-                                  (text) => ({
-                                    action: "discuss",
-                                    title: Array.from(text).slice(0, 80).join(""),
-                                    text,
-                                    anchor: "task",
-                                    blocking: false,
-                                    ...taskRevision,
-                                  }),
-                                ),
-                              false,
-                              commandDisabled,
-                              "chatbubble-outline",
-                            )}
-                        </View>
+                      {!task.threads.length && (
+                        <Text style={s.empty}>{localize("暂无讨论", "No discussion yet")}</Text>
                       )}
-                      {task.threads.map((thread) => (
-                        <View key={thread.id} style={s.thread}>
+                      {task.threads.map((thread, index) => (
+                        <View key={thread.id} style={[s.thread, index > 0 && s.threadDivider]}>
                           {!thread.messages[0]?.text.startsWith(thread.title) && (
                             <Text style={s.label}>{thread.title}</Text>
                           )}
                           {thread.messages.map((message) => (
                             <View key={message.id} style={s.message}>
-                              <Text style={s.label}>{memberName(message.author)}</Text>
+                              {memberIdentity(message.author)}
                               <Text selectable style={s.body}>
                                 {message.text}
                               </Text>
@@ -1102,6 +1366,7 @@ export function MemberTeamTasks({
                             </Text>
                           )}
                           {writable &&
+                            !thread.chatMessageId &&
                             !thread.resolved &&
                             button(
                               localize("回复", "Reply"),
@@ -1137,10 +1402,11 @@ export function MemberTeamTasks({
                     key={child.id}
                     accessibilityRole="button"
                     style={s.taskRow}
+                    disabled={busy}
                     onPress={() => openTask(child.id)}
                   >
                     <Text style={[s.rowTitle, s.grow]}>{child.title}</Text>
-                    {status(child.stage)}
+                    {status(child.stage, child.assignee)}
                     <Ionicons name="chevron-forward" size={16} color={colors.secondary} />
                   </Pressable>
                 ))}
@@ -1151,6 +1417,24 @@ export function MemberTeamTasks({
       </>
     );
   } else {
+    if (page?.enabled) {
+      footerActions = (
+        <>
+          {button(
+            localize("加入团队", "Join team"),
+            () => membership("join"),
+            false,
+            commandDisabled,
+          )}
+          {button(
+            localize("创建团队", "Create team"),
+            () => membership("create-team"),
+            false,
+            commandDisabled,
+          )}
+        </>
+      );
+    }
     const teamPicker = !!page?.teams.length && (
       <View style={s.grow}>
         <PreferenceSelect
@@ -1203,7 +1487,7 @@ export function MemberTeamTasks({
               </Text>
             )}
             <View style={s.actions}>
-              {button(localize("取消", "Cancel"), clearPersonalTask)}
+              {button(localize("取消", "Cancel"), () => clearPersonalTask?.())}
               {button(
                 localize("继续分派", "Continue assignment"),
                 () => createTask(),
@@ -1249,12 +1533,14 @@ export function MemberTeamTasks({
                   >
                     <View style={s.rowCopy}>
                       <Text style={s.rowTitle}>{entry.title}</Text>
-                      <Text style={s.muted}>
-                        {memberName(entry.assignee)}
-                        {!!(entry.group || entry.type) && ` · ${entry.group || entry.type}`}
-                      </Text>
+                      <View style={s.eventByline}>
+                        {memberIdentity(entry.assignee, undefined, true)}
+                        {!!(entry.group || entry.type) && (
+                          <Text style={s.muted}>{entry.group || entry.type}</Text>
+                        )}
+                      </View>
                     </View>
-                    {status(entry.stage)}
+                    {status(entry.stage, entry.assignee)}
                     <Ionicons name="chevron-forward" size={16} color={colors.secondary} />
                   </Pressable>
                 ))}
@@ -1293,23 +1579,11 @@ export function MemberTeamTasks({
             </View>
           )
         )}
-        {page?.enabled && (
-          <View style={[s.actions, !!team && s.membershipActions]}>
-            {button(
-              localize("加入团队", "Join team"),
-              () => membership("join"),
-              false,
-              commandDisabled,
-            )}
-            {button(
-              localize("创建团队", "Create team"),
-              () => membership("create-team"),
-              false,
-              commandDisabled,
-            )}
-            {team &&
-              team.members.find(({ id }) => id === memberId)?.role !== "owner" &&
-              button(
+        {page?.enabled &&
+          team &&
+          team.members.find(({ id }) => id === memberId)?.role !== "owner" && (
+            <View style={s.leaveTeamAction}>
+              {button(
                 localize("退出团队", "Leave team"),
                 () =>
                   showForm({
@@ -1321,21 +1595,41 @@ export function MemberTeamTasks({
                 false,
                 commandDisabled,
               )}
-          </View>
-        )}
+            </View>
+          )}
         {!!error &&
           !page &&
           button(localize("重试", "Retry"), () => void load(), false, !connected)}
       </>
     );
   }
-  return <View style={s.root}>{content}</View>;
+  return (
+    <View style={s.viewport}>
+      {header}
+      {notices}
+      <ScrollView
+        ref={scrollRef}
+        testID="mobile-task-list"
+        contentContainerStyle={[s.scrollContent, inPage && s.detailContent]}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={s.root}>{content}</View>
+      </ScrollView>
+      {footerActions && (
+        <MobileTaskFooter pageInset={pageInset} contentStyle={s.footer}>
+          <View style={[s.actions, s.footerActions]}>{footerActions}</View>
+        </MobileTaskFooter>
+      )}
+    </View>
+  );
 }
 
 const useStyles = createThemedStyles(({ colors }) => ({
+  viewport: { flex: 1, minHeight: 0 },
+  scrollContent: { paddingHorizontal: 4, paddingBottom: 20 },
+  detailContent: { paddingTop: 12 },
   root: { gap: 12, width: "100%", maxWidth: 640, alignSelf: "center" },
   heading: { fontSize: 19, fontWeight: "700", lineHeight: 26, color: colors.text },
-  formHeading: { ...(Platform.OS === "web" && { outlineWidth: 0 }) },
   label: { fontSize: 13, fontWeight: "600", color: colors.text },
   body: { fontSize: 15, lineHeight: 23, color: colors.text },
   muted: { fontSize: 13, lineHeight: 19, color: colors.secondary },
@@ -1378,14 +1672,51 @@ const useStyles = createThemedStyles(({ colors }) => ({
   button: { alignSelf: "flex-start" },
   overview: { gap: 8 },
   titleRow: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
-  metadata: { flexDirection: "row", flexWrap: "wrap", columnGap: 12, rowGap: 2 },
+  metadata: { flexDirection: "row", flexWrap: "wrap", columnGap: 10, rowGap: 8 },
+  roleMember: { flexBasis: 112, flexGrow: 1, flexShrink: 1, minWidth: 0, maxWidth: "100%" },
+  identity: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: "100%",
+  },
+  identityCopy: { minWidth: 0, flexShrink: 1 },
+  identityRole: { fontSize: 11, lineHeight: 15, color: colors.secondary },
   panel: { gap: 12 },
   panelBar: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 8 },
-  thread: {
-    gap: 8,
+  progressNote: {
+    gap: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: colors.canvas,
+  },
+  activity: { gap: 6, paddingHorizontal: 4 },
+  progressHeader: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    columnGap: 8,
+  },
+  sectionHeading: { fontSize: 14, lineHeight: 20, fontWeight: "700", color: colors.text },
+  thread: { gap: 6 },
+  threadDivider: {
     paddingTop: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
+  },
+  footer: {
+    paddingHorizontal: 4,
+    paddingVertical: 6,
+  },
+  footerActions: {
+    width: "100%",
+    maxWidth: 640,
+    alignSelf: "center",
+    justifyContent: "flex-end",
   },
   message: { gap: 2, paddingVertical: 4 },
   delivery: {
@@ -1409,23 +1740,30 @@ const useStyles = createThemedStyles(({ colors }) => ({
   eventTrack: { width: 12, alignItems: "center" },
   eventLine: {
     position: "absolute",
-    top: 9,
-    bottom: -13,
+    top: 10,
+    bottom: -16,
     width: StyleSheet.hairlineWidth,
     backgroundColor: colors.border,
   },
   eventDot: {
-    height: 6,
-    width: 6,
-    borderRadius: 3,
+    height: 8,
+    width: 8,
+    borderRadius: 4,
     marginTop: 6,
-    backgroundColor: colors.secondary,
+    borderWidth: 1,
+    borderColor: colors.secondary,
+    backgroundColor: colors.surface,
   },
-  eventText: { paddingBottom: 4 },
+  latestEventDot: { backgroundColor: colors.secondary },
+  eventContent: { flex: 1, minWidth: 0, gap: 2 },
+  eventSpacing: { paddingBottom: 6 },
+  eventText: { fontSize: 14, lineHeight: 20, color: colors.text },
+  eventByline: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8 },
+  eventMeta: { fontSize: 12, lineHeight: 17, color: colors.secondary },
   formChoices: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   choiceField: { flexGrow: 1, flexBasis: 128, minWidth: 0 },
   formActions: { justifyContent: "flex-end", paddingTop: 4 },
-  membershipActions: {
+  leaveTeamAction: {
     paddingTop: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,

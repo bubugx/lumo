@@ -159,19 +159,22 @@ pub(super) fn reassemble(store: &HostStore, actor: &str) -> Result<Value, String
     let db = store.connection()?;
     let mut query = db
         .prepare(
-            "SELECT document FROM team_edge_owned UNION ALL SELECT document FROM team_edge_joined",
+            "SELECT document, 1 FROM team_edge_owned UNION ALL SELECT document, 0 FROM team_edge_joined",
         )
         .map_err(db_error)?;
-    let docs = query.query_map([], |r| r.get(0)).map_err(db_error)?;
+    let docs = query
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))
+        .map_err(db_error)?;
     let profile = profile(store)?;
     let mut teams = vec![];
     let mut tasks = vec![];
     for doc in docs {
-        let doc = parse(doc.map_err(db_error)?)?;
+        let (document, authoritative) = doc.map_err(db_error)?;
+        let doc = parse(document)?;
         if domain::role(&doc, actor).is_none() {
             continue;
         }
-        let mut doc = domain::scoped_document(&doc, actor);
+        let mut doc = domain::scoped_document(&doc, actor, authoritative);
         if let Some(profile) = &profile {
             domain::set_member_profile(&mut doc, actor, profile)?;
         }
@@ -186,6 +189,11 @@ pub(super) fn reassemble(store: &HostStore, actor: &str) -> Result<Value, String
 pub(super) fn team_for(store: &HostStore, actor: &str, input: &Value) -> Result<String, String> {
     if let Some(task_id) = input["taskId"].as_str() {
         let snapshot = reassemble(store, actor)?;
+        if input["action"] == "delete-task" && super::projection::task(&snapshot, task_id).is_none()
+        {
+            // A lost deletion receipt still needs to reach the same team owner.
+            return Ok(domain::field(input, "teamId")?.into());
+        }
         let team = super::projection::task(&snapshot, task_id).ok_or("团队任务不存在或不可访问")?;
         return Ok(domain::field(team, "teamId")?.into());
     }
@@ -291,7 +299,29 @@ fn command(
                 params![route,listener,key,team,expires as i64]).map_err(db_error)?;
             json!({"teamId":team,"expires":expires,"inviteCode":client::invite_code(&route,&key)})
         } else {
-            let result = domain::apply(doc, actor, input, at)?;
+            let mut result = domain::apply(doc, actor, input, at)?;
+            if action == "discuss-in-chat" {
+                let title = domain::field(input, "title")?.trim();
+                let content = input["text"].as_str().unwrap_or_default().trim();
+                let text = if content.is_empty() {
+                    title.to_owned()
+                } else {
+                    format!("{title}\n\n{content}")
+                };
+                let posted = super::chat::send(
+                    db,
+                    doc,
+                    actor,
+                    &json!({
+                        "commandId": command_id,
+                        "text": text,
+                        "mentions": [],
+                        "taskRefs": [result["taskId"]],
+                    }),
+                    at,
+                )?;
+                result["messageId"] = posted["messageId"].clone();
+            }
             db.execute(
                 "UPDATE team_edge_owned SET document=?2 WHERE id=?1",
                 params![team, doc.to_string()],
@@ -547,7 +577,7 @@ pub(super) fn receive(
                     response["chat"] = super::chat::sync_page(&tx, &team, actor, after)?;
                 }
             }
-            let document = domain::scoped_document(&doc, actor);
+            let document = domain::scoped_document(&doc, actor, true);
             let version = client::digest(&document.to_string());
             if !joining && request["command"].is_null() && request["knownVersion"] == version {
                 response["unchanged"] = json!(true);

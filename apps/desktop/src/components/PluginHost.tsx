@@ -24,15 +24,22 @@ import { recordFeatureUsage, recordPluginUsage } from "../lib/usage";
 import { isPluginSurfaceOverlay, pluginSessionState } from "../lib/plugins/session-scope";
 import { pluginCompatibilityIssue } from "../lib/plugin-permissions";
 import { PluginUpdateButton } from "./PluginUpdateButton";
+import type { MirrorViewport } from "./ToolSurface";
 const overlaySelector =
   ".modal-shade, [data-editor-suggestions], [data-radix-popper-content-wrapper], [role=menu], [role=dialog], dialog[open], .lumo-message, .toast";
 const layoutSelector = `${overlaySelector}, .resize-shield`;
+const hiddenBounds = { x: 0, y: 0, width: 0, height: 0 };
+const painted = () =>
+  new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
 export const PluginHost = memo(function PluginHost({
   plugin,
   hidden = false,
   visible = true,
   runtimeOnly = false,
   mirrored = false,
+  mirrorViewport,
   toolWake = 0,
   sessionId,
 }: {
@@ -41,6 +48,7 @@ export const PluginHost = memo(function PluginHost({
   visible?: boolean;
   runtimeOnly?: boolean;
   mirrored?: boolean;
+  mirrorViewport?: MirrorViewport;
   toolWake?: number;
   sessionId?: string;
 }) {
@@ -69,8 +77,11 @@ export const PluginHost = memo(function PluginHost({
   }, [ready, visible, hidden, runtimeOnly, plugin.id]);
   // The viewport snapshot backend currently uses WKWebView on macOS.
   const pixelMirror = mirrored && desktop && /Mac/i.test(navigator.platform);
-  const mirrorMode = useRef(pixelMirror);
-  mirrorMode.current = pixelMirror;
+  const mirrorMode = useRef({ pixelMirror, viewport: mirrorViewport });
+  mirrorMode.current = { pixelMirror, viewport: mirrorViewport };
+  const mirrorReady = pixelMirror && loaded && visible && !hidden && ready;
+  const mirrorFit = useRef<Promise<number | null> | null>(null);
+  const { width: mirrorWidth, height: mirrorHeight, snapshotWidth } = mirrorViewport ?? {};
   useEffect(() => {
     if (phase === "ready" || phase === "error") return;
     const timer = setTimeout(() => setSlow(true), 8000);
@@ -166,35 +177,53 @@ export const PluginHost = memo(function PluginHost({
     if (loaded) syncVisibility();
   }, [visible, hidden, loaded]);
   useLayoutEffect(() => {
+    const native = transport.current;
+    if (!mirrorReady || !(native instanceof NativePluginTransport)) return;
+    if (!mirrorWidth || !mirrorHeight || !snapshotWidth) {
+      void native.layout(hiddenBounds, false, 1).catch(() => {});
+      return;
+    }
+    // Let the parked page reflow to the card aspect ratio before capturing it.
+    mirrorFit.current = native
+      .parkMirror({ x: 0, y: 0, width: mirrorWidth, height: mirrorHeight })
+      .then(
+        async () => {
+          await painted();
+          return snapshotWidth;
+        },
+        () => null,
+      );
+    return () => {
+      mirrorFit.current = null;
+    };
+  }, [mirrorReady, mirrorWidth, mirrorHeight, snapshotWidth]);
+  useLayoutEffect(() => {
     if (!desktop || !loaded || !(transport.current instanceof NativePluginTransport)) return;
     const native = transport.current;
-    if (pixelMirror && visible && !hidden && !failed && ready) {
-      // A native webview is a sibling above the main DOM: CSS transforms and
-      // overflow on ToolSurface cannot resize or clip it. Keep its full-size
-      // viewport behind the workbench and mirror its pixels inside the card.
+    if (mirrorReady) {
       let disposed = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const capture = async () => {
         try {
           if (disposed || document.hidden) return;
-          const source = await native.snapshot(true);
-          if (!source || disposed) return;
+          const fit = mirrorFit.current;
+          const width = await fit;
+          if (!width || disposed || fit !== mirrorFit.current) return;
+          const source = await native.snapshot(true, width);
+          if (!source || disposed || fit !== mirrorFit.current) return;
           const image = new Image();
-          image.alt = translate("工具实时画面", "Tool real-time images");
+          image.alt = "";
           image.draggable = false;
           image.src = source;
           await image.decode();
-          if (!disposed) backdrop.current?.replaceChildren(image);
+          if (!disposed && fit === mirrorFit.current) backdrop.current?.replaceChildren(image);
         } catch {
           /* Retain the last good frame on a transient capture error. */
         } finally {
           if (!disposed) timer = setTimeout(capture, 500);
         }
       };
-      void native
-        .layout({ x: 0, y: 0, width: 0, height: 0 }, false, 1)
-        .then(capture)
-        .catch(() => {});
+      void capture();
       return () => {
         disposed = true;
         clearTimeout(timer);
@@ -202,8 +231,7 @@ export const PluginHost = memo(function PluginHost({
       };
     }
     if (!visible || hidden || failed || !ready) {
-      const hide = () =>
-        void native.layout({ x: 0, y: 0, width: 0, height: 0 }, false, 1).catch(() => {});
+      const hide = () => void native.layout(hiddenBounds, false, 1).catch(() => {});
       if (hidden || failed || !ready) {
         hide();
         return;
@@ -243,16 +271,12 @@ export const PluginHost = memo(function PluginHost({
           preparing = undefined;
         }));
     };
-    const painted = () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      );
     const unregister = registerPluginOverlay(async () => {
       const hadOverlay = !!document.querySelector(overlaySelector);
       await prepare();
       await painted();
       if (hadOverlay && !document.querySelector(overlaySelector)) return;
-      if (!disposed) await native.layout({ x: 0, y: 0, width: 0, height: 0 }, false, 1);
+      if (!disposed) await native.layout(hiddenBounds, false, 1);
     });
     const measure = () => {
       scheduled = 0;
@@ -380,7 +404,7 @@ export const PluginHost = memo(function PluginHost({
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
     };
-  }, [loaded, visible, hidden, failed, ready, pixelMirror]);
+  }, [loaded, visible, hidden, failed, ready, mirrorReady]);
   const syncTheme = () => post(pluginTheme(window.document));
   const [frameDocument, setDocument] = useState("");
   useEffect(() => {
@@ -471,13 +495,18 @@ export const PluginHost = memo(function PluginHost({
             makeDocument({ ...plugin, ...loadedAssets }),
             (message) => void handler(message),
             (() => {
-              const rect = container.current?.getBoundingClientRect();
-              return rect && rect.width > 0 && rect.height > 0
+              const { pixelMirror, viewport } = mirrorMode.current;
+              if (pixelMirror && viewport) {
+                return { x: 0, y: 0, width: viewport.width, height: viewport.height };
+              }
+              const node = container.current;
+              const rect = node?.getBoundingClientRect();
+              return node && rect && rect.width > 0 && rect.height > 0
                 ? {
                     x: rect.x,
                     y: rect.y,
-                    width: mirrorMode.current ? container.current!.offsetWidth : rect.width,
-                    height: mirrorMode.current ? container.current!.offsetHeight : rect.height,
+                    width: pixelMirror ? node.offsetWidth : rect.width,
+                    height: pixelMirror ? node.offsetHeight : rect.height,
                   }
                 : { x: 0, y: 0, width: 1, height: 1 };
             })(),

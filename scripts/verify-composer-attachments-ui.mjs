@@ -54,15 +54,20 @@ const role = new URL`,
     return { id, name: args.name || args.path.split("/").pop(), size: args.data ? atob(args.data).length : imageSize,
       path: "/qa/imported/" + id, mime: "image/png", preview: "data:image/png;base64," + imageData };
   }
-  if (command === "read_preview_asset") return { data: imageData };
+  if (command === "read_preview_asset" || command === "read_chat_attachment") return { data: imageData };
   if (command === "desktop_device_info")`,
   );
   fixture = fixture.replace(
     "    patchSession(options.sessionId, (current) => ({",
     `
-    calls.push({ role, command: "qa_send", args: { message, fileCount: _files.length, names: _files.map((file: any) => file.name) } });
+    calls.push({ role, command: "qa_send", args: { sessionId: options.sessionId, message, fileCount: _files.length, names: _files.map((file: any) => file.name) } });
+    if (attachmentQA.pauseSend) await new Promise<void>((resolve) => { attachmentQA.resumeSend = resolve; });
+    if (attachmentQA.rejectSend) throw Error("本地发送测试失败");
     patchSession(options.sessionId, (current) => ({`,
   );
+  fixture = fixture
+    .replace("id: options.clientMessageId,", "id: options.clientMessageId, attachments: _files,")
+    .replace("  },\n  approve: async", "    options.onAccepted?.();\n  },\n  approve: async");
   fixture = fixture.replace(
     "        let result = await remote.dispatchRemote(request as any);",
     `
@@ -190,13 +195,110 @@ export const open = async () => { globalThis.__attachmentQA.picker++; return glo
       { name, native },
     );
   const cards = page.locator(".composer-attachments .attachment-card");
+  const localDraft = (name) => page.getByRole("button", { name: `移除附件 ${name}`, exact: true });
+  const activateLocal = (sessionId, workspaceId = "same-project") =>
+    page.evaluate(
+      ({ sessionId, workspaceId }) =>
+        window.__computerQA.hub.getState().update({
+          activeSession: sessionId,
+          activeWorkspace: workspaceId,
+        }),
+      { sessionId, workspaceId },
+    );
   await drop("local.png");
-  await cards.first().waitFor();
+  await localDraft("local.png").waitFor();
   assert.equal(await cards.count(), 1);
-  await page.getByRole("button", { name: "移除附件 local.png", exact: true }).click();
-  checks.push(
-    "Local conversation still accepts browser drops and removal through the shared drop hook",
+  await page.evaluate(() =>
+    window.__computerQA.hub.getState().newSession("single", "same-project", {
+      id: "attachment-qa-second",
+    }),
   );
+  await localDraft("local.png").waitFor({ state: "hidden", timeout: 3000 });
+  await drop("second.png");
+  await localDraft("second.png").waitFor();
+  await activateLocal("same-session");
+  await localDraft("local.png").waitFor();
+  assert.equal(await localDraft("second.png").count(), 0);
+  await page.evaluate(() => (window.__attachmentQA.pauseSend = true));
+  await page.getByRole("button", { name: "发送任务", exact: true }).click();
+  await page.waitForFunction(() => typeof window.__attachmentQA.resumeSend === "function");
+  const localSend = await page.evaluate(
+    () => window.__computerQA.calls.find((call) => call.command === "qa_send").args,
+  );
+  assert.equal(localSend.sessionId, "same-session");
+  assert.deepEqual(localSend.names, ["local.png"]);
+  await activateLocal("attachment-qa-second");
+  await localDraft("second.png").waitFor();
+  await page.evaluate(() => {
+    window.__attachmentQA.pauseSend = false;
+    window.__attachmentQA.resumeSend();
+  });
+  await page.waitForFunction(() =>
+    window.__computerQA.hub
+      .getState()
+      .sessions.find((chat) => chat.id === "same-session")
+      .messages.some((message) => message.attachments?.some((file) => file.name === "local.png")),
+  );
+  await localDraft("second.png").click();
+  await activateLocal("same-session");
+  const previewSent = page.getByRole("button", { name: "预览附件 local.png", exact: true });
+  await previewSent.waitFor();
+  assert.equal(await localDraft("local.png").count(), 0);
+  await previewSent.click();
+  const sentImage = page.getByRole("dialog").getByRole("img", { name: "local.png", exact: true });
+  await sentImage.waitFor();
+  assert.equal(
+    await sentImage.evaluate((image) => image.decode().then(() => image.naturalWidth)),
+    480,
+  );
+  assert.equal(
+    await page.evaluate(
+      () =>
+        window.__computerQA.calls.find((call) => call.command === "read_chat_attachment").args
+          .sessionId,
+    ),
+    "same-session",
+  );
+  await page.getByRole("button", { name: "关闭图片预览", exact: true }).click();
+  checks.push(
+    "Local attachment drafts stay in their chat, including during an in-flight send, and the sent picture opens at its original size",
+  );
+
+  await activateLocal("");
+  await drop("project-draft.png");
+  await localDraft("project-draft.png").waitFor();
+  await activateLocal("", "");
+  await localDraft("project-draft.png").waitFor({ state: "hidden" });
+  await activateLocal("");
+  await localDraft("project-draft.png").waitFor();
+  await page.getByRole("combobox", { name: "会话模式", exact: true }).click();
+  await page.getByRole("option", { name: "角色模式", exact: true }).click();
+  await page.waitForFunction(() => {
+    const state = window.__computerQA.hub.getState();
+    return state.sessions.find((chat) => chat.id === state.activeSession)?.mode === "team";
+  });
+  await localDraft("project-draft.png").click();
+  checks.push(
+    "Draft attachments stay with their project and follow it when choosing a mode creates a chat",
+  );
+
+  await activateLocal("");
+  await drop("retry-project.png");
+  await localDraft("retry-project.png").waitFor();
+  await page.evaluate(() => (window.__attachmentQA.rejectSend = true));
+  await page.getByRole("button", { name: "发送任务", exact: true }).click();
+  await page.getByText("本地发送测试失败", { exact: true }).waitFor();
+  const rejected = await page.evaluate(() => ({
+    activeSession: window.__computerQA.hub.getState().activeSession,
+    attempt: window.__computerQA.calls.findLast((call) => call.command === "qa_send").args,
+  }));
+  assert.ok(rejected.activeSession);
+  assert.equal(rejected.attempt.sessionId, rejected.activeSession);
+  assert.deepEqual(rejected.attempt.names, ["retry-project.png"]);
+  await localDraft("retry-project.png").click();
+  await page.evaluate(() => (window.__attachmentQA.rejectSend = false));
+  await activateLocal("same-session");
+  checks.push("An attachment survives a rejected first send in the newly created chat");
   const nativeComposerDrag = (types, selector) =>
     page.evaluate(
       ({ types, selector }) => {
@@ -286,7 +388,10 @@ export const open = async () => { globalThis.__attachmentQA.picker++; return glo
     ),
   );
   await page.getByRole("button", { name: "移除附件 网页节点-div.txt", exact: true }).click();
-  assert.equal(await page.locator(".conversation[hidden] .attachment-card").count(), 0);
+  assert.equal(
+    await page.locator(".conversation[hidden] .composer-attachments .attachment-card").count(),
+    0,
+  );
   assert.equal(await cards.count(), 3);
   checks.push(
     "Clipboard images and browser node references enter the remote draft; hidden local composers do not receive them or open a second picker",

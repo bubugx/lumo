@@ -179,7 +179,7 @@ export function ArtifactLink({
     </a>
   );
 }
-function PDFPreview({
+export function PDFPreview({
   data,
   url,
   openInSystem,

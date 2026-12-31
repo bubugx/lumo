@@ -79,12 +79,16 @@ it("returns task summaries in pages and keeps context grants out of the phone re
   expect(JSON.stringify(first)).not.toMatch(/Shared instructions|Private note|encoded/);
   const last = await manageRemoteMemberTeams("member_teams_list", { filter: "action", offset: 30 });
   expect(last).toMatchObject({ tasks: [expect.any(Object)] });
+  state.tasks[0] = { ...task, stage: "ready" };
   const detail = await manageRemoteMemberTeams("member_team_task_get", { id: task.id });
   expect(detail).toMatchObject({
     task: { instruction: task.instruction },
     localId: "execution-id",
   });
   expect(detail).not.toHaveProperty("task.contexts");
+  state.tasks[0] = { ...state.tasks[0], assignmentRevision: 4 };
+  const reassigned = await manageRemoteMemberTeams("member_team_task_get", { id: task.id });
+  expect(reassigned).toMatchObject({ localId: undefined });
 });
 
 it("rejects another team's task and restricts disabled memberships to their own membership summary", async () => {
@@ -105,6 +109,14 @@ it("rejects another team's task and restricts disabled memberships to their own 
     teams: [],
     tasks: [],
   });
+});
+
+it("distinguishes withdrawn subtasks from offers without returning private child details", async () => {
+  state.tasks.push({ ...task, id: "child", parentId: task.id, assignee: "" });
+  const detail = await manageRemoteMemberTeams("member_team_task_get", { id: task.id });
+  expect(detail).toHaveProperty("children", [
+    { id: "child", title: task.title, stage: "offered", assignee: "" },
+  ]);
 });
 
 it("rejects private-context actions before invoking the Host and forwards only team command receipts", async () => {

@@ -33,6 +33,27 @@ test("console distinguishes upstream failure, task wait and verified acceptance"
   assert.equal(consoleView(null).tasks.length, 0);
 });
 
+test("a late message from a past attempt cannot replace live role health or trigger an alert", () => {
+  const current = { taskId: "build", attemptId: "new", text: "Running" };
+  const previous = {
+    taskId: "build",
+    attemptId: "old",
+    health: { state: "retrying", detail: "HTTP 502" },
+  };
+  const view = workspaceView({
+    messages: [current, previous],
+    run: { tasks: [{ id: "build", roleId: "dev", status: "running", attemptId: "new" }] },
+    attempts: [
+      { id: "new", taskId: "build" },
+      { id: "old", taskId: "build" },
+    ],
+  });
+  assert.equal(view.taskById.get("build").message, current);
+  assert.deepEqual(view.alerts, []);
+  assert.equal(view.latest.get("build"), current);
+  assert.deepEqual(view.messages, [current, previous]);
+});
+
 test("workspace groups actual task locations and preserves uncertain remote execution", () => {
   const snapshot = {
     roles: [{ id: "dev", name: "工程师" }],
@@ -71,6 +92,66 @@ test("workspace groups actual task locations and preserves uncertain remote exec
   assert.equal(view.taskById.get("remote").deviceName, "Linux");
   assert.equal(view.roleGroups.length, 1);
   assert.equal(view.capabilities.has("supplement"), false);
+  assert.equal(view.exactExecutionNavigation, false);
+});
+
+test("only actionable current requests count as needing the user", () => {
+  const snapshot = {
+    roles: [{ id: "dev", name: "工程师" }],
+    devices: [{ id: "linux", name: "Linux", status: "offline" }],
+    messages: [{ id: "message", taskId: "cli", attemptId: "attempt", status: "approval" }],
+    attempts: [{ id: "attempt", taskId: "cli", deviceId: "linux", roleId: "dev" }],
+    run: {
+      tasks: [
+        { id: "cli", roleId: "dev", title: "核对参数", status: "running", attemptId: "attempt" },
+        { id: "later", roleId: "dev", title: "交付", status: "pending", dependsOn: ["cli"] },
+      ],
+    },
+    actionRequests: [
+      {
+        id: "permission",
+        kind: "permission",
+        taskId: "cli",
+        attemptId: "attempt",
+        status: "pending",
+      },
+      { id: "question", kind: "question", status: "pending", roleName: "协调者" },
+      { id: "confirmation", kind: "confirmation", status: "pending" },
+      { id: "resolved", kind: "approval", status: "resolved" },
+      { id: "reconcile", kind: "reconcile", status: "pending", taskId: "cli" },
+      { id: "waiting", kind: "waiting", status: "pending", taskId: "later" },
+    ],
+    capabilities: { exactExecutionNavigation: true },
+  };
+  const view = workspaceView(snapshot);
+  assert.deepEqual(
+    view.requests.map((item) => item.id),
+    ["permission", "question", "confirmation"],
+  );
+  assert.deepEqual(
+    view.recoveryRequests.map((item) => item.id),
+    ["reconcile"],
+  );
+  assert.equal(view.exactExecutionNavigation, true);
+  assert.equal(view.taskById.get("cli").label, "等待授权");
+  const [permission, question] = view.requests;
+  assert.equal(permission.attemptId, "attempt");
+  assert.equal(permission.taskTitle, "核对参数");
+  assert.equal(permission.roleName, "工程师");
+  assert.equal(permission.deviceName, "Linux");
+  assert.equal(question.roleName, "协调者");
+  assert.equal(workspaceView({ ...snapshot, actionRequests: [] }).requests.length, 0);
+  assert.equal(
+    workspaceView({ ...snapshot, actionRequests: undefined }).requests[0].attemptId,
+    "attempt",
+  );
+  const staleMessage = workspaceView({
+    ...snapshot,
+    messages: [{ id: "old", taskId: "cli", attemptId: "older-attempt", status: "approval" }],
+    actionRequests: undefined,
+  });
+  assert.equal(staleMessage.requests.length, 0);
+  assert.equal(staleMessage.taskById.get("cli").state, "running");
 });
 
 test("stop receipts and scheduling pause cannot turn in-flight execution into stopped", () => {

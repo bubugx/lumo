@@ -372,6 +372,7 @@ pub(crate) async fn dispatch(
                 .get(session_run)
                 .cloned()
                 .ok_or("任务已结束")?;
+            let previous_attempt = crate::browser::browser_agent_previous_attempt(session_run, &url);
             let _ = app.emit_to(
                 "main",
                 "browser-agent-open",
@@ -380,7 +381,8 @@ pub(crate) async fn dispatch(
             // The React host opens and lays out the child webview. Wait for it, without blocking UI.
             tokio::time::timeout(std::time::Duration::from_secs(15), async {
                 loop {
-                    if crate::browser::browser_agent_open_ready(session_run, &url) {
+                    if let Some(status) = crate::browser::browser_agent_open_result(session_run, &url, previous_attempt) {
+                        status?;
                         if let Ok(snapshot) = crate::browser::tool_action(app, session_run, "snapshot", &json!({})).await {
                             return Ok(json!({"opened":true,"requestedUrl":url,"url":snapshot["url"],"next":"调用 browser_snapshot 验证实际加载内容"}));
                         }
@@ -425,8 +427,7 @@ pub(crate) async fn dispatch(
             }).await.map_err(|_| "等待网页条件超时，请读取最新页面检查加载结果")?
         }
         "browser_screenshot" => {
-            let view = app.get_webview(&crate::browser::label(Some(session_run))?)
-                .ok_or("请先使用browser_open打开网页")?;
+            let view = crate::browser::tool_webview(app, session_run)?;
             let source = crate::plugin_surface::snapshot_webview(view, Some(960.)).await?
                 .ok_or("当前平台暂不支持网页截图")?;
             let data = source.strip_prefix("data:image/png;base64,").ok_or("网页截图格式无效")?;

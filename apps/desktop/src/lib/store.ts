@@ -62,7 +62,11 @@ import {
 import { migrateLegacyQueue } from "./queue-migration";
 import { validateHostSnapshot } from "./host-recovery";
 import { projectHostSessions } from "./host-sessions";
-import { mergeWorkspaceSave, workspaceSaveConflict } from "./workspace-save-conflict";
+import {
+  mergeWorkspaceSave,
+  workspaceSaveConflict,
+  type HostSessionCreation,
+} from "./workspace-save-conflict";
 import { SnapshotCommittedError } from "./snapshot-delta";
 import {
   failedUserMessage,
@@ -138,20 +142,27 @@ type TaskConfiguration = ReturnType<typeof taskConfiguration>;
 let savedTaskConfiguration: TaskConfiguration | undefined;
 let writingTaskConfiguration: TaskConfiguration | undefined;
 let savedWorkspace: Snapshot | undefined;
-const replayedCreations = new Map<string, { session: Session; revision: number }>();
-function acknowledgeCreations(workspace: Snapshot) {
-  for (const [id, creation] of replayedCreations)
-    if (creation.revision <= (workspace.hostSessionRevision || 0)) replayedCreations.delete(id);
+let workspaceRefresh: Promise<void> | undefined;
+const hostSessionCreations = new Map<string, HostSessionCreation>();
+let lastSaveConflictNotice = -Infinity;
+class WorkspaceMergeRejected extends Error {}
+class WorkspaceProjectionAhead extends Error {}
+
+function rememberSavedWorkspace(workspace: Snapshot) {
+  savedWorkspace = workspace;
+  for (const [id, creation] of hostSessionCreations) {
+    if (creation.revision <= (workspace.hostSessionRevision || 0)) hostSessionCreations.delete(id);
+  }
 }
-let lastSaveConflict: string | undefined;
 function sameTaskConfiguration(a: TaskConfiguration, b: TaskConfiguration) {
   return a.every(
     (value, index) => value === b[index] || JSON.stringify(value) === JSON.stringify(b[index]),
   );
 }
-async function refreshWorkspaceBase(error: unknown, hostRevision?: number) {
+async function reconcileWorkspaceBase(error: unknown, hostRevision?: number) {
+  assertActiveHub();
   if (!savedWorkspace) throw error;
-  savedWorkspace = await call<Snapshot>("load_state", {
+  await call<Snapshot>("load_state", {
     pagedHistory: true,
     reconcile: (disk: Snapshot) => {
       assertActiveHub();
@@ -159,14 +170,23 @@ async function refreshWorkspaceBase(error: unknown, hostRevision?: number) {
       if (!base) throw error;
       if (hostRevision !== undefined && (disk.hostSessionRevision || 0) < hostRevision) throw error;
       const current = useHub.getState();
+      if (
+        hostRevision === undefined &&
+        ((disk.hostSessionRevision || 0) > (current.hostSessionRevision || 0) ||
+          (disk.hostEventCursor || 0) > (current.hostEventCursor || 0))
+      )
+        throw new WorkspaceProjectionAhead();
       const patch = mergeWorkspaceSave(
         base,
         snapshot(current),
         disk,
         hostRevision !== undefined,
-        replayedCreations,
+        hostSessionCreations,
       );
-      if (!patch) throw error;
+      if (!patch) {
+        diagnostic("native_error", "workspace_merge_rejected");
+        throw new WorkspaceMergeRejected(errorText(error));
+      }
       const active = current.activeSession;
       const localIds = new Set(current.sessions.map((session) => session.id));
       const originalIds = new Set(base.sessions.map((session) => session.id));
@@ -181,72 +201,102 @@ async function refreshWorkspaceBase(error: unknown, hostRevision?: number) {
         patch.activeSession = "";
         patch.activeWorkspace = "";
       }
-      savedTaskConfiguration = undefined;
+      rememberSavedWorkspace(disk);
+      savedTaskConfiguration = taskConfiguration(disk);
       useHub.setState(patch);
       if (patch.activeSession !== undefined) rememberNavigation(useHub.getState());
       if (recoveredRemoval)
         current.notify("会话删除期间发生宿主变更，已恢复会话，请重新确认删除。");
     },
   });
-  savedTaskConfiguration = taskConfiguration(savedWorkspace);
-  acknowledgeCreations(savedWorkspace);
   // A native snapshot may contain the terminal receipt before its live event.
   runtime.reconcileWaiters();
 }
+
+function refreshWorkspaceBase(error: unknown, hostRevision?: number) {
+  const job = (workspaceRefresh?.catch(() => {}) ?? Promise.resolve()).then(() =>
+    reconcileWorkspaceBase(error, hostRevision),
+  );
+  workspaceRefresh = job;
+  const finish = () => {
+    if (workspaceRefresh === job) workspaceRefresh = undefined;
+  };
+  void job.then(finish, finish);
+  return job;
+}
+
 const stateSave = createScheduledSave(
   async () => {
+    let conflictToRefresh: unknown;
     for (let attempt = 0; ; attempt++) {
+      assertActiveHub();
+      if (conflictToRefresh) {
+        try {
+          await syncHostEvents();
+          await refreshWorkspaceBase(conflictToRefresh);
+        } catch (error) {
+          if (error instanceof WorkspaceProjectionAhead && attempt < 2) continue;
+          stateSave.deferAutomatic();
+          if (error instanceof WorkspaceProjectionAhead || error instanceof WorkspaceMergeRejected)
+            throw conflictToRefresh;
+          throw error;
+        }
+        conflictToRefresh = undefined;
+      }
+      // Do not capture a payload while another recovery is about to change the
+      // baseline which the bridge uses to encode a queued save.
+      while (workspaceRefresh) await workspaceRefresh.catch(() => {});
+      assertActiveHub();
       const current = useHub.getState();
       const workspace = snapshot(current);
       const configuration = taskConfiguration(current);
       writingTaskConfiguration = configuration;
       try {
         await call("save_state", { snapshot: workspace });
-        savedWorkspace = workspace;
-        acknowledgeCreations(workspace);
+        rememberSavedWorkspace(workspace);
         savedTaskConfiguration = configuration;
-        lastSaveConflict = undefined;
+        lastSaveConflictNotice = -Infinity;
+        if (attempt > 0) diagnostic("native_ok", "workspace_save_recovered");
         return;
       } catch (error) {
         // Native storage may have committed before reporting a later failure.
-        if (error instanceof SnapshotCommittedError) {
-          savedWorkspace = workspace;
-          acknowledgeCreations(workspace);
-        }
+        if (error instanceof SnapshotCommittedError) rememberSavedWorkspace(workspace);
         savedTaskConfiguration = undefined;
         const conflict = workspaceSaveConflict(errorText(error));
-        if (attempt >= 2 || !syncHostStream || !conflict) throw error;
-        await syncHostEvents();
-        const latest = useHub.getState();
-        if (
-          conflict === "host" &&
-          (latest.hostSessionRevision || 0) > (current.hostSessionRevision || 0)
-        )
-          continue;
-        if (conflict === "cursor" && (latest.hostEventCursor || 0) > (current.hostEventCursor || 0))
-          continue;
-        if (conflict !== "history" || !savedWorkspace) throw error;
-
-        // Another writer can change the disk generation without advancing the host revision.
-        // Refresh the actual save base and retain disjoint local and disk edits.
-        try {
-          await refreshWorkspaceBase(error);
-        } catch {
+        if (!syncHostStream || !conflict) throw error;
+        if (attempt === 0) diagnostic("native_error", `workspace_save_conflict_${conflict}`);
+        if (attempt >= 2) {
+          stateSave.deferAutomatic();
           throw error;
+        }
+        if (conflict === "history") {
+          if (!savedWorkspace) throw error;
+          // A native writer can update the generation without advancing the host stream.
+          conflictToRefresh = error;
+        } else {
+          try {
+            await syncHostEvents();
+          } catch (recoveryError) {
+            stateSave.deferAutomatic();
+            throw recoveryError;
+          }
+          const latest = useHub.getState();
+          if (
+            (conflict === "host" &&
+              (latest.hostSessionRevision || 0) > (current.hostSessionRevision || 0)) ||
+            (conflict === "cursor" &&
+              (latest.hostEventCursor || 0) > (current.hostEventCursor || 0))
+          )
+            continue;
+          if (!savedWorkspace) throw error;
+          conflictToRefresh = error;
         }
       } finally {
         writingTaskConfiguration = undefined;
       }
     }
   },
-  (error) => {
-    const message = errorText(error);
-    if (workspaceSaveConflict(message)) {
-      if (lastSaveConflict === message) return;
-      lastSaveConflict = message;
-    }
-    useHub.getState().notify(message);
-  },
+  (error) => useHub.getState().notify(errorText(error)),
   () => useHub.getState(),
 );
 let stopHostStream: (() => Promise<void>) | undefined;
@@ -269,6 +319,7 @@ export function disposeHub(): Promise<void> {
     previousHubShutdown,
     stateSave.dispose(),
     stopHostStream?.(),
+    workspaceRefresh,
   ]).then(() => {});
   return hubShutdown;
 }
@@ -594,7 +645,7 @@ function snapshot(s: Hub): Snapshot {
 export function restoreHostSnapshot(recovered: Snapshot) {
   validateHostSnapshot(recovered);
   recovered = upgradeKimiSessions(migrateRoleCatalog(recovered));
-  replayedCreations.clear();
+  hostSessionCreations.clear();
   const current = useHub.getState();
   const activeSession = recovered.sessions.find(
     (session) => session.id === current.activeSession && !session.skydive,
@@ -718,6 +769,11 @@ export const useHub = create<Hub>((set, get) => ({
   },
   notify(text) {
     if (hubDisposed) return;
+    if (text && workspaceSaveConflict(text)) {
+      const now = performance.now();
+      if (now - lastSaveConflictNotice < 10_000) return;
+      lastSaveConflictNotice = now;
+    }
     set({ notice: text });
   },
   async save() {
@@ -738,12 +794,14 @@ export const useHub = create<Hub>((set, get) => ({
     const initStarted = performance.now();
     set({ ready: false });
     saveAfterRecovery = false;
+    await stopHostStream?.();
+    if (workspaceRefresh) await workspaceRefresh.catch(() => {});
+    assertActiveHub();
     savedTaskConfiguration = undefined;
     savedWorkspace = undefined;
-    replayedCreations.clear();
-    lastSaveConflict = undefined;
-    await stopHostStream?.();
-    assertActiveHub();
+    hostSessionCreations.clear();
+    lastSaveConflictNotice = -Infinity;
+    stateSave.resetAutomaticDelay();
     const loadStarted = performance.now();
     let saved: Snapshot | null;
     const preferred = readNavigation();
@@ -756,7 +814,7 @@ export const useHub = create<Hub>((set, get) => ({
     startupPhase("load_state", loadStarted);
     const hydrateStarted = performance.now();
     if (saved && saved.version !== 1) throw new Error("工作空间格式无法识别。");
-    savedWorkspace = saved || initial;
+    rememberSavedWorkspace(saved || initial);
     const initialTaskConfiguration = saved && taskConfiguration(saved);
     if (saved?.version === 1) saved = upgradeKimiSessions(migrateRoleCatalog(saved));
     // Versions before durable projection had no cursor. Keep their existing
@@ -874,12 +932,26 @@ export const useHub = create<Hub>((set, get) => ({
             (event.kind === "agent.goal" && event.data.status === "active");
           try {
             if (event.kind === "session.changed") {
-              const projected = projectHostSessions(get(), event, (session, revision) => {
-                // remote_tasks.rs publishes new CLI chats. History imports also use
-                // session.changed and must never be treated as replay baselines.
-                if (!event.commandId?.startsWith("remote.create.")) return;
-                replayedCreations.set(session.id, { session: structuredClone(session), revision });
-              });
+              const previous = get();
+              const projected = projectHostSessions(previous, event);
+              if ((projected.hostSessionRevision || 0) > (previous.hostSessionRevision || 0)) {
+                // Use the validated projection before renderer edits or streaming output.
+                const mutation = event.data.mutation as { create: Session[] };
+                if (mutation.create.length) {
+                  const sessions = new Map(
+                    projected.sessions.map((session) => [session.id, session]),
+                  );
+                  for (const { id } of mutation.create) {
+                    const session = sessions.get(id);
+                    if (session)
+                      hostSessionCreations.set(id, {
+                        revision: projected.hostSessionRevision!,
+                        session: structuredClone(session),
+                        cliReplay: event.commandId?.startsWith("remote.create."),
+                      });
+                  }
+                }
+              }
               get().update({
                 ...projected,
                 ...(get().activeSession &&

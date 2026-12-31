@@ -5,7 +5,7 @@
 mod download;
 #[cfg(target_os = "macos")]
 mod drag_drop;
-mod navigation;
+pub(crate) mod navigation;
 #[cfg(feature = "mac-proxy")]
 mod proxy;
 #[cfg(target_os = "macos")]
@@ -32,10 +32,12 @@ use class::{
 use dpi::{LogicalPosition, LogicalSize};
 #[cfg(target_os = "macos")]
 use objc2::runtime::Bool;
+#[cfg(any(feature = "mac-proxy", debug_assertions, feature = "devtools"))]
+use objc2::runtime::NSObject;
 use objc2::{
-  AllocAnyThread, DeclaredClass, MainThreadOnly, Message,
+  DeclaredClass, MainThreadOnly, Message,
   rc::Retained,
-  runtime::{AnyObject, NSObject, ProtocolObject},
+  runtime::{AnyObject, ProtocolObject},
 };
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{NSApplication, NSAutoresizingMaskOptions, NSTitlebarSeparatorStyle, NSView};
@@ -69,8 +71,9 @@ use crate::wkwebview::util::operating_system_version;
 use objc2_web_kit::WKWebView;
 
 use objc2_web_kit::{
-  WKAudiovisualMediaTypes, WKInactiveSchedulingPolicy, WKURLSchemeHandler, WKUserContentController,
-  WKUserScript, WKUserScriptInjectionTime, WKWebViewConfiguration, WKWebsiteDataStore,
+  WKAudiovisualMediaTypes, WKInactiveSchedulingPolicy, WKNavigation, WKURLSchemeHandler,
+  WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebViewConfiguration,
+  WKWebsiteDataStore,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -804,23 +807,23 @@ impl InnerWebView {
               tracing::debug!("Exception during script eval: {description}");
             }
 
-            let mut result = String::new();
+            let result = val.as_ref().and_then(|value| {
+              // Foundation requires a JSON-compatible object. Wrapping it in an array
+              // allows validation of fragments such as strings and numbers as well.
+              let fragment = NSArray::from_slice(&[value]);
+              if !NSJSONSerialization::isValidJSONObject(&fragment) {
+                return None;
+              }
 
-            if !val.is_null() {
-              let json_ns_data = NSJSONSerialization::dataWithJSONObject_options_error(
-                &*val,
+              let json = NSJSONSerialization::dataWithJSONObject_options_error(
+                value,
                 objc2_foundation::NSJSONWritingOptions::FragmentsAllowed,
               )
-              .unwrap();
-              let json_string = NSString::alloc();
-              let json_string =
-                NSString::initWithData_encoding(json_string, &json_ns_data, NSUTF8StringEncoding)
-                  .unwrap();
+              .ok()?;
+              String::from_utf8(json.to_vec()).ok()
+            });
 
-              result = json_string.to_string();
-            }
-
-            callback(result);
+            callback(result.unwrap_or_default());
           });
 
           self
@@ -881,17 +884,17 @@ impl InnerWebView {
   /// Reloads the current page.
   pub fn reload(&self) -> crate::Result<()> {
     // Safety: objc runtime calls are unsafe
-    unsafe { self.webview.reload() };
+    self.record_navigation(unsafe { self.webview.reload() });
     Ok(())
   }
 
   pub fn go_forward(&self) -> Result<()> {
-    unsafe { self.webview.goForward() };
+    self.record_navigation(unsafe { self.webview.goForward() });
     Ok(())
   }
 
   pub fn go_back(&self) -> Result<()> {
-    unsafe { self.webview.goBack() };
+    self.record_navigation(unsafe { self.webview.goBack() });
     Ok(())
   }
 
@@ -918,7 +921,8 @@ impl InnerWebView {
   fn navigate_to_url(&self, url: &str, headers: Option<http::HeaderMap>) -> crate::Result<()> {
     // Safety: objc runtime calls are unsafe
     unsafe {
-      let url = NSURL::URLWithString(&NSString::from_str(url)).unwrap();
+      let url =
+        NSURL::URLWithString(&NSString::from_str(url)).ok_or(Error::WebViewUrlUnavailable)?;
       let request = NSMutableURLRequest::requestWithURL(&url);
       if let Some(headers) = headers {
         for (name, value) in headers.iter() {
@@ -927,7 +931,7 @@ impl InnerWebView {
           request.addValue_forHTTPHeaderField(&value, &key);
         }
       }
-      self.webview.loadRequest(&request);
+      self.record_navigation(self.webview.loadRequest(&request));
     }
 
     Ok(())
@@ -936,10 +940,19 @@ impl InnerWebView {
   fn navigate_to_string(&self, html: &str) {
     // Safety: objc runtime calls are unsafe
     unsafe {
-      self
-        .webview
-        .loadHTMLString_baseURL(&NSString::from_str(html), None);
+      self.record_navigation(
+        self
+          .webview
+          .loadHTMLString_baseURL(&NSString::from_str(html), None),
+      );
     }
+  }
+
+  fn record_navigation(&self, _navigation: Option<Retained<WKNavigation>>) {
+    // WebKit can deliver a callback for the previous request before notifying
+    // the delegate that the replacement has started.
+    #[cfg(target_os = "macos")]
+    navigation::record_navigation(&self.navigation_policy_delegate, _navigation);
   }
 
   fn set_user_agent(&self, user_agent: &str) {
@@ -1087,7 +1100,7 @@ impl InnerWebView {
   pub fn bounds(&self) -> crate::Result<Rect> {
     #[allow(unused_unsafe)]
     unsafe {
-      let parent = self.webview.superview().unwrap();
+      let parent = self.webview.superview().ok_or(Error::WebViewDetached)?;
       let parent_frame = parent.frame();
       let webview_frame = self.webview.frame();
 
@@ -1105,13 +1118,13 @@ impl InnerWebView {
   pub fn set_bounds(&self, #[allow(unused)] bounds: Rect) -> crate::Result<()> {
     #[cfg(target_os = "macos")]
     if self.is_child {
-      let window = self.webview.window().unwrap();
+      let window = self.webview.window().ok_or(Error::WebViewDetached)?;
       let scale_factor = window.backingScaleFactor();
       let (x, y) = bounds.position.to_logical::<f64>(scale_factor).into();
       let (width, height) = bounds.size.to_logical::<i32>(scale_factor).into();
 
       unsafe {
-        let parent_view = self.webview.superview().unwrap();
+        let parent_view = self.webview.superview().ok_or(Error::WebViewDetached)?;
         let frame = CGRect {
           origin: window_position(&parent_view, x, y, height),
           size: CGSize::new(width, height),
@@ -1131,7 +1144,7 @@ impl InnerWebView {
   pub fn focus(&self) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-      let window = self.webview.window().unwrap();
+      let window = self.webview.window().ok_or(Error::WebViewDetached)?;
       window.makeFirstResponder(Some(&self.webview));
     }
     Ok(())
@@ -1443,21 +1456,18 @@ impl InnerWebView {
 }
 
 pub fn url_from_webview(webview: &WKWebView) -> Result<String> {
-  let url_obj = unsafe { webview.URL().unwrap() };
-  let absolute_url = url_obj.absoluteString().unwrap();
+  let url = (unsafe { webview.URL() })
+    .and_then(|url| url.absoluteString())
+    .and_then(|url| nsstring_utf8(&url))
+    .ok_or(Error::WebViewUrlUnavailable)?;
+  // Tauri's runtime parses successful URL results with `expect`.
+  url::Url::parse(&url)?;
+  Ok(url)
+}
 
-  let bytes = {
-    let bytes: *const c_char = absolute_url.UTF8String();
-    bytes as *const u8
-  };
-
-  // 4 represents utf8 encoding
-  let len = absolute_url.lengthOfBytesUsingEncoding(4);
-  let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
-
-  std::str::from_utf8(bytes)
-    .map(Into::into)
-    .map_err(Into::into)
+fn nsstring_utf8(value: &NSString) -> Option<String> {
+  let bytes = value.dataUsingEncoding(NSUTF8StringEncoding)?;
+  String::from_utf8(bytes.to_vec()).ok()
 }
 
 pub fn platform_webview_version() -> Result<String> {

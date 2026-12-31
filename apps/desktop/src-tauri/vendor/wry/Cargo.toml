@@ -356,6 +356,7 @@ features = [
     "objc2-core-foundation",
     "NSURLRequest",
     "NSURL",
+    "NSURLError",
     "NSString",
     "NSKeyValueCoding",
     "NSStream",

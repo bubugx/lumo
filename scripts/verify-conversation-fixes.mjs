@@ -224,10 +224,12 @@ export async function call(command,args={}){
  if(command==='terminal_open')return {bytes:[],start:0,end:0};
  if(command==='message_file_directory')return args.target.cwd+'/src';
  if(['terminal_list','task_checkpoint_restores','task_checkpoint_seed_pending','read_codex_subagents'].includes(command))return [];
- if(command==='scan_resources'||command==='agent_commands'||command==='detect_project_apps')return [];
+ if(command==='scan_resources')return structuredClone(window.__qaScannedResources?.filter(resource=>resource.path.startsWith(args.cwd+'/'))||[]);
+ if(command==='agent_commands'||command==='detect_project_apps')return [];
  if(command==='load_model_key')return 'qa-saved-model-key';
  if(command==='discover_agent_models') {await new Promise(r=>setTimeout(r,200));return args.agent.id==='codex'?[{id:'model-a',name:'模型 A',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}],defaultReasoningEffort:'high'}]:[{id:'auto',name:'自动',isDefault:true},{id:'model-b',name:'模型 B'}];}
  if(command==='workspace_target')return {path:'/qa/files',filePath:args.path,name:args.path.split('/').pop()};
+ if(command==='prepare_project')return {...args,path:args.roots[0]?.path||'',filePath:args.roots[0]?.filePath,homePath:'/qa/projects/'+args.id};
  if(command==='project_git_info')return {repository:true,branch:'main'};
  if(command==='open_chat_image_preview'&&args.attachmentId==='menu-image')
    return {id:'menu-image-preview',url:'data:image/png;base64,'+${JSON.stringify(previewPng)}};
@@ -527,12 +529,34 @@ try {
         sessions: h.getState().sessions.map((t) => ({ ...t, workspaceId: "file" })),
         activeWorkspace: "file",
       });
-      window.__pickedFile = "/qa/files/new.md";
     });
     assert.equal(await page.getByText("选择文件", { exact: true }).count(), 0);
     await page.getByRole("button", { name: "项目：notes.md", exact: true }).click();
     await page.getByRole("button", { name: "更换项目…", exact: true }).click();
+    const createProject = async (name) => {
+      await page.getByRole("textbox", { name: "项目名称", exact: true }).fill(name);
+      await page.getByRole("button", { name: "创建项目", exact: true }).click();
+      await page.waitForFunction(
+        (name) => window.__qa.hub.getState().workspaces.some((w) => w.name === name),
+        name,
+      );
+    };
+    await page.locator(".project-editor-drop").evaluate((node) => {
+      const { x, y } = node.getBoundingClientRect();
+      window.__qaNativeDrop({
+        payload: { type: "drop", paths: ["/qa/files/new.md"], position: { x: x + 10, y: y + 10 } },
+      });
+    });
+    await page.locator(".project-editor-roots").getByText("/qa/files").waitFor();
+    await createProject("new.md");
     await page.getByRole("button", { name: "项目：new.md", exact: true }).waitFor();
+    assert.equal(
+      await page.evaluate(() => {
+        const state = window.__qa.hub.getState();
+        return state.workspaces.find((w) => w.id === state.sessions[0].workspaceId)?.filePath;
+      }),
+      "/qa/files/new.md",
+    );
     pass(1, "通过文件名菜单更换文件，移除重复标签");
     // 2: controls share the same center line.
     const centers = await page.locator(".context-bar > button").evaluateAll((items) =>
@@ -547,10 +571,10 @@ try {
     pass(2, "上下文栏按钮垂直居中");
     await reset();
     // 3: registering B must leave current A untouched.
-    await page.evaluate(async () => {
-      window.__pickedDirectory = "/qa/b";
-      await window.__qa.hub.getState().addWorkspace();
+    await page.evaluate(() => {
+      void window.__qa.hub.getState().addWorkspace();
     });
+    await createProject("项目 B");
     assert.equal(
       await page.evaluate(() => window.__qa.hub.getState().sessions[0].workspaceId),
       "a",
@@ -566,7 +590,7 @@ try {
       exact: true,
     });
     await trigger.click();
-    await page.getByRole("textbox", { name: "搜索模型", exact: true }).waitFor();
+    await page.getByRole("listbox", { name: "模型列表", exact: true }).waitFor();
     assert.equal(await page.getByRole("slider", { name: "思考深度" }).count(), 0);
     await page.getByRole("option", { name: "模型 B", exact: true }).click();
     const countBefore = await page.evaluate(
@@ -637,9 +661,11 @@ try {
     // 7: usage history remains available; unsupported balance queries do not run automatically.
     assert.equal(await page.getByRole("button", { name: "用量与额度", exact: true }).count(), 0);
     assert.equal(await page.getByRole("button", { name: "用量统计", exact: true }).count(), 1);
-    assert.equal(
-      await page.evaluate(() => window.__calls.some((c) => c.command === "agent_quota")),
-      false,
+    assert.deepEqual(
+      await page.evaluate(() =>
+        window.__calls.filter((c) => c.command === "agent_quota").map((c) => c.args.agent.id),
+      ),
+      ["codex"],
     );
     pass(7, "保留用量统计入口，不自动查询不支持的额度");
     // 8: transport routing lines aren't assistant answer text.
@@ -705,8 +731,8 @@ try {
     await finish();
     await page.getByLabel("本次文件变更").waitFor();
     await page.getByRole("button", { name: /src\/main.ts.*\+7/ }).click();
-    await page.locator(".monaco-diff-editor .line-delete").waitFor();
-    await page.getByRole("button", { name: "变更 1", exact: true }).waitFor();
+    await page.locator(".monaco-diff-editor .line-delete").first().waitFor();
+    await page.getByRole("tab", { name: "变更 1", exact: true, selected: true }).waitFor();
     pass(11, "实际变更汇总展示增删行，点击同步右侧列表及差异");
     await page.screenshot({
       path: resolve(screenshot, "conversation-changes-fixed.png"),
@@ -1131,6 +1157,8 @@ try {
         ],
       });
     });
+    if (await page.getByRole("complementary", { name: "会话执行概览" }).isVisible())
+      await page.getByRole("button", { name: "执行概览浮窗" }).click();
     const changedFiles = page.locator(".message-changes .message-change-row");
     assert.equal(await changedFiles.count(), 3);
     await page.getByRole("button", { name: "再显示 11 个文件", exact: true }).click();
@@ -1139,12 +1167,12 @@ try {
     assert.equal(await changedFiles.count(), 3);
     pass("N11", "文件变更默认3项，可展开全部并收起");
     await page.getByRole("button", { name: "查看变更", exact: true }).click();
-    await page.locator(".monaco-diff-editor .line-delete").waitFor();
-    const layout = await page.evaluate(() => ({
-      viewer: document.querySelector(".workspace-viewer").getBoundingClientRect().x,
-      tree: document.querySelector(".workspace-file-sidebar").getBoundingClientRect().x,
-    }));
-    assert.ok(layout.viewer < layout.tree);
+    await page.locator(".monaco-diff-editor .line-delete").first().waitFor();
+    await page.waitForFunction(() => {
+      const viewer = document.querySelector(".workspace-viewer")?.getBoundingClientRect();
+      const tree = document.querySelector(".workspace-file-sidebar")?.getBoundingClientRect();
+      return viewer?.width && tree?.width && viewer.x < tree.x;
+    });
     await page.screenshot({ path: resolve(screenshot, "nov4-file-viewer-light.png") });
     await page.evaluate(() => {
       document.documentElement.dataset.theme = "dark";
@@ -1158,7 +1186,7 @@ try {
       document.documentElement.dataset.theme = "light";
       window.dispatchEvent(new Event("lumo:theme-change"));
     });
-    pass("N6", "左侧代码差异、右侧列表；CodeMirror 语法与明暗主题切换正常");
+    pass("N6", "左侧代码差异、右侧列表；Monaco 语法与明暗主题切换正常");
 
     await reset();
     await page.evaluate(() => {
@@ -1382,15 +1410,16 @@ try {
           },
         ]),
       });
+      window.__qaScannedResources = h.getState().resources;
     });
     for (const [tab, label, term, yes, no] of [
       ["Agents", "搜索 Agent", "CURSOR", "Cursor", "Claude Code"],
       ["模型", "搜索模型", "ALPHA", "中文模型", "备用模型"],
       ["团队角色", "搜索角色、职责或技能", "架构", "架构角色", "测试角色"],
-      ["MCP 工具", "搜索MCP 工具", "alpha", "mcp Alpha", "mcp Beta"],
-      ["Skills", "搜索Skills", "ALPHA", "skill Alpha", "skill Beta"],
-      ["规则", "搜索规则", "alpha", "rule Alpha", "rule Beta"],
-      ["知识库", "搜索知识库", "alpha", "knowledge Alpha", "knowledge Beta"],
+      ["MCP 工具", "搜索全局MCP 工具", "alpha", "mcp Alpha", "mcp Beta"],
+      ["Skills", "搜索全局Skills", "ALPHA", "skill Alpha", "skill Beta"],
+      ["规则", "搜索全局规则", "alpha", "rule Alpha", "rule Beta"],
+      ["知识库", "搜索全局知识库", "alpha", "knowledge Alpha", "knowledge Beta"],
     ]) {
       await page.locator(".settings-tabs").getByRole("button", { name: tab, exact: true }).click();
       const input = page.getByRole("searchbox", { name: label, exact: true });
@@ -1405,7 +1434,7 @@ try {
         await page.locator(".settings-content").getByText(yes, { exact: true }).count(),
         0,
       );
-      await page.getByRole("button", { name: "清除搜索", exact: true }).click();
+      await page.getByLabel("清除搜索", { exact: true }).click();
       await page.locator(".settings-content").getByText(no, { exact: true }).waitFor();
     }
     pass(
@@ -1418,27 +1447,23 @@ try {
     });
     await page.locator(".settings-tabs").getByRole("button", { name: "模型", exact: true }).click();
     await page.getByRole("button", { name: "编辑模型 中文模型", exact: true }).click();
-    const secret = page.getByRole("textbox", { name: "API Key", exact: true });
+    const secret = page.getByLabel("API Key", { exact: true });
     await page.getByLabel("API Key", { exact: true }).waitFor();
     await page.waitForFunction(
-      () => document.querySelector('input[aria-label="API Key"]')?.value === "qa-saved-model-key",
+      (input) => input.value === "qa-saved-model-key",
+      await secret.elementHandle(),
     );
-    assert.equal(
-      await page.getByLabel("API Key", { exact: true }).getAttribute("type"),
-      "password",
-    );
+    assert.equal(await secret.getAttribute("type"), "password");
     await page.getByRole("button", { name: "显示 API Key", exact: true }).click();
     assert.equal(await secret.getAttribute("type"), "text");
     await page.getByRole("button", { name: "隐藏 API Key", exact: true }).click();
     await page.getByRole("button", { name: "取消", exact: true }).click();
     await page.getByRole("button", { name: "编辑模型 中文模型", exact: true }).click();
     await page.waitForFunction(
-      () => document.querySelector('input[aria-label="API Key"]')?.value === "qa-saved-model-key",
+      (input) => input.value === "qa-saved-model-key",
+      await secret.elementHandle(),
     );
-    assert.equal(
-      await page.getByLabel("API Key", { exact: true }).getAttribute("type"),
-      "password",
-    );
+    assert.equal(await secret.getAttribute("type"), "password");
     await page.getByRole("button", { name: "取消", exact: true }).click();
     pass("N21", "模型编辑按需读取已保存密钥、默认掩码、小眼睛切换，重开后恢复隐藏");
 
@@ -1581,8 +1606,11 @@ try {
     await page.evaluate(() => window.__qa.hub.getState().update({ page: "workbench" }));
     assert.equal(await page.locator(".mention-popup").count(), 0);
     assert.equal(await editor().innerText(), "/");
-    await editor().fill("");
+    // Delete the dismissed trigger before starting a fresh command at the same position.
     await editor().click();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.press("Backspace");
+    assert.equal((await editor().innerText()).trim(), "");
     await page.keyboard.type("/go");
     await page.locator(".mention-popup").waitFor();
     await page.keyboard.press("Enter");
@@ -1597,8 +1625,8 @@ try {
     pass("N20", "命令建议与权限弹窗跨页面关闭，返回保留草稿且不会重新弹出");
 
     const createTab = async (name) => {
-      if (!(await page.getByRole("button", { name: "新建标签页", exact: true }).isVisible()))
-        await page.getByTitle("展开工具面板", { exact: true }).click();
+      const expand = page.getByRole("button", { name: "展开工具面板", exact: true });
+      if (await expand.isVisible()) await expand.click();
       await page.getByRole("button", { name: "新建标签页", exact: true }).click();
       if (name !== "浏览器") await pane().getByRole("button", { name, exact: true }).click();
     };
@@ -1652,17 +1680,21 @@ try {
     await page.evaluate(() => window.__qa.openArtifact("src/second.ts"));
     await page.getByRole("tab", { name: "second.ts", exact: true }).waitFor();
     await pane().locator(".workspace-file-editor:not([hidden]) .monaco-editor").waitFor();
-    await page.getByRole("tab", { name: "first.ts ·", exact: true }).click();
+    const dirty = page
+      .getByRole("button", { name: "关闭标签页：first.ts", exact: true })
+      .getByRole("img", { name: "有未保存的修改" });
+    await dirty.waitFor();
+    await page.getByRole("tab", { name: "first.ts", exact: true }).click();
     await pane()
       .locator(".workspace-file-editor:not([hidden]) .workspace-code .view-line")
       .filter({ hasText: "未保存的第一份修改" })
       .waitFor();
     page.once("dialog", (d) => d.dismiss());
     await page.getByRole("button", { name: "关闭标签页：first.ts", exact: true }).click();
-    assert.equal(await page.getByRole("tab", { name: "first.ts ·", exact: true }).count(), 1);
+    assert.equal(await page.getByRole("tab", { name: "first.ts", exact: true }).count(), 1);
     page.once("dialog", (d) => d.accept());
     await page.getByRole("button", { name: "关闭标签页：first.ts", exact: true }).click();
-    assert.equal(await page.getByRole("tab", { name: "first.ts ·", exact: true }).count(), 0);
+    assert.equal(await page.getByRole("tab", { name: "first.ts", exact: true }).count(), 0);
     const before = await page.evaluate(
       () => window.__calls.filter((c) => c.command === "terminal_open").length,
     );
@@ -1713,7 +1745,9 @@ try {
       path: resolve(screenshot, "conversation-input-fixed.png"),
     });
     await writeFile(
-      "work/conversation-fixes-browser.json",
+      process.env.LUMO_CONVERSATION_QA_SCREENSHOTS
+        ? resolve(screenshot, "conversation-fixes-browser.json")
+        : "work/conversation-fixes-browser.json",
       JSON.stringify(
         {
           results,

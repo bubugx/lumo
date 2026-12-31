@@ -399,6 +399,7 @@ pub(super) fn delete_unlinked(store: &HostStore, request: &Action) -> Result<Opt
     if let Some(prior) = replay(&tx, request)? {
         return Ok(Some(prior));
     }
+    crate::team_task_projection::guard_user_action_on(&tx, &request.id, &request.action)?;
     let item = current(&tx, request)?;
     if item.session_id.is_some() || item.management.workspace.is_some() {
         return Ok(None);
@@ -683,7 +684,7 @@ pub(super) fn pause_for_control(
     tx.commit().map_err(error)?;
     Ok((item, vec![]))
 }
-async fn stop_before_action(app: &Host, request: &Action) -> Result<(), String> {
+pub(super) async fn stop_before_action(app: &Host, request: &Action) -> Result<(), String> {
     let store = app.store();
     let command = request.clone();
     let (item, events) = tokio::task::spawn_blocking(move || {

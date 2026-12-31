@@ -418,6 +418,14 @@ pub(crate) fn stack_surface(app: &AppHandle, child: &Webview, visible: bool) -> 
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn size_parked_webview(child: &Webview, width: f64, height: f64) -> Result<(), String> {
+    child.set_bounds(tauri::Rect {
+        position: LogicalPosition::new(-width - 1., 0.).into(),
+        size: LogicalSize::new(width, height).into(),
+    }).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "macos")]
 fn round_surface(child: &Webview, radius: f64) -> Result<(), String> {
     child.with_webview(move |webview| unsafe {
         use objc2::runtime::AnyObject;
@@ -719,11 +727,12 @@ pub async fn plugin_surface_snapshot(
     state: State<'_, Surfaces>,
     instance: String,
     mirror: Option<bool>,
+    snapshot_width: Option<f64>,
 ) -> Result<Option<String>, String> {
     trusted(&view)?;
     let surface = entry(&state, &instance)?;
     let child = app.get_webview(&surface.label).ok_or("插件视图已关闭")?;
-    snapshot_webview(child, mirror.unwrap_or_default().then_some(640.)).await
+    snapshot_webview(child, mirror.unwrap_or_default().then_some(snapshot_width.unwrap_or(640.))).await
 }
 
 #[cfg(target_os = "macos")]
@@ -750,11 +759,17 @@ pub(crate) async fn snapshot_webview(child: Webview, width: Option<f64>) -> Resu
     #[cfg(target_os = "macos")]
     {
         use objc2::{AnyThread, rc::autoreleasepool};
-        use objc2_app_kit::{NSBitmapImageRep, NSImage};
+        use objc2_app_kit::{NSBitmapImageRep, NSImage, NSView};
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         child.with_webview(move |webview| {
             use objc2::{runtime::AnyObject, rc::Retained};
+            let native = unsafe { &*(webview.inner() as *const NSView) };
+            let size = native.bounds().size;
+            if size.width < 1. || size.height < 1. {
+                let _ = tx.send(None);
+                return;
+            }
             let sender = Mutex::new(Some(tx));
             let callback = block2::RcBlock::new(move |image: *mut NSImage, _error: *mut AnyObject| {
                 // Only the retained, immutable Core Graphics image crosses to the worker.
@@ -766,8 +781,10 @@ pub(crate) async fn snapshot_webview(child: Webview, width: Option<f64>) -> Resu
                 }
             });
             unsafe {
-                let native = &*(webview.inner() as *const AnyObject);
                 let config: Option<Retained<AnyObject>> = width.map(|width| {
+                    // WebKit scales both axes to this width. Upscaling a narrow
+                    // transition frame can block the page on a huge bitmap.
+                    let width = width.clamp(1., size.width);
                     let config: Retained<AnyObject> = objc2::msg_send![objc2::class!(WKSnapshotConfiguration), new];
                     let points: Retained<AnyObject> = objc2::msg_send![objc2::class!(NSNumber), numberWithDouble: width];
                     let _: () = objc2::msg_send![&*config, setSnapshotWidth: &*points];
@@ -805,6 +822,7 @@ pub async fn plugin_surface_layout(
     zoom: f64,
     radius: Option<f64>,
     passthrough: Option<bool>,
+    mirror: Option<bool>,
 ) -> Result<(), String> {
     trusted(&view)?;
     bounds.validate()?;
@@ -812,6 +830,8 @@ pub async fn plugin_surface_layout(
     let presenting = surface.clone();
     let (tx, rx) = tokio::sync::oneshot::channel();
     let handle = app.clone();
+    #[cfg(not(target_os = "macos"))]
+    let _ = mirror;
     // Geometry, zoom and visibility must be applied in one UI turn. Separate
     // queued native commands exposed intermediate sizes and forced WebKit to
     // rebuild its backing surface even when only switching a retained page.
@@ -855,12 +875,25 @@ pub async fn plugin_surface_layout(
                     #[cfg(not(target_os = "macos"))]
                     child.show().map_err(|e| e.to_string())?;
                 }
-            } else if previous.visible {
+            } else {
                 #[cfg(target_os = "macos")]
-                stack_surface(&handle, &child, false)?;
-                #[cfg(not(target_os = "macos"))]
-                child.hide().map_err(|e| e.to_string())?;
-                previous.presented = false;
+                if mirror.unwrap_or_default() && bounds.width >= 1. && bounds.height >= 1. {
+                    if previous.bounds != bounds {
+                        size_parked_webview(&child, bounds.width, bounds.height)?;
+                        previous.bounds = bounds.clone();
+                    }
+                    if previous.zoom != 1. {
+                        child.set_zoom(1.).map_err(|e| e.to_string())?;
+                        previous.zoom = 1.;
+                    }
+                }
+                if previous.visible {
+                    #[cfg(target_os = "macos")]
+                    stack_surface(&handle, &child, false)?;
+                    #[cfg(not(target_os = "macos"))]
+                    child.hide().map_err(|e| e.to_string())?;
+                    previous.presented = false;
+                }
             }
             previous.visible = visible;
             #[cfg(target_os = "macos")]

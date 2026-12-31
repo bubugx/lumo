@@ -12,7 +12,8 @@ import { chromium, webkit } from "playwright";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const output = resolve(
   root,
-  `work/team-console-collaboration-qa${process.env.LUMO_QA_WEBKIT === "1" ? "-webkit" : ""}`,
+  process.env.LUMO_QA_OUTPUT ||
+    `work/team-console-collaboration-qa${process.env.LUMO_QA_WEBKIT === "1" ? "-webkit" : ""}`,
 );
 await mkdir(output, { recursive: true });
 const now = Date.now();
@@ -129,6 +130,14 @@ const fixture = {
       attemptId: "cli-2",
       status: "pending",
     },
+    {
+      id: "reconcile-cli",
+      kind: "reconcile",
+      title: "核对远端执行",
+      taskId: "cli",
+      attemptId: "cli-2",
+      status: "pending",
+    },
   ],
   handoffs: [
     {
@@ -154,6 +163,7 @@ const fixture = {
     },
   ],
   capabilities: {
+    exactExecutionNavigation: true,
     actions: [
       "focus",
       "supplement",
@@ -253,6 +263,24 @@ try {
   await page.getByTestId("console-task-cli").waitFor();
   assert.equal(await page.getByTestId("console-view-roles").getAttribute("aria-selected"), "true");
   assert.equal(await page.locator("canvas").count(), 0);
+  const attention = page.getByTestId("console-attention");
+  assert.match(await attention.innerText(), /需要我处理\s*1/);
+  assert.match(
+    await attention.innerText(),
+    /开发工程师 · 校验 CLI 规则与 Linux 兼容策略 · Linux-Dev-04/,
+  );
+  assert.doesNotMatch(await attention.innerText(), /核对远端执行/);
+  assert.match(await page.getByTestId("console-execution-alerts").innerText(), /核对远端执行/);
+  await attention.getByRole("button", { name: "前往回答" }).click();
+  assert.deepEqual(await page.evaluate(() => window.__actions.pop()), {
+    action: "focus",
+    requestId: "decision-cli",
+    taskId: "cli",
+    attemptId: "cli-2",
+  });
+  await attention.getByRole("button", { name: "查看执行" }).click();
+  assert.match(await page.getByTestId("console-detail").innerText(), /Linux-Dev-04/);
+  await page.getByRole("button", { name: "关闭执行现场" }).click();
   for (const width of [320, 540, 1120]) {
     await page.setViewportSize({ width, height: 850 });
     for (const appearance of ["light", "dark", "custom"]) {
@@ -334,8 +362,17 @@ try {
   await page.getByRole("option", { name: /第 1 次执行/ }).click();
   assert.doesNotMatch(await page.getByTestId("console-detail").innerText(), /已核对 38 项/);
   assert.match(await page.getByTestId("console-detail").innerText(), /历史执行/);
+  await page.getByTestId("console-detail").getByRole("button", { name: "回到这次执行" }).click();
+  assert.equal(await page.evaluate(() => window.__actions.pop().attemptId), "cli-1");
+  await page.evaluate(() => {
+    delete window.__snapshot.capabilities.exactExecutionNavigation;
+    window.__emit("collaboration.changed");
+  });
+  const returnToExecution = page.getByTestId("console-detail").getByTestId("action-source-session");
+  await returnToExecution.waitFor({ state: "detached" });
   await page.getByRole("combobox", { name: "查看执行尝试" }).click();
   await page.getByRole("option", { name: /第 2 次执行/ }).click();
+  await returnToExecution.waitFor();
   assert.equal(
     await page.getByTestId("console-detail").getByTestId("action-supplement").count(),
     0,
@@ -432,8 +469,10 @@ try {
         themes: ["light", "dark", "custom"],
         checks: [
           "default-role-view",
+          "needs-my-input-is-separate-and-targets-the-original-request",
           "device-and-handoff-views",
           "task-attempt-detail",
+          "exact-execution-navigation-uses-host-capability",
           "historical-output-boundary",
           "action-receipt",
           "manage-role-uses-host-action-and-retains-scene",

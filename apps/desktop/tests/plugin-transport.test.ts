@@ -152,4 +152,25 @@ describe("isolated plugin transport lifecycle", () => {
     expect(await transport.snapshot()).toBeNull();
     expect(mocks.call).not.toHaveBeenCalledWith("plugin_surface_snapshot", expect.anything());
   });
+  it("parks at the fitted mirror viewport and requests a card-width snapshot", async () => {
+    const transport = new NativePluginTransport();
+    await transport.open("<html/>", vi.fn());
+    const bounds = { x: 0, y: 0, width: 730, height: 341 };
+    await transport.parkMirror(bounds);
+    expect(mocks.call).toHaveBeenLastCalledWith("plugin_surface_layout", {
+      instance: transport.instance,
+      bounds,
+      visible: false,
+      zoom: 1,
+      radius: 0,
+      passthrough: false,
+      mirror: true,
+    });
+    await transport.snapshot(true, 274);
+    expect(mocks.call).toHaveBeenLastCalledWith("plugin_surface_snapshot", {
+      instance: transport.instance,
+      mirror: true,
+      snapshotWidth: 274,
+    });
+  });
 });

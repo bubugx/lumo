@@ -10,6 +10,7 @@ default-run = "lumo"
 default = ["desktop"]
 desktop = [
     "dep:tauri",
+    "dep:wry",
     "dep:tauri-build",
     "dep:embed-resource",
     "dep:tauri-plugin-dialog",
@@ -93,6 +94,7 @@ gemm-common = { path = "vendor/gemm-common" }
 portable-pty = { path = "vendor/portable-pty" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+wry = { version = "0.57.1", default-features = false, optional = true }
 core-foundation = "0.10"
 core-graphics = { version = "0.25", features = ["highsierra"] }
 notify-rust = { version = "4.19", default-features = false }

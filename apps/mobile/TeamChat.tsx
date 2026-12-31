@@ -1,18 +1,19 @@
-import React, { useEffect, useRef, useState, type ReactNode } from "react";
+import React, { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
-  BackHandler,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
   StyleSheet,
   Text,
+  type TextInput,
   View,
 } from "react-native";
 import * as Crypto from "expo-crypto";
 import type { CollaborationTask, CollaborationTeam } from "@lumo/protocol/team-collaboration";
 import {
+  teamChatDates,
   teamChatMentionPattern,
   teamChatMessageReference,
   type TeamChatMessage,
@@ -22,17 +23,18 @@ import { readMentionShortcode } from "@lumo/protocol/message-text";
 import type { MentionCandidate } from "@lumo/ui/mention-suggestions";
 import Ionicons from "./MobileIcon";
 import { Pressable } from "./MobileControls";
-import { MobilePageHeader } from "./MobilePageHeader";
+import { MemberTeamTasks } from "./MemberTeamTasks";
 import { connectionMessage, localize } from "./mobile-copy";
+import { useMobileLocale } from "./mobile-language";
 import { useMobileTheme } from "./mobile-theme";
-import { useBrowserOverlayBack } from "./navigation";
+import { TeamChatAttachment } from "./TeamChatAttachment";
 import { TeamChatComposer } from "./TeamChatComposer";
+import { TeamMemberAvatar } from "./TeamMemberAvatar";
 import {
   emptyChat,
   emptyTeamDraft,
   lumoChatMention,
   makeTeamChatDraft,
-  openTeamChatFile,
   pickTeamChatFiles,
   plainTeamChatText,
   submitTeamChat,
@@ -46,6 +48,9 @@ export function TeamChat({
   connected,
   foreground,
   visible,
+  deliveryAvailable,
+  taskVersion,
+  pageInset = 0,
   team,
   self,
   tasks,
@@ -57,6 +62,9 @@ export function TeamChat({
   connected: boolean;
   foreground: boolean;
   visible: boolean;
+  deliveryAvailable: boolean;
+  taskVersion?: number;
+  pageInset?: number;
   team: CollaborationTeam;
   self: string;
   tasks: CollaborationTask[];
@@ -64,6 +72,9 @@ export function TeamChat({
   saveDraft: (draft: MobileTeamDraft) => void;
 }) {
   const { colors } = useMobileTheme();
+  const locale = useMobileLocale();
+  const dates = useMemo(() => teamChatDates(locale), [locale]);
+  const currentYear = new Date().getFullYear();
   const [state, setState] = useState<TeamChatState>();
   const [older, setOlder] = useState<TeamChatMessage[]>([]);
   const [hasOlder, setHasOlder] = useState<boolean>();
@@ -72,9 +83,13 @@ export function TeamChat({
   const [draft, setDraft] = useState(initialDraft ?? emptyTeamDraft);
   const [busy, setBusy] = useState(false);
   const [paging, setPaging] = useState(false);
-  const [fileBusy, setFileBusy] = useState(false);
   const [taskId, setTaskId] = useState<string>();
   const [aboveRoom, setAboveRoom] = useState(0);
+  const [roomWidth, setRoomWidth] = useState(0);
+  const [imageWindow, setImageWindow] = useState(0);
+  const [, setAttachmentLayout] = useState(0);
+  const attachmentWidth = Math.min(304, roomWidth * 0.84, Math.max(0, roomWidth - 38));
+  const composer = useRef<TextInput>(null);
   const [showLatest, setShowLatest] = useState(false);
   const seen = useRef(0);
   const inFlight = useRef(false);
@@ -83,13 +98,14 @@ export function TeamChat({
   const follow = useRef(true);
   const content = useRef({ height: 0, offset: 0 });
   const preserveOffset = useRef<{ height: number; offset: number }>(undefined);
-  const rowPositions = useRef(new Map<string, number>());
+  const rowPositions = useRef(new Map<string, { y: number; height: number }>());
   const draftRef = useRef(draft);
   const { messages: latest, pending } = state ?? emptyChat;
   const messages = [
     ...new Map([...older, ...latest].map((message) => [message.id, message])).values(),
   ].sort((a, b) => a.seq - b.seq);
   const newest = latest.at(-1)?.seq ?? 0;
+  const authors = new Map(team.members.map((member) => [member.id, member]));
   const names = new Map(team.members.map((member) => [member.id, member.name]));
   const members = team.members.filter((member) => member.id !== self && !member.accessDisabled);
   const assignedTasks = tasks.filter((task) => task.teamId === team.id);
@@ -195,16 +211,6 @@ export function TeamChat({
       if (seen.current === newest) seen.current = 0;
     });
   }, [state, newest, showLatest, connected, foreground, visible, error, task?.id]);
-  useBrowserOverlayBack(!!task, closeTask);
-  useEffect(() => {
-    if (!task || Platform.OS === "web") return;
-    const close = BackHandler.addEventListener("hardwareBackPress", () => {
-      setTaskId(undefined);
-      return true;
-    });
-    return () => close.remove();
-  }, [task?.id]);
-
   async function loadOlder() {
     const before = messages[0]?.seq;
     if (!connected || paging || !before) return;
@@ -274,8 +280,8 @@ export function TeamChat({
   }
 
   const jumpTo = (id: string) => {
-    const y = rowPositions.current.get(id);
-    if (y !== undefined) scroll.current?.scrollTo({ y, animated: false });
+    const row = rowPositions.current.get(id);
+    if (row) scroll.current?.scrollTo({ y: row.y, animated: false });
   };
   const openTask = (id: string) => {
     Keyboard.dismiss();
@@ -285,20 +291,10 @@ export function TeamChat({
     ...messages,
     ...pending.filter((item) => !messages.some(({ id }) => id === item.id)),
   ];
+  const empty = !!state && !timeline.length && !(hasOlder ?? state.hasOlder) && !error;
   return (
     <>
-      {task ? (
-        <MobilePageHeader
-          title={localize("团队任务", "Team task")}
-          leading={{
-            icon: "chevron-back",
-            label: localize("返回群聊", "Back to team chat"),
-            onPress: closeTask,
-          }}
-        />
-      ) : (
-        header
-      )}
+      {!task && header}
       <View style={s.thread}>
         <KeyboardAvoidingView
           behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -314,12 +310,14 @@ export function TeamChat({
             style={s.thread}
             onLayout={({ nativeEvent }) => {
               setAboveRoom(nativeEvent.layout.height);
+              setRoomWidth(nativeEvent.layout.width);
               if (follow.current) scrollToLatest();
             }}
             keyboardShouldPersistTaps="handled"
             scrollEventThrottle={32}
             onScroll={({ nativeEvent: event }) => {
               content.current.offset = event.contentOffset.y;
+              setImageWindow(Math.max(0, Math.floor(event.contentOffset.y / 100) * 100));
               follow.current =
                 event.contentSize.height - event.layoutMeasurement.height - event.contentOffset.y <
                 40;
@@ -336,7 +334,7 @@ export function TeamChat({
                 });
               else if (follow.current) scrollToLatest();
             }}
-            contentContainerStyle={s.messages}
+            contentContainerStyle={[s.messages, empty && s.emptyThread]}
           >
             {(hasOlder ?? state?.hasOlder) && (
               <Pressable
@@ -355,164 +353,200 @@ export function TeamChat({
             {!state && connected && !error && (
               <ActivityIndicator style={{ margin: 18 }} color={colors.accent} />
             )}
-            {!!state && !timeline.length && (
-              <Text style={{ color: colors.muted, marginTop: 40, textAlign: "center" }}>
-                {localize("暂无群消息", "No team messages yet")}
-              </Text>
+            {empty && (
+              <View style={s.empty}>
+                <View aria-hidden style={[s.emptyIcon, { backgroundColor: colors.brandSoft }]}>
+                  <Ionicons name="chatbubbles-outline" size={24} color={colors.accent} />
+                </View>
+                <Text accessibilityRole="header" style={[s.emptyTitle, { color: colors.text }]}>
+                  {localize("还没有群消息", "No team messages yet")}
+                </Text>
+                {connected && (
+                  <Pressable
+                    style={s.centerAction}
+                    accessibilityRole="button"
+                    onPress={() => composer.current?.focus()}
+                  >
+                    <Text style={{ color: colors.accent }}>
+                      {localize("写第一条消息", "Write the first message")}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
             )}
             {timeline.map((message) => {
               const selfMessage = message.author === self && !message.agent;
               const quoted = messages.find(({ id }) => id === message.replyTo);
               const sent = "seq" in message;
+              const pendingConfirmation = !sent && !message.error;
               const hasMention = message.mentions?.includes(self);
               const date = new Date(message.at);
+              const dateText = (
+                date.getFullYear() === currentYear ? dates.thisYear : dates.otherYear
+              ).format(date);
+              const author = authors.get(message.author);
+              const name =
+                message.agent === "lumo"
+                  ? localize("Lumo 管家", "Lumo Assistant")
+                  : (author?.name ?? localize("已离队成员", "Former member"));
+              const row = rowPositions.current.get(message.id);
+              const nearViewport =
+                visible &&
+                foreground &&
+                !task &&
+                row !== undefined &&
+                row.y + row.height >= imageWindow - 2 * aboveRoom &&
+                row.y <= imageWindow + 2 * aboveRoom;
+              const attachments = message.attachments ?? [];
               return (
                 <View
                   key={message.id}
-                  onLayout={({ nativeEvent }) =>
-                    rowPositions.current.set(message.id, nativeEvent.layout.y)
-                  }
-                  style={[s.message, selfMessage && { alignItems: "flex-end" }]}
+                  onLayout={({ nativeEvent }) => {
+                    const { y, height } = nativeEvent.layout;
+                    const previous = rowPositions.current.get(message.id);
+                    if (previous?.y === y && previous.height === height) return;
+                    rowPositions.current.set(message.id, { y, height });
+                    if (attachments.length) setAttachmentLayout((version) => version + 1);
+                  }}
+                  style={[s.message, selfMessage && s.ownMessage]}
+                  testID={`mobile-team-message-${message.id}`}
                 >
-                  <View style={s.messageMeta}>
-                    <Text
-                      numberOfLines={1}
-                      style={{ color: colors.text, fontWeight: "600", flexShrink: 1 }}
-                    >
-                      {message.agent === "lumo"
-                        ? localize("Lumo 管家", "Lumo Assistant")
-                        : (names.get(message.author) ?? localize("团队成员", "Team member"))}
-                    </Text>
-                    {message.agent === "member" && (
-                      <Text style={{ color: colors.muted }}>{localize("智能体", "Agent")}</Text>
-                    )}
-                    <Text style={s.metaText(colors.muted)}>
-                      {date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
-                    </Text>
-                  </View>
-                  <View
-                    style={[
-                      s.bubble,
-                      { backgroundColor: selfMessage ? colors.brandSoft : colors.hover },
-                    ]}
-                  >
-                    {!!message.replyTo && (
-                      <Pressable
-                        accessibilityRole={quoted ? "button" : undefined}
-                        disabled={!quoted}
-                        onPress={() => jumpTo(message.replyTo!)}
-                        style={[s.quote, { borderColor: colors.inputBorder }]}
-                      >
-                        <Text numberOfLines={2} style={{ color: colors.secondary }}>
-                          {quoted
-                            ? (names.get(quoted.author) ?? "") +
-                              " · " +
-                              plainTeamChatText(quoted.text)
-                            : localize("引用了一条群消息", "Replied to a team message")}
-                        </Text>
-                      </Pressable>
-                    )}
-                    {!!message.text && (
-                      <Text selectable style={[s.body, { color: colors.text }]}>
-                        {message.text.split(teamChatMentionPattern).map((piece, index) => {
-                          const { id, label } = index % 2 ? readMentionShortcode(piece) : {};
-                          if (!id || !label) return piece;
-                          if (
-                            id.startsWith("task:") &&
-                            message.taskRefs?.includes(id.slice(5)) &&
-                            assignedTasks.some((task) => task.id === id.slice(5))
-                          )
-                            return (
-                              <Text
-                                key={index}
-                                accessibilityRole="link"
-                                style={{ color: colors.messageLink }}
-                                onPress={() => openTask(id.slice(5))}
-                              >
-                                {label}
-                              </Text>
-                            );
-                          const reference = teamChatMessageReference(id);
-                          if (
-                            reference &&
-                            message.messageRefs?.includes(reference) &&
-                            messages.some(({ id }) => id === reference)
-                          )
-                            return (
-                              <Text
-                                key={index}
-                                accessibilityRole="link"
-                                style={{ color: colors.messageLink }}
-                                onPress={() => jumpTo(reference)}
-                              >
-                                {label}
-                              </Text>
-                            );
-                          return (
-                            <Text key={index} style={{ color: colors.accent }}>
-                              {id.startsWith("task:") || reference ? label : "@" + label}
-                            </Text>
-                          );
-                        })}
+                  <TeamMemberAvatar
+                    name={name}
+                    avatar={message.agent === "lumo" ? undefined : author?.avatar}
+                    size={28}
+                  />
+                  <View style={[s.messageBody, selfMessage && s.ownMessageBody]}>
+                    <View style={[s.messageMeta, selfMessage && s.ownMessage]}>
+                      <Text numberOfLines={1} style={[s.author, { color: colors.text }]}>
+                        {name}
                       </Text>
-                    )}
-                    {message.attachments?.map((file, index) => (
-                      <Pressable
-                        key={index}
-                        accessibilityRole="button"
-                        accessibilityLabel={localize("下载 {1}", "Download {1}", file.name)}
-                        disabled={!sent || !connected || fileBusy}
-                        onPress={() => {
-                          setFileBusy(true);
-                          setActionError("");
-                          void openTeamChatFile(deviceId, team.id, message.id, index, file)
-                            .catch((reason) => setActionError(connectionMessage(String(reason))))
-                            .finally(() => setFileBusy(false));
-                        }}
-                        style={[
-                          s.fileRow,
-                          { borderColor: colors.border, backgroundColor: colors.surface },
-                        ]}
-                      >
-                        <Ionicons name="document-outline" size={17} color={colors.accent} />
-                        <View style={{ flex: 1 }}>
-                          <Text style={{ color: colors.text }} numberOfLines={2}>
-                            {file.name}
+                      <Text style={s.metaText(colors.muted)}>{dateText}</Text>
+                      {message.agent === "member" && (
+                        <Text style={s.metaText(colors.muted)}>{localize("智能体", "Agent")}</Text>
+                      )}
+                    </View>
+                    <View
+                      testID="mobile-team-message-bubble"
+                      style={[
+                        s.bubble,
+                        selfMessage && s.ownBubble,
+                        attachments.length > 0 && attachmentWidth > 0 && { width: attachmentWidth },
+                        { backgroundColor: selfMessage ? colors.brandSoft : colors.hover },
+                      ]}
+                    >
+                      {!!message.replyTo && (
+                        <Pressable
+                          accessibilityRole={quoted ? "button" : undefined}
+                          disabled={!quoted}
+                          onPress={() => jumpTo(message.replyTo!)}
+                          style={[s.quote, { borderColor: colors.inputBorder }]}
+                        >
+                          <Text numberOfLines={2} style={{ color: colors.secondary }}>
+                            {quoted
+                              ? (names.get(quoted.author) ?? "") +
+                                " · " +
+                                plainTeamChatText(quoted.text)
+                              : localize("引用了一条群消息", "Replied to a team message")}
                           </Text>
-                          <Text style={s.metaText(colors.muted)}>
-                            {Math.max(1, Math.ceil(file.size / 1024))} KB
-                          </Text>
-                        </View>
-                        <Ionicons name="download-outline" size={18} color={colors.secondary} />
-                      </Pressable>
-                    ))}
-                  </View>
-                  {sent ? (
-                    <View style={s.messageMeta}>
-                      {hasMention && (
-                        <Text style={s.metaText(colors.accent)}>
-                          {localize("提到了你", "Mentioned you")}
+                        </Pressable>
+                      )}
+                      {!!message.text && (
+                        <Text selectable style={[s.body, { color: colors.text }]}>
+                          {message.text.split(teamChatMentionPattern).map((piece, index) => {
+                            const { id, label } = index % 2 ? readMentionShortcode(piece) : {};
+                            if (!id || !label) return piece;
+                            if (
+                              id.startsWith("task:") &&
+                              message.taskRefs?.includes(id.slice(5)) &&
+                              assignedTasks.some((task) => task.id === id.slice(5))
+                            )
+                              return (
+                                <Text
+                                  key={index}
+                                  accessibilityRole="link"
+                                  style={{ color: colors.messageLink }}
+                                  onPress={() => openTask(id.slice(5))}
+                                >
+                                  {label}
+                                </Text>
+                              );
+                            const reference = teamChatMessageReference(id);
+                            if (
+                              reference &&
+                              message.messageRefs?.includes(reference) &&
+                              messages.some(({ id }) => id === reference)
+                            )
+                              return (
+                                <Text
+                                  key={index}
+                                  accessibilityRole="link"
+                                  style={{ color: colors.messageLink }}
+                                  onPress={() => jumpTo(reference)}
+                                >
+                                  {label}
+                                </Text>
+                              );
+                            return (
+                              <Text key={index} style={{ color: colors.accent }}>
+                                {id.startsWith("task:") || reference ? label : "@" + label}
+                              </Text>
+                            );
+                          })}
                         </Text>
                       )}
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={localize("回复", "Reply")}
-                        onPress={() => updateDraft({ ...draftRef.current, replyTo: message.id })}
-                        disabled={busy}
-                        style={s.replyAction}
-                      >
-                        <Ionicons name="arrow-undo-outline" size={13} color={colors.secondary} />
-                        <Text style={s.metaText(colors.secondary)}>
-                          {localize("回复", "Reply")}
-                        </Text>
-                      </Pressable>
+                      {attachments.map((file, index) => (
+                        <TeamChatAttachment
+                          key={index}
+                          deviceId={deviceId}
+                          teamId={team.id}
+                          messageId={message.id}
+                          index={index}
+                          file={file}
+                          confirmed={sent}
+                          connected={connected}
+                          nearViewport={nearViewport}
+                          onDownloadError={setActionError}
+                        />
+                      ))}
+                      {pendingConfirmation && (
+                        <ActivityIndicator
+                          size="small"
+                          color={colors.secondary}
+                          style={s.confirming}
+                          accessibilityLabel={localize(
+                            "等待团队节点确认",
+                            "Waiting for team confirmation",
+                          )}
+                        />
+                      )}
                     </View>
-                  ) : (
-                    <Text style={s.metaText(message.error ? colors.danger : colors.muted)}>
-                      {message.error ||
-                        localize("等待团队节点确认", "Waiting for team confirmation")}
-                    </Text>
-                  )}
+                    {sent ? (
+                      <View style={s.messageMeta}>
+                        {hasMention && (
+                          <Text style={s.metaText(colors.accent)}>
+                            {localize("提到了你", "Mentioned you")}
+                          </Text>
+                        )}
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={localize("回复", "Reply")}
+                          onPress={() => updateDraft({ ...draftRef.current, replyTo: message.id })}
+                          disabled={busy}
+                          style={s.replyAction}
+                        >
+                          <Ionicons name="arrow-undo-outline" size={13} color={colors.secondary} />
+                          <Text style={s.metaText(colors.secondary)}>
+                            {localize("回复", "Reply")}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    ) : message.error ? (
+                      <Text accessibilityRole="alert" style={s.metaText(colors.danger)}>
+                        {message.error}
+                      </Text>
+                    ) : null}
+                  </View>
                 </View>
               );
             })}
@@ -532,6 +566,7 @@ export function TeamChat({
             </Text>
           )}
           <TeamChatComposer
+            inputRef={composer}
             draft={draft}
             update={updateDraft}
             reply={
@@ -553,23 +588,16 @@ export function TeamChat({
             testID="mobile-team-task-detail"
             style={[StyleSheet.absoluteFill, s.taskOverlay, { backgroundColor: colors.surface }]}
           >
-            <ScrollView contentContainerStyle={s.taskContent}>
-              <Text accessibilityRole="header" style={[s.taskTitle, { color: colors.text }]}>
-                {task.title}
-              </Text>
-              <Text style={{ color: colors.secondary }}>
-                {localize("负责人", "Assignee")} ·{" "}
-                {names.get(task.assignee) || localize("未指派", "Unassigned")}
-              </Text>
-              <Text selectable style={[s.body, { color: colors.text }]}>
-                {task.instruction}
-              </Text>
-              {!!task.progress && (
-                <Text selectable style={[s.body, { color: colors.secondary }]}>
-                  {task.progress}
-                </Text>
-              )}
-            </ScrollView>
+            <MemberTeamTasks
+              key={task.id}
+              deviceId={deviceId}
+              connected={connected}
+              visible={visible && foreground}
+              deliveryAvailable={deliveryAvailable}
+              version={taskVersion}
+              pageInset={pageInset}
+              chatTask={{ task, team, memberId: self, onBack: closeTask }}
+            />
           </View>
         )}
       </View>
@@ -582,22 +610,39 @@ const s = {
     thread: { flex: 1, minHeight: 0 },
     hiddenThread: { opacity: 0 },
     messages: { paddingTop: 10, paddingBottom: 6, gap: 8 },
-    message: { alignItems: "flex-start", gap: 4 },
+    emptyThread: { flexGrow: 1, alignItems: "center", justifyContent: "center" },
+    empty: { alignItems: "center", gap: 8 },
+    emptyIcon: {
+      width: 52,
+      height: 52,
+      borderRadius: 14,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    emptyTitle: { fontSize: 17, fontWeight: "600" },
+    message: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
+    ownMessage: { flexDirection: "row-reverse" },
+    messageBody: { flexShrink: 1, minWidth: 0, alignItems: "flex-start", gap: 4, maxWidth: "84%" },
+    ownMessageBody: { alignItems: "flex-end" },
     messageMeta: {
       flexDirection: "row",
-      alignItems: "center",
+      alignItems: "baseline",
       flexWrap: "wrap",
-      gap: 7,
-      maxWidth: "92%",
+      gap: 6,
+      maxWidth: "100%",
     },
+    author: { minWidth: 0, flexShrink: 1, fontSize: 14, fontWeight: "600" },
     bubble: {
-      maxWidth: "94%",
-      minWidth: 48,
+      maxWidth: "100%",
+      minWidth: 40,
       borderRadius: 14,
-      paddingHorizontal: 11,
+      borderTopLeftRadius: 5,
+      paddingHorizontal: 10,
       paddingVertical: 8,
       gap: 6,
     },
+    ownBubble: { borderTopLeftRadius: 14, borderTopRightRadius: 5 },
+    confirming: { alignSelf: "flex-end" },
     body: { fontSize: 16, lineHeight: 23 },
     replyAction: {
       minHeight: 44,
@@ -608,20 +653,9 @@ const s = {
       paddingHorizontal: 4,
     },
     quote: { paddingStart: 8, borderStartWidth: 2 },
-    fileRow: {
-      minHeight: 48,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      borderWidth: 1,
-      padding: 8,
-      borderRadius: 9,
-    },
     centerAction: { minHeight: 44, alignItems: "center", justifyContent: "center" },
     notice: { fontSize: 13, lineHeight: 18, padding: 6 },
     taskOverlay: { zIndex: 5 },
-    taskContent: { gap: 14, padding: 16 },
-    taskTitle: { fontSize: 21, fontWeight: "700" },
   }),
   metaText: (color: string) => ({ color, fontSize: 12 }),
 };

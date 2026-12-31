@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Empty, SearchInput } from "@lumo/ui";
 import type {
   CollaborationStage,
+  CollaborationState,
   CollaborationTask,
   CollaborationTeam,
 } from "@lumo/protocol/team-collaboration";
@@ -14,15 +15,24 @@ import {
   GitGraph,
   FileCheck2,
   MessageSquare,
+  MessagesSquare,
   List,
   ListTodo,
+  Plus,
   X,
 } from "lucide-react";
 import { t, useLocale } from "../lib/i18n";
 import { collaborationStageName, teamTaskGroup } from "../lib/team-collaboration";
 import { Modal } from "./Modal";
 import { Select } from "./Select";
+import { TeamTaskForm } from "./TeamCollaboration";
 import { TeamDeliveryCard } from "./TeamDelivery";
+import { TeamTaskComments } from "./TeamTaskComments";
+import {
+  TeamTaskAssignmentDialog,
+  TeamTaskAssignmentMenu,
+  type AssignmentAction,
+} from "./TeamTaskAssignment";
 import { TeamTaskStatus, TeamTaskTree, teamTaskForest } from "./TeamTaskFlow";
 
 const additionalStages = ["offered", "clarify", "ready", "done"] as const;
@@ -30,12 +40,14 @@ type TaskStageFilter = "all" | CollaborationStage;
 
 export function TeamManagementTasks({
   team,
+  snapshot,
   tasks,
   group,
   onClearGroup,
   onOpen,
 }: {
   team: CollaborationTeam;
+  snapshot: CollaborationState;
   tasks: CollaborationTask[];
   group?: string;
   onClearGroup: () => void;
@@ -44,12 +56,20 @@ export function TeamManagementTasks({
   const locale = useLocale();
   const workspace = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const selectedButton = useRef<HTMLButtonElement>(null);
+  const createButton = useRef<HTMLButtonElement>(null);
   const [compact, setCompact] = useState(false);
   const [mode, setMode] = useState<"tree" | "list">("tree");
   const [query, setQuery] = useState("");
   const [stage, setStage] = useState<TaskStageFilter>("all");
   const [selectedId, setSelectedId] = useState("");
   const [previewId, setPreviewId] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [assignment, setAssignment] = useState<{
+    id: string;
+    action: AssignmentAction;
+    fromDetail?: boolean;
+  }>();
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     const element = workspace.current;
@@ -129,6 +149,7 @@ export function TeamManagementTasks({
     matching.find((task) => task.stage === "running" && tree.visible.has(task.id)) ||
     matching.find((task) => tree.visible.has(task.id));
   const preview = compact && previewId ? taskIndex.get(previewId) : undefined;
+  const assignmentTask = assignment && taskIndex.get(assignment.id);
   const allCollapsed = [...branchIds].every((id) => collapsed.has(id));
 
   function selectTask(id: string, trigger?: HTMLButtonElement) {
@@ -173,9 +194,36 @@ export function TeamManagementTasks({
         memberName={memberName}
         locale={locale}
         onOpen={onOpen}
+        actions={
+          <TeamTaskAssignmentMenu
+            task={task}
+            snapshot={snapshot}
+            open={(action) => setAssignment({ id: task.id, action, fromDetail: true })}
+            inDetail
+          />
+        }
       />
     );
   }
+
+  const assignmentDialog = assignment && assignmentTask && (
+    <TeamTaskAssignmentDialog
+      task={assignmentTask}
+      snapshot={snapshot}
+      action={assignment.action}
+      onClose={() => setAssignment(undefined)}
+      onComplete={() => {
+        if (assignment.action !== "delete-task") return;
+        if (previewId === assignment.id) setPreviewId("");
+        requestAnimationFrame(() => {
+          if (document.activeElement === document.body) {
+            (selectedButton.current ?? createButton.current)?.focus({ preventScroll: true });
+          }
+        });
+      }}
+    />
+  );
+  const actionInPreview = assignment?.fromDetail && assignment.id === preview?.id;
 
   return (
     <div className="team-management-workspace" ref={workspace} data-compact={compact}>
@@ -209,6 +257,9 @@ export function TeamManagementTasks({
               <List size={15} aria-hidden="true" /> {t("列表", "List")}
             </Button>
           </div>
+          <Button ref={createButton} className="secondary" onClick={() => setCreating(true)}>
+            <Plus size={15} aria-hidden="true" /> {t("新建团队任务", "New team task")}
+          </Button>
         </header>
         {group && (
           <div className="team-management-category-filter">
@@ -295,11 +346,19 @@ export function TeamManagementTasks({
             nodes={tree.nodes}
             depth={tree.depth}
             selectedId={selected.id}
+            selectedButton={selectedButton}
             matches={mode === "tree" && filtering ? matches : undefined}
             collapsed={mode === "tree" && !filtering ? collapsed : undefined}
             onToggle={mode === "tree" && !filtering ? toggleBranch : undefined}
             memberName={memberName}
             onSelect={selectTask}
+            renderActions={(task) => (
+              <TeamTaskAssignmentMenu
+                task={task}
+                snapshot={snapshot}
+                open={(action) => setAssignment({ id: task.id, action })}
+              />
+            )}
             label={mode === "tree" ? undefined : t("团队任务列表", "Team task list")}
           />
         ) : (
@@ -328,7 +387,22 @@ export function TeamManagementTasks({
           onClose={() => setPreviewId("")}
         >
           {execution(preview)}
+          {actionInPreview && assignmentDialog}
         </Modal>
+      )}
+      {!actionInPreview && assignmentDialog}
+      {creating && (
+        <TeamTaskForm
+          snapshot={snapshot}
+          fixedTeamId={team.id}
+          onClose={() => setCreating(false)}
+          onTask={(id) => {
+            setQuery("");
+            setStage("all");
+            onClearGroup();
+            selectTask(id);
+          }}
+        />
       )}
     </div>
   );
@@ -341,6 +415,7 @@ function TaskExecutionSummary({
   memberName,
   locale,
   onOpen,
+  actions,
 }: {
   task: CollaborationTask;
   parent?: CollaborationTask;
@@ -348,15 +423,48 @@ function TaskExecutionSummary({
   memberName: (id: string) => string;
   locale: string;
   onOpen: (id: string) => void;
+  actions: ReactNode;
 }) {
   const group = teamTaskGroup(task);
-  const [tab, setTab] = useState<"status" | "delivery" | "discussion">("status");
+  const [tab, setTab] = useState<"status" | "delivery" | "comment" | "discussion">("status");
   const tabsId = useId();
   const tabs = [
     { id: "status", label: t("进展", "Progress"), icon: Activity },
     { id: "delivery", label: t("交付产物", "Deliverables"), icon: FileCheck2 },
-    { id: "discussion", label: t("讨论", "Discussion"), icon: MessageSquare },
+    { id: "comment", label: t("评论", "Comments"), icon: MessageSquare },
+    { id: "discussion", label: t("群聊讨论", "Group discussions"), icon: MessagesSquare },
   ] as const;
+  const discussions = task.threads.filter((thread) => thread.chatMessageId);
+  const record = (thread: CollaborationTask["threads"][number]) => (
+    <section className="team-management-task-note team-management-task-record" key={thread.id}>
+      <div className="team-management-task-meta">
+        <h5>{thread.title}</h5>
+        <TeamTaskStatus
+          stage={thread.resolved ? "done" : thread.blocking ? "clarify" : "ready"}
+          label={
+            thread.resolved
+              ? t("已解决", "Resolved")
+              : thread.blocking
+                ? t("阻塞交付", "Blocking")
+                : t("讨论中", "Open")
+          }
+        />
+      </div>
+      {thread.anchor && <small>{thread.anchor}</small>}
+      {thread.messages.map((entry) => (
+        <div key={entry.id}>
+          <small>{memberName(entry.author)}</small>
+          <p>{entry.text}</p>
+        </div>
+      ))}
+      {thread.conclusion && (
+        <p>
+          <strong>{t("结论", "Resolution")} </strong>
+          {thread.conclusion}
+        </p>
+      )}
+    </section>
+  );
   const updated = new Date(task.updatedAt);
   return (
     <div className="team-management-execution-body">
@@ -374,9 +482,12 @@ function TaskExecutionSummary({
           </div>
         )}
         <h4>{task.title}</h4>
-        <div className="team-management-task-meta">
-          <TeamTaskStatus stage={task.stage} />
-          {group && <p>{group}</p>}
+        <div className="team-management-task-heading-actions">
+          <div className="team-management-task-meta">
+            <TeamTaskStatus stage={task.stage} assignee={task.assignee} />
+            {group && <p>{group}</p>}
+          </div>
+          {actions}
         </div>
       </div>
       {task.summaryOnly ? (
@@ -477,44 +588,17 @@ function TaskExecutionSummary({
                   {t("此节点暂无交付产物。", "This task has no deliverables yet.")}
                 </p>
               ))}
+            {tab === "comment" && (
+              <TeamTaskComments task={task} memberName={memberName}>
+                {task.threads.filter((thread) => !thread.chatMessageId).map(record)}
+              </TeamTaskComments>
+            )}
             {tab === "discussion" &&
-              (task.threads.length ? (
-                task.threads.map((thread) => (
-                  <section
-                    className="team-management-task-note team-management-task-record"
-                    key={thread.id}
-                  >
-                    <div className="team-management-task-meta">
-                      <h5>{thread.title}</h5>
-                      <TeamTaskStatus
-                        stage={thread.resolved ? "done" : thread.blocking ? "clarify" : "ready"}
-                        label={
-                          thread.resolved
-                            ? t("已解决", "Resolved")
-                            : thread.blocking
-                              ? t("阻塞交付", "Blocking")
-                              : t("讨论中", "Open")
-                        }
-                      />
-                    </div>
-                    {thread.anchor && <small>{thread.anchor}</small>}
-                    {thread.messages.map((entry) => (
-                      <div key={entry.id}>
-                        <small>{memberName(entry.author)}</small>
-                        <p>{entry.text}</p>
-                      </div>
-                    ))}
-                    {thread.conclusion && (
-                      <p>
-                        <strong>{t("结论", "Resolution")} </strong>
-                        {thread.conclusion}
-                      </p>
-                    )}
-                  </section>
-                ))
+              (discussions.length ? (
+                discussions.map(record)
               ) : (
                 <p className="team-management-task-visibility">
-                  {t("此节点暂无讨论。", "This task has no discussion yet.")}
+                  {t("此节点暂无群聊讨论。", "This task has no group discussions yet.")}
                 </p>
               ))}
           </div>

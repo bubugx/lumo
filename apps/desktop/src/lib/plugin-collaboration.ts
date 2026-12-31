@@ -36,6 +36,7 @@ export function collaborationSnapshot(
     manifests: execution.manifests,
     integration: execution.integration,
     capabilities: {
+      exactExecutionNavigation: true,
       actions: [
         "focus",
         "supplement",
@@ -93,7 +94,7 @@ export function collaborationSnapshot(
               handoffCount: t.handoffCount,
               waitingReason: t.waitingReason,
               messageId: t.messageId,
-              attemptId: execution.attempts.filter((a) => a.taskId === t.id).at(-1)?.id,
+              attemptId: execution.localAttempts.get(t.id)?.id,
               deviceId: "local",
               deviceName: "本机",
             })),

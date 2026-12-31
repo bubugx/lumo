@@ -2,6 +2,33 @@ export type TeamChatFile = { name: string; size: number; mime: string };
 export type TeamChatUpload = { name: string; data: string };
 
 export const teamChatFileLimit = 2 * 1024 * 1024;
+export const teamChatTextLimit = 4000;
+export const teamChatImageTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+export function teamChatFilePreviewKind({ mime, name }: TeamChatFile) {
+  if (teamChatImageTypes.includes(mime)) return "image";
+  if (mime === "application/pdf" || /\.pdf$/i.test(name)) return "pdf";
+  if (
+    mime.startsWith("text/") ||
+    /\.(txt|md|mdx|markdown|csv|tsv|jsonl?|log|xml|ya?ml|toml|ini|diff|patch|html?|css|jsx?|tsx?|py|rs|sh|sql)$/i.test(
+      name,
+    )
+  )
+    return "text";
+  return "unsupported";
+}
+
+export function decodeTeamChatFile(data: string) {
+  return Uint8Array.from(atob(data), (character) => character.charCodeAt(0));
+}
+
+export function teamChatDates(locale: string) {
+  const options = { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" } as const;
+  return {
+    thisYear: new Intl.DateTimeFormat(locale, options),
+    otherYear: new Intl.DateTimeFormat(locale, { ...options, year: "numeric" }),
+  };
+}
 
 export type TeamChatDraft = {
   commandId: string;

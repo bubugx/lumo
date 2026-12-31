@@ -132,9 +132,12 @@ pub(super) fn user_text(text: &str) -> &str {
 }
 
 fn lumo_memory_body(text: &str) -> Option<&str> {
-    let prefix = "<lumo-memory-data>\n参考资料。先依据当前请求和本会话原始历史判断指代与交付物归属。摘要和偏好仅补充背景。文件及操作结果需核对来源与当前状态。\n";
+    let legacy = "<lumo-memory-data>\n参考资料。先依据当前请求和本会话原始历史判断指代与交付物归属。摘要和偏好仅补充背景。文件及操作结果需核对来源与当前状态。\n";
     let suffix = "\n</lumo-memory-data>\n\n本次任务：\n";
-    let (entries, body) = text.trim_start().strip_prefix(prefix)?.split_once(suffix)?;
+    let text = text.trim_start();
+    let (entries, body) = text.strip_prefix(crate::memory::RECALL_HEADER)
+        .or_else(|| text.strip_prefix(legacy))?
+        .split_once(suffix)?;
     (!entries.is_empty()
         && entries
             .lines()
@@ -144,6 +147,11 @@ fn lumo_memory_body(text: &str) -> Option<&str> {
 
 fn is_lumo_footer(footer: &str) -> bool {
     let footer = footer.trim_end();
+    if let Some(id) = footer.strip_prefix(crate::memory::SOURCE_OPEN)
+        .and_then(|run| run.strip_suffix(crate::memory::SOURCE_CLOSE))
+    {
+        return uuid::Uuid::parse_str(id).is_ok();
+    }
     if let Some(run) =
         footer.strip_prefix("[Lumo 记忆元数据，非用户要求] 本轮来源编号 sourceRunId=")
     {

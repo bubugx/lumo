@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "
 import { flushSync } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import { call, desktop, errorText } from "../lib/bridge";
+import { setComputerScope } from "../lib/computer-workspace";
 import { t } from "../lib/i18n";
 import { useMainNavigation } from "../lib/main-navigation";
 import { useHub } from "../lib/store";
@@ -292,7 +293,8 @@ export function MainNavigation({
                 button.focus({ preventScroll: true });
               }
             }}
-            onClick={() =>
+            onClick={() => {
+              if (entry.page === "teams" && page !== "teams") setComputerScope("teams", "local");
               update(
                 entry.page === "plugin"
                   ? {
@@ -302,8 +304,8 @@ export function MainNavigation({
                       tool: null,
                     }
                   : { page: entry.page },
-              )
-            }
+              );
+            }}
           >
             {entry.page === "plugin" ? (
               <PluginIcon plugin={entry.plugin} size={20} />

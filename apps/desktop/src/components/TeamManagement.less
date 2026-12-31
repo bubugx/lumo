@@ -148,6 +148,10 @@ button.team-management-board {
   &[data-connected="true"]::before {
     background: var(--diff-added-text);
   }
+
+  &[data-peer-offline]::before {
+    background: var(--muted);
+  }
 }
 
 .team-management-tabs {
@@ -219,7 +223,7 @@ button.team-management-board {
 
     button.team-flow-node {
       border-radius: 7px;
-      padding-inline-end: 12px;
+      padding-inline-end: calc(12px + var(--team-flow-controls-width));
 
       &:hover {
         background: var(--hover);
@@ -242,35 +246,6 @@ button.team-management-board {
     .team-flow-node-copy > small {
       color: var(--muted);
     }
-  }
-
-  [data-disclosure] button.team-flow-node {
-    padding-inline-end: 42px;
-  }
-}
-
-.team-flow-row {
-  position: relative;
-}
-
-button.team-flow-toggle {
-  position: absolute;
-  inset-block-start: 50%;
-  inset-inline-end: 4px;
-  display: grid;
-  width: 34px;
-  min-height: 34px;
-  place-items: center;
-  padding: 0;
-  color: var(--team-flow-lane);
-  transform: translateY(-50%);
-
-  > svg {
-    transition: transform var(--motion-fast) var(--motion-ease-out);
-  }
-
-  &[aria-expanded="false"] > svg {
-    transform: rotate(-90deg);
   }
 }
 
@@ -507,6 +482,15 @@ button.team-management-more-statuses {
   gap: 6px 9px;
 }
 
+.team-management-task-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
 .team-management-task-note {
   display: grid;
   gap: 4px;
@@ -619,26 +603,6 @@ button.team-management-open-task {
 
   small {
     flex: none;
-  }
-}
-
-.team-management-avatar {
-  display: grid;
-  --member-size: 30px;
-  flex: none;
-  width: var(--member-size);
-  height: var(--member-size);
-  overflow: hidden;
-  place-items: center;
-  border-radius: 50%;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
-  font-size: 12px;
-
-  img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
   }
 }
 

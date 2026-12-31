@@ -97,7 +97,19 @@ impl MemoryStore {
             .filter_map(|(id, _)| self.fact(&id).transpose())
             .collect()
     }
+    #[cfg(test)]
     pub fn recall(&self, scope: &str, query: &str, run: &str, session: &str) -> Result<String, String> {
+        self.recall_for_prompt(scope, query, run, session, "")
+    }
+
+    pub(super) fn recall_for_prompt(
+        &self,
+        scope: &str,
+        query: &str,
+        run: &str,
+        session: &str,
+        replayed_history: &str,
+    ) -> Result<String, String> {
         let settings = self.settings()?;
         if !settings.recall_enabled {
             return Ok(String::new());
@@ -118,8 +130,19 @@ impl MemoryStore {
             }
         }
         facts.extend(self.search(scope, query, 6, None)?);
-        let scenes = self.scene_matches(scope, query, run, Some(session))?;
-        let prefix = "\n<lumo-memory-data>\n参考资料。先依据当前请求和本会话原始历史判断指代与交付物归属。摘要和偏好仅补充背景。文件及操作结果需核对来源与当前状态。\n";
+        let mut scenes = self.scene_matches(scope, query, run, Some(session))?;
+        scenes.retain(|scene| {
+            // Keep synthesized summaries and failure evidence. Skip only an
+            // extractive success with both excerpts already in the replay.
+            !(scene["status"] == "succeeded"
+                && scene["summaryMethod"] == "extractive"
+                && ["request", "summary"].into_iter().all(|key| {
+                    scene[key].as_str().is_some_and(|excerpt| {
+                        !excerpt.is_empty() && replayed_history.contains(excerpt)
+                    })
+                }))
+        });
+        let prefix = RECALL_HEADER;
         let suffix = "</lumo-memory-data>\n";
         let overhead = tokens(prefix) + tokens(suffix);
         let available = settings.recall_budget.saturating_sub(overhead);

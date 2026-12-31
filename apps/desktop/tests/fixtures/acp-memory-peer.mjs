@@ -50,7 +50,9 @@ async function run(params) {
     .filter((block) => block.type === "text")
     .map((block) => block.text)
     .join("\n");
-  const sourceRunId = prompt.match(/sourceRunId=([^；\s]+)/)?.[1];
+  const sourceRunId = prompt.match(
+    /<lumo-memory-source>sourceRunId=([^<\s]+)<\/lumo-memory-source>/,
+  )?.[1];
   assert.ok(sourceRunId, "current source identity missing from actual Agent input");
   const connection = connect(sessions.get(params.sessionId));
   try {
@@ -72,20 +74,27 @@ async function run(params) {
     const loaded = await tool("tools_load", { module: "memory" });
     assert.ok(loaded.tools.some((t) => t.name === "memory_summarize"));
     const call = (name, args) =>
-      tool("tools_call", { module: "memory", tool: name, arguments: args });
+      tool(name === "memory_search" || name === "memory_read" ? "tools_read" : "tools_call", {
+        module: "memory",
+        tool: name,
+        arguments: args,
+      });
     let output;
-    if (prompt.includes("FOLLOWUP_MEMORY_PROBE")) {
-      // The new session has no previous conversation: both arrive through recall.
+    if (prompt.includes("FOLLOWUP_MEMORY_PROBE") || prompt.includes("SAME_SESSION_PROBE")) {
+      // Only preferences travel automatically to another conversation.
       const memory = prompt.split("<lumo-memory-data>")[1]?.split("</lumo-memory-data>")[0] || "";
       assert.ok(memory.includes("中文"), "preference absent from provider prompt");
-      assert.ok(memory.includes("TTL"), "consolidated experience absent from provider prompt");
+      const sameSession = prompt.includes("SAME_SESSION_PROBE");
+      assert.equal(memory.includes("TTL"), sameSession, "unexpected scene recall scope");
       const results = await call("memory_search", { query: "Redis 缓存" });
       const scene = results.scenes.find((s) => s.summary.includes("TTL"));
       assert.ok(scene, "experience not searchable");
       const original = await call("memory_read", { id: scene.id });
+      assert.equal(original.source.sessionId, "session");
       assert.ok(original.source.summary.includes("TTL"));
-      output =
-        "MEMORY_APPLIED：按已召回的中文偏好回答；Redis 登录应刷新 TTL，移动端还需核验。SOURCE_READ_OK";
+      output = sameSession
+        ? "SAME_SESSION_RECALL_OK"
+        : "MEMORY_APPLIED：按已召回的中文偏好回答；Redis 登录应刷新 TTL，移动端还需核验。SOURCE_READ_OK";
     } else {
       const stored = await call("memory_remember", {
         sourceRunId,

@@ -35,6 +35,43 @@
   overflow-wrap: anywhere;
 }
 
+.team-attention {
+  flex-basis: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+
+  ul {
+    list-style: none;
+    margin: 4px 0 0;
+    padding: 0;
+    max-height: min(22vh, 144px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 0;
+  }
+  li + li {
+    border-top: 1px solid var(--border);
+  }
+  li > span {
+    display: grid;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  small {
+    color: var(--muted);
+  }
+}
+
 .team-preparation {
   display: flex;
   align-items: flex-start;

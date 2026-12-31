@@ -1173,21 +1173,15 @@ async fn launch_agent(
         let memory_request = request.clone();
         let result = tauri::async_runtime::spawn_blocking(move || {
             let mut next = memory_request;
-            let lumo_context = snapshot["sessions"].as_array().into_iter().flatten()
-                .any(|s|s["id"]==next.session_id && task_inbox::concierge::is_lumo_turn(s))
-                .then(||task_inbox::concierge::task_page(&host,&next.session_id,0,20)).transpose()?.filter(|v|v["total"].as_u64().unwrap_or(0)>0);
             host_queue_runtime::refresh_title_request(&mut next, &snapshot);
             let memory = memory::prepare_with_host(file.parent().ok_or("应用目录不存在")?, &host, &mut next, snapshot);
-            Ok::<_, String>((next.request_title, memory.map(|()| next), lumo_context))
+            Ok::<_, String>((next.request_title, memory.map(|()| next)))
         })
         .await;
-        app.state::<diagnostics::Diagnostics>().outcome("memory_prepare", started, matches!(&result, Ok(Ok((_, Ok(_), _)))));
-        if let Ok(Ok((title, prepared, lumo_context))) = result {
+        app.state::<diagnostics::Diagnostics>().outcome("memory_prepare", started, matches!(&result, Ok(Ok((_, Ok(_))))));
+        if let Ok(Ok((title, prepared))) = result {
             request = prepared.unwrap_or(request);
             request.request_title = title;
-            if let Some(tasks) = lumo_context {
-                request.prompt.push_str(&format!("\n\n[Lumo 已派发任务，宿主状态参考] {tasks}\n使用 concierge 模块 lumo_task 读取具体结果或翻页；已有任务不要重复派发。"));
-            }
         }
     }
     if let Some(context) = team_collaboration::execution_context(&app, &request.session_id).await? {
@@ -2737,6 +2731,7 @@ pub fn run() {
     };
     let home = user_home::directory().expect("Lumo 无法读取用户目录");
     let destination = headless_host::data_root(&home, &context.config().identifier);
+    diagnostics::install_panic_hook(&destination);
     // Acquire the same lease before opening a window, starting a virtual
     // display, or performing startup recovery.
     let lease = if headless {

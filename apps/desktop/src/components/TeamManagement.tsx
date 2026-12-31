@@ -65,7 +65,7 @@ function roleName(role: CollaborationRole) {
 
 export function TeamManagementPage({ scopes }: { scopes: string[] }) {
   const preferredScope = useComputerWorkspace((state) => state.scopes.teams);
-  const scope = scopes.includes(preferredScope) ? preferredScope : scopes[0];
+  const scope = scopes.includes(preferredScope) ? preferredScope : "local";
   const deviceId = teamComputer(scope);
   return (
     <TeamComputer.Provider value={deviceId}>
@@ -176,7 +176,10 @@ function TeamManagementWorkspace({
   function openBoard(taskId?: string) {
     if (team) openChatTask(team.id, taskId, deviceId);
   }
-  const problem = loadError || remoteError || snapshot.error;
+  // Older connected computers report peer availability in the sync error field.
+  const legacyPeerOffline = snapshot.error === "有团队节点暂不可达，连接恢复后会同步";
+  const peerOffline = !!team && (snapshot.offlineTeamIds?.includes(team.id) || legacyPeerOffline);
+  const problem = loadError || remoteError || (legacyPeerOffline ? undefined : snapshot.error);
 
   return (
     <main className="team-management-page" aria-label={t("团队管理", "Team management")}>
@@ -202,8 +205,17 @@ function TeamManagementWorkspace({
                   <span className="badge">Beta</span>
                 </div>
                 <div className="team-management-meta">
-                  <span className="team-management-connection" data-connected={snapshot.connected}>
-                    {snapshot.connected ? t("已连接", "Connected") : t("连接中断", "Disconnected")}
+                  <span
+                    className="team-management-connection"
+                    data-connected={snapshot.connected && !peerOffline}
+                    data-peer-offline={peerOffline || undefined}
+                    role="status"
+                  >
+                    {peerOffline
+                      ? t("成员离线", "Member offline")
+                      : snapshot.connected
+                        ? t("已连接", "Connected")
+                        : t("连接中断", "Disconnected")}
                   </span>
                   {role && <span>{roleName(role)}</span>}
                   <Button
@@ -304,6 +316,7 @@ function TeamManagementWorkspace({
               <TeamManagementTasks
                 key={team.id}
                 team={team}
+                snapshot={snapshot}
                 tasks={tasks}
                 group={group}
                 onClearGroup={() => setGroup(undefined)}

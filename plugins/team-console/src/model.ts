@@ -4,7 +4,17 @@ export function consoleView(snapshot, clock = Date.now()) {
   const tasks = snapshot?.run?.tasks || [],
     messages = snapshot?.messages || [],
     latest = new Map<any, any>();
-  for (const m of messages) if (m.taskId) latest.set(m.taskId, m);
+  const currentAttempts = new Map<string, string>();
+  for (const attempt of array(snapshot?.attempts))
+    currentAttempts.set(key(attempt.taskId), key(attempt.id));
+  for (const task of tasks)
+    if (task.attemptId) currentAttempts.set(key(task.id), key(task.attemptId));
+  for (const message of messages) {
+    if (!message.taskId) continue;
+    const current = currentAttempts.get(key(message.taskId));
+    if (current && message.attemptId && key(message.attemptId) !== current) continue;
+    latest.set(message.taskId, message);
+  }
   const times = timingFor(snapshot || {}, clock),
     summary = pipelineSummary(snapshot || {}, times, clock);
   const alerts = tasks.flatMap((t) => {
@@ -159,6 +169,9 @@ export function workspaceView(snapshot: any, clock = Date.now()) {
   const safe = snapshot || { roles: [], messages: [], run: null };
   const base = consoleView(safe, clock);
   const attempts = array(safe.attempts);
+  const actionRequests = array(safe.actionRequests).filter(
+    (request) => request.id && (request.status == null || request.status === "pending"),
+  );
   const manifestFiles = array(safe.manifests).flatMap((manifest) =>
     array(manifest.files).map((file) => ({
       ...file,
@@ -192,10 +205,19 @@ export function workspaceView(snapshot: any, clock = Date.now()) {
         ),
         artifacts: manifestFiles.filter((artifact) => key(artifact.attemptId) === key(attempt.id)),
       }));
-    const attempt = history.find((item) => key(item.id) === key(task.attemptId)) || history.at(-1);
+    const attempt = task.attemptId
+      ? history.find((item) => key(item.id) === key(task.attemptId))
+      : history.at(-1);
     const deviceId = key(attempt?.deviceId || task.deviceId) || "local";
     const device = deviceById.get(deviceId);
+    const currentAttemptId = key(task.attemptId || attempt?.id);
     const message = base.latest.get(task.id);
+    const decision = actionRequests.find(
+      (request) =>
+        key(request.taskId) === key(task.id) &&
+        key(request.attemptId) === (currentAttemptId || key(message?.attemptId)) &&
+        (request.kind === "question" || request.kind === "permission"),
+    );
     const taskArtifacts = array(safe.run?.artifacts).filter(
       (artifact) => key(artifact.taskId) === key(task.id),
     );
@@ -222,6 +244,7 @@ export function workspaceView(snapshot: any, clock = Date.now()) {
       attempt,
       attempts: history,
       message,
+      decision: decision?.kind,
       timing: base.times.get(task.id),
       artifacts: manifests.length ? manifests : taskArtifacts,
       resources: array(safe.resources).filter(
@@ -271,20 +294,42 @@ export function workspaceView(snapshot: any, clock = Date.now()) {
     ...device,
     tasks: activeTasks.filter((task) => task.deviceId === device.id),
   }));
-  const requests = array(safe.actionRequests).filter(
-    (request) =>
-      !["resolved", "dismissed", "completed", "cancelled", "expired"].includes(request.status),
-  );
+  const requests = new Map<string, any>();
+  for (const request of actionRequests) {
+    const task = taskById.get(key(request.taskId));
+    const attempt = task?.attempts.find((item) => key(item.id) === key(request.attemptId));
+    const message = base.messages.find((item) => key(item.id) === key(request.messageId));
+    const deviceId = request.deviceId || attempt?.deviceId || task?.deviceId;
+    requests.set(key(request.id), {
+      ...request,
+      taskTitle: request.taskTitle || task?.title,
+      roleName:
+        request.roleName ||
+        roleById.get(key(request.roleId || message?.roleId || attempt?.roleId))?.name ||
+        task?.roleName,
+      deviceName:
+        computerName(key(deviceId), request.deviceName) ||
+        deviceById.get(key(deviceId))?.name ||
+        attempt?.deviceName ||
+        (deviceId === task?.deviceId ? task?.deviceName : undefined),
+    });
+  }
   // v2 contains approval state but no write capability. Keep it visible and
   // navigable without manufacturing an approval decision or a new request.
-  if (!safe.actionRequests) {
-    for (const task of tasks.filter((task) => task.message?.status === "approval")) {
-      requests.push({
-        id: "approval:" + task.message.id,
+  if (!Array.isArray(safe.actionRequests)) {
+    for (const task of activeTasks) {
+      if (["completed", "error", "cancelled", "stopped"].includes(task.status)) continue;
+      if (task.message?.status !== "approval" || !task.message.id) continue;
+      const id = `approval:${task.message.id}`;
+      requests.set(id, {
+        id,
         kind: "approval",
         title: uiText("需要审批", "Approval needed"),
-        detail: task.title,
+        taskTitle: task.title,
         taskId: task.id,
+        attemptId: task.message.attemptId,
+        roleName: task.roleName,
+        deviceName: task.deviceName,
       });
     }
   }
@@ -327,9 +372,13 @@ export function workspaceView(snapshot: any, clock = Date.now()) {
     roleById,
     roleGroups,
     deviceGroups,
-    requests,
+    requests: [...requests.values()].filter((request) =>
+      ["approval", "permission", "question", "confirmation"].includes(request.kind),
+    ),
+    recoveryRequests: [...requests.values()].filter((request) => request.kind === "reconcile"),
     handoffs,
     capabilities: new Set<string>(array(safe.capabilities?.actions)),
+    exactExecutionNavigation: safe.capabilities?.exactExecutionNavigation === true,
     completed: activeTasks.filter((task) => task.status === "completed").length,
     running: activeTasks.filter((task) =>
       ["running", "retrying", "model_wait", "tool_wait", "checkpoint"].includes(task.state),
@@ -391,13 +440,17 @@ export function taskPresentation(task: any, run?: any) {
   if (task.message?.status === "approval" || status === "approval")
     return {
       state: "approval",
-      label: uiText("等待审批", "Awaiting approval"),
+      label:
+        task.decision === "question"
+          ? uiText("等待回答", "Awaiting an answer")
+          : task.decision === "permission"
+            ? uiText("等待授权", "Awaiting permission")
+            : uiText("等待审批", "Awaiting approval"),
       detail:
         task.waitingReason ||
-        uiText(
-          "需要处理对应执行中的权限请求。",
-          "Review the permission request in the associated execution.",
-        ),
+        (task.decision === "question"
+          ? uiText("请在原执行中回答。", "Answer the question in the original execution.")
+          : uiText("请在原执行中处理请求。", "Respond to the request in the original execution.")),
     };
   const health = task.message?.health;
   if (task.status === "running" && taskStatusLabels[health?.state])

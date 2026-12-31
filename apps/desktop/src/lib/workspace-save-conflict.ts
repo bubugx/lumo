@@ -2,6 +2,8 @@ import type { ScheduledTask, Session, Snapshot } from "./types";
 import { pendingBlockPages } from "./snapshot-pages";
 import { sessionResult } from "./sessions";
 
+export type HostSessionCreation = { revision: number; session: Session; cliReplay?: boolean };
+
 export function workspaceSaveConflict(message: string) {
   if (message.includes("会话列表尚未同步宿主变更")) return "host";
   if (
@@ -62,7 +64,56 @@ function mergeFields<T extends object>(base: T, current: T, disk: T): T | undefi
   return merged;
 }
 
+function mergeMessages(
+  base: Session["messages"],
+  current: Session["messages"],
+  disk: Session["messages"],
+) {
+  if (sameValue(disk, base) || sameValue(disk, current)) return current;
+  if (sameValue(current, base)) return disk;
+  const merged = mergeRecords(base, current, disk);
+  if (!merged) return;
+  // A queued reply can arrive after the following question. Keep its source turn.
+  const owners = new Map<string, string>();
+  for (const rows of [current, disk]) {
+    let question = "";
+    for (const row of rows) {
+      if (row.role === "user") question = row.id;
+      else {
+        if (owners.has(row.id) && owners.get(row.id) !== question) return;
+        owners.set(row.id, question);
+      }
+    }
+  }
+  const chronological = (rows: Session["messages"]) =>
+    rows.every((row, index) => !index || rows[index - 1].time <= row.time);
+  const inOrder = chronological(current) && chronological(disk);
+  if (inOrder) merged.sort((a, b) => a.time - b.time);
+  const turns = new Map<string, Session["messages"]>([["", []]]);
+  for (const row of merged) {
+    if (row.role === "user") turns.set(row.id, [row]);
+    else {
+      const turn = turns.get(owners.get(row.id)!);
+      if (!turn) return;
+      turn.push(row);
+    }
+  }
+  // An earlier queued reply can break timestamp order within the history
+  // without changing the order of the questions themselves.
+  const ordered = [...turns.values()];
+  if (
+    !inOrder &&
+    [current, disk].every((rows) => chronological(rows.filter((row) => row.role === "user")))
+  ) {
+    const prefix = ordered.shift()!;
+    ordered.sort(([a], [b]) => a.time - b.time);
+    ordered.unshift(prefix);
+  }
+  return ordered.flat();
+}
+
 function mergeSession(base: Session, current: Session, disk: Session): Session | undefined {
+  if (current.created !== base.created || disk.created !== base.created) return;
   const nativeContext = (session: Session) => [
     session.agentId,
     session.profileId,
@@ -83,14 +134,21 @@ function mergeSession(base: Session, current: Session, disk: Session): Session |
     local = nativeContext(current),
     remote = nativeContext(disk);
   if (!sameValue(local, before) && !sameValue(remote, before) && !sameValue(local, remote)) return;
+
+  // Preserve both sets of messages when native and renderer changes touch
+  // different rows. An edit to the same message must still have a common base.
+  const messages = mergeMessages(base.messages, current.messages, disk.messages);
+  if (!messages) return;
+
   // Compare the other fields independently of the read acknowledgement. A
   // new result must never inherit a stale acknowledgement from another writer.
   const merged = mergeFields(
     base,
-    { ...current, viewedResultId: base.viewedResultId },
-    { ...disk, viewedResultId: base.viewedResultId },
+    { ...current, messages: base.messages, viewedResultId: base.viewedResultId },
+    { ...disk, messages: base.messages, viewedResultId: base.viewedResultId },
   );
   if (!merged) return;
+  merged.messages = messages;
   const resultId = sessionResult(merged)?.id;
   merged.viewedResultId =
     resultId && [current.viewedResultId, disk.viewedResultId].includes(resultId)
@@ -136,21 +194,22 @@ function mergeRecords<T extends { id: string }>(
   disk: T[],
   reconcile?: (base: T, current: T, disk: T) => T | undefined,
   restoreMissing = false,
-  sameCreation?: (edited: T, disk: T) => boolean,
+  created?: ReadonlyMap<string, T>,
 ) {
   const original = new Map(base.map((row) => [row.id, row]));
   const local = new Map(current.map((row) => [row.id, row]));
   const remote = new Map(disk.map((row) => [row.id, row]));
+  if (original.size !== base.length || local.size !== current.length || remote.size !== disk.length)
+    return;
   const merged = new Map(local);
-  for (const id of new Set([...original.keys(), ...remote.keys()])) {
-    const before = original.get(id);
+  for (const id of new Set([...original.keys(), ...remote.keys(), ...(created?.keys() ?? [])])) {
+    const before = original.get(id) ?? created?.get(id);
     const next = remote.get(id);
     const edited = local.get(id);
     if (sameValue(next, before) || sameValue(next, edited)) continue;
-    if (!before && edited && next && sameCreation?.(edited, next)) continue;
     if (!sameValue(edited, before)) {
       const combined =
-        restoreMissing && before && !edited && next
+        restoreMissing && original.has(id) && !edited && next
           ? next
           : before && edited && next && reconcile?.(before, edited, next);
       if (!combined) return undefined;
@@ -187,16 +246,65 @@ export function mergeWorkspaceSave(
   current: Snapshot,
   disk: Snapshot,
   recoverHost = false,
-  creations?: ReadonlyMap<string, { session: Session; revision: number }>,
+  hostCreations?: ReadonlyMap<string, HostSessionCreation>,
 ): Partial<Snapshot> | undefined {
+  const baseRevision = base.hostSessionRevision ?? 0;
+  const currentRevision = current.hostSessionRevision ?? 0;
+  const diskRevision = disk.hostSessionRevision ?? 0;
+  const diskBehind = diskRevision < currentRevision;
   // The live projection must consume host events before adopting a newer cursor.
   if (
-    (disk.hostSessionRevision || 0) < (current.hostSessionRevision || 0) ||
-    (!recoverHost &&
-      ((disk.hostSessionRevision || 0) !== (current.hostSessionRevision || 0) ||
-        (disk.hostEventCursor || 0) > (current.hostEventCursor || 0)))
+    diskRevision < baseRevision ||
+    (recoverHost
+      ? diskBehind
+      : diskRevision > currentRevision ||
+        (disk.hostEventCursor || 0) > (current.hostEventCursor || 0))
   )
     return;
+
+  let creations: Map<string, Session> | undefined;
+  if (diskBehind || (hostCreations?.size && baseRevision < currentRevision)) {
+    const original = new Set(base.sessions.map((row) => row.id));
+    const local = new Map(current.sessions.map((row) => [row.id, row]));
+    const remote = new Map(disk.sessions.map((row) => [row.id, row]));
+    for (const [id, { revision, session, cliReplay }] of hostCreations ?? []) {
+      if (
+        revision <= baseRevision ||
+        revision > currentRevision ||
+        revision > diskRevision ||
+        original.has(id)
+      )
+        continue;
+      // Both projections consumed this creation, which supplies the missing
+      // row-level base. The same ID can be reused by a later creation.
+      const edited = local.get(id),
+        next = remote.get(id);
+      if (cliReplay && edited && next && !sameValue(edited, next)) {
+        // A replayed CLI creation can share its ID with a competing write.
+        // Confirm the persisted creation and its original messages first.
+        if (
+          recoverHost ||
+          !Number.isSafeInteger(next.created) ||
+          !sameValue(session, next) ||
+          !next.messages.every((message, index) => sameValue(message, edited.messages[index]))
+        )
+          return;
+      }
+      if (
+        (edited && edited.created !== session.created) ||
+        (next && next.created !== session.created)
+      )
+        continue;
+      (creations ??= new Map()).set(id, session);
+    }
+    // An older disk projection can still contain a row created and deleted
+    // after the last save. Require the creation record to resolve that race.
+    if (
+      diskBehind &&
+      disk.sessions.some(({ id }) => !original.has(id) && !local.has(id) && !creations?.has(id))
+    )
+      return;
+  }
 
   const patch: Partial<Snapshot> = recoverHost
     ? {
@@ -212,10 +320,12 @@ export function mergeWorkspaceSave(
       key === "hostSessionRevision"
     )
       continue;
-    if (sameValue(disk[key], base[key]) || sameValue(disk[key], current[key])) continue;
-    if (sameValue(current[key], base[key])) {
-      Object.assign(patch, { [key]: disk[key] });
-      continue;
+    if (key !== "sessions" || !creations) {
+      if (sameValue(disk[key], base[key]) || sameValue(disk[key], current[key])) continue;
+      if (sameValue(current[key], base[key])) {
+        Object.assign(patch, { [key]: disk[key] });
+        continue;
+      }
     }
     if (key === "sessions" || key === "schedules") {
       // Concurrent work in separate conversations or plans can be retained independently.
@@ -227,23 +337,7 @@ export function mergeWorkspaceSave(
               disk.sessions,
               mergeSession,
               recoverHost,
-              (edited, remote) => {
-                // The Host may persist the CLI creation while live replay already has output.
-                // The ID alone cannot distinguish that from a conflicting independent insert.
-                const created = creations?.get(remote.id);
-                return (
-                  !recoverHost &&
-                  !!created &&
-                  created.revision > (base.hostSessionRevision || 0) &&
-                  created.revision <= (disk.hostSessionRevision || 0) &&
-                  Number.isSafeInteger(remote.created) &&
-                  edited.created === remote.created &&
-                  remote.messages.every((message, index) =>
-                    sameValue(message, edited.messages[index]),
-                  ) &&
-                  sameValue(created.session, remote)
-                );
-              },
+              creations,
             )
           : mergeRecords(
               base.schedules || [],
@@ -252,7 +346,7 @@ export function mergeWorkspaceSave(
               mergeSchedule,
             );
       if (!rows) return;
-      Object.assign(patch, { [key]: rows });
+      if (!sameValue(rows, current[key])) Object.assign(patch, { [key]: rows });
       continue;
     }
     // Do not discard either change when both writers edited the same field.

@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
-import { Text, View } from "react-native";
+import { Platform, Text, View } from "react-native";
 import { Pressable } from "./MobileControls";
 import Ionicons from "./MobileIcon";
 import { useMobileStyles } from "./mobile-styles";
@@ -33,11 +33,13 @@ export function MobileHeaderButton({ icon, label, onPress, disabled, expanded }:
 
 export function MobilePageHeader({
   title,
+  titleId,
   leading,
   subtitle,
   actions,
 }: {
   title: string;
+  titleId?: string;
   leading: HeaderAction;
   subtitle?: ReactNode;
   actions?: ReactNode;
@@ -47,7 +49,13 @@ export function MobilePageHeader({
     <View testID="mobile-page-header" style={styles.header}>
       <MobileHeaderButton {...leading} />
       <View style={styles.headerContext}>
-        <Text accessibilityRole="header" numberOfLines={1} style={styles.chatTitle}>
+        <Text
+          nativeID={titleId}
+          accessibilityRole="header"
+          numberOfLines={1}
+          {...(Platform.OS === "web" && titleId && { tabIndex: -1 as const })}
+          style={styles.chatTitle}
+        >
           {title}
         </Text>
         {subtitle}

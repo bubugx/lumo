@@ -142,8 +142,7 @@ pub(crate) async fn dispatch(app: &Host, request: Value) -> Result<Value, String
                 .flat_map(|message| message["attachments"].as_array().into_iter().flatten())
                 .find(|attachment| attachment["id"] == id)
                 .ok_or("此附件不属于当前会话")?;
-            let path =
-                file_preview::scoped_attachment_path(file, &snapshot, &session_id, id, attachment)?;
+            let path = file_preview::imported_attachment_path(file, &snapshot, id, attachment)?;
             return file_preview::binary_page(&path, position, 192 * 1024);
         }
         let cwd = directory(file, &snapshot, &session)?;

@@ -255,6 +255,23 @@ test("board moves accept offers and route execution through the assignee's local
   ).toBeUndefined();
 });
 
+test("a reassignment to the same member cannot move the old execution", () => {
+  const task = { ...teamTask, stage: "ready", revision: 7, assignmentRevision: 6 } as const;
+  const stale = { ...snapshot, tasks: [task] };
+  const old = { ...local, stage: "ready" } as const;
+  expect(teamTaskInbox([old], stale, true).rows.map(({ id }) => id)).toEqual(["shared:shared"]);
+  expect(teamTaskBoardMove({ task }, stale, "running")).toBeUndefined();
+  expect(teamTaskBoardMove({ task, execution: old }, stale, "review")).toBeUndefined();
+
+  const current = {
+    ...stale,
+    bindings: [{ ...snapshot.bindings[0], localId: "new", assignmentRevision: 6 }],
+  };
+  expect(teamTaskBoardMove({ task, execution: old }, current, "running")).toBeUndefined();
+  const execution = { ...old, id: computerObjectId("host", "new") };
+  expect(teamTaskBoardMove({ task, execution }, current, "running")).toBe("execute");
+});
+
 test("board delivery and review keep the team's blockers, participants and approval steps", () => {
   const submitted: CollaborationTask = {
     ...teamTask,

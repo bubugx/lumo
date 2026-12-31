@@ -197,6 +197,7 @@ fn lumo_keeps_a_bounded_visible_window_and_complete_audit_history() {
 fn lumo_routes_project_implementation_before_native_file_tools_for_both_entry_points() {
     for standalone in [true, false] {
         let mut input = input();
+        input.configuration["lumoSettings"] = json!({"instructions":"PREF_USER_WORK_STYLE"});
         if standalone {
             input.session["kind"] = json!("lumo");
             input.session["workspaceId"] = json!("");
@@ -206,7 +207,10 @@ fn lumo_routes_project_implementation_before_native_file_tools_for_both_entry_po
         let plan = prepare(input).unwrap();
         assert!(plan.request.instructions.contains("先用 lumo_dispatch kind=task"));
         assert!(plan.request.instructions.contains("项目文件的检查、修改及命令执行交给执行会话"));
-        assert!(plan.request.prompt.ends_with(crate::task_inbox::concierge::ROUTING_REMINDER));
+        assert!(plan.request.instructions.contains("lumo_task 核对已有工作"));
+        assert_eq!(plan.request.instructions.matches("PREF_USER_WORK_STYLE").count(), 1);
+        assert!(!plan.request.prompt.contains("lumo_dispatch"));
+        assert!(!plan.request.prompt.contains("[Lumo 管家执行边界]"));
         assert!(!plan.request.instructions.contains("按任务需要在各目录中分析、修改和运行命令"));
         assert!(!plan.request.instructions.contains("一次性的项目问题在当前会话直接完成"));
     }
@@ -214,7 +218,8 @@ fn lumo_routes_project_implementation_before_native_file_tools_for_both_entry_po
     child.session["lumoDelegation"] = json!({"parentSessionId":"manager","kind":"task"});
     child.session["messages"].as_array_mut().unwrap().last_mut().unwrap()["mentionIds"] = json!(["lumo:guide"]);
     let plan = prepare(child).unwrap();
-    assert!(!plan.request.prompt.contains(crate::task_inbox::concierge::ROUTING_REMINDER));
+    assert!(!plan.request.instructions.contains("你是 Lumo 管家"));
+    assert!(!plan.request.prompt.contains("[Lumo 管家执行边界]"));
     assert_ne!(plan.assistant["lumoContext"], true);
 }
 
@@ -460,10 +465,15 @@ fn empty_resume_and_legacy_null_permission_keep_cold_context() {
     let mut input = input();
     input.session["nativeIds"] = json!({"codex//":""});
     input.session["permissionMode"] = Value::Null;
+    input.session["messages"].as_array_mut().unwrap().insert(0, json!({
+        "id":"prior","role":"assistant","name":"Codex","status":"completed",
+        "blocks":[{"id":"prior-text","type":"text","text":"保留上一轮执行结果"}]
+    }));
     let plan = prepare(input).unwrap();
     assert!(plan.request.resume_id.is_none());
     assert_eq!(plan.request.permission_mode, PermissionMode::Auto);
-    assert!(plan.request.prompt.starts_with("对话上下文："));
+    assert!(plan.request.prompt.contains("保留上一轮执行结果"));
+    assert!(plan.request.prompt.contains(&plan.resume_prompt));
 }
 
 fn mixed_role_history() -> SingleTurnPreparation {
@@ -584,11 +594,18 @@ fn truncation_respects_utf16_budget_without_broken_unicode() {
     assert_eq!(tail("abc😀def", 5), "😀def");
     assert_eq!(tail("abc😀def", 4), "def");
     let mut input = input();
-    input.session["messages"][0]["blocks"][0]["text"] = json!("😀".repeat(16_001));
+    let request = "😀".repeat(16_001);
+    input.session["messages"][0]["blocks"][0]["text"] = json!(request);
+    assert_eq!(prepare(input.clone()).unwrap().request.prompt, request);
+    input.session["messages"].as_array_mut().unwrap().insert(0, json!({
+        "id":"prior","role":"assistant","name":"Codex","status":"completed",
+        "blocks":[{"id":"prior-text","type":"text","text":"上一轮执行结果"}]
+    }));
     let plan = prepare(input).unwrap();
     assert!(!plan.request.prompt.contains('\u{fffd}'));
-    assert!(plan.request.prompt.contains(&"😀".repeat(16_001)), "the current request must remain complete even beyond the history budget");
+    assert!(plan.request.prompt.ends_with(&request), "the current request must remain complete even beyond the history budget");
     assert!(plan.request.prompt.contains("本次用户请求（完整）"));
+    assert!(plan.request.prompt.contains("上一轮执行结果"));
 }
 
 #[test]

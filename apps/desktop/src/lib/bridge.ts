@@ -32,10 +32,11 @@ const frequentCommands = new Set([
 export async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (desktop) {
     const started = performance.now();
+    let workspaceRead = false;
     try {
       const value =
         command === "load_state"
-          ? await loadWorkspaceWithBase<T>(args)
+          ? await loadWorkspaceWithBase<T>(args, () => (workspaceRead = true))
           : command === "archive_transcript_message"
             ? await invoke<T>(command, await encodeSnapshot(args?.message))
             : command === "save_state"
@@ -55,7 +56,11 @@ export async function call<T>(command: string, args?: Record<string, unknown>): 
       return value as T;
     } catch (error) {
       if (command !== "client_log")
-        diagnostic("native_error", command, performance.now() - started);
+        diagnostic(
+          "native_error",
+          workspaceRead ? "workspace_reconcile" : command,
+          performance.now() - started,
+        );
       throw error;
     }
   }
@@ -100,10 +105,14 @@ function loadWorkspaceSnapshot<T>(args?: Record<string, unknown>): Promise<T> {
   }).then(decodeWorkspaceSnapshot<T>);
 }
 
-function loadWorkspaceWithBase<T>(args?: Record<string, unknown>) {
+function loadWorkspaceWithBase<T>(args: Record<string, unknown> | undefined, onRead: () => void) {
   const { reconcile, ...request } = args || {};
   return workspaceTransfer.load(
-    () => loadWorkspaceSnapshot<T>(request),
+    async () => {
+      const value = await loadWorkspaceSnapshot<T>(request);
+      onRead();
+      return value;
+    },
     typeof reconcile === "function" ? (reconcile as (value: T) => void) : undefined,
   );
 }

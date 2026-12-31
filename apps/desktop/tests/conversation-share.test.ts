@@ -8,11 +8,13 @@ import {
   shareMaskToken,
   type ShareCall,
   type ShareHistory,
+  type ShareRecord,
 } from "@lumo/protocol/conversation-share";
 import {
   shareMasksInSelection,
   shareSelectionInSource,
   useShareDraft,
+  useShareManager,
   type ShareDraftTarget,
 } from "@lumo/ui/conversation-share";
 import { ShareSelection } from "@lumo/ui/share-selection";
@@ -36,6 +38,86 @@ test("a repeated label next to an automatically redacted address stays at its se
     }),
   ).toEqual({ start: 0, end: 2 });
 });
+
+test("reopening share management keeps the cached list and ignores a read overtaken by deletion", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const share: ShareRecord = {
+    id: "example",
+    title: "Shared notes",
+    url: "https://example.test/share/example",
+    createdAt: 1,
+    expiresAt: 2,
+    closed: false,
+    messages: 1,
+  };
+  let completeRead!: (result: { shares: ShareRecord[] }) => void;
+  const backgroundRead = new Promise<{ shares: ShareRecord[] }>((resolve) => {
+    completeRead = resolve;
+  });
+  const call = vi
+    .fn<ShareCall>()
+    .mockResolvedValueOnce({ shares: [share] })
+    .mockReturnValueOnce(backgroundRead)
+    .mockResolvedValueOnce(undefined);
+  let list!: ReturnType<typeof useShareManager>;
+  function Manager({ active }: { active: boolean }) {
+    list = useShareManager(call, active);
+    return null;
+  }
+  const render = (active: boolean) =>
+    act(async () => root.render(createElement(Manager, { active })));
+  try {
+    await render(false);
+    expect(call).not.toHaveBeenCalled();
+    await render(true);
+    await render(false);
+    await render(true);
+    expect(call.mock.calls).toEqual([["share_list"], ["share_list"]]);
+    expect(list.shares).toEqual([share]);
+    expect(list.working).toBe(false);
+    await act(async () => list.remove(share.id));
+    expect(call).toHaveBeenLastCalledWith("share_delete", { id: share.id });
+    await act(async () => completeRead({ shares: [share] }));
+    expect(list.shares).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+test.each([false, true])(
+  "a pending read cannot hide changes made while share management was closed (cached %s)",
+  async (cached) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const old = Promise.withResolvers<{ shares: ShareRecord[] }>();
+    const call = vi.fn<ShareCall>();
+    if (cached) call.mockResolvedValueOnce({ shares: [] });
+    call.mockReturnValueOnce(old.promise).mockResolvedValueOnce({ shares: [{ id: "new" }] });
+    function Manager({ active }: { active: boolean }) {
+      const list = useShareManager(call, active);
+      return list.shares?.map((item) => item.id).join();
+    }
+    const render = (active: boolean) =>
+      act(async () => root.render(createElement(Manager, { active })));
+    try {
+      if (cached) {
+        await render(true);
+        await render(false);
+      }
+      await render(true);
+      await render(false);
+      await render(true);
+      await act(async () => old.resolve({ shares: [] }));
+      expect(host.textContent).toBe("new");
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 async function mountDraft(call: ShareCall, target: ShareDraftTarget, host?: HTMLElement) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

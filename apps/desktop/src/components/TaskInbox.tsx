@@ -9,6 +9,11 @@ import {
 import { TeamTaskDetail, TeamTaskForm } from "./TeamCollaboration";
 import { TeamTaskDeliveryDialog } from "./TeamDelivery";
 import { TeamTaskStatus } from "./TeamTaskFlow";
+import {
+  teamAssignmentMenu,
+  TeamTaskAssignmentDialog,
+  type AssignmentAction,
+} from "./TeamTaskAssignment";
 import { PanelLoading } from "./PanelLoading";
 import {
   collaborationStageName,
@@ -82,6 +87,7 @@ import {
   type TaskInboxItem,
   inboxCollaborationTaskId,
 } from "@lumo/protocol/task-inbox";
+import { collaborationOwnsExecution } from "@lumo/protocol/team-collaboration";
 import { useHub } from "../lib/store";
 import { errorText, uid } from "../lib/bridge";
 import { compareTaskInboxOrder, inboxDraft as localInboxDraft } from "../lib/task-inbox";
@@ -286,6 +292,10 @@ function TaskInboxWorkspace({
   const [createKind, setCreateKind] = useState<"personal" | "team">("personal");
   const [creatingTeam, setCreatingTeam] = useState(false);
   const [sharingTask, setSharingTask] = useState<TaskInboxItem>();
+  const [boardAssignment, setBoardAssignment] = useState<{
+    id: string;
+    action: AssignmentAction;
+  }>();
   const [boardDelivery, setBoardDelivery] = useState<{
     taskId: string;
     action: "deliver" | "review";
@@ -313,13 +323,16 @@ function TaskInboxWorkspace({
   const currentTeamTaskId = item && (currentBinding?.taskId ?? inboxCollaborationTaskId(item));
   const currentTeamTask = teamTasks.find((task) => task.id === currentTeamTaskId);
   const sharedTask = teamTasks.find((task) => task.id === sharedId);
-  const itemUnavailable = currentTeamTaskId !== undefined && !currentTeamTask;
+  const boardAssignmentTask = teamTasks.find((task) => task.id === boardAssignment?.id);
+  const ownsExecution =
+    !!currentBinding &&
+    !!currentTeamTask &&
+    collaborationOwnsExecution(currentTeamTask, currentBinding, team.memberId);
+  const itemUnavailable = currentTeamTaskId !== undefined && !ownsExecution;
   const teamTaskListVisible = browsingTeamTasks && !item && !sharedTask;
   const mayExecute =
-    !currentBinding ||
-    (currentBinding.mode === "execution" &&
-      currentTeamTask?.assignee === team.memberId &&
-      ["clarify", "ready", "running"].includes(currentTeamTask.stage));
+    !currentTeamTaskId ||
+    (ownsExecution && ["clarify", "ready", "running"].includes(currentTeamTask.stage));
   const readOnlyRow = (entry: TaskInboxItem) =>
     isSharedTaskKey(entry.id) ||
     taskBindings.has(entry.id) ||
@@ -354,6 +367,13 @@ function TaskInboxWorkspace({
     const owner = computerReference(item?.id)?.deviceId;
     if (owner && !authorizedComputers.some((computer) => computer.id === owner)) setItem(undefined);
   }, [authorizedComputers, item?.id]);
+  useEffect(() => {
+    if (!panel && itemUnavailable) {
+      active.current++;
+      setItem(undefined);
+      setSharedId(currentTeamTask?.id ?? "");
+    }
+  }, [panel, itemUnavailable, currentTeamTask?.id]);
   const [requestedTab, setTab] = useState<DetailTab>("task"),
     [expanded, setExpanded] = useState(false);
   const tab = requestedTab === "collaboration" && !currentTeamTask ? "task" : requestedTab;
@@ -660,21 +680,30 @@ function TaskInboxWorkspace({
     const snapshot = computerTeamSnapshot(deviceId);
     const task = snapshot.tasks.find((entry) => entry.id === id && teams.has(entry.teamId));
     if (!task) return;
-    const localId =
-      task?.assignee === snapshot.memberId
-        ? snapshot.bindings.find((binding) => binding.taskId === id && binding.mode === "execution")
-            ?.localId
-        : undefined;
+    const localId = snapshot.bindings.find((binding) =>
+      collaborationOwnsExecution(task, binding, snapshot.memberId),
+    )?.localId;
     if (localId) {
       try {
         const local = await taskInbox.get(bindingKey(localId));
         if (active.current !== token) return;
+        const latest = computerTeamSnapshot(deviceId);
+        const latestTask = latest.tasks.find((entry) => entry.id === id);
+        if (
+          !latestTask ||
+          !latest.bindings.some(
+            (binding) =>
+              binding.localId === localId &&
+              collaborationOwnsExecution(latestTask, binding, latest.memberId),
+          )
+        )
+          return;
         const collaboration =
           focusFlow ||
           (task &&
             (["review", "done"].includes(task.stage) || teamTaskDeliveryPending(task, local)));
         showTask(
-          local,
+          { ...local, collaborationTaskId: id },
           collaboration ? "collaboration" : taskDetailTab(local),
           focusFlow ? id : "",
         );
@@ -952,8 +981,8 @@ function TaskInboxWorkspace({
         await sendScopedTeamCommand({ action: "accept", taskId, revision: task.revision });
         return;
       }
-      const binding = snapshot.bindings.find(
-        (entry) => entry.taskId === taskId && entry.mode === "execution",
+      const binding = snapshot.bindings.find((entry) =>
+        collaborationOwnsExecution(task, entry, snapshot.memberId),
       );
       if (!binding || stage === "review" || stage === "done") return;
       const local = await taskInbox.get(bindingKey(binding.localId));
@@ -1320,7 +1349,11 @@ function TaskInboxWorkspace({
             <span>{headerTeamName}</span>
           </span>
         )}
-        <TeamTaskStatus stage={headerTeamTask.stage} className="team-task-stage" />
+        <TeamTaskStatus
+          stage={headerTeamTask.stage}
+          assignee={headerTeamTask.assignee}
+          className="team-task-stage"
+        />
       </div>
     </div>
   );
@@ -2594,11 +2627,19 @@ function TaskInboxWorkspace({
                         ? translate("待调整", "Changes requested")
                         : execution && stage === "running" && execution.executionWaiting
                           ? taskInboxStatus(execution, translate)
-                          : collaborationStageName(stage),
+                          : collaborationStageName(stage, task.assignee),
                     assignee:
                       teams.get(task.teamId)?.members.find((member) => member.id === task.assignee)
-                        ?.name || translate("原团队成员", "Former member"),
+                        ?.name || (task.assignee ? translate("原团队成员", "Former member") : ""),
                   };
+                }}
+                sharedActions={(entry) => {
+                  const row = teamRows.get(entry.id);
+                  return row
+                    ? teamAssignmentMenu(row.task, team, (action) => {
+                        setBoardAssignment({ id: row.task.id, action });
+                      })
+                    : [];
                 }}
                 selectedId={
                   currentTeamTask && (teamId || !item || !teamRows.has(item.id))
@@ -2661,6 +2702,23 @@ function TaskInboxWorkspace({
           </div>
         </main>
         {shareModal}
+        {boardAssignment && boardAssignmentTask && (
+          <TeamTaskAssignmentDialog
+            key={boardAssignment.id + ":" + boardAssignment.action}
+            task={boardAssignmentTask}
+            snapshot={team}
+            action={boardAssignment.action}
+            onClose={() => setBoardAssignment(undefined)}
+            onComplete={() => {
+              if (
+                boardAssignment.action === "delete-task" &&
+                (boardAssignment.id === sharedId || boardAssignment.id === currentTeamTaskId)
+              ) {
+                clearTaskDetails();
+              }
+            }}
+          />
+        )}
         {boardDelivery && boardDeliveryTask && (
           <TeamTaskDeliveryDialog
             key={`${boardDelivery.taskId}:${boardDelivery.action}`}

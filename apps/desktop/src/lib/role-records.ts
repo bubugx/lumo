@@ -248,6 +248,7 @@ export function proposeAcceptedRoleMemories(
 export interface RoleWorkRecord {
   id: string;
   sessionId: string;
+  messageId?: string;
   workspaceId: string;
   title: string;
   sessionName: string;
@@ -264,22 +265,32 @@ export function roleWorkRecords(
   return sessions
     .flatMap((session) => {
       if (workspaceId && session.workspaceId !== workspaceId) return [];
-      const records: RoleWorkRecord[] = (session.teamRun?.tasks || [])
-        .filter((task) => task.roleId === roleId)
-        .map((task) => ({
-          id: `${session.id}:${session.teamRun!.id}:${task.id}`,
-          sessionId: session.id,
-          workspaceId: session.workspaceId,
-          title: task.title,
-          sessionName: session.name,
-          status: task.status,
-          reviewed:
-            session.teamRun?.status === "complete" && session.teamRun.review?.verdict === "pass",
-          createdAt:
-            session.messages.find((message) => message.id === task.messageId)?.time ||
-            session.created,
-          task,
-        }));
+      const run = session.teamRun;
+      const records: RoleWorkRecord[] = run
+        ? run.tasks
+            .filter((task) => task.roleId === roleId)
+            .map((task) => {
+              const message = session.messages.find(
+                (message) =>
+                  message.id === task.messageId &&
+                  (!message.teamRunId || message.teamRunId === run.id) &&
+                  (!message.teamTaskId || message.teamTaskId === task.id) &&
+                  (!message.roleId || message.roleId === task.roleId),
+              );
+              return {
+                id: `${session.id}:${run.id}:${task.id}`,
+                sessionId: session.id,
+                messageId: session.archivedAt ? undefined : message?.id,
+                workspaceId: session.workspaceId,
+                title: task.title,
+                sessionName: session.name,
+                status: task.status,
+                reviewed: run.status === "complete" && run.review?.verdict === "pass",
+                createdAt: message?.time ?? session.created,
+                task,
+              };
+            })
+        : [];
       const known = new Set(records.map((record) => record.id));
       const historical = new Map<string, (typeof session.messages)[number]>();
       for (const message of session.messages) {
@@ -292,6 +303,7 @@ export function roleWorkRecords(
         records.push({
           id,
           sessionId: session.id,
+          messageId: session.archivedAt ? undefined : message.id,
           workspaceId: session.workspaceId,
           title: message.teamTaskTitle || "角色执行记录",
           sessionName: session.name,

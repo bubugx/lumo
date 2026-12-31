@@ -1,16 +1,21 @@
 import { t as translate } from "../lib/i18n";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { teamActivities } from "../lib/team-activity";
 import { teamPhases } from "../lib/team-workflow";
 import { useHub } from "../lib/store";
 import { Button as UiButton } from "@lumo/ui";
-import { Check, Loader2, Workflow, Pause, Play } from "lucide-react";
+import { ArrowUpRight, Check, Loader2, Workflow, Pause, Play } from "lucide-react";
 import { teamRunLabels } from "../lib/team-workflow";
 import type { Role, Session, TeamRun } from "../lib/types";
 import { conversationTeamRun } from "../lib/team-governance";
 import "../team-status.less";
-import { openTeamConsole } from "../lib/collaboration-actions";
+import { navigateCollaboration, openTeamConsole } from "../lib/collaboration-actions";
 import { patchSession } from "../lib/store";
+import { collaborationDeviceTasks, collaborationRequests } from "../lib/collaboration-data";
+import { deviceCoordinator } from "../lib/devices";
+import { errorText } from "../lib/bridge";
+
+const deviceRuns = () => deviceCoordinator.runs;
 
 function rateLimitWait(run?: TeamRun) {
   if (!run || run.tasks.some((task) => task.status === "running")) return;
@@ -23,7 +28,11 @@ function rateLimitWait(run?: TeamRun) {
 export function TeamProgress({ session }: { session?: Session }) {
   const roles = useHub((state) => state.roles);
   const run = conversationTeamRun(session);
-  if (!session || !run) return null;
+  if (!session) return null;
+  if (!run)
+    return session.status === "approval" || session.deviceTargets?.length ? (
+      <TeamAttention session={session} roles={roles} />
+    ) : null;
   const tasks = run.tasks.filter((t) => t.status !== "superseded" && t.phase === "work");
   const running = tasks.filter((t) => t.status === "running").length;
   const completed = tasks.filter((t) => t.status === "completed").length;
@@ -115,10 +124,68 @@ export function TeamProgress({ session }: { session?: Session }) {
           {run.status === "active" ? <Pause size={14} /> : <Play size={14} />}
         </UiButton>
       )}
+      <TeamAttention session={session} roles={roles} />
       {active && !awaitingNextRun && (
         <TeamLiveStatus session={session} roles={roles} rateLimit={rateLimit} />
       )}
     </div>
+  );
+}
+
+function TeamAttention({ session, roles }: { session: Session; roles: Role[] }) {
+  const runs = useSyncExternalStore(deviceCoordinator.subscribe, deviceRuns, deviceRuns);
+  const pending = collaborationRequests(
+    session,
+    roles,
+    collaborationDeviceTasks(session, runs),
+  ).filter(
+    (request) =>
+      request.kind !== "reconcile" &&
+      (session.mode === "team" || (request.roleId && !request.roleId.startsWith("device:"))),
+  );
+  if (!pending.length) return null;
+  return (
+    <section className="team-attention" aria-label={translate("需要我处理", "Needs my attention")}>
+      <strong role="status">
+        {translate("需要我处理 · {0} 项", "Needs my attention · {0}", pending.length)}
+      </strong>
+      <ul>
+        {pending.map((request) => (
+          <li key={request.id}>
+            <span>
+              <b>{request.title}</b>
+              <small>
+                {[request.roleName, request.taskTitle, request.deviceName]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </small>
+            </span>
+            <UiButton
+              type="button"
+              className="plain team-progress-open"
+              aria-label={translate(
+                "前往处理 · {0}",
+                "Open to respond · {0}",
+                [request.title, request.roleName, request.taskTitle].filter(Boolean).join(" · "),
+              )}
+              onClick={() => {
+                const hub = useHub.getState();
+                if (hub.activeSession !== session.id) return;
+                void navigateCollaboration(hub, {
+                  action: "focus",
+                  requestId: request.id,
+                  taskId: request.taskId,
+                  attemptId: request.attemptId,
+                }).catch((error) => hub.notify(errorText(error)));
+              }}
+            >
+              {translate("前往处理", "Open to respond")}
+              <ArrowUpRight size={12} aria-hidden="true" />
+            </UiButton>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

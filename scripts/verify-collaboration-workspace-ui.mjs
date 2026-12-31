@@ -5,7 +5,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve, join, extname } from "node:path";
 import { chromium } from "playwright";
 
-const output = resolve("work/collaboration-workspace-qa");
+const output = resolve(process.env.LUMO_QA_OUTPUT || "work/collaboration-workspace-qa");
 const dist = join(output, "dist");
 await mkdir(output, { recursive: true });
 const now = Date.now();
@@ -143,10 +143,11 @@ window.__sends=[];window.__roleSaveFailure=false;window.__roleSaves=0;hub.setSta
 window.__transportCalls=[];window.__proofStopped=false;window.__resolveFailure=false;window.__holdResolve=false;window.__blockFinalize=false;
 window.__remoteManifest={id:'remote-checkpoint',taskId:'remote-child',attemptId:'remote-attempt',workcopyId:'remote-copy',inputCommit:'base-version',commit:'checkpoint-version',tree:'checkpoint-tree',files:[{path:'src/checkpoint.ts'}],succeeded:false,checkpoint:true,createdAt:Date.now()};
 window.__qa.openRecovery=()=>{const session=structuredClone(window.__qa.base);session.teamRun.collaboration.imports=[];hub.setState({sessions:[session],notice:''});deviceCoordinator.runs=[{id:'remote-run',title:'远端接续验证',created:Date.now(),aggregate:false,origin:{sessionId:session.id,userMessageId:'user',sessionName:session.name,deviceName:'本机'},tasks:[{id:'remote-task',deviceId:'linux',deviceName:'Linux-Dev-04',workspaceId:'project',agentId:'qa',instruction:'远端阶段任务',status:'error',sessionId:'remote-session',execution:{isolated:true,workflowId:'workflow-qa',taskId:'build',sourceAttemptId:'attempt-build',roleId:'dev',roleName:'开发工程师'}}]}];useCollaborationNavigation.setState({targets:{},recovery:{sessionId:session.id,taskId:'remote-task'}})};
+window.__qa.collaborationAction=args=>navigateCollaboration(hub.getState(),args);
 const nativeSnapshotFor=devices.snapshotFor.bind(devices);devices.snapshotFor=id=>id==='linux'?{status:'connected',snapshot:{sessions:[],workspaces:[],agents:[],capabilities:['device_tasks','collaboration_workcopies'],updated:Date.now()}}:nativeSnapshotFor(id);
 const nativeRequest=devices.requestToDevice.bind(devices);devices.requestToDevice=async(id,method,args={})=>{if(id!=='linux')return nativeRequest(id,method,args);window.__transportCalls.push({id,method,args});if(method==='device_task_state')return{taskId:'remote-task',sessionId:'remote-session',quiescent:window.__proofStopped,terminalState:window.__proofStopped?'cancelled':'running',receiptId:'terminal-proof'};if(method==='device_task_artifacts')return{workflowId:'remote-workflow',sessionId:'remote-session',manifests:[window.__remoteManifest]};if(method==='device_task_bundle')return{data:'fixture-bundle',nextOffset:null};throw Error('Unexpected fixture transport '+method)};
 createRoot(document.getElementById('root')).render(<App initialOnboarding={false}/>);`;
-const bridge = `export const desktop=false;export const uid=()=>crypto.randomUUID();export const errorText=e=>e.message||String(e);export const formatTime=t=>new Date(t).toLocaleTimeString('zh-CN');export const chooseDirectory=async()=>null;export const chooseFile=async()=>null;window.__calls=[];window.__vault={'assisted-registry':JSON.stringify(['assisted:00000000-0000-4000-8000-000000000001'])};window.__authorizedConfig={server:'https://fixture.invalid',room:'fixture-room',desktopToken:'fixture-token',mobileToken:'fixture-client-token',key:'fixture-key',expires:0,trusted:true,delegated:true,peerName:'手机批准的电脑 B',peerFingerprint:'B832 8044 15C0 C7D1 542E 530C 71B7 F123',approvedAt:Date.now(),revokePending:true};window.__revision=0;window.__holdPrepare=false;window.__finalizeFailure=false;export async function call(command,args={}){window.__calls.push({command,args});if(command==='host_collaboration_read'){window.__lastReadBlock=window.__blockFinalize;return {...structuredClone(window.__qa.hub.getState().sessions[0].teamRun.collaboration),summary:{canFinalize:!window.__blockFinalize,finalizeBlockedReason:window.__blockFinalize?'目标工作区存在待处理改动，暂不能合入':''}}};if(['host_collaboration_track_remote','host_collaboration_import','host_collaboration_resolve_remote'].includes(command)){if(command==='host_collaboration_resolve_remote'&&window.__holdResolve)await new Promise(r=>window.__releaseResolve=r);if(command==='host_collaboration_resolve_remote'&&window.__resolveFailure){window.__resolveFailure=false;throw Error('接续安排回执暂未返回，请保留现有安排后重试')}const current=structuredClone(window.__qa.hub.getState().sessions[0]);if(command==='host_collaboration_import'){current.teamRun.collaboration.imports.push({id:'imported-checkpoint',taskId:'build',source:{deviceId:'linux',workflowId:'remote-workflow',taskId:'remote-child',attemptId:'remote-attempt',sessionId:'remote-session',localTaskId:'build',localAttemptId:'attempt-build',deviceTaskId:'remote-task'},manifest:args.manifest,importedCommit:'checkpoint-version',createdAt:Date.now()})}return{id:current.teamRun.id,sessionId:current.id,revision:++window.__revision,status:current.status,teamRun:current.teamRun}};if(command==='import_attachment')return {id:'draft-attachment',name:args.name,path:'/tmp/lumo-workspace-qa/draft.txt',mime:'text/plain',size:20};if(command==='host_collaboration_diff')return args.offset?{text:'diff --git a/src/device.ts b/src/device.ts\\n+verified receipt\\n',nextOffset:null,version:'manifest-version',baseCommit:'base-version'}:{text:'diff --git a/src/device.ts b/src/device.ts\\n-old receipt\\n+new receipt\\n',nextOffset:80,version:'manifest-version',baseCommit:'base-version'};if(['host_collaboration_prepare_integration','host_collaboration_finalize','host_collaboration_reconcile'].includes(command)){if(command==='host_collaboration_prepare_integration'&&window.__holdPrepare)await new Promise(r=>window.__releasePrepare=r);if(command==='host_collaboration_finalize'&&window.__finalizeFailure){window.__finalizeFailure=false;throw Error('合入回执暂未返回，请核对上次合入')}const state=window.__qa.hub.getState();const session=structuredClone(state.sessions[0]);session.teamRun.collaboration.integration={id:'integration',manifestIds:['manifest-build'],baseCommit:'base-version',commit:'integration-version',tree:'integration-tree',workingDirectory:'/tmp/lumo-workspace-qa/integration',state:command==='host_collaboration_prepare_integration'?'prepared':'finalized'};return{id:session.teamRun.id,sessionId:session.id,revision:++window.__revision,status:'idle',teamRun:session.teamRun}}if(command==='desktop_device_info')return{name:'本机电脑 A'};if(command==='device_controller_storage'){if(args.action==='read')return window.__vault[args.key]??null;if(args.action==='write')window.__vault[args.key]=args.value;if(args.action==='remove')delete window.__vault[args.key];return;}if(command==='remote_credentials'){if(args.channel==='assisted:00000000-0000-4000-8000-000000000001'){if(args.clear)window.__authorizedConfig=null;else if(args.value)window.__authorizedConfig=args.value;return window.__authorizedConfig}return null;}if(command==='remote_revoke'){if(window.__revokeFailure){window.__revokeFailure=false;throw Error('fixture revoke interrupted')}return {revoked:true};}if(command==='workspace_directory')return '/tmp';if(command==='project_apps')return [];if(command==='git_changes')return {files:[],branch:''};if(command==='file_preview_access')return {editable:true};if(['read_workspace_file','read_preview_file','git_file_original'].includes(command))return '';if(command==='terminal_list')return [];if(command==='session_deliveries')return{resources:[],errors:[]};return [];}`;
+const bridge = `export const desktop=false;export const uid=()=>crypto.randomUUID();export const errorText=e=>e.message||String(e);export const formatTime=t=>new Date(t).toLocaleTimeString('zh-CN');export const chooseDirectory=async()=>null;export const chooseFile=async()=>null;window.__calls=[];window.__vault={'assisted-registry':JSON.stringify(['assisted:00000000-0000-4000-8000-000000000001'])};window.__authorizedConfig={server:'https://fixture.invalid',room:'fixture-room',desktopToken:'fixture-token',mobileToken:'fixture-client-token',key:'fixture-key',expires:0,trusted:true,delegated:true,peerName:'手机批准的电脑 B',peerFingerprint:'B832 8044 15C0 C7D1 542E 530C 71B7 F123',approvedAt:Date.now(),revokePending:false};window.__revision=0;window.__holdPrepare=false;window.__finalizeFailure=false;export async function call(command,args={}){window.__calls.push({command,args});if(command==='host_collaboration_read'){window.__lastReadBlock=window.__blockFinalize;return {...structuredClone(window.__qa.hub.getState().sessions[0].teamRun.collaboration),summary:{canFinalize:!window.__blockFinalize,finalizeBlockedReason:window.__blockFinalize?'目标工作区存在待处理改动，暂不能合入':''}}};if(['host_collaboration_track_remote','host_collaboration_import','host_collaboration_resolve_remote'].includes(command)){if(command==='host_collaboration_resolve_remote'&&window.__holdResolve)await new Promise(r=>window.__releaseResolve=r);if(command==='host_collaboration_resolve_remote'&&window.__resolveFailure){window.__resolveFailure=false;throw Error('接续安排回执暂未返回，请保留现有安排后重试')}const current=structuredClone(window.__qa.hub.getState().sessions[0]);if(command==='host_collaboration_import'){current.teamRun.collaboration.imports.push({id:'imported-checkpoint',taskId:'build',source:{deviceId:'linux',workflowId:'remote-workflow',taskId:'remote-child',attemptId:'remote-attempt',sessionId:'remote-session',localTaskId:'build',localAttemptId:'attempt-build',deviceTaskId:'remote-task'},manifest:args.manifest,importedCommit:'checkpoint-version',createdAt:Date.now()})}return{id:current.teamRun.id,sessionId:current.id,revision:++window.__revision,status:current.status,teamRun:current.teamRun}};if(command==='import_attachment')return {id:'draft-attachment',name:args.name,path:'/tmp/lumo-workspace-qa/draft.txt',mime:'text/plain',size:20};if(command==='host_collaboration_diff')return args.offset?{text:'diff --git a/src/device.ts b/src/device.ts\\n+verified receipt\\n',nextOffset:null,version:'manifest-version',baseCommit:'base-version'}:{text:'diff --git a/src/device.ts b/src/device.ts\\n-old receipt\\n+new receipt\\n',nextOffset:80,version:'manifest-version',baseCommit:'base-version'};if(['host_collaboration_prepare_integration','host_collaboration_finalize','host_collaboration_reconcile'].includes(command)){if(command==='host_collaboration_prepare_integration'&&window.__holdPrepare)await new Promise(r=>window.__releasePrepare=r);if(command==='host_collaboration_finalize'&&window.__finalizeFailure){window.__finalizeFailure=false;throw Error('合入回执暂未返回，请核对上次合入')}const state=window.__qa.hub.getState();const session=structuredClone(state.sessions[0]);session.teamRun.collaboration.integration={id:'integration',manifestIds:['manifest-build'],baseCommit:'base-version',commit:'integration-version',tree:'integration-tree',workingDirectory:'/tmp/lumo-workspace-qa/integration',state:command==='host_collaboration_prepare_integration'?'prepared':'finalized'};return{id:session.teamRun.id,sessionId:session.id,revision:++window.__revision,status:'idle',teamRun:session.teamRun}}if(command==='desktop_device_info')return{name:'本机电脑 A'};if(command==='device_controller_storage'){if(args.action==='read')return window.__vault[args.key]??null;if(args.action==='write')window.__vault[args.key]=args.value;if(args.action==='remove')delete window.__vault[args.key];return;}if(command==='remote_credentials'){if(args.channel==='assisted:00000000-0000-4000-8000-000000000001'){if(args.clear)window.__authorizedConfig=null;else if(args.value)window.__authorizedConfig=args.value;return window.__authorizedConfig}return null;}if(command==='remote_revoke'){if(window.__revokeFailure){window.__revokeFailure=false;throw Error('fixture revoke interrupted')}return {revoked:true};}if(command==='workspace_directory')return '/tmp';if(command==='project_apps')return [];if(command==='git_changes')return {files:[],branch:''};if(command==='file_preview_access')return {editable:true};if(['read_workspace_file','read_preview_file','git_file_original'].includes(command))return '';if(command==='terminal_list')return [];if(command==='session_deliveries')return{resources:[],errors:[]};return [];}`;
 await build({
   root: resolve("apps/desktop"),
   configFile: resolve("apps/desktop/vite.config.ts"),
@@ -162,7 +163,7 @@ await build({
         if (source === "@tauri-apps/api/event") return "\0workspace-events";
       },
       load(id) {
-        if (id === "\0workspace-bridge") return bridge;
+        if (id === "\0workspace-bridge") return bridge + "\nexport { call as callWithProgress };";
         if (id === "\0workspace-events")
           return "export const listen=async()=>()=>{};export const emit=async()=>{};export const emitTo=async()=>{};";
       },
@@ -195,7 +196,7 @@ const errors = [],
   checks = [];
 page.on("pageerror", (error) => errors.push(error.message));
 const button = (name) => page.getByRole("button", { name, exact: true });
-try {
+async function verifyWorkspace() {
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.locator("#message-m-build").waitFor();
   assert.equal(
@@ -206,6 +207,84 @@ try {
   );
   assert.match(await page.locator("#message-m-plan").innerText(), /成员公开规划记录/);
   checks.push("original-inline-progress-and-default-member-messages");
+  await page.evaluate(() => {
+    const session = structuredClone(window.__qa.base);
+    const attempt = session.messages.find((message) => message.id === "m-build");
+    const older = {
+      ...attempt,
+      id: "m-previous",
+      runId: "attempt-previous",
+      status: "completed",
+      finishedAt: attempt.time - 1,
+    };
+    session.messages.splice(session.messages.indexOf(attempt), 0, older);
+    attempt.status = session.status = "approval";
+    attempt.approval = { id: "ask-now", title: "确认目标版本", question: true };
+    session.collaborationView = "summary";
+    window.__qa.setSession(session);
+  });
+  const attention = page.getByRole("region", { name: "需要我处理", exact: true });
+  await attention.getByText("等待回答", { exact: true }).waitFor();
+  await attention.getByRole("button", { name: /前往处理/ }).click();
+  await page.waitForFunction(() =>
+    document.activeElement?.matches("#message-m-build .approval-card"),
+  );
+  await page.evaluate(() =>
+    window.__qa.collaborationAction({
+      action: "source-session",
+      taskId: "build",
+      attemptId: "attempt-previous",
+    }),
+  );
+  await page.waitForFunction(() => document.activeElement?.id === "message-m-previous");
+  await page.evaluate(() => {
+    const session = structuredClone(window.__qa.base);
+    session.teamRun.status = "waiting";
+    session.teamRun.governance.interaction = {
+      kind: "question",
+      id: "confirm-plan",
+      options: [],
+      roleIds: [],
+      question: "确认验收目标？",
+      requestedBy: "lead",
+    };
+    window.__qa.setSession(session);
+  });
+  await attention.getByRole("button", { name: /前往处理/ }).click();
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("data-team-request-id") === "confirm-plan",
+  );
+  await page.evaluate(() => {
+    const session = structuredClone(window.__qa.base);
+    session.mode = "single";
+    session.teamRun = undefined;
+    const attempt = session.messages.find((message) => message.id === "m-build");
+    delete attempt.teamRunId;
+    delete attempt.teamTaskId;
+    attempt.status = session.status = "approval";
+    attempt.approval = { id: "role-permission", title: "确认操作", question: false };
+    window.__qa.setSession(session);
+  });
+  await attention.getByText("等待授权", { exact: true }).waitFor();
+  await attention.getByRole("button", { name: /前往处理/ }).click();
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("data-approval-id") === "role-permission",
+  );
+  await page.evaluate(() => window.__qa.setSession(structuredClone(window.__qa.base)));
+  await attention.waitFor({ state: "hidden" });
+  checks.push(
+    "real-question-card-and-coordinator-request-focus-exact-execution-history",
+    "direct-role-permission-focuses-original-card",
+  );
+  if (process.argv.includes("--role-execution")) {
+    assert.deepEqual(errors, []);
+    await writeFile(
+      join(output, "result.json"),
+      JSON.stringify({ ok: true, checks, errors }, null, 2),
+    );
+    console.log(`Role execution UI verified: ${output}`);
+    return;
+  }
   const original = await page.evaluate(() =>
     JSON.stringify(window.__qa.hub.getState().sessions[0].messages),
   );
@@ -443,9 +522,26 @@ try {
   );
   await page.getByRole("tab", { name: "电脑连接与协作", exact: true }).click();
   await page.getByRole("tab", { name: "电脑配对", exact: true }).waitFor();
-  const authorized = page.getByRole("region", { name: "已授权访问此电脑的协作电脑" });
-  await authorized.getByText("手机批准的电脑 B", { exact: true }).waitFor();
-  await authorized.getByText("本机已暂停，服务端撤销尚未确认，请重试。", { exact: true }).waitFor();
+  const authorized = page
+    .getByRole("region", { name: "已授权访问这台电脑" })
+    .getByRole("article", { name: "手机批准的电脑 B", exact: true });
+  await authorized.waitFor();
+  const revocationsBefore = await page.evaluate(
+    () => window.__calls.filter((c) => c.command === "remote_revoke").length,
+  );
+  const unpair = authorized.getByRole("button", { name: "永久解除配对", exact: true });
+  await unpair.click();
+  const authorizationDialog = page.getByRole("dialog", { name: "永久解除配对" });
+  await authorizationDialog.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(
+    await page.evaluate(() => window.__calls.filter((c) => c.command === "remote_revoke").length),
+    revocationsBefore,
+  );
+  await page.evaluate(() => (window.__revokeFailure = true));
+  await unpair.click();
+  await authorizationDialog.getByRole("button", { name: "永久解除配对", exact: true }).click();
+  await authorized.getByText("设备访问已暂停，联网后可重试撤销。", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.__authorizedConfig.revokePending), true);
   for (const [width, theme] of [
     [1440, "light"],
     [1440, "dark"],
@@ -468,20 +564,12 @@ try {
       true,
     );
   }
-  const revocationsBefore = await page.evaluate(
-    () => window.__calls.filter((c) => c.command === "remote_revoke").length,
-  );
-  await authorized.getByRole("button", { name: "重试撤销", exact: true }).click();
-  const authorizationDialog = page.getByRole("dialog", { name: "解除电脑授权" });
-  await authorizationDialog.waitFor();
-  await authorizationDialog.getByRole("button", { name: "取消", exact: true }).click();
+  await authorized.getByRole("button", { name: "重试解除配对", exact: true }).click();
+  await authorized.waitFor({ state: "detached" });
   assert.equal(
     await page.evaluate(() => window.__calls.filter((c) => c.command === "remote_revoke").length),
-    revocationsBefore,
+    revocationsBefore + 2,
   );
-  await authorized.getByRole("button", { name: "重试撤销", exact: true }).click();
-  await authorizationDialog.getByRole("button", { name: "解除授权", exact: true }).click();
-  await authorized.waitFor({ state: "detached" });
   assert.equal(
     await page.evaluate(() => JSON.parse(window.__vault["assisted-registry"]).length),
     0,
@@ -523,10 +611,9 @@ try {
   await page.getByRole("option", { name: "优先协作：Linux-Dev-04", exact: true }).click();
   await roleForm.getByRole("checkbox", { name: /暂停后续自动调用/ }).check();
   await roleForm
-    .getByText(
-      "新一轮协作或角色对话的新执行使用新配置；当前团队保留启动时的职责、模型与资料。协作电脑范围撤销立即约束后续远端派发。",
-      { exact: true },
-    )
+    .getByText("新协作和角色新任务使用新配置，当前团队保留原配置；撤销电脑立即限制后续派发。", {
+      exact: true,
+    })
     .waitFor();
   for (const [width, theme] of [
     [1440, "light"],
@@ -678,6 +765,10 @@ try {
     ),
   );
   console.log(`Collaboration workspace UI verified: ${output}`);
+}
+
+try {
+  await verifyWorkspace();
 } catch (error) {
   console.error({
     errors,

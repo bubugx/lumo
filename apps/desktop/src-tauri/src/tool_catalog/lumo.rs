@@ -80,19 +80,33 @@ pub(super) fn guide(modules: &[Module], question: &str) -> Value {
         .collect();
     ranked.sort_by(|a, b| b.0.cmp(&a.0));
     let has_matches = ranked.iter().any(|(score, _)| *score > 0);
+    let suggested = routes(question);
+    let mut relevant: std::collections::BTreeSet<&str> = suggested.iter().copied().collect();
+    relevant.extend(ranked.iter()
+        .filter(|(score, _)| *score > 0)
+        .flat_map(|(_, scenario)| scenario["modules"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str));
+    let available = modules.iter().filter(|module| module.id != "lumo").map(|module| {
+        let mut preview = json!({
+            "module":module.id,"name":module.label,"toolCount":module.tools.len(),
+            "needsReference":module.declared.iter()
+                .filter(|tool| !module.tools.iter().any(|available| available["name"] == tool["name"]))
+                .map(|tool| &tool["name"]).collect::<Vec<_>>()
+        });
+        if relevant.is_empty() || relevant.contains(module.id.as_str()) {
+            preview["description"] = json!(module.description);
+            preview["availableTools"] = json!(module.tools.iter().map(|tool| &tool["name"]).collect::<Vec<_>>());
+        }
+        preview
+    }).collect::<Vec<_>>();
     json!({
         "title":"Lumo 能力指南",
         "question":question,
         "purpose":"结合用户目标选择 Lumo 内的能力与步骤，给出可实施的方案和验收方式。",
         "consultationOnly":true,
         "availabilityNote":"以下是当前工具连接可发现的模块。可发现不代表每项操作已获授权；实际调用仍校验会话、引用、平台和系统权限。未出现不代表客户端完全不支持，可能尚未安装、启用或关联资源。",
-        "suggestedModules": routes(question).into_iter().filter(|id|modules.iter().any(|module|module.id==*id)).collect::<Vec<_>>(),
-        "availableModules": modules.iter().filter(|m|m.id!="lumo").map(|m|json!({
-            "module":m.id,"name":m.label,"description":m.description,
-            "availableTools":m.tools.iter().map(|t|t["name"].clone()).collect::<Vec<_>>(),
-            "needsReference":m.declared.iter().filter(|t|!m.tools.iter().any(|a|a["name"]==t["name"]))
-                .map(|t|t["name"].clone()).collect::<Vec<_>>()
-        })).collect::<Vec<_>>(),
+        "suggestedModules": suggested.into_iter().filter(|id|modules.iter().any(|module|module.id==*id)).collect::<Vec<_>>(),
+        "availableModules": available,
         "scenarios":ranked.into_iter().filter(|(score,_)| !has_matches || *score>0).map(|(_,scenario)|scenario).collect::<Vec<_>>(),
         "toolWorkflow":["tools_search 查询相关模块；空查询可分页查看当前目录。","tools_load 只加载本次所需工具，遵守模块 instructions。","只读操作用 tools_read，修改操作用 tools_call；使用返回的准确 module、tool 和 schema。","执行后读取真实结果并验证，工具不可用时说明原因与需要用户完成的配置。"],
         "clientSetup":["在「设置 → Agents → 本地 Agent」检测或安装 CLI 并登录，远端 A2A 在独立标签页配置。","通过 Lumo 入口或普通单人会话 @lumo 交办工作。独立入口可指明项目，项目内 @lumo 默认沿用当前项目。团队成员与任务执行会话直接完成当前工作。","团队、工作流、计划任务和插件功能受当前配置影响；需要用户在对应界面配置的步骤应明确列出。"],
@@ -187,5 +201,24 @@ mod tests {
             result["scenarios"][0]["moduleAvailability"][0]["status"],
             "needs_reference"
         );
+    }
+
+    #[test]
+    fn focused_guide_summarizes_unrelated_modules_without_hiding_them() {
+        let gateway = Gateway {
+            sources: vec![json!({"args":["--browser-mcp","in-process"]})],
+            ..Default::default()
+        };
+        let modules = gateway.catalog().unwrap();
+        let result = guide(&modules, "如何开发网页并验收？");
+        let get_module = |name: &str| result["availableModules"].as_array().unwrap()
+            .iter().find(|module| module["module"] == name).unwrap();
+        assert!(get_module("browser")["availableTools"].as_array().unwrap()
+            .iter().any(|tool| tool == "browser_open"));
+        assert!(get_module("terminal")["availableTools"].is_array());
+        assert!(get_module("roles")["toolCount"].as_u64().unwrap() > 0);
+        assert!(get_module("roles").get("availableTools").is_none());
+        let all = guide(&modules, "");
+        assert!(result.to_string().len() < all.to_string().len());
     }
 }

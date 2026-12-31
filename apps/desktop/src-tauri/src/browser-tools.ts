@@ -2,8 +2,15 @@
 (() => {
   if (window.__lumoBrowserTools) return;
   const errors = [];
+  const truncate = (value: string, limit: number) => {
+    if (value.length <= limit) return value;
+    const last = value.charCodeAt(limit - 1);
+    const next = value.charCodeAt(limit);
+    const splitsPair = last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+    return value.slice(0, splitsPair ? limit - 1 : limit);
+  };
   const recordError = (value) => {
-    errors.push(String(value).slice(0, 1000));
+    errors.push(truncate(String(value), 1000));
     if (errors.length > 40) errors.shift();
   };
   addEventListener("error", (event) => recordError(event.message));
@@ -48,18 +55,19 @@
       .filter(Boolean)
       .map(text)
       .join(" ");
-    return (
+    return truncate(
       node.getAttribute("aria-label") ||
-      labelled ||
-      [...(node.labels || [])].map(labelText).join(" ") ||
-      node.placeholder ||
-      node.title ||
-      (["INPUT", "TEXTAREA", "SELECT"].includes(node.tagName)
-        ? node.tagName === "INPUT" && ["button", "submit", "reset"].includes(node.type)
-          ? node.value
-          : ""
-        : text(node))
-    ).slice(0, 160);
+        labelled ||
+        [...(node.labels || [])].map(labelText).join(" ") ||
+        node.placeholder ||
+        node.title ||
+        (["INPUT", "TEXTAREA", "SELECT"].includes(node.tagName)
+          ? node.tagName === "INPUT" && ["button", "submit", "reset"].includes(node.type)
+            ? node.value
+            : ""
+          : text(node)),
+      160,
+    );
   };
   const rootText = (root) =>
     root.nodeType === 9
@@ -70,6 +78,14 @@
           )
           .map(text)
           .join("\n");
+  function frameDocument(frame: HTMLIFrameElement) {
+    // WebKit logs a page error for cross-origin contentDocument, even when it returns null.
+    try {
+      return frame.contentWindow?.document;
+    } catch {
+      return undefined;
+    }
+  }
   // Shadow roots and same-origin frames share the latest snapshot's node map.
   function scan(onElement?, onText?, onFrame?) {
     let visited = 0;
@@ -82,13 +98,7 @@
         onElement?.(node, parents);
         if (node.shadowRoot) walk(node.shadowRoot, parents, depth + 1);
         if (node.tagName !== "IFRAME") continue;
-        let document;
-        try {
-          document = node.contentDocument;
-          if (!document) void node.contentWindow.document;
-        } catch {
-          /* Cross-origin frames remain opaque. */
-        }
+        const document = frameDocument(node);
         onFrame?.({
           title: node.title || "",
           url: node.src || "",
@@ -106,7 +116,7 @@
       !record ||
       !record.node.isConnected ||
       record.parents.some(
-        ({ frame, document }) => !frame.isConnected || frame.contentDocument !== document,
+        ({ frame, document }) => !frame.isConnected || frameDocument(frame) !== document,
       )
     )
       throw Error("节点已变化，请重新读取页面");
@@ -199,12 +209,8 @@
       (root instanceof Document ? root.body : null)) as HTMLElement;
     if (node?.shadowRoot?.activeElement) return activeElement(node.shadowRoot);
     if (node?.tagName === "IFRAME") {
-      try {
-        if ((node as HTMLIFrameElement).contentDocument)
-          return activeElement((node as HTMLIFrameElement).contentDocument);
-      } catch {
-        /* Return only the outer frame. */
-      }
+      const child = frameDocument(node as HTMLIFrameElement);
+      if (child) return activeElement(child);
     }
     return node;
   }
@@ -238,8 +244,8 @@
             };
             if (!sensitive(node)) {
               if (["INPUT", "TEXTAREA", "SELECT"].includes(node.tagName))
-                element.value = String(node.value).slice(0, 20000);
-              else if (node.isContentEditable) element.value = text(node).slice(0, 20000);
+                element.value = truncate(String(node.value), 20000);
+              else if (node.isContentEditable) element.value = truncate(text(node), 20000);
             }
             if (node.isContentEditable) element.contenteditable = true;
             if (node.tagName === "INPUT" && ["checkbox", "radio"].includes(node.type))
@@ -253,8 +259,8 @@
             if (node.tagName === "SELECT") {
               element.multiple = node.multiple;
               element.options = [...node.options].slice(0, 100).map((option) => ({
-                value: option.value.slice(0, 2000),
-                label: option.label.slice(0, 160),
+                value: truncate(option.value, 2000),
+                label: truncate(option.label, 160),
                 selected: option.selected,
                 disabled: option.disabled || !!option.closest("optgroup[disabled]"),
               }));
@@ -271,7 +277,7 @@
           },
           (value) => {
             if (remaining > 0) {
-              parts.push(value.slice(0, remaining));
+              parts.push(truncate(value, remaining));
               remaining -= value.length;
             }
           },
@@ -285,7 +291,7 @@
           viewport: { width: innerWidth, height: innerHeight },
           scroll: { x: scrollX, y: scrollY, height: document.documentElement.scrollHeight },
           horizontalOverflow: document.documentElement.scrollWidth > innerWidth,
-          text: parts.join("\n").slice(0, 18000),
+          text: truncate(parts.join("\n"), 18000),
           elements,
           frames,
           errors: [...errors],
@@ -418,7 +424,7 @@
         }
         if (readonly(node)) throw Error("控件只读，不能修改");
         if (action === "select") return select(node, args.values);
-        const value = String(args.text ?? "").slice(0, 20000);
+        const value = truncate(String(args.text ?? ""), 20000);
         if (
           sensitive(node) ||
           (!["INPUT", "TEXTAREA", "SELECT"].includes(node.tagName) && !node.isContentEditable)

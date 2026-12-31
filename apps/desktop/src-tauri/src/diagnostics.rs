@@ -1,4 +1,4 @@
-//! Deliberately metadata-only diagnostics: never record invocation arguments, prompts or errors' text.
+//! Exported diagnostics contain metadata only. Native panic traces stay on disk.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -88,6 +88,59 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
+
+#[cfg(feature = "desktop")]
+pub(crate) fn install_panic_hook(root: &Path) {
+    use std::{backtrace::Backtrace, panic, thread};
+
+    let directory = root.join("logs");
+    let pid = std::process::id();
+    let path = directory.join(format!("panic-{pid}.log"));
+    let stderr_hook = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        stderr_hook(info);
+        let mut create = fs::DirBuilder::new();
+        create.recursive(true);
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+            create.mode(0o700);
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        if create.create(&directory).is_err() {
+            return;
+        }
+        let Ok(mut file) = options.open(&path) else {
+            return;
+        };
+        let current = thread::current();
+        // Panic text may contain URLs, paths, or provider data. Keep the stack
+        // local and leave the original message on stderr.
+        let report = format!(
+            "\n{} pid={pid} thread={:?} version={} location={:?}\n{}\n",
+            now(),
+            current.name(),
+            env!("CARGO_PKG_VERSION"),
+            info.location(),
+            Backtrace::force_capture(),
+        );
+        let _ = file.write_all(report.as_bytes());
+    }));
+}
+
+#[cfg(feature = "desktop")]
+fn is_panic_log(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("panic-"))
+        .and_then(|name| name.strip_suffix(".log"))
+        .is_some_and(|pid| pid.parse::<u32>().is_ok())
+}
+
 impl Diagnostics {
     pub fn new(root: PathBuf) -> Self {
         Self {
@@ -99,11 +152,16 @@ impl Diagnostics {
         self.outcome(operation, started, true);
     }
     #[cfg(feature = "desktop")]
-    pub(crate) fn clear(&self, report: &mut crate::storage_maintenance::Report) -> Result<(), String> {
+    pub(crate) fn clear(
+        &self,
+        report: &mut crate::storage_maintenance::Report,
+    ) -> Result<(), String> {
         let mut segment = self.segment.lock().map_err(|_| "日志忙碌")?;
-        crate::storage_cleanup::clear_files(&self.root, |path| {
-            path.extension().is_none_or(|ext| ext != "jsonl")
-        }, report);
+        crate::storage_cleanup::clear_files(
+            &self.root,
+            |path| path.extension().is_none_or(|ext| ext != "jsonl") && !is_panic_log(path),
+            report,
+        );
         *segment = None;
         Ok(())
     }
@@ -147,6 +205,18 @@ impl Diagnostics {
                 .map_err(|e| e.to_string())?
                 .flatten()
             {
+                #[cfg(feature = "desktop")]
+                if is_panic_log(&entry.path())
+                    && entry
+                        .metadata()
+                        .and_then(|meta| meta.modified())
+                        .ok()
+                        .and_then(|modified| modified.elapsed().ok())
+                        .is_some_and(|age| age.as_millis() >= (7 * DAY).into())
+                {
+                    let _ = fs::remove_file(entry.path());
+                    continue;
+                }
                 if let Some(old) = entry
                     .file_name()
                     .to_str()

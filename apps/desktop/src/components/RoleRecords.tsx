@@ -16,6 +16,8 @@ import {
 } from "lucide-react";
 import { useHub } from "../lib/store";
 import { errorText } from "../lib/bridge";
+import { focusCollaborationMessage } from "../lib/collaboration-actions";
+import { openSearchTarget } from "../lib/search-navigation";
 import { Avatar } from "./Avatar";
 import { SelectField } from "./Select";
 import { openRoleConversation, updateRoleRecords } from "../lib/role-record-actions";
@@ -176,7 +178,7 @@ export function RoleRecords({
       setBusy("");
     }
   }
-  function openSource(sessionId: string) {
+  function openSource(sessionId: string, messageId?: string) {
     const session = useHub.getState().sessions.find((item) => item.id === sessionId);
     if (!session) {
       setError(
@@ -187,11 +189,13 @@ export function RoleRecords({
       );
       return;
     }
-    useHub.getState().update({
-      activeSession: session.id,
-      activeWorkspace: session.workspaceId,
-      page: "workbench",
-    });
+    openSearchTarget({ kind: "session", id: session.id });
+    if (!messageId) return;
+    try {
+      focusCollaborationMessage(useHub.getState(), session.id, messageId);
+    } catch (cause) {
+      useHub.getState().notify(errorText(cause));
+    }
   }
   return (
     <section
@@ -328,8 +332,13 @@ export function RoleRecords({
                       ? translate("已验收", "Receiving and Inspection")
                       : taskStates[item.status]}
                   </span>
-                  <Button className="secondary" onClick={() => openSource(item.sessionId)}>
-                    {translate("查看来源", "View Source")}
+                  <Button
+                    className="secondary"
+                    onClick={() => openSource(item.sessionId, item.messageId)}
+                  >
+                    {item.messageId
+                      ? translate("回到这次执行", "Open this execution")
+                      : translate("查看来源会话", "View source chat")}
                   </Button>
                 </article>
               ))}

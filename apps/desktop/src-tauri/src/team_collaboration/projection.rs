@@ -11,6 +11,14 @@ pub(super) struct Binding {
     pub task_id: String,
     pub local_id: String,
     pub mode: String,
+    #[serde(default, skip_serializing_if = "unversioned_assignment")]
+    pub assignment_revision: i64,
+    #[serde(skip)]
+    team_id: String,
+}
+
+fn unversioned_assignment(revision: &i64) -> bool {
+    *revision == 0
 }
 
 fn error(e: impl std::fmt::Display) -> String {
@@ -29,12 +37,43 @@ pub(crate) fn enabled_on(db: &Connection) -> Result<bool, String> {
 }
 
 pub(crate) fn schema(store: &HostStore) -> Result<(), String> {
-    store.connection()?.execute_batch(
+    let db = store.connection()?;
+    let tx = task_inbox::write_transaction(&db)?;
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS team_collaboration_cache(id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL, synced_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS team_collaboration_bindings(task_id TEXT PRIMARY KEY, local_id TEXT NOT NULL UNIQUE, mode TEXT NOT NULL, review_version INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE IF NOT EXISTS team_collaboration_progress(task_id TEXT PRIMARY KEY, native_stage TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS team_collaboration_publish(command_id TEXT PRIMARY KEY, local_id TEXT NOT NULL UNIQUE, document TEXT NOT NULL, mode TEXT NOT NULL);"
-    ).map_err(error)
+    ).map_err(error)?;
+    for (column, definition) in [
+        ("assignment_revision", "INTEGER NOT NULL DEFAULT 0"),
+        ("team_id", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        let exists = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('team_collaboration_bindings') WHERE name=?1)",
+                [column],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(error)?;
+        if !exists {
+            tx.execute(
+                &format!(
+                    "ALTER TABLE team_collaboration_bindings ADD COLUMN {column} {definition}"
+                ),
+                [],
+            )
+            .map_err(error)?;
+        }
+    }
+    tx.execute(
+        "UPDATE team_collaboration_bindings AS binding SET team_id=json_extract(task.value,'$.teamId')
+         FROM team_collaboration_cache AS cache, json_each(cache.document, '$.tasks') AS task
+         WHERE binding.team_id='' AND json_extract(task.value,'$.id')=binding.task_id
+         AND json_type(task.value,'$.teamId')='text'",
+        [],
+    ).map_err(error)?;
+    tx.commit().map_err(error)
 }
 pub(super) fn empty() -> Value {
     json!({"memberId":"","teams":[],"tasks":[]})
@@ -66,10 +105,11 @@ pub(super) fn cache(store: &HostStore, snapshot: &Value) -> Result<(), String> {
     ).map_err(error)?;
     Ok(())
 }
+
 pub(super) fn bindings(store: &HostStore) -> Result<Vec<Binding>, String> {
     let db = store.connection()?;
     let mut query = db
-        .prepare("SELECT task_id,local_id,mode FROM team_collaboration_bindings ORDER BY task_id")
+        .prepare("SELECT task_id,local_id,mode,assignment_revision,team_id FROM team_collaboration_bindings ORDER BY task_id")
         .map_err(error)?;
     let rows = query
         .query_map([], |row| {
@@ -77,6 +117,8 @@ pub(super) fn bindings(store: &HostStore) -> Result<Vec<Binding>, String> {
                 task_id: row.get(0)?,
                 local_id: row.get(1)?,
                 mode: row.get(2)?,
+                assignment_revision: row.get(3)?,
+                team_id: row.get(4)?,
             })
         })
         .map_err(error)?;
@@ -84,13 +126,15 @@ pub(super) fn bindings(store: &HostStore) -> Result<Vec<Binding>, String> {
 }
 pub(super) fn by_local(db: &Connection, local: &str) -> Result<Option<Binding>, String> {
     db.query_row(
-        "SELECT task_id,local_id,mode FROM team_collaboration_bindings WHERE local_id=?1",
+        "SELECT task_id,local_id,mode,assignment_revision,team_id FROM team_collaboration_bindings WHERE local_id=?1",
         [local],
         |row| {
             Ok(Binding {
                 task_id: row.get(0)?,
                 local_id: row.get(1)?,
                 mode: row.get(2)?,
+                assignment_revision: row.get(3)?,
+                team_id: row.get(4)?,
             })
         },
     )
@@ -102,6 +146,95 @@ pub(super) fn task<'a>(snapshot: &'a Value, id: &str) -> Option<&'a Value> {
         .as_array()?
         .iter()
         .find(|task| task["id"] == id)
+}
+
+fn assignment_revision(task: &Value) -> i64 {
+    task["assignmentRevision"].as_i64().unwrap_or(0)
+}
+
+impl Binding {
+    pub(super) fn owns_execution(&self, task: &Value, actor: &str) -> bool {
+        self.mode == "execution"
+            && task["id"] == self.task_id
+            && task["assignee"] == actor
+            && task["stage"] != "offered"
+            && self.assignment_revision == assignment_revision(task)
+    }
+}
+
+pub(super) fn revoked(binding: &Binding, snapshot: &Value) -> bool {
+    task(snapshot, &binding.task_id).is_none_or(|task| {
+        binding.mode == "execution"
+            && !binding.owns_execution(task, snapshot["memberId"].as_str().unwrap_or_default())
+    })
+}
+
+#[test]
+fn an_old_execution_cannot_resume_when_the_same_member_accepts_again() {
+    let mut binding = Binding {
+        task_id: "task".into(),
+        local_id: "local".into(),
+        team_id: "team".into(),
+        mode: "execution".into(),
+        assignment_revision: 0,
+    };
+    let mut task = json!({"id":"task","stage":"running","assignee":"worker"});
+    assert!(binding.owns_execution(&task, "worker"));
+    task["assignmentRevision"] = json!(5);
+    task["stage"] = json!("offered");
+    assert!(!binding.owns_execution(&task, "worker"));
+    task["stage"] = json!("ready");
+    assert!(!binding.owns_execution(&task, "worker"));
+    binding.assignment_revision = 5;
+    assert!(binding.owns_execution(&task, "worker"));
+    assert!(!binding.owns_execution(&task, "other"));
+}
+
+#[cfg(feature = "desktop")]
+pub(super) async fn remove_revoked(
+    app: &crate::worker_host::Host,
+    store: &HostStore,
+    snapshot: &Value,
+    has_access: impl Fn(&Value, &str) -> bool,
+) -> Result<bool, String> {
+    let mut changed = false;
+    for binding in bindings(store)? {
+        if !revoked(&binding, snapshot) {
+            continue;
+        }
+        // An absent task only confirms deletion while its team is still visible.
+        if task(snapshot, &binding.task_id).is_none()
+            && !snapshot["teams"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|team| {
+                    team["id"] == binding.team_id
+                        && snapshot["memberId"]
+                            .as_str()
+                            .is_some_and(|actor| has_access(team, actor))
+                })
+        {
+            continue;
+        }
+        task_inbox::team_projection::stop_revoked_assignment(app, &binding.local_id).await?;
+        let db = store.connection()?;
+        let tx = task_inbox::write_transaction(&db)?;
+        task_inbox::team_projection::remove_revoked_assignment(&tx, &binding.local_id)?;
+        tx.execute(
+            "DELETE FROM team_collaboration_bindings WHERE task_id=?1",
+            [&binding.task_id],
+        )
+        .map_err(error)?;
+        tx.execute(
+            "DELETE FROM team_collaboration_progress WHERE task_id=?1",
+            [&binding.task_id],
+        )
+        .map_err(error)?;
+        tx.commit().map_err(error)?;
+        changed = true;
+    }
+    Ok(changed)
 }
 pub(super) fn connected_state(
     store: &HostStore,
@@ -121,6 +254,7 @@ pub(super) fn connected_state(
 }
 pub(super) fn bind_existing(
     store: &HostStore,
+    team_id: &str,
     task_id: &str,
     local_id: &str,
     mode: &str,
@@ -128,7 +262,7 @@ pub(super) fn bind_existing(
 ) -> Result<(), String> {
     let db = store.connection()?;
     let tx = task_inbox::write_transaction(&db)?;
-    tx.execute("INSERT INTO team_collaboration_bindings(task_id,local_id,mode) VALUES(?1,?2,?3) ON CONFLICT(task_id) DO NOTHING",params![task_id,local_id,mode]).map_err(error)?;
+    tx.execute("INSERT INTO team_collaboration_bindings(task_id,local_id,mode,team_id) VALUES(?1,?2,?3,?4) ON CONFLICT(task_id) DO NOTHING",params![task_id,local_id,mode,team_id]).map_err(error)?;
     let found = by_local(&tx, local_id)?.ok_or("已存在不同的任务关联")?;
     if found.task_id != task_id {
         return Err("已存在不同的任务关联".into());
@@ -214,9 +348,20 @@ pub(super) fn materialize(store: &HostStore, snapshot: &Value) -> Result<bool, S
         let Some(id) = shared["id"].as_str() else {
             continue;
         };
+        let team_id = shared["teamId"].as_str().ok_or("团队任务缺少所属团队")?;
         if shared["assignee"] != actor || shared["stage"] == "offered" {
             continue;
         }
+        let assignment = assignment_revision(shared);
+        let review = if assignment > 0 {
+            shared["deliveries"]
+                .as_array()
+                .and_then(|deliveries| deliveries.last())
+                .and_then(|delivery| delivery["version"].as_i64())
+                .unwrap_or(0)
+        } else {
+            0
+        };
         let db = store.connection()?;
         let tx = task_inbox::write_transaction(&db)?;
         let previous: Option<(String, String)> = tx
@@ -230,12 +375,17 @@ pub(super) fn materialize(store: &HostStore, snapshot: &Value) -> Result<bool, S
         if let Some((_, mode)) = previous {
             if mode == "outgoing" {
                 tx.execute(
-                    "UPDATE team_collaboration_bindings SET mode='execution' WHERE task_id=?1",
-                    [id],
+                    "UPDATE team_collaboration_bindings SET mode='execution', assignment_revision=?2, review_version=?3 WHERE task_id=?1",
+                    params![id, assignment, review],
                 )
                 .map_err(error)?;
                 changed = true;
             }
+            tx.execute(
+                "UPDATE team_collaboration_bindings SET team_id=?2 WHERE task_id=?1 AND team_id=''",
+                params![id, team_id],
+            )
+            .map_err(error)?;
             tx.commit().map_err(error)?;
             continue;
         }
@@ -258,7 +408,11 @@ pub(super) fn materialize(store: &HostStore, snapshot: &Value) -> Result<bool, S
         let item = task_inbox::submit_initial_on(
             &tx,
             task_inbox::Proposal {
-                idempotency_key: "team-task-v1".into(),
+                idempotency_key: if assignment == 0 {
+                    "team-task-v1".into()
+                } else {
+                    format!("team-task-v1-{assignment}")
+                },
                 draft,
                 project_required: false,
                 required_parameters: vec![],
@@ -275,7 +429,7 @@ pub(super) fn materialize(store: &HostStore, snapshot: &Value) -> Result<bool, S
             },
             None,
         )?;
-        tx.execute("INSERT INTO team_collaboration_bindings(task_id,local_id,mode) VALUES(?1,?2,'execution')",params![id,item.id]).map_err(error)?;
+        tx.execute("INSERT INTO team_collaboration_bindings(task_id,local_id,mode,assignment_revision,review_version,team_id) VALUES(?1,?2,'execution',?3,?4,?5)",params![id,item.id,assignment,review,team_id]).map_err(error)?;
         tx.commit().map_err(error)?;
         changed = true;
     }
@@ -285,11 +439,13 @@ pub(super) fn materialize(store: &HostStore, snapshot: &Value) -> Result<bool, S
 // Native scheduler admission still uses the ordinary task lifecycle. A bound
 // team task additionally requires an accepted assignment and a known scope.
 pub(crate) fn delivery_instruction_on(db: &Connection, id: &str) -> Result<&'static str, String> {
-    Ok(if by_local(db, id)?.is_some_and(|binding| binding.mode == "execution") {
-        "\n\n最终答复请写清本轮实际结果和验证结论，供用户审核团队交付。需要文件时，把完成的产物保存到本轮产物目录，并在最终答复中链接；文字结论或代码修改已足以交付时，无需为了交付另造文件。用户审核后确认提交。"
-    } else {
-        ""
-    })
+    Ok(
+        if by_local(db, id)?.is_some_and(|binding| binding.mode == "execution") {
+            "\n\n最终答复请写清本轮实际结果和验证结论，供用户审核团队交付。需要文件时，把完成的产物保存到本轮产物目录，并在最终答复中链接；文字结论或代码修改已足以交付时，无需为了交付另造文件。用户审核后确认提交。"
+        } else {
+            ""
+        },
+    )
 }
 
 pub(crate) fn guard_start_on(db: &Connection, id: &str) -> Result<(), String> {
@@ -305,8 +461,7 @@ pub(crate) fn guard_start_on(db: &Connection, id: &str) -> Result<(), String> {
     }
     let (snapshot, _) = cached_on(db)?;
     let shared = task(&snapshot, &binding.task_id).ok_or("团队任务当前不可访问")?;
-    if binding.mode != "execution"
-        || shared["assignee"] != snapshot["memberId"]
+    if !binding.owns_execution(shared, snapshot["memberId"].as_str().unwrap_or_default())
         || !matches!(
             shared["stage"].as_str(),
             Some("ready" | "clarify" | "running")
@@ -323,10 +478,25 @@ pub(crate) fn guard_user_action(store: &HostStore, id: &str, action: &str) -> Re
 
 pub(crate) fn guard_user_action_on(db: &Connection, id: &str, action: &str) -> Result<(), String> {
     let Some(binding) = by_local(db, id)? else {
+        if action == "delete"
+            && db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM team_collaboration_publish WHERE local_id=?1)",
+                    [id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(error)?
+        {
+            return Err("请等团队分派确认后再删除任务".into());
+        }
         return Ok(());
     };
     if binding.mode == "outgoing" {
         return Err("请在共享任务详情中处理已分派任务".into());
+    }
+    let (snapshot, _) = cached_on(db)?;
+    if revoked(&binding, &snapshot) && action != "stop" {
+        return Err("该团队任务的分派已撤回".into());
     }
     if matches!(
         action,
@@ -339,7 +509,6 @@ pub(crate) fn guard_user_action_on(db: &Connection, id: &str, action: &str) -> R
             | "dismiss"
             | "archive"
     ) {
-        let (snapshot, _) = cached_on(db)?;
         let shared = task(&snapshot, &binding.task_id);
         if action == "archive" && shared.is_some_and(|t| t["stage"] == "done") {
             return Ok(());

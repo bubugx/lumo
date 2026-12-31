@@ -5,6 +5,7 @@ import {
   MobileActionSheetPanel,
 } from "./MobileActionSheet";
 import { MobileHeaderButton, MobilePageHeader } from "./MobilePageHeader";
+import { MobileTaskFooter } from "./MobileTaskFooter";
 import { useBrowserOverlayBack } from "./navigation";
 import { connectionMessage, localize, mobileLanguage } from "./mobile-copy";
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -54,6 +55,7 @@ import { MobileTabs } from "./MobileTabs";
 import {
   memberTeamDeliveryCapability,
   memberTeamTasksCapability,
+  type CollaborationTeam,
 } from "@lumo/protocol/team-collaboration";
 import { taskAgentPatch, taskModelUnavailable } from "./task-model-settings";
 import {
@@ -176,9 +178,11 @@ export function TaskCenter({
   active,
   foreground,
   connectionEpoch,
+  pageInset = 0,
   snapshot,
   indicators,
   visibleTeamTasks,
+  teams,
   connected,
   authorized = true,
   deviceId,
@@ -190,9 +194,11 @@ export function TaskCenter({
   active: boolean;
   foreground: boolean;
   connectionEpoch?: number;
+  pageInset?: number;
   snapshot: Snapshot;
   indicators: TaskIndicators;
   visibleTeamTasks?: ReadonlySet<string>;
+  teams?: readonly CollaborationTeam[];
   connected: boolean;
   authorized?: boolean;
   deviceId: string;
@@ -290,7 +296,7 @@ export function TaskCenter({
     supported &&
     ((section === "schedules" && loadingMoreSchedules) || (!cachedList && !displayedError));
   const teamsEnabled =
-    snapshot.capabilities?.includes(memberTeamTasksCapability) &&
+    snapshot.capabilities?.includes(memberTeamTasksCapability) === true &&
     snapshot.teamCollaborationEnabled === true;
   useEffect(() => {
     if (teamsEnabled && authorized) return;
@@ -904,44 +910,185 @@ export function TaskCenter({
   useEffect(() => {
     setVisibleCount(30);
   }, [state, query]);
+  const teamSection = supported && teamsEnabled && authorized && section === "teams";
+  const pageHeader = (
+    <MobilePageHeader
+      title={title}
+      leading={{
+        icon: "chevron-back",
+        label: !detail
+          ? localize("返回", "Back")
+          : result
+            ? schedulePage === "runs"
+              ? localize("返回执行记录", "Back to execution history")
+              : localize("返回定时计划", "Back to schedule")
+            : schedulePage === "runs"
+              ? localize("返回定时计划", "Back to schedule")
+              : section === "teams" && taskDetail
+                ? localize("返回", "Back")
+                : localize("返回列表", "Back to list"),
+        onPress: detail ? closeDetail : onBack,
+        disabled: detail && busy,
+      }}
+      actions={
+        showingRuns ? (
+          <MobileHeaderButton
+            icon="refresh-outline"
+            label={localize("刷新", "Refresh")}
+            disabled={disabled || runsLoading}
+            onPress={() => {
+              setError("");
+              if (schedule) void refreshSchedule(schedule).catch(() => {});
+              void loadRuns(true);
+            }}
+          />
+        ) : detail && plan && schedule && !guide && !showingResult ? (
+          <Text style={s.status}>
+            {schedule.enabled ? localize("已启用", "Enabled") : localize("已暂停", "Paused")}
+          </Text>
+        ) : undefined
+      }
+    />
+  );
+  const sectionBar = (
+    <View style={[s.sectionBar, teamsEnabled && { flexWrap: "wrap" }]}>
+      <MobileTabs
+        id="task-center-section"
+        label={localize("任务中心分类", "Task Center sections")}
+        tabs={
+          [
+            { value: "schedules", label: localize("定时任务", "Schedules") },
+            { value: "inbox", label: localize("收件箱", "Inbox") },
+            ...(teamsEnabled
+              ? [{ value: "teams" as const, label: localize("团队任务", "Team tasks") }]
+              : []),
+          ] as const
+        }
+        value={section}
+        onChange={(next) => {
+          setSection(next);
+          if (next !== "teams") setPersonalAssignment(undefined);
+          setQuery("");
+          setError("");
+        }}
+        variant="segmented"
+        trackTestID="task-center-section-track"
+      />
+      {section !== "teams" && (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={localize("接入说明", "Setup guide")}
+            onPress={() => setGuide(true)}
+            style={s.iconTarget}
+          >
+            <Ionicons name="help-circle-outline" size={17} color={colors.secondary} />
+          </Pressable>
+          <Action
+            title={localize("新建", "New")}
+            icon="add"
+            disabled={disabled}
+            onPress={section === "inbox" ? newItem : newSchedule}
+          />
+        </View>
+      )}
+    </View>
+  );
+  const notices = (
+    <>
+      {!connected && (
+        <View style={s.notice}>
+          <Ionicons name="cloud-offline-outline" size={14} color={colors.warning} />
+          <Text style={s.noticeText}>
+            {localize(
+              "电脑已离线 · 当前内容为上次读取结果，连接后可操作",
+              "Computer offline · Showing saved content. Connect to make changes.",
+            )}
+          </Text>
+        </View>
+      )}
+      {!!displayedError && (
+        <View accessibilityRole="alert" style={s.notice}>
+          <Text style={[s.noticeText, { color: colors.danger }]}>
+            {connectionMessage(displayedError)}
+          </Text>
+          <Action
+            plain
+            title={localize("刷新", "Refresh")}
+            onPress={() => {
+              setError("");
+              if (showingRuns) void loadRuns(true);
+              else void load(false, true);
+            }}
+            disabled={busy}
+          />
+        </View>
+      )}
+      {!!notice && (
+        <View accessibilityLiveRegion="polite" style={s.notice}>
+          <Text style={s.noticeText}>{notice}</Text>
+          {showUndo && undo && (
+            <Action
+              plain
+              title={localize("撤销", "Undo")}
+              disabled={disabled}
+              onPress={() =>
+                void perform(async () => {
+                  if (undo.state === "dismissed") await taskAction(undo, "restore");
+                  else await manageTask(undo, "unarchive");
+                  if (mounted.current) {
+                    setUndo(undefined);
+                    setNotice(localize("任务已恢复。", "Task restored."));
+                    setState("all");
+                  }
+                })
+              }
+            />
+          )}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={localize("关闭提示", "Dismiss")}
+            onPress={() => setNotice("")}
+            style={s.iconTarget}
+          >
+            <Ionicons name="close" size={15} color={colors.secondary} />
+          </Pressable>
+        </View>
+      )}
+    </>
+  );
   return (
     <View style={s.root}>
-      <MobilePageHeader
-        title={title}
-        leading={{
-          icon: "chevron-back",
-          label: !detail
-            ? localize("返回", "Back")
-            : result
-              ? schedulePage === "runs"
-                ? localize("返回执行记录", "Back to execution history")
-                : localize("返回定时计划", "Back to schedule")
-              : schedulePage === "runs"
-                ? localize("返回定时计划", "Back to schedule")
-                : localize("返回列表", "Back to list"),
-          onPress: detail ? closeDetail : onBack,
-          disabled: detail && busy,
-        }}
-        actions={
-          showingRuns ? (
-            <MobileHeaderButton
-              icon="refresh-outline"
-              label={localize("刷新", "Refresh")}
-              disabled={disabled || runsLoading}
-              onPress={() => {
-                setError("");
-                if (schedule) void refreshSchedule(schedule).catch(() => {});
-                void loadRuns(true);
-              }}
-            />
-          ) : detail && plan && schedule && !guide && !showingResult ? (
-            <Text style={s.status}>
-              {schedule.enabled ? localize("已启用", "Enabled") : localize("已暂停", "Paused")}
-            </Text>
-          ) : undefined
-        }
-      />
-      {!supported ? (
+      {teamSection && (
+        <View style={detail ? s.hidden : s.teamPage}>
+          <MemberTeamTasks
+            deviceId={deviceId}
+            connected={connected}
+            visible={active && foreground && !detail}
+            deliveryAvailable={
+              snapshot.capabilities?.includes(memberTeamDeliveryCapability) === true
+            }
+            version={snapshot.teamCollaborationVersion}
+            pageInset={pageInset}
+            teams={teams}
+            personalTask={personalAssignment}
+            clearPersonalTask={() => setPersonalAssignment(undefined)}
+            listHeader={
+              <>
+                {pageHeader}
+                {sectionBar}
+              </>
+            }
+            notices={notices}
+            openExecution={async (id) => {
+              const next = await readTask(deviceId, id);
+              if (mounted.current) showTarget({ kind: "task", item: next }, true);
+            }}
+          />
+        </View>
+      )}
+      {(!teamSection || detail) && pageHeader}
+      {!supported && (
         <View style={s.empty}>
           <Ionicons name="desktop-outline" size={28} color={colors.muted} />
           <Text style={s.emptyTitle}>
@@ -961,111 +1108,11 @@ export function TaskCenter({
                 )}
           </Text>
         </View>
-      ) : (
+      )}
+      {supported && (!teamSection || detail) && (
         <>
-          {!detail && (
-            <View style={[s.sectionBar, teamsEnabled && { flexWrap: "wrap" }]}>
-              <MobileTabs
-                id="task-center-section"
-                label={localize("任务中心分类", "Task Center sections")}
-                tabs={
-                  [
-                    { value: "schedules", label: localize("定时任务", "Schedules") },
-                    { value: "inbox", label: localize("收件箱", "Inbox") },
-                    ...(teamsEnabled
-                      ? [{ value: "teams" as const, label: localize("团队任务", "Team tasks") }]
-                      : []),
-                  ] as const
-                }
-                value={section}
-                onChange={(next) => {
-                  setSection(next);
-                  if (next !== "teams") setPersonalAssignment(undefined);
-                  setQuery("");
-                  setError("");
-                }}
-                variant="segmented"
-                trackTestID="task-center-section-track"
-              />
-              {section !== "teams" && (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={localize("接入说明", "Setup guide")}
-                    onPress={() => setGuide(true)}
-                    style={s.iconTarget}
-                  >
-                    <Ionicons name="help-circle-outline" size={17} color={colors.secondary} />
-                  </Pressable>
-                  <Action
-                    title={localize("新建", "New")}
-                    icon="add"
-                    disabled={disabled}
-                    onPress={section === "inbox" ? newItem : newSchedule}
-                  />
-                </View>
-              )}
-            </View>
-          )}
-          {!connected && (
-            <View style={s.notice}>
-              <Ionicons name="cloud-offline-outline" size={14} color={colors.warning} />
-              <Text style={s.noticeText}>
-                {localize(
-                  "电脑已离线 · 当前内容为上次读取结果，连接后可操作",
-                  "Computer offline · Showing saved content. Connect to make changes.",
-                )}
-              </Text>
-            </View>
-          )}
-          {!!displayedError && (
-            <View accessibilityRole="alert" style={s.notice}>
-              <Text style={[s.noticeText, { color: colors.danger }]}>
-                {connectionMessage(displayedError)}
-              </Text>
-              <Action
-                plain
-                title={localize("刷新", "Refresh")}
-                onPress={() => {
-                  setError("");
-                  if (showingRuns) void loadRuns(true);
-                  else void load(false, true);
-                }}
-                disabled={busy}
-              />
-            </View>
-          )}
-          {!!notice && (
-            <View accessibilityLiveRegion="polite" style={s.notice}>
-              <Text style={s.noticeText}>{notice}</Text>
-              {showUndo && undo && (
-                <Action
-                  plain
-                  title={localize("撤销", "Undo")}
-                  disabled={disabled}
-                  onPress={() =>
-                    void perform(async () => {
-                      if (undo.state === "dismissed") await taskAction(undo, "restore");
-                      else await manageTask(undo, "unarchive");
-                      if (mounted.current) {
-                        setUndo(undefined);
-                        setNotice(localize("任务已恢复。", "Task restored."));
-                        setState("all");
-                      }
-                    })
-                  }
-                />
-              )}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={localize("关闭提示", "Dismiss")}
-                onPress={() => setNotice("")}
-                style={s.iconTarget}
-              >
-                <Ionicons name="close" size={15} color={colors.secondary} />
-              </Pressable>
-            </View>
-          )}
+          {!detail && sectionBar}
+          {notices}
           <ScrollView
             ref={scrollRef}
             testID="mobile-task-list"
@@ -1707,26 +1754,6 @@ export function TaskCenter({
                   </>
                 )}
               </View>
-            ) : section === "teams" ? (
-              teamsEnabled &&
-              authorized && (
-                <MemberTeamTasks
-                  deviceId={deviceId}
-                  connected={connected}
-                  visible={active && foreground}
-                  deliveryAvailable={
-                    snapshot.capabilities?.includes(memberTeamDeliveryCapability) === true
-                  }
-                  version={snapshot.teamCollaborationVersion}
-                  personalTask={personalAssignment}
-                  clearPersonalTask={() => setPersonalAssignment(undefined)}
-                  scrollToTop={() => scrollRef.current?.scrollTo({ y: 0, animated: false })}
-                  openExecution={async (id) => {
-                    const next = await readTask(deviceId, id);
-                    if (mounted.current) showTarget({ kind: "task", item: next }, true);
-                  }}
-                />
-              )
             ) : section === "inbox" ? (
               <>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} style={s.stateTabs}>
@@ -2013,7 +2040,10 @@ export function TaskCenter({
                       <Text
                         style={[
                           s.status,
-                          !entry.enabled && { backgroundColor: colors.canvas, color: colors.muted },
+                          !entry.enabled && {
+                            backgroundColor: colors.canvas,
+                            color: colors.muted,
+                          },
                         ]}
                       >
                         {entry.busy
@@ -2067,7 +2097,7 @@ export function TaskCenter({
             )}
           </ScrollView>
           {draft && editable && (
-            <View style={s.footer}>
+            <MobileTaskFooter pageInset={pageInset} contentStyle={s.footer}>
               <View style={s.footerActions}>
                 {item && (
                   <Action
@@ -2127,10 +2157,10 @@ export function TaskCenter({
                   }}
                 />
               </View>
-            </View>
+            </MobileTaskFooter>
           )}
           {plan && !result && !showingRuns && (
-            <View style={s.footer}>
+            <MobileTaskFooter pageInset={pageInset} contentStyle={s.footer}>
               <View style={s.footerActions}>
                 <Text style={[s.footerHint, { flex: 1 }]}>
                   {schedule
@@ -2182,7 +2212,7 @@ export function TaskCenter({
                   onPress={savePlan}
                 />
               </View>
-            </View>
+            </MobileTaskFooter>
           )}
         </>
       )}
@@ -2454,6 +2484,8 @@ const contentInset = 4;
 
 const useStyles = createThemedStyles(({ colors, nav }) => ({
   root: { flex: 1, minHeight: 0, backgroundColor: colors.surface },
+  teamPage: { flex: 1, minHeight: 0 },
+  hidden: { display: "none" },
   content: { paddingBottom: 20, paddingHorizontal: contentInset },
   sectionBar: {
     flexDirection: "row",
@@ -2541,13 +2573,9 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     justifyContent: "space-between",
   },
   footer: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
     paddingTop: 10,
     paddingHorizontal: contentInset,
     paddingBottom: 3,
-    gap: 3,
-    backgroundColor: colors.surface,
   },
   footerHint: { fontSize: 11, color: colors.muted, lineHeight: 18 },
   footerActions: { flexDirection: "row", flexWrap: "wrap", gap: 5, alignItems: "center" },

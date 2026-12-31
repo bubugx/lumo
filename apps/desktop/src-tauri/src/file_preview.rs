@@ -669,8 +669,7 @@ pub fn chat_attachment(
     session_id: &str,
     attachment_id: &str,
 ) -> Result<Value, String> {
-    let path = chat_attachment_path(state_file, session_id, attachment_id)?;
-    asset(path.parent().and_then(|p| p.to_str()).ok_or("附件目录无效")?, path.to_str().ok_or("附件路径无效")?)
+    asset_file(&chat_attachment_path(state_file, session_id, attachment_id)?)
 }
 pub fn chat_attachment_path(
     state_file: &std::path::Path,
@@ -698,49 +697,104 @@ pub fn chat_attachment_path(
         .flat_map(|message| message["attachments"].as_array().into_iter().flatten())
         .find(|item| item["id"] == attachment_id)
         .ok_or("此来源不属于当前会话")?;
-    scoped_attachment_path(state_file, &snapshot, session_id, attachment_id, attachment)
+    imported_attachment_path(state_file, &snapshot, attachment_id, attachment)
 }
 
-pub(crate) fn scoped_attachment_path(
+/// The caller must find this attachment in a user message in the requested session.
+pub(crate) fn imported_attachment_path(
     state_file: &std::path::Path,
     snapshot: &Value,
-    session_id: &str,
     attachment_id: &str,
     attachment: &Value,
 ) -> Result<std::path::PathBuf, String> {
-    crate::data_paths::valid_id(session_id)?;
+    use std::path::Path;
+
     if attachment_id.is_empty()
         || !attachment_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     {
         return Err("来源标识无效".into());
     }
-    let session = snapshot["sessions"].as_array().into_iter().flatten()
-        .find(|session| session["id"] == session_id)
-        .ok_or("会话不存在")?;
-    let root = state_file
-        .parent()
-        .ok_or("附件目录不存在")?
-        .join("attachments")
-        .join(attachment_id);
-    let path = attachment["path"].as_str().ok_or("来源路径不存在")?;
-    // Legacy attachments remain readable even when their original project is offline.
-    let allowed = if std::path::Path::new(path).starts_with(&root) {
-        root
-    } else {
-        let legacy = snapshot["workspaces"].as_array().into_iter().flatten()
-            .find(|project| project["id"] == session["workspaceId"])
-            .and_then(|project| project["legacyPath"].as_str())
-            .map(|base| std::path::Path::new(base).join(".lumo/sessions").join(session_id).join("attachments").join(attachment_id));
-        if let Some(legacy) = legacy {
-            if let Ok(file) = crate::storage::within(legacy.to_str().ok_or("附件目录无效")?, path) {
-                return Ok(file);
+    let path = Path::new(attachment["path"].as_str().ok_or("来源路径不存在")?);
+    let name = path.file_name().ok_or("附件路径无效")?;
+    let suffix = Path::new("attachments").join(attachment_id).join(name);
+    let wrong_root = "来源路径不属于当前会话";
+    let source_root = path
+        .ancestors()
+        .nth(3)
+        .filter(|root| path.is_absolute() && root.join(&suffix) == path)
+        .ok_or(wrong_root)?;
+    let data = state_file.parent().ok_or("附件目录不存在")?;
+    let canonical_data = data.canonicalize().map_err(|error| error.to_string())?;
+    let app_location = source_root
+        .strip_prefix(data)
+        .or_else(|_| source_root.strip_prefix(&canonical_data))
+        .ok()
+        .map(|relative| relative.iter().map(std::ffi::OsStr::to_str).collect::<Vec<_>>());
+    // A sent message can retain imports from another draft or an earlier project association.
+    let expected_root = match app_location.as_deref() {
+        Some([]) => canonical_data,
+        Some([Some("chats"), Some(id)]) => {
+            crate::data_paths::valid_id(id)?;
+            let root = canonical_data
+                .join("chats")
+                .join(id)
+                .canonicalize()
+                .map_err(|_| "附件已被移除或暂不可读")?;
+            if !root.starts_with(canonical_data) {
+                return Err(wrong_root.into());
             }
+            root
         }
-        let scoped = crate::data_paths::attachment_root(state_file, Some(session_id))?.join("attachments").join(attachment_id);
-        if !std::path::Path::new(path).starts_with(&scoped) { return Err("来源路径不属于当前会话".into()); }
-        scoped
+        Some([Some("projects"), Some(project), Some(".lumo"), Some("sessions"), Some(id)]) => {
+            crate::data_paths::valid_id(project)?;
+            let base = canonical_data.join("projects").join(project);
+            let root = crate::data_paths::existing_session_content(&base, id)?;
+            if !root.starts_with(base) {
+                return Err(wrong_root.into());
+            }
+            root
+        }
+        _ => legacy_attachment_root(snapshot, source_root).ok_or(wrong_root)?,
     };
-    crate::storage::within(allowed.to_str().ok_or("附件目录无效")?, path)
+    let file = path.canonicalize().map_err(|_| "附件已被移除或暂不可读")?;
+    if file != expected_root.join(suffix) || !file.is_file() {
+        return Err(wrong_root.into());
+    }
+    Ok(file)
+}
+
+fn legacy_attachment_root(snapshot: &Value, source_root: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::path::Path;
+
+    let id = source_root.file_name()?.to_str()?;
+    crate::data_paths::valid_id(id).ok()?;
+    let relative = Path::new(".lumo/sessions").join(id);
+    let project_dir = if source_root.parent()?.file_name()?.to_str()? == "chats" {
+        source_root
+    } else {
+        source_root.ancestors().nth(3).filter(|base| base.join(&relative) == source_root)?
+    };
+    let mut projects = snapshot["workspaces"]
+        .as_array()?
+        .iter()
+        .flat_map(|project| {
+            let path = if project["roots"].is_array() { None } else { project["path"].as_str() };
+            [project["legacyPath"].as_str(), path].into_iter().flatten()
+        })
+        .map(Path::new)
+        .filter(|base| base.is_absolute());
+    let project = if let Some(base) = projects
+        .clone()
+        .find(|base| dunce::simplified(base) == dunce::simplified(project_dir))
+    {
+        base.canonicalize().ok()?
+    } else {
+        projects.find_map(|base| {
+            let canonical = base.canonicalize().ok()?;
+            (project_dir == canonical).then_some(canonical)
+        })?
+    };
+    crate::data_paths::existing_session_content(&project, id).ok()
 }
 
 #[cfg(test)]
@@ -845,6 +899,75 @@ mod source_tests {
         state["sessions"][0]["messages"][0]["attachments"][0]["path"] = json!(file);
         std::fs::write(&file, state.to_string()).unwrap();
         assert!(chat_attachment(&file, "owner", &scoped_id).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sent_images_remain_readable_from_their_original_import_location() {
+        let root = std::env::temp_dir().join(format!("lumo-sent-image-{}", uuid::Uuid::new_v4()));
+        let file = root.join("workspace.json");
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(2, 3)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let project = root.join("legacy-project");
+        std::fs::create_dir_all(&project).unwrap();
+        let direct = root.join("external/chats/source");
+        std::fs::create_dir_all(&direct).unwrap();
+        #[cfg(unix)]
+        {
+            let chats = root.join("chat-storage");
+            std::fs::create_dir_all(&chats).unwrap();
+            std::os::unix::fs::symlink(chats, root.join("chats")).unwrap();
+            for base in [&project, &root.join("projects/new")] {
+                let storage = base.join("lumo-data");
+                std::fs::create_dir_all(&storage).unwrap();
+                std::os::unix::fs::symlink(storage, base.join(".lumo")).unwrap();
+            }
+        }
+        let mut snapshot = json!({
+            "workspaces": [{"id":"old", "path":project}, {"id":"new", "roots":[]}, {"id":"direct", "path":direct}],
+            "sessions": [
+                {"id":"source", "workspaceId":"old", "messages":[]},
+                {"id":"target", "workspaceId":"new", "messages":[{"role":"user"}]}
+            ]
+        });
+
+        for workspace_id in ["old", "", "new", "direct"] {
+            snapshot["sessions"][0]["workspaceId"] = json!(workspace_id);
+            std::fs::write(&file, snapshot.to_string()).unwrap();
+            let import_root = crate::data_paths::attachment_root(&file, Some("source")).unwrap();
+            let attachment =
+                crate::attachments::save(&import_root, "photo.png", png.get_ref()).unwrap();
+            snapshot["sessions"][1]["messages"][0]["attachments"] = json!([attachment]);
+            std::fs::write(&file, snapshot.to_string()).unwrap();
+
+            let path = chat_attachment_path(&file, "target", &attachment.id).unwrap();
+            assert_eq!(std::fs::read(path).unwrap(), *png.get_ref());
+            assert_eq!(
+                chat_attachment(&file, "target", &attachment.id).unwrap()["data"],
+                base64::engine::general_purpose::STANDARD.encode(png.get_ref())
+            );
+            assert_eq!(
+                chat_attachment_path(&file, "source", &attachment.id).unwrap_err(),
+                "此来源不属于当前会话"
+            );
+
+            std::fs::remove_file(&attachment.path).unwrap();
+            assert!(chat_attachment_path(&file, "target", &attachment.id).is_err());
+
+            #[cfg(unix)]
+            {
+                // Even an attachment directory with the right ID must stay inside its storage root.
+                let attachment_dir = std::path::Path::new(&attachment.path).parent().unwrap();
+                std::fs::remove_dir(attachment_dir).unwrap();
+                let external_dir = root.join("external");
+                std::fs::create_dir_all(&external_dir).unwrap();
+                std::fs::write(external_dir.join("photo.png"), png.get_ref()).unwrap();
+                std::os::unix::fs::symlink(external_dir, attachment_dir).unwrap();
+                assert!(chat_attachment_path(&file, "target", &attachment.id).is_err());
+            }
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -4,6 +4,7 @@ import {
   useRef,
   type CSSProperties,
   type KeyboardEvent,
+  type ReactNode,
   type Ref,
 } from "react";
 import { Button } from "@lumo/ui";
@@ -20,10 +21,12 @@ const steps = ["offered", "ready", "running", "review", "done"] as const;
 
 export function TeamTaskStatus({
   stage,
-  label = collaborationStageName(stage),
+  assignee,
+  label = collaborationStageName(stage, assignee),
   className = "",
 }: {
   stage: CollaborationStage;
+  assignee?: string;
   label?: string;
   className?: string;
 }) {
@@ -111,6 +114,7 @@ export function TeamTaskTree({
   onSelect,
   collapsed,
   onToggle,
+  renderActions,
   label = t("父子任务关系", "Parent and child tasks"),
 }: {
   nodes: FlowNode[];
@@ -122,6 +126,7 @@ export function TeamTaskTree({
   onSelect: (id: string, trigger: HTMLButtonElement) => void;
   collapsed?: ReadonlySet<string>;
   onToggle?: (id: string) => void;
+  renderActions?: (task: CollaborationTask) => ReactNode;
   label?: string;
 }) {
   function row({ task: entry, children }: FlowNode) {
@@ -143,7 +148,7 @@ export function TeamTaskTree({
               <strong title={entry.title}>{entry.title}</strong>
               <small>{memberName(entry.assignee)}</small>
             </span>
-            <TeamTaskStatus stage={entry.stage} />
+            <TeamTaskStatus stage={entry.stage} assignee={entry.assignee} />
           </Button>
           {!!children.length && onToggle && (
             <Button
@@ -158,6 +163,7 @@ export function TeamTaskTree({
               <ChevronDown size={15} aria-hidden="true" />
             </Button>
           )}
+          {renderActions && <div className="team-flow-row-actions">{renderActions(entry)}</div>}
         </div>
         {expanded && !!children.length && <ul>{children.map(row)}</ul>}
       </li>
@@ -165,7 +171,11 @@ export function TeamTaskTree({
   }
 
   return (
-    <div className="team-flow-graph" data-disclosure={onToggle ? "" : undefined}>
+    <div
+      className="team-flow-graph"
+      data-disclosure={onToggle ? "" : undefined}
+      data-task-actions={renderActions ? "" : undefined}
+    >
       <ul
         className="team-flow-tree"
         aria-label={label}
@@ -184,12 +194,14 @@ export function TeamTaskFlow({
   memberName,
   onSelect,
   focusSelected,
+  renderActions,
 }: {
   task: CollaborationTask;
   tasks: CollaborationTask[];
   memberName: (id: string) => string;
   onSelect: (id: string) => void;
   focusSelected?: boolean;
+  renderActions?: (task: CollaborationTask) => ReactNode;
 }) {
   const selectedButton = useRef<HTMLButtonElement>(null);
   const { nodes, depth, visible } = useMemo(
@@ -219,7 +231,12 @@ export function TeamTaskFlow({
             aria-current={step === phase ? "step" : undefined}
             data-stage={step === phase ? task.stage : undefined}
           >
-            <span>{collaborationStageName(step === phase ? task.stage : step)}</span>
+            <span>
+              {collaborationStageName(
+                step === phase ? task.stage : step,
+                step === phase ? task.assignee : undefined,
+              )}
+            </span>
           </li>
         ))}
       </ol>
@@ -232,6 +249,7 @@ export function TeamTaskFlow({
         onSelect={(id) => {
           if (id !== task.id) onSelect(id);
         }}
+        renderActions={renderActions}
       />
     </section>
   );

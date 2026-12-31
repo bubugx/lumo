@@ -1996,6 +1996,130 @@ describe("Agent execution lifecycle", () => {
     expect(useHub.getState().sessions[0].name).toBe("Local edit");
     expect(disk.sessions[0].name).toBe("Other writer");
   });
+  it("sends without reopening the workbench when a host-created chat already has local output", async () => {
+    const original = {
+      ...seed,
+      workspaces: [{ id: "work", name: "Fixture", path: "/fixture" }],
+      sessions: [session()],
+      hostSessionRevision: 0,
+      hostEventCursor: 0,
+    };
+    const created = { ...session(), id: "delegated", name: "Delegated chat" };
+    const createdEvent: StoredHostEvent = {
+      sequence: 1,
+      commandId: "create",
+      sessionId: created.id,
+      kind: "session.changed",
+      at: 1,
+      data: { revision: 1, mutation: { create: [created], invalidateNative: [] } },
+    };
+    const conflict = "保存期间会话发生变化，请同步后重试";
+    const streaming = {
+      id: "delegated-reply",
+      role: "assistant",
+      name: "Agent",
+      time: 3,
+      status: "thinking",
+      blocks: [{ id: "output", type: "text", text: "Already running" }],
+    } as const;
+    let hostCreated = false;
+    let refreshed = false;
+    let disk: typeof original = original;
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "load_state") {
+        if (args.reconcile) {
+          args.reconcile(disk);
+          refreshed = true;
+        }
+        return disk;
+      }
+      if (command === "host_event_replay")
+        return hostCreated && args.cursor === 0
+          ? { ...emptyReplay(1), events: [createdEvent] }
+          : emptyReplay(args.cursor);
+      if (command === "save_state") {
+        if (hostCreated && !refreshed) throw conflict;
+        disk = structuredClone(args.snapshot);
+      }
+      if (command === "run_agent") complete(args.request);
+      if (command === "detect_agents" || command === "scan_resources") return [];
+    });
+    await useHub.getState().init();
+    hostCreated = true;
+    disk = { ...original, hostSessionRevision: 1, sessions: [...original.sessions, created] };
+    await syncHostEvents();
+    useHub.getState().update({
+      sessions: useHub
+        .getState()
+        .sessions.map((item) =>
+          item.id === created.id
+            ? { ...item, messages: [{ ...streaming, blocks: [...streaming.blocks] }] }
+            : item,
+        ),
+    });
+    await useHub.getState().send("Send during a host rebase", undefined, {
+      clientMessageId: "send-after-conflict",
+      sessionId: "task",
+    });
+    await useHub.getState().save();
+    expect(mock.call.mock.calls.filter(([command]) => command === "run_agent")).toHaveLength(1);
+    expect(mock.call.mock.calls.filter(([command]) => command === "load_state")).toHaveLength(2);
+    expect(disk.hostSessionRevision).toBe(1);
+    expect(disk.hostEventCursor).toBe(1);
+    expect(disk.sessions.find(({ id }) => id === created.id)?.messages).toEqual([streaming]);
+    expect(disk.sessions.find(({ id }) => id === "task")?.messages.map(({ id }) => id)).toContain(
+      "send-after-conflict",
+    );
+    expect(useHub.getState().notice).toBe("");
+  });
+
+  it("replays again when the disk advances after synchronization but before the recovery read", async () => {
+    const original = { ...seed, sessions: [session()], hostSessionRevision: 0, hostEventCursor: 0 };
+    const created = { ...session(), id: "delegated", name: "Published in between" };
+    const newer = {
+      ...original,
+      hostSessionRevision: 1,
+      hostEventCursor: 1,
+      sessions: [...original.sessions, created],
+    };
+    const event: StoredHostEvent = {
+      sequence: 1,
+      commandId: "create",
+      sessionId: created.id,
+      kind: "session.changed",
+      at: 1,
+      data: { revision: 1, mutation: { create: [created], invalidateNative: [] } },
+    };
+    let hostCreated = false;
+    let writes = 0;
+    let final: typeof original | undefined;
+    mock.call.mockImplementation(async (command, args) => {
+      if (command === "load_state") {
+        if (!args.reconcile) return original;
+        hostCreated = true;
+        args.reconcile(newer);
+        return newer;
+      }
+      if (command === "host_event_replay")
+        return hostCreated && args.cursor === 0
+          ? { ...emptyReplay(1), events: [event] }
+          : emptyReplay(args.cursor);
+      if (command === "save_state") {
+        if (++writes === 1) throw "会话已由其他操作更新，请重新载入后重试，原数据未被覆盖";
+        final = args.snapshot;
+      }
+      if (command === "detect_agents" || command === "scan_resources") return [];
+    });
+    await useHub.getState().init();
+    useHub.getState().renameSession("task", "Local rename");
+    await useHub.getState().save();
+    expect(writes).toBe(2);
+    expect(final).toMatchObject({
+      hostSessionRevision: 1,
+      hostEventCursor: 1,
+      sessions: [{ id: "task", name: "Local rename" }, { id: "delegated" }],
+    });
+  });
   it("preserves concurrent conversation changes when opening an unread result", async () => {
     const completed: Session = {
       ...session(),

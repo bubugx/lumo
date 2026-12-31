@@ -16,12 +16,14 @@ export type CollaborationTeam = {
   types: string[];
 };
 export type CollaborationMessage = { id: string; author: string; text: string; at: number };
+export const teamTaskCommentLimit = 8000;
 export type CollaborationThread = {
   id: string;
   anchor: string;
   title: string;
   blocking: boolean;
   resolved: boolean;
+  chatMessageId?: string;
   messages: CollaborationMessage[];
   conclusion?: string;
 };
@@ -95,11 +97,14 @@ export type CollaborationTask = {
   reviewer: string;
   stage: CollaborationStage;
   revision: number;
+  assignmentRevision?: number;
   updatedAt: number;
   progress?: string;
   summaryOnly?: boolean;
+  canManageAssignment?: boolean;
   contexts?: CollaborationContextGrant[];
   deliveries: CollaborationDelivery[];
+  comments?: CollaborationMessage[];
   threads: CollaborationThread[];
   events: CollaborationMessage[];
 };
@@ -112,7 +117,22 @@ export type CollaborationBinding = {
   taskId: string;
   localId: string;
   mode: "execution" | "outgoing";
+  assignmentRevision?: number;
 };
+
+export function collaborationOwnsExecution(
+  task: CollaborationTask,
+  binding: CollaborationBinding,
+  memberId: string,
+) {
+  return (
+    binding.mode === "execution" &&
+    binding.taskId === task.id &&
+    task.assignee === memberId &&
+    task.stage !== "offered" &&
+    (binding.assignmentRevision ?? 0) === (task.assignmentRevision ?? 0)
+  );
+}
 export const memberTeamTasksCapability = "member_team_tasks_v1";
 export const memberTeamDeliveryCapability = "member_team_delivery_v1";
 export const memberTeamTaskPageSize = 30;
@@ -148,7 +168,7 @@ export type RemoteCollaborationPage = {
 export type RemoteCollaborationTask = {
   task: Omit<CollaborationTask, "contexts">;
   parent?: Pick<CollaborationTask, "id" | "title">;
-  children: Pick<CollaborationTask, "id" | "title" | "stage">[];
+  children: Pick<CollaborationTask, "id" | "title" | "stage" | "assignee">[];
   localId?: string;
 };
 export type RemoteCollaborationReceipt = {
@@ -161,6 +181,7 @@ export type CollaborationState = CollaborationSnapshot & {
   bindings: CollaborationBinding[];
   enabled: boolean;
   connected: boolean;
+  offlineTeamIds?: string[];
   error?: string;
   syncedAt?: number;
 };
@@ -192,6 +213,8 @@ export type CollaborationCommand = { commandId: string } & (
   | { action: "classification"; teamId: string; kind: "groups" | "types"; name: string }
   | ({ action: "create-task" } & TaskFields)
   | ({ action: "assign"; assignee: string } & TaskRevision)
+  | ({ action: "withdraw" } & TaskRevision)
+  | ({ action: "delete-task"; teamId: string } & TaskRevision)
   | ({ action: "accept" | "decline"; note?: string } & TaskRevision)
   | ({
       action: "progress";
@@ -215,12 +238,35 @@ export type CollaborationCommand = { commandId: string } & (
       text: string;
       blocking: boolean;
     } & TaskRevision)
+  | {
+      action: "discuss-in-chat";
+      taskId: string;
+      title: string;
+      text: string;
+      blocking: boolean;
+    }
   | ({ action: "reply" | "resolve"; threadId: string; text: string } & TaskRevision)
+  | { action: "comment"; taskId: string; text: string }
   | ({ action: "classify-task"; group: string; type: string } & TaskRevision)
 );
 export type CollaborationCommandInput<T = CollaborationCommand> = T extends CollaborationCommand
   ? Omit<T, "commandId">
   : never;
+
+export function collaborationAssignmentActions(
+  task: Pick<
+    CollaborationTask,
+    "assignee" | "assigner" | "stage" | "summaryOnly" | "canManageAssignment"
+  >,
+  memberId: string,
+  hasChildren: boolean,
+  hasOpenChildren: boolean,
+) {
+  const manage =
+    !!memberId && (task.canManageAssignment || (!task.summaryOnly && task.assigner === memberId));
+  const change = manage && !hasOpenChildren && task.stage !== "review" && task.stage !== "done";
+  return { assign: change, withdraw: change && !!task.assignee, delete: manage && !hasChildren };
+}
 
 export function matchesCollaborationTask(
   task: CollaborationTaskSummary,

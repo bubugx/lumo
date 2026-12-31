@@ -110,3 +110,75 @@ it("keeps an obsolete automatic save failure out of the current error feedback",
 
   expect(onError).not.toHaveBeenCalled();
 });
+
+it("coalesces automatic retries after a conflict while allowing an immediate explicit save", async () => {
+  let conflict = true;
+  const write = vi.fn(async () => {
+    if (!conflict) return;
+    save.deferAutomatic();
+    throw new Error("Save conflict");
+  });
+  const onError = vi.fn();
+  const save = createScheduledSave(write, onError);
+
+  save.schedule(false);
+  await vi.advanceTimersByTimeAsync(400);
+  expect(onError).toHaveBeenCalledTimes(1);
+  for (let i = 0; i < 7; i++) {
+    save.schedule(false);
+    save.schedule(true);
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  expect(write).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(write).toHaveBeenCalledTimes(2);
+
+  conflict = false;
+  await save.flush();
+  expect(write).toHaveBeenCalledTimes(3);
+  save.schedule(false);
+  await vi.advanceTimersByTimeAsync(400);
+  expect(write).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(write).toHaveBeenCalledTimes(4);
+});
+
+it("persists edits made while an explicit save is resolving a deferred conflict", async () => {
+  let revision = 1;
+  let release!: () => void;
+  const snapshots: number[] = [];
+  const save = createScheduledSave(async () => {
+    snapshots.push(revision);
+    if (revision === 1) await new Promise<void>((resolve) => (release = resolve));
+  }, vi.fn());
+
+  save.deferAutomatic();
+  const saving = save.flush();
+  await Promise.resolve();
+  revision = 2;
+  save.schedule(false);
+  save.schedule(true);
+  release();
+  await saving;
+  await vi.advanceTimersByTimeAsync(400);
+  expect(snapshots).toEqual([1, 2]);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(snapshots).toEqual([1, 2]);
+});
+
+it("does not publish the same deferred edit again after a second explicit save", async () => {
+  let release!: () => void;
+  const write = vi
+    .fn(async () => {})
+    .mockImplementationOnce(() => new Promise<void>((resolve) => (release = resolve)));
+  const save = createScheduledSave(write, vi.fn());
+  save.deferAutomatic();
+  const first = save.flush();
+  await Promise.resolve();
+  save.schedule(false);
+  const second = save.flush();
+  release();
+  await vi.advanceTimersByTimeAsync(500);
+  await Promise.all([first, second]);
+  expect(write).toHaveBeenCalledTimes(2);
+});

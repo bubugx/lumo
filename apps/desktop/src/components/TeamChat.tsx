@@ -1,12 +1,14 @@
 import { sendTeamChat, teamCall, useTeamComputer } from "../lib/computer-teams";
-import { Button } from "@lumo/ui";
+import { Button, Empty } from "@lumo/ui";
 import {
   AtSign,
   ChevronDown,
   ChevronRight,
   Hash,
   ListTodo,
+  Loader2,
   MessageSquare,
+  MessagesSquare,
   Sparkles,
   Paperclip,
   Reply,
@@ -16,6 +18,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import type { CollaborationTask, CollaborationTeam } from "@lumo/protocol/team-collaboration";
 import { readMentionShortcode } from "@lumo/protocol/message-text";
 import {
+  teamChatDates,
   teamChatFileLimit,
   type TeamChatDraft,
   type TeamChatMessage,
@@ -24,9 +27,10 @@ import {
 import { errorText, uid } from "../lib/bridge";
 import { lumoMention, LUMO_MENTION } from "../lib/lumo-guide";
 import { t, useLocale } from "../lib/i18n";
-import { Avatar } from "./Avatar";
+import { PanelLoading } from "./PanelLoading";
 import { TeamChatDetails, openChatTask } from "./TeamChatDetails";
 import { TeamChatFile } from "./TeamChatFile";
+import { TeamMemberAvatar } from "./TeamMemberProfile";
 import { ComposerSendButton } from "./ComposerSurface";
 import { RichEditor, type RichEditorHandle } from "./RichEditor";
 import "./TeamChat.less";
@@ -148,6 +152,7 @@ export function TeamChat({
   onDraft,
   details = false,
   closeDetails,
+  initialMessageId,
 }: {
   team: CollaborationTeam;
   self: string;
@@ -156,10 +161,11 @@ export function TeamChat({
   onDraft: (draft: Draft) => void;
   details?: boolean;
   closeDetails?: () => void;
+  initialMessageId?: string;
 }) {
   const locale = useLocale();
   const deviceId = useTeamComputer();
-  const [current, setCurrent] = useState<TeamChatState>(blank);
+  const [current, setCurrent] = useState<TeamChatState>();
   const [older, setOlder] = useState<TeamChatMessage[]>([]);
   const [hasOlder, setHasOlder] = useState<boolean>();
   const [error, setError] = useState("");
@@ -173,6 +179,7 @@ export function TeamChat({
   const scroll = useRef<HTMLDivElement>(null);
   const editor = useRef<RichEditorHandle>(null);
   const stick = useRef(true);
+  const openedMessage = useRef<string>(undefined);
   const prepend = useRef<number | undefined>(undefined);
   const sendInProgress = useRef(false);
   const lastSend = useRef<{ draft: Draft; id: string }>(undefined);
@@ -196,12 +203,13 @@ export function TeamChat({
         })),
     [team.members, self],
   );
+  const room = current ?? blank;
   const messages = useMemo(
     () =>
       Array.from(
-        new Map([...older, ...current.messages].map((message) => [message.id, message])).values(),
+        new Map([...older, ...room.messages].map((message) => [message.id, message])).values(),
       ).sort((a, b) => a.seq - b.seq),
-    [current.messages, older],
+    [room.messages, older],
   );
   const resources = [
     {
@@ -231,7 +239,10 @@ export function TeamChat({
       description: t("由对方开启代答", "Requires their opt-in"),
     })),
   ];
-  const pending = current.pending.filter((entry) => !messages.some(({ id }) => id === entry.id));
+  const pending = room.pending.filter((entry) => !messages.some(({ id }) => id === entry.id));
+  const canLoadHistory = hasOlder ?? room.hasOlder;
+  const loading = !current && !error;
+  const showEmpty = !!current && !error && !canLoadHistory && !messages.length && !pending.length;
   const seen = useRef(0);
   const latest = messages.at(-1)?.seq ?? 0;
   const read = () => {
@@ -260,7 +271,7 @@ export function TeamChat({
         if (live) {
           setError(errorText(reason));
           if (!deviceId) {
-            setCurrent(blank);
+            setCurrent(undefined);
             setOlder([]);
           }
         }
@@ -282,8 +293,16 @@ export function TeamChat({
     if (prepend.current !== undefined) {
       node.scrollTop += node.scrollHeight - prepend.current;
       prepend.current = undefined;
-    } else if (stick.current) {
+    } else if (stick.current && (messages.length || pending.length)) {
       node.scrollTop = node.scrollHeight;
+    }
+    if (
+      initialMessageId &&
+      initialMessageId !== openedMessage.current &&
+      messages.some(({ id }) => id === initialMessageId)
+    ) {
+      openedMessage.current = initialMessageId;
+      jumpToMessage(initialMessageId);
     }
     read();
   });
@@ -378,7 +397,8 @@ export function TeamChat({
     }
   }
 
-  const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
+  const dates = useMemo(() => teamChatDates(locale), [locale]);
+  const currentYear = new Date().getFullYear();
   return (
     <div className="team-chat-layout">
       <section className="team-chat conversation" aria-label={team.name}>
@@ -392,19 +412,41 @@ export function TeamChat({
             read();
           }}
         >
-          <div className="team-chat-messages">
-            {(hasOlder ?? current.hasOlder) && (
+          <div className={`team-chat-messages${loading || showEmpty ? " is-empty" : ""}`}>
+            {canLoadHistory && (
               <Button className="plain" onClick={() => void history()} disabled={paging}>
                 {t("加载更早消息", "Load earlier messages")}
               </Button>
             )}
             {error && <p role="alert">{error}</p>}
-            {!error && messages.length === 0 && pending.length === 0 && (
-              <p className="team-chat-empty">{t("还没有群消息", "No team messages yet")}</p>
+            {loading && <PanelLoading label={t("正在读取群消息", "Loading team messages")} />}
+            {showEmpty && (
+              <Empty
+                className="team-chat-empty"
+                image={<MessagesSquare />}
+                title={<h2>{t("还没有群消息", "No team messages yet")}</h2>}
+                description={t(
+                  "和团队打个招呼，或分享一条进展。",
+                  "Say hello to the team or share an update.",
+                )}
+              >
+                <Button
+                  className="secondary"
+                  disabled={sending}
+                  onClick={() => editor.current?.focus()}
+                >
+                  {t("写第一条消息", "Write the first message")}
+                </Button>
+              </Empty>
             )}
             {[...messages, ...pending].map((message) => {
               const person = names.get(message.author);
               const name = person?.name ?? t("已离队成员", "Former member");
+              const sentAt = new Date(message.at);
+              const dateFormat =
+                sentAt.getFullYear() === currentYear ? dates.thisYear : dates.otherYear;
+              const awaitingConfirmation = !("seq" in message) && !message.error;
+              const hasAttachments = !!message.attachments?.length;
               const original = message.replyTo && messages.find(({ id }) => id === message.replyTo);
               const shownTasks = new Set<string>();
               const body = message.text.split(mentionToken).map((piece, index) => {
@@ -473,13 +515,11 @@ export function TeamChat({
                   id={"team-chat-message-" + message.id}
                   key={message.id}
                 >
-                  <Avatar avatar={person?.avatar ?? undefined} name={name} size={28} />
+                  <TeamMemberAvatar avatar={person?.avatar} name={name} />
                   <div className="team-chat-message-body">
                     <div className="team-chat-message-meta">
-                      <strong>{name}</strong>{" "}
-                      <time dateTime={new Date(message.at).toISOString()}>
-                        {dateFormat.format(message.at)}
-                      </time>
+                      <strong>{name}</strong>
+                      <time dateTime={sentAt.toISOString()}>{dateFormat.format(sentAt)}</time>
                       {message.agent && (
                         <span className="badge team-chat-agent-tag">
                           <Sparkles size={11} />
@@ -490,7 +530,9 @@ export function TeamChat({
                         <span>{t("提到了你", "Mentioned you")}</span>
                       )}
                     </div>
-                    <div className="team-chat-bubble">
+                    <div
+                      className={`team-chat-bubble${hasAttachments ? " has-attachments" : ""}${awaitingConfirmation ? " is-pending" : ""}`}
+                    >
                       {message.replyTo &&
                         (original ? (
                           <Button
@@ -534,9 +576,22 @@ export function TeamChat({
                           />
                         ) : (
                           <div key={index} className="team-chat-file-row">
-                            <Paperclip size={14} /> <span>{entry.name}</span>
+                            <Paperclip size={14} aria-hidden="true" />
+                            <span className="team-chat-pending-file-name" title={entry.name}>
+                              {entry.name}
+                            </span>
                           </div>
                         ),
+                      )}
+                      {awaitingConfirmation && (
+                        <span
+                          className="team-chat-confirming"
+                          role="status"
+                          aria-label={t("等待团队节点确认", "Waiting for the team host")}
+                          title={t("等待团队节点确认", "Waiting for the team host")}
+                        >
+                          <Loader2 className="spin" size={14} aria-hidden="true" />
+                        </span>
                       )}
                     </div>
                     {"seq" in message ? (
@@ -552,9 +607,11 @@ export function TeamChat({
                         {t("回复", "Reply")}
                       </Button>
                     ) : (
-                      <span className="team-chat-message-meta" role="status">
-                        {message.error || t("等待团队节点确认", "Waiting for the team host")}
-                      </span>
+                      message.error && (
+                        <span className="team-chat-send-error" role="alert">
+                          {message.error}
+                        </span>
+                      )
                     )}
                   </div>
                 </article>
@@ -597,6 +654,7 @@ export function TeamChat({
                     : t("发送群消息，输入 @ 提及成员", "Send a message, type @ to mention a member")
                 }
                 members={mentions}
+                renderMember={(member) => <TeamMemberAvatar {...member} />}
                 resources={resources}
                 suggestionClassName="team-chat-mentions"
                 preferSuggestionsAbove

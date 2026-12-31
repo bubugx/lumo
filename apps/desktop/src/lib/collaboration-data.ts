@@ -1,6 +1,7 @@
-import type { CoordinationRun } from "@lumo/protocol/coordination";
+import type { CoordinationRun, DeviceTask } from "@lumo/protocol/coordination";
 import type { Role, Session } from "./types";
 import { visibleTeamText } from "./team-control";
+import { t } from "./i18n";
 
 export interface CollaborationAttempt {
   id: string;
@@ -110,6 +111,128 @@ export interface CollaborationProjectionContext {
   projectPath?: string;
 }
 
+export type CollaborationRequest = {
+  id: string;
+  kind: "question" | "permission" | "confirmation" | "approval" | "reconcile";
+  title: string;
+  roleId?: string;
+  roleName?: string;
+  taskId?: string;
+  taskTitle?: string;
+  attemptId?: string;
+  deviceId: string;
+  deviceName: string;
+  status: "pending";
+  messageId?: string;
+};
+
+function deviceTaskTitle(task: DeviceTask) {
+  return (
+    task.instruction
+      .split("\n")
+      .find((line) => line.trim())
+      ?.slice(0, 100) || t("远端任务", "Remote task")
+  );
+}
+
+export function collaborationDeviceTasks(session: Session, runs: readonly CoordinationRun[] = []) {
+  return runs.filter((run) => run.origin?.sessionId === session.id).flatMap((run) => run.tasks);
+}
+
+/** Only current human decisions. A bare status is insufficient to open a local request. */
+export function collaborationRequests(
+  session: Session,
+  roles: Role[],
+  remoteTasks: readonly DeviceTask[] = [],
+): CollaborationRequest[] {
+  if (session.archivedAt) return [];
+  const run = session.teamRun;
+  const tasks = new Map(run?.tasks.map((task) => [task.id, task]));
+  const rolesById = new Map(roles.map((role) => [role.id, role.name]));
+  const messagesById = new Map(session.messages.map((message) => [message.id, message]));
+  const active = new Map<string, CollaborationRequest>();
+  const local = t("本机", "This computer");
+  for (const message of session.messages) {
+    if (
+      message.role !== "assistant" ||
+      message.status !== "approval" ||
+      !message.approval?.id ||
+      !message.runId ||
+      message.segmentClosed ||
+      message.finishedAt != null ||
+      message.deviceExecution
+    )
+      continue;
+    const task = message.teamTaskId ? tasks.get(message.teamTaskId) : undefined;
+    if (message.teamRunId) {
+      if (
+        message.teamRunId !== run?.id ||
+        (run.status !== "active" && run.status !== "waiting") ||
+        !task ||
+        task.status !== "running"
+      )
+        continue;
+      const current = task.messageId ? messagesById.get(task.messageId)?.runId : undefined;
+      if (current && current !== message.runId) continue;
+    }
+    const id = `approval:${message.id}:${message.approval.id}`;
+    const roleId = message.roleId || task?.roleId;
+    const question = message.approval.question;
+    active.set(message.runId, {
+      id,
+      kind: question ? "question" : "permission",
+      title: question ? t("等待回答", "Awaiting an answer") : t("等待授权", "Awaiting permission"),
+      roleId,
+      roleName: (roleId && rolesById.get(roleId)) || message.name,
+      taskId: task?.id,
+      taskTitle: task?.title,
+      attemptId: message.runId,
+      deviceId: "local",
+      deviceName: local,
+      status: "pending",
+      messageId: message.id,
+    });
+  }
+  const requests = [...active.values()];
+  const interaction = run?.status === "waiting" ? run.governance?.interaction : undefined;
+  if (interaction) {
+    const question = interaction.kind === "question";
+    requests.push({
+      id: interaction.id,
+      kind: question ? "question" : "confirmation",
+      title: question
+        ? t("等待回答", "Awaiting an answer")
+        : t("等待确认", "Awaiting confirmation"),
+      roleId: interaction.requestedBy,
+      roleName: rolesById.get(interaction.requestedBy),
+      deviceId: "local",
+      deviceName: local,
+      status: "pending",
+    });
+  }
+  for (const task of remoteTasks) {
+    const reconcile = task.status === "uncertain" || task.stopStatus === "uncertain";
+    if (!reconcile && (task.status !== "approval" || !task.sessionId || task.stopStatus)) continue;
+    const roleId = task.execution?.roleId || `device:${task.deviceId}`;
+    requests.push({
+      id: `${reconcile ? "reconcile" : "remote-approval"}:${task.id}`,
+      kind: reconcile ? "reconcile" : "approval",
+      title: reconcile
+        ? t("远端执行状态待核对", "Remote execution needs verification")
+        : t("等待执行电脑确认", "Awaiting confirmation on the execution computer"),
+      roleId,
+      roleName: task.execution?.roleName || rolesById.get(roleId),
+      taskId: task.id,
+      taskTitle: deviceTaskTitle(task),
+      attemptId: task.id,
+      deviceId: task.deviceId,
+      deviceName: task.deviceName,
+      status: "pending",
+    });
+  }
+  return requests;
+}
+
 /** Public, session-scoped projection. Never export role prompts, credentials or
  * unrelated device conversations to a read-only plugin. */
 export function executionProjection(
@@ -166,6 +289,19 @@ export function executionProjection(
       roleVersion: message.roleExecution?.configurationVersion,
     });
   }
+  const localAttempts = new Map<string, CollaborationAttempt>();
+  const attemptsById = new Map(attempts.map((attempt) => [attempt.id, attempt]));
+  const messagesById = new Map(session.messages.map((message) => [message.id, message]));
+  for (const attempt of attempts) {
+    const previous = localAttempts.get(attempt.taskId);
+    if (!previous || (attempt.startedAt ?? -Infinity) >= (previous.startedAt ?? -Infinity))
+      localAttempts.set(attempt.taskId, attempt);
+  }
+  for (const task of session.teamRun?.tasks || []) {
+    const message = task.messageId ? messagesById.get(task.messageId) : undefined;
+    const attempt = message?.runId ? attemptsById.get(message.runId) : undefined;
+    if (attempt?.taskId === task.id) localAttempts.set(task.id, attempt);
+  }
   const runs = (context.deviceRuns || []).filter((r) => r.origin?.sessionId === session.id);
   const remoteTasks = runs.flatMap((run) =>
     run.tasks.map((task) => {
@@ -197,11 +333,7 @@ export function executionProjection(
       return {
         id: task.id,
         roleId,
-        title:
-          task.instruction
-            .split("\n")
-            .find((line) => line.trim())
-            ?.slice(0, 100) || "远端任务",
+        title: deviceTaskTitle(task),
         instruction: task.instruction,
         phase: "work",
         status:
@@ -255,43 +387,11 @@ export function executionProjection(
       const task = remoteTasks.find((t) => t.roleId === id)!;
       return { id, name: task.deviceName, color: "#747474" };
     });
-  const actionRequests = session.messages
-    .filter((m) => m.status === "approval" && (!m.teamRunId || m.teamRunId === session.teamRun?.id))
-    .map((m) => ({
-      id: `approval:${m.id}`,
-      kind: "approval",
-      title: `${m.name} 等待确认`,
-      taskId: m.teamTaskId || m.deviceExecution?.taskId,
-      attemptId: m.runId || m.deviceExecution?.taskId,
-      deviceId: m.deviceExecution?.deviceId || "local",
-      status: "pending",
-      messageId: m.id,
-    }));
-  for (const attempt of attempts.filter(
-    (a) => a.acceptanceStatus === "uncertain" || a.stopStatus === "uncertain",
-  ))
-    actionRequests.push({
-      id: `reconcile:${attempt.id}`,
-      kind: "reconcile",
-      title: `${attempt.deviceName} 的执行状态待核对`,
-      taskId: attempt.taskId,
-      attemptId: attempt.id,
-      deviceId: attempt.deviceId,
-      status: "pending",
-      messageId: "",
-    });
-  const interaction = session.teamRun?.governance?.interaction;
-  if (interaction)
-    actionRequests.push({
-      id: interaction.id,
-      kind: "question",
-      title: "协作需要你确认",
-      taskId: undefined,
-      attemptId: undefined,
-      deviceId: "local",
-      status: "pending",
-      messageId: "",
-    });
+  const actionRequests = collaborationRequests(
+    session,
+    roles,
+    runs.flatMap((run) => run.tasks),
+  );
   const handoffs = (session.teamRun?.tasks || [])
     .filter((t) => t.status === "completed")
     .map((task) => {
@@ -312,7 +412,7 @@ export function executionProjection(
           ).slice(0, 2400) || "查看任务公开结果",
         taskId: task.id,
         fromRoleId: task.roleId,
-        attemptId: attempts.filter((a) => a.taskId === task.id).at(-1)?.id,
+        attemptId: localAttempts.get(task.id)?.id,
         artifactVersion: manifest?.commit,
         at: message?.finishedAt,
         toTaskIds:
@@ -326,6 +426,7 @@ export function executionProjection(
     });
   return {
     attempts,
+    localAttempts,
     devices,
     remoteTasks,
     remoteRoles,

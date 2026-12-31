@@ -470,22 +470,17 @@ export async function verifyHistoryViewport(page, output) {
       viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 2
     );
   });
-  await concierge.evaluate(async (viewport) => {
+  const beforeSettings = await concierge.evaluate(async (viewport) => {
     await document.fonts.ready;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -800, bubbles: true }));
     viewport.scrollTop = 440;
+    // Switch before the browser delivers the scroll event.
+    const top = viewport.scrollTop;
+    window.__qa.hub.setState({ page: "settings" });
+    return top;
   });
-  await page.waitForFunction(() => {
-    const viewport = document.querySelector(".lumo-conversation .conversation-scroll");
-    return (
-      viewport.scrollTop > 10 &&
-      viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 500
-    );
-  });
-  await page.locator(".lumo-conversation .conversation-bottom").waitFor();
-  const beforeSettings = await concierge.evaluate((viewport) => viewport.scrollTop);
-  await page.evaluate(() => window.__qa.hub.setState({ page: "settings" }));
+  assert.equal(beforeSettings, 440);
   await concierge.waitFor({ state: "hidden" });
   await page.evaluate(() => window.__qa.hub.setState({ page: "workbench" }));
   await concierge.waitFor();
@@ -497,6 +492,7 @@ export async function verifyHistoryViewport(page, output) {
     Math.abs(afterSettings - beforeSettings) < 3,
     `returning from Settings moved the concierge reader from ${beforeSettings} to ${afterSettings}`,
   );
+  await page.locator(".lumo-conversation .conversation-bottom").waitFor();
   checks.push({
     name: "concierge reading position survives Settings",
     beforeSettings,

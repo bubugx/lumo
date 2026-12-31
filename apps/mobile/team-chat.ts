@@ -257,14 +257,16 @@ export async function pickTeamChatFiles(current: TeamChatUpload[]) {
   }
 }
 
-export async function openTeamChatFile(
+export function readTeamChatFile(
   deviceId: string,
   teamId: string,
   messageId: string,
   file: number,
-  info: TeamChatFile,
 ) {
-  const data = await teamChatCall<string>(deviceId, "team_chat_file", { teamId, messageId, file });
+  return teamChatCall<string>(deviceId, "team_chat_file", { teamId, messageId, file });
+}
+
+export async function saveTeamChatFile(data: string, info: TeamChatFile) {
   // eslint-disable-next-line no-control-regex -- Remove control characters from attachment names.
   const name = info.name.replace(/[/\\\u0000-\u001f:*?"<>|]/g, "_");
   if (Platform.OS === "web") {

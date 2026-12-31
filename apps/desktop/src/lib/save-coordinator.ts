@@ -73,38 +73,83 @@ export function createScheduledSave(
   onError: (error: unknown) => void,
   currentState?: () => object,
 ) {
-  const enqueue = createSaveCoordinator(write, currentState);
+  const enqueue = createSaveCoordinator(async () => {
+    await write();
+    resetAutomaticDelay();
+    // A manual retry may have captured its snapshot before more edits arrived.
+    if (deferredChange !== undefined) schedule(deferredChange);
+  }, currentState);
   let disposed = false;
   let editTimer: ReturnType<typeof setTimeout> | undefined;
   let outputTimer: ReturnType<typeof setTimeout> | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let retryDelay = 0;
+  let retryAt = 0;
+  let deferredChange: boolean | undefined;
 
   function clearTimers() {
     clearTimeout(editTimer);
     clearTimeout(outputTimer);
-    editTimer = outputTimer = undefined;
+    clearTimeout(retryTimer);
+    editTimer = outputTimer = retryTimer = undefined;
+  }
+  function resetAutomaticDelay() {
+    retryAt = retryDelay = 0;
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
   }
   function flush() {
-    clearTimers();
+    deferredChange = undefined;
+    clearTimeout(editTimer);
+    clearTimeout(outputTimer);
+    editTimer = outputTimer = undefined;
     return enqueue();
   }
 
-  const autoSave = () =>
+  function autoSave() {
+    if (disposed || waitForRetry()) return;
     void flush().catch((error) => {
       if (!disposed) onError(error);
     });
+  }
+  function waitForRetry() {
+    const remaining = retryAt - performance.now();
+    if (remaining <= 0) return false;
+    retryTimer ??= setTimeout(() => {
+      retryTimer = undefined;
+      autoSave();
+    }, Math.ceil(remaining));
+    return true;
+  }
+  function schedule(replayableOutput: boolean) {
+    if (disposed) return;
+    if (waitForRetry()) {
+      if (deferredChange !== false) deferredChange = replayableOutput;
+      return;
+    }
+    if (replayableOutput) {
+      // The host can replay this output after a reload. Keep a fixed deadline
+      // so a continuous stream can share a snapshot without delaying it forever.
+      outputTimer ??= setTimeout(autoSave, 20_000);
+    } else {
+      clearTimeout(editTimer);
+      editTimer = setTimeout(autoSave, 400);
+    }
+  }
   return {
-    schedule(replayableOutput: boolean) {
-      if (disposed) return;
-      if (replayableOutput) {
-        // The host can replay this output after a reload. Keep a fixed deadline
-        // so a continuous stream can share a snapshot without delaying it forever.
-        outputTimer ??= setTimeout(autoSave, 20_000);
-      } else {
-        clearTimeout(editTimer);
-        editTimer = setTimeout(autoSave, 400);
-      }
-    },
+    schedule,
     flush,
+    deferAutomatic() {
+      if (disposed) return;
+      // An unresolved conflict can require another full disk read. Coalesce
+      // output and ordinary edits until a retry is due. Explicit flushes can
+      // still try immediately, including when the user resends a message.
+      clearTimers();
+      retryDelay = retryDelay ? Math.min(retryDelay * 2, 60_000) : 8_000;
+      retryAt = performance.now() + retryDelay;
+      waitForRetry();
+    },
+    resetAutomaticDelay,
     dispose() {
       disposed = true;
       clearTimers();

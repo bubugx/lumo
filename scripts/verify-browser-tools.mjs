@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build } from "./lib/build-frontend.mjs";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 
 const artifacts = resolve("work/deploy/browser-tools");
 await mkdir(artifacts, { recursive: true });
@@ -76,7 +76,10 @@ const server = createServer(async (request, response) => {
   );
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
-const browser = await chromium.launch({ channel: "chrome", headless: true });
+const useWebkit = process.env.LUMO_QA_BROWSER === "webkit";
+const browser = useWebkit
+  ? await webkit.launch({ headless: true })
+  : await chromium.launch({ channel: "chrome", headless: true });
 const context = await browser.newContext({ viewport: { width: 1200, height: 1000 } });
 await context.addInitScript(production);
 const page = await context.newPage(),
@@ -258,6 +261,24 @@ try {
   assert.equal(popups, 0);
   assert.equal(context.pages().length, 1);
   checks.push("A target=_blank link stays in the current isolated browser tab.");
+
+  await page.evaluate(() => {
+    const text = document.createElement("p");
+    text.textContent = "文".repeat(17999) + "🚀";
+    const button = document.createElement("button");
+    button.setAttribute("aria-label", "名".repeat(159) + "🚀");
+    button.textContent = "拆分边界";
+    const complete = document.createElement("button");
+    complete.setAttribute("aria-label", "名".repeat(158) + "🚀");
+    complete.textContent = "完整边界";
+    document.body.replaceChildren(text, button, complete);
+  });
+  await refresh();
+  assert.equal(snapshot.text, "文".repeat(17999));
+  assert.equal(snapshot.elements[0].name, "名".repeat(159));
+  assert.equal(snapshot.elements[1].name, "名".repeat(158) + "🚀");
+  checks.push("Snapshot text budgets preserve Unicode surrogate pairs at the truncation boundary.");
+
   assert.deepEqual(errors, []);
   const report = {
     passed: true,
@@ -267,7 +288,7 @@ try {
       "Synthetic events are not native trusted input or CSS hover.",
       "Closed shadow roots and cross-origin frames are not accessible.",
       "File upload/download and system dialogs are unsupported.",
-      "This tests the production injected script in Chromium; native WebKit integration is checked separately.",
+      `This tests the production injected script in ${useWebkit ? "WebKit" : "Chromium"}; native integration is checked separately.`,
     ],
   };
   await writeFile(join(artifacts, "result.json"), JSON.stringify(report, null, 2));

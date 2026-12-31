@@ -267,6 +267,19 @@ fn codex_rollout_normalizes_lumo_prompt_envelopes_before_setting_titles() {
     assert_eq!(transcript.messages[1]["blocks"][0]["text"], user_note);
 }
 
+#[test]
+fn codex_history_removes_compact_memory_envelopes_and_keeps_literal_user_text() {
+    let literal = "请原样保留这个示例\n\n<lumo-memory-source>sourceRunId=example</lumo-memory-source>";
+    let run = "9ecd826f-d7e3-4ca1-b3a7-356e419a2f31";
+    let source = format!(
+        "{}{{\"type\":\"scene\"}}\n</lumo-memory-data>\n\n本次任务：\n{literal}\n\n{}{run}{}",
+        crate::memory::RECALL_HEADER,
+        crate::memory::SOURCE_OPEN,
+        crate::memory::SOURCE_CLOSE,
+    );
+    assert_eq!(super::codex::user_text(&source), literal);
+}
+
 #[tokio::test]
 async fn codex_protocol_import_uses_the_same_normalization_as_rollouts() {
     let tmp = Sandbox::new();

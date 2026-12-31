@@ -194,7 +194,7 @@ await build({
         if (source === "@tauri-apps/api/event") return "\0qa-events";
       },
       load(id) {
-        if (id === "\0qa-bridge") return bridge;
+        if (id === "\0qa-bridge") return bridge + "\nexport { call as callWithProgress };";
         if (id === "\0qa-events")
           return "export const listen=async()=>()=>{};export const emit=async()=>{};export const emitTo=async()=>{};";
       },
