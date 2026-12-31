@@ -93,6 +93,68 @@ const chat = (id: string): Session => ({
   ],
 });
 
+it("requires the exact observed Host creation before accepting a concurrent insert", () => {
+  const created = { ...chat("cli"), messages: [] };
+  const edited = chat("cli");
+  const base: Snapshot = { ...initial, sessions: [], hostSessionRevision: 3 };
+  const disk = { ...base, sessions: [created], hostSessionRevision: 4 };
+  const local = { ...disk, sessions: [edited] };
+  const seen = (revision: number) => new Map([[created.id, { session: created, revision }]]);
+  expect(mergeWorkspaceSave(base, local, disk, false, seen(4))?.sessions).toEqual([edited]);
+  expect(mergeWorkspaceSave(base, local, disk)).toBeUndefined();
+  for (const revision of [3, 5])
+    expect(mergeWorkspaceSave(base, local, disk, false, seen(revision))).toBeUndefined();
+  for (const changed of [{ name: "other" }, { messages: [{ ...edited.messages[0], id: "other" }] }])
+    expect(
+      mergeWorkspaceSave(
+        base,
+        local,
+        { ...disk, sessions: [{ ...created, ...changed }] },
+        false,
+        seen(4),
+      ),
+    ).toBeUndefined();
+  expect(
+    mergeWorkspaceSave(
+      base,
+      { ...local, sessions: [{ ...edited, created: 10 }] },
+      disk,
+      false,
+      seen(4),
+    ),
+  ).toBeUndefined();
+  expect(mergeWorkspaceSave(base, local, disk, true, seen(4))).toBeUndefined();
+});
+
+it("rejects missing timestamps and any truncation or replacement of the creation messages", () => {
+  const created = chat("cli");
+  const base: Snapshot = { ...initial, sessions: [], hostSessionRevision: 0 };
+  function merge(original: Session, edited: Session) {
+    const disk = { ...base, hostSessionRevision: 1, sessions: [original] };
+    return mergeWorkspaceSave(
+      base,
+      { ...disk, sessions: [edited] },
+      disk,
+      false,
+      new Map([[original.id, { session: original, revision: 1 }]]),
+    );
+  }
+  const extra = { ...created.messages[0], id: "next" };
+  const extended = { ...created, messages: [...created.messages, extra] };
+  expect(merge(created, extended)?.sessions).toEqual([extended]);
+  expect(merge(created, { ...created, messages: [] })).toBeUndefined();
+  expect(merge(created, { ...created, messages: [extra] })).toBeUndefined();
+  expect(
+    merge({ ...created, created: Number.NaN }, { ...extended, created: Number.NaN }),
+  ).toBeUndefined();
+  expect(
+    merge(
+      { ...created, created: undefined } as unknown as Session,
+      { ...extended, created: undefined } as unknown as Session,
+    ),
+  ).toBeUndefined();
+});
+
 it("preserves independent session reordering and never acknowledges a newer result by mistake", () => {
   const first = chat("first"),
     other = chat("other");
