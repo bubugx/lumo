@@ -4,10 +4,13 @@ import { ChevronRight, ListChecks, ShieldAlert } from "lucide-react";
 import {
   type CollaborationStage,
   type CollaborationState,
+  type CollaborationThread,
   type CollaborationTask,
   type CollaborationTeam,
 } from "@lumo/protocol/team-collaboration";
+import { teamChatTextLimit } from "@lumo/protocol/team-chat";
 import { taskInboxStage, type TaskInboxItem } from "@lumo/protocol/task-inbox";
+import { useTeamComputer } from "../lib/computer-teams";
 import { t } from "../lib/i18n";
 import {
   collaborationStageName,
@@ -15,6 +18,7 @@ import {
   teamTaskGroupFields,
   teamTaskGroups,
   teamsWithAccess,
+  useTeamCollaboration,
   type TeamCommand,
 } from "../lib/team-collaboration";
 import { taskAssignmentRunning, teamDeliveryBlockers } from "../lib/team-task-inbox";
@@ -22,8 +26,15 @@ import { Field, Options, read, useTeamAction } from "./TeamCollaborationForm";
 import { Modal } from "./Modal";
 import { Menu } from "./Select";
 import { TeamTaskContext } from "./TeamTaskContext";
+import { TeamTaskComments } from "./TeamTaskComments";
 import { TeamDeliveryCard, TeamTaskDeliveryDialog } from "./TeamDelivery";
 import { TeamTaskFlow, TeamTaskStatus } from "./TeamTaskFlow";
+import {
+  teamAssignmentMenu,
+  TeamTaskAssignmentDialog,
+  TeamTaskAssignmentMenu,
+  type AssignmentAction,
+} from "./TeamTaskAssignment";
 import "./TeamCollaboration.less";
 
 type OnTask = (id: string) => void;
@@ -32,7 +43,8 @@ const groupOptions = (values: string[]) => [
   ...values.map((value) => ({ value, label: value })),
 ];
 const named = (team: CollaborationTeam, id: string) =>
-  team.members.find((member) => member.id === id)?.name || t("原团队成员", "Former member");
+  team.members.find((member) => member.id === id)?.name ||
+  (id ? t("原团队成员", "Former member") : t("未分派", "Unassigned"));
 
 export function TeamTaskForm({
   snapshot,
@@ -210,9 +222,9 @@ export function TeamTaskForm({
 }
 
 const stages: CollaborationStage[] = ["offered", "clarify", "ready", "running", "review", "done"];
+const discussionTitleLimit = 200;
 
-type DetailsAction =
-  "decline" | "deliver" | "review" | "discuss" | "assign" | "progress" | "classify-task";
+type DetailsAction = "decline" | "deliver" | "review" | "discuss" | "progress" | "classify-task";
 
 export function TeamTaskDetail({
   task,
@@ -230,11 +242,14 @@ export function TeamTaskDetail({
   execution?: { open: () => void; ready: boolean };
 }) {
   const [form, setForm] = useState<DetailsAction>();
+  const [assignment, setAssignment] = useState<{ taskId: string; action: AssignmentAction }>();
   const [split, setSplit] = useState(false);
   const { busy, error, submit } = useTeamAction();
+  const deviceId = useTeamComputer();
   const team = snapshot.teams.find((team) => team.id === task.teamId);
   if (!team) return null;
   const currentTeam = team;
+  const assignmentTask = snapshot.tasks.find(({ id }) => id === assignment?.taskId);
   const assignee = task.assignee === snapshot.memberId;
   const assigner = task.assigner === snapshot.memberId;
   const reviewer = task.reviewer === snapshot.memberId;
@@ -260,16 +275,12 @@ export function TeamTaskDetail({
         break;
       case "discuss":
         input = {
-          action: "discuss",
-          ...rev,
+          action: "discuss-in-chat",
+          taskId: task.id,
           title: value("title"),
-          anchor: value("anchor"),
           text: value("text"),
           blocking: value("blocking") === "on",
         };
-        break;
-      case "assign":
-        input = { action: "assign", ...rev, assignee: value("assignee") };
         break;
       case "progress": {
         const phase = value("stage");
@@ -291,7 +302,106 @@ export function TeamTaskDetail({
       default:
         return;
     }
-    void submit(input, () => setForm(undefined));
+    void submit(input, ({ result }) => {
+      setForm(undefined);
+      if (input.action === "discuss-in-chat") openDiscussionChat(result.messageId);
+    });
+  }
+
+  function openDiscussionChat(messageId?: string) {
+    useTeamCollaboration.setState({ chatRequest: { teamId: task.teamId, deviceId, messageId } });
+  }
+
+  const chatDiscussions = task.threads.filter((thread) => thread.chatMessageId);
+
+  function renderThread(thread: CollaborationThread) {
+    return (
+      <details
+        className="team-task-thread"
+        key={thread.id}
+        open={(thread.blocking && !thread.resolved) || undefined}
+      >
+        <summary>
+          <ChevronRight className="team-task-disclosure" size={14} aria-hidden="true" />
+          <span className="team-task-record-title">
+            <strong>{thread.title}</strong>
+            <small>{thread.anchor}</small>
+          </span>
+          <TeamTaskStatus
+            stage={thread.resolved ? "done" : thread.blocking ? "clarify" : "ready"}
+            label={
+              thread.resolved
+                ? t("已解决", "Resolved")
+                : thread.blocking
+                  ? t("阻塞交付", "Blocking delivery")
+                  : t("讨论中", "Open")
+            }
+          />
+        </summary>
+        {thread.messages
+          .filter((entry) => entry.text)
+          .map((entry) => (
+            <div key={entry.id}>
+              <small>
+                {named(currentTeam, entry.author)} · {new Date(entry.at).toLocaleString()}
+              </small>
+              <p>{entry.text}</p>
+            </div>
+          ))}
+        {thread.conclusion && (
+          <p>
+            <strong>{t("结论", "Resolution")} </strong>
+            {thread.conclusion}
+          </p>
+        )}
+        {thread.chatMessageId && (
+          <Button className="secondary" onClick={() => openDiscussionChat(thread.chatMessageId)}>
+            {t("打开团队群聊", "Open team chat")}
+          </Button>
+        )}
+        {!thread.resolved &&
+          task.stage !== "done" &&
+          (!thread.chatMessageId ||
+            participants ||
+            thread.messages[0]?.author === snapshot.memberId) && (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                const current = event.currentTarget;
+                const button = (event.nativeEvent as SubmitEvent)
+                  .submitter as HTMLButtonElement | null;
+                const action =
+                  thread.chatMessageId || button?.value === "resolve" ? "resolve" : "reply";
+                void submit(
+                  { action, ...rev, threadId: thread.id, text: read(current)("text") },
+                  () => current.reset(),
+                );
+              }}
+            >
+              <Field
+                name="text"
+                label={
+                  thread.chatMessageId
+                    ? t("讨论结论", "Resolution")
+                    : t("回复或记录结论", "Reply or record resolution")
+                }
+                multiline
+                max={8000}
+              />
+              {!thread.chatMessageId && (
+                <Button type="submit" className="secondary" value="reply" disabled={busy}>
+                  {t("回复", "Reply")}
+                </Button>
+              )}
+              {(participants || thread.messages[0]?.author === snapshot.memberId) && (
+                <Button type="submit" className="plain" value="resolve" disabled={busy}>
+                  {t("确认结论", "Resolve")}
+                </Button>
+              )}
+            </form>
+          )}
+      </details>
+    );
   }
 
   const actionLabel = {
@@ -299,7 +409,6 @@ export function TeamTaskDetail({
     deliver: t("提交交付", "Submit delivery"),
     review: t("验收交付", "Review delivery"),
     discuss: t("发起讨论", "Start discussion"),
-    assign: t("重新分派", "Reassign"),
     progress: t("更新进展", "Update progress"),
     "classify-task": t("调整分组", "Change group"),
   };
@@ -307,7 +416,11 @@ export function TeamTaskDetail({
   const showExecution = working && assignee && localStage === "running" && execution;
   const canDeliver = assignee && working;
   const deliveryDisabled = busy || blocks || localStage === "running";
-  const menuItems: Parameters<typeof Menu>[0]["items"] = [];
+  const menuItems: Parameters<typeof Menu>[0]["items"] = teamAssignmentMenu(
+    task,
+    snapshot,
+    (action) => setAssignment({ taskId: task.id, action }),
+  );
   if (canDeliver && (configureExecution || showExecution))
     menuItems.push({
       label: actionLabel.deliver,
@@ -335,6 +448,13 @@ export function TeamTaskDetail({
       memberName={(id) => named(team, id)}
       onSelect={(id) => onTask(id, true)}
       focusSelected={focusFlow}
+      renderActions={(entry) => (
+        <TeamTaskAssignmentMenu
+          task={entry}
+          snapshot={snapshot}
+          open={(action) => setAssignment({ taskId: entry.id, action })}
+        />
+      )}
     />
   );
   return (
@@ -378,7 +498,7 @@ export function TeamTaskDetail({
             </section>
           )}
           <MessageFeedback>{error}</MessageFeedback>
-          {task.stage !== "done" && (
+          {(task.stage !== "done" || !!menuItems.length) && (
             <div className="team-collaboration-toolbar">
               {assignee && task.stage === "offered" && (
                 <Button
@@ -392,15 +512,6 @@ export function TeamTaskDetail({
               {assignee && !assigner && task.stage === "offered" && (
                 <Button className="secondary" disabled={busy} onClick={() => setForm("decline")}>
                   {actionLabel.decline}
-                </Button>
-              )}
-              {assigner && task.stage === "offered" && (
-                <Button
-                  className={assignee ? "secondary" : "primary"}
-                  disabled={busy}
-                  onClick={() => setForm("assign")}
-                >
-                  {actionLabel.assign}
                 </Button>
               )}
               {(configureExecution || showExecution) && execution && (
@@ -455,78 +566,13 @@ export function TeamTaskDetail({
             </p>
           )}
           {flow}
-          {!!task.threads.length && (
+          <TeamTaskComments task={task} memberName={(id) => named(currentTeam, id)}>
+            {task.threads.filter((thread) => !thread.chatMessageId).map(renderThread)}
+          </TeamTaskComments>
+          {!!chatDiscussions.length && (
             <section className="team-task-section">
-              <h3>{t("讨论", "Discussions")}</h3>
-              {task.threads.map((thread) => (
-                <details
-                  className="team-task-thread"
-                  key={thread.id}
-                  open={(thread.blocking && !thread.resolved) || undefined}
-                >
-                  <summary>
-                    <ChevronRight className="team-task-disclosure" size={14} aria-hidden="true" />
-                    <span className="team-task-record-title">
-                      <strong>{thread.title}</strong>
-                      <small>{thread.anchor}</small>
-                    </span>
-                    <TeamTaskStatus
-                      stage={thread.resolved ? "done" : thread.blocking ? "clarify" : "ready"}
-                      label={
-                        thread.resolved
-                          ? t("已解决", "Resolved")
-                          : thread.blocking
-                            ? t("阻塞交付", "Blocking delivery")
-                            : t("讨论中", "Open")
-                      }
-                    />
-                  </summary>
-                  {thread.messages.map((entry) => (
-                    <div key={entry.id}>
-                      <small>
-                        {named(currentTeam, entry.author)} · {new Date(entry.at).toLocaleString()}
-                      </small>
-                      <p>{entry.text}</p>
-                    </div>
-                  ))}
-                  {thread.conclusion && (
-                    <p>
-                      <strong>{t("结论", "Resolution")} </strong>
-                      {thread.conclusion}
-                    </p>
-                  )}
-                  {!thread.resolved && task.stage !== "done" && (
-                    <form
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        const current = event.currentTarget;
-                        const button = (event.nativeEvent as SubmitEvent)
-                          .submitter as HTMLButtonElement | null;
-                        const action = button?.value === "resolve" ? "resolve" : "reply";
-                        void submit(
-                          { action, ...rev, threadId: thread.id, text: read(current)("text") },
-                          () => current.reset(),
-                        );
-                      }}
-                    >
-                      <Field
-                        name="text"
-                        label={t("回复或记录结论", "Reply or record resolution")}
-                        multiline
-                        max={8000}
-                      />
-                      <Button type="submit" className="secondary" value="reply" disabled={busy}>
-                        {t("回复", "Reply")}
-                      </Button>
-                      {(participants || thread.messages[0]?.author === snapshot.memberId) && (
-                        <Button type="submit" className="plain" value="resolve" disabled={busy}>
-                          {t("确认结论", "Resolve")}
-                        </Button>
-                      )}
-                    </form>
-                  )}
-                </details>
-              ))}
+              <h3>{t("群聊讨论", "Group discussions")}</h3>
+              {chatDiscussions.map(renderThread)}
             </section>
           )}
           {!!task.deliveries.length && (
@@ -566,6 +612,14 @@ export function TeamTaskDetail({
           onTask={onTask}
         />
       )}
+      {assignment && assignmentTask && (
+        <TeamTaskAssignmentDialog
+          task={assignmentTask}
+          snapshot={snapshot}
+          action={assignment.action}
+          onClose={() => setAssignment(undefined)}
+        />
+      )}
       {form === "deliver" || form === "review" ? (
         <TeamTaskDeliveryDialog
           task={task}
@@ -593,29 +647,31 @@ export function TeamTaskDetail({
               )}
               {form === "discuss" && (
                 <>
-                  <Field name="title" label={t("讨论主题", "Subject")} max={200} />
+                  <p className="team-discussion-destination">
+                    {t(
+                      "发布到「{0}」群聊，团队成员可见。",
+                      "Posts to the {0} chat, where all team members can see it.",
+                      team.name,
+                    )}
+                  </p>
                   <Field
-                    name="anchor"
-                    label={t("讨论位置", "Location")}
+                    name="title"
+                    label={t("讨论主题", "Subject")}
                     initial={task.title}
-                    max={200}
+                    max={discussionTitleLimit}
                   />
-                  <Field name="text" label={t("讨论内容", "Message")} multiline max={8000} />
-                  <label>
+                  <Field
+                    name="text"
+                    label={t("讨论内容（选填）", "Message (optional)")}
+                    multiline
+                    required={false}
+                    max={teamChatTextLimit - discussionTitleLimit - 2}
+                  />
+                  <label className="team-discussion-blocking">
                     <Checkbox name="blocking" />
-                    {t("阻塞交付", "Blocks delivery")}
+                    <span>{t("阻塞交付", "Blocks delivery")}</span>
                   </label>
                 </>
-              )}
-              {form === "assign" && (
-                <Options
-                  name="assignee"
-                  label={t("执行人", "Assignee")}
-                  initial={task.assignee}
-                  options={team.members
-                    .filter((member) => !member.accessDisabled)
-                    .map((member) => ({ value: member.id, label: member.name }))}
-                />
               )}
               {form === "progress" && (
                 <>

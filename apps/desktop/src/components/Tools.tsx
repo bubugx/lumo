@@ -34,7 +34,7 @@ import {
   MessagesSquare,
   SquareTerminal,
 } from "lucide-react";
-import { errorText } from "../lib/bridge";
+import { desktop, errorText } from "../lib/bridge";
 import { useHub, currentDirectory } from "../lib/store";
 import {
   toolPanelView,
@@ -568,78 +568,96 @@ export function ToolPanel({
                   </ToolIconButton>
                 </header>
               )}
-              <ToolSurface mirrored={mirrored} surfaceSize={surfaceSize}>
-                <ToolConversationScope sessionId={tab.sessionId}>
-                  {tab.kind === "browser" ? (
-                    <Browser
-                      tab={tab}
-                      visible={visible}
-                      mirror={mirrored}
-                      surfaceSize={surfaceSize}
-                      startTools={launcher(tab)}
-                    />
-                  ) : tab.kind === "plugin" ? (
-                    plugin && <PluginHost plugin={plugin} visible={visible} mirrored={mirrored} />
-                  ) : tab.kind === "side-chat" ? (
-                    <SideChat tab={tab} visible={visible} />
-                  ) : tab.kind === "sources" ? (
-                    <FileWorkbench
-                      cwd={tab.cwd || (tab.sessionId === sessionId ? cwd : "")}
-                      tab={tab}
-                      visible={visible}
-                    />
-                  ) : tab.kind === "subagents" ? (
-                    <SubagentsPanel tab={tab} visible={visible} />
-                  ) : tab.kind === "activity" ? (
-                    <ToolHistory sessionId={tab.sessionId} />
-                  ) : tab.kind === "lumo-execution" ? (
-                    visible && (
-                      <LumoExecutionDetails sessionId={tab.sessionId} messageId={tab.messageId} />
-                    )
-                  ) : tab.kind === "lumo-discussion" ? (
-                    visible && (
-                      <LumoDiscussionPanel
-                        sessionId={tab.sessionId}
-                        messageId={tab.messageId}
-                        beforeReply={maximized ? onToggleMaximize : undefined}
+              <ToolSurface
+                mirrored={mirrored}
+                surfaceSize={surfaceSize}
+                fitMirror={
+                  desktop &&
+                  /Mac/i.test(navigator.platform) &&
+                  (tab.kind === "browser" || tab.kind === "plugin")
+                }
+              >
+                {(mirrorViewport) => (
+                  <ToolConversationScope sessionId={tab.sessionId}>
+                    {tab.kind === "browser" ? (
+                      <Browser
+                        tab={tab}
+                        visible={visible}
+                        mirror={mirrored}
+                        surfaceSize={surfaceSize}
+                        mirrorViewport={mirrorViewport}
+                        startTools={launcher(tab)}
                       />
-                    )
-                  ) : tab.kind === "task" && tab.taskId ? (
-                    <TaskInboxPanel
-                      taskId={tab.taskId}
-                      sessionId={tab.sessionId}
-                      openRevision={tab.revision}
-                      visible={visible}
-                      onClose={() => closeToolTab(tab)}
-                    />
-                  ) : tab.cwd || tab.kind === "files" ? (
-                    tab.kind === "terminal" && computerReference(tab.sessionId) ? (
-                      <ToolHistory sessionId={tab.sessionId} terminalOnly />
-                    ) : tab.kind === "terminal" ? (
-                      <TerminalTool
-                        visible={visible && !mirrored}
-                        terminalId={tab.terminalId || tab.id}
-                        cwd={tab.cwd || ""}
-                        sessionId={tab.sessionId}
-                        shell={tab.shell}
-                      />
-                    ) : (
+                    ) : tab.kind === "plugin" ? (
+                      plugin && (
+                        <PluginHost
+                          plugin={plugin}
+                          visible={visible}
+                          mirrored={mirrored}
+                          mirrorViewport={mirrorViewport}
+                        />
+                      )
+                    ) : tab.kind === "side-chat" ? (
+                      <SideChat tab={tab} visible={visible} />
+                    ) : tab.kind === "sources" ? (
                       <FileWorkbench
                         cwd={tab.cwd || (tab.sessionId === sessionId ? cwd : "")}
                         tab={tab}
                         visible={visible}
                       />
-                    )
-                  ) : (
-                    <div className="tool-empty">
-                      {error ||
-                        translate(
-                          "请先关联项目，再打开文件或终端",
-                          "Please connect to the item and open the file or terminal.",
-                        )}
-                    </div>
-                  )}
-                </ToolConversationScope>
+                    ) : tab.kind === "subagents" ? (
+                      <SubagentsPanel tab={tab} visible={visible} />
+                    ) : tab.kind === "activity" ? (
+                      <ToolHistory sessionId={tab.sessionId} />
+                    ) : tab.kind === "lumo-execution" ? (
+                      visible && (
+                        <LumoExecutionDetails sessionId={tab.sessionId} messageId={tab.messageId} />
+                      )
+                    ) : tab.kind === "lumo-discussion" ? (
+                      visible && (
+                        <LumoDiscussionPanel
+                          sessionId={tab.sessionId}
+                          messageId={tab.messageId}
+                          beforeReply={maximized ? onToggleMaximize : undefined}
+                        />
+                      )
+                    ) : tab.kind === "task" && tab.taskId ? (
+                      <TaskInboxPanel
+                        taskId={tab.taskId}
+                        sessionId={tab.sessionId}
+                        openRevision={tab.revision}
+                        visible={visible}
+                        onClose={() => closeToolTab(tab)}
+                      />
+                    ) : tab.cwd || tab.kind === "files" ? (
+                      tab.kind === "terminal" && computerReference(tab.sessionId) ? (
+                        <ToolHistory sessionId={tab.sessionId} terminalOnly />
+                      ) : tab.kind === "terminal" ? (
+                        <TerminalTool
+                          visible={visible && !mirrored}
+                          terminalId={tab.terminalId || tab.id}
+                          cwd={tab.cwd || ""}
+                          sessionId={tab.sessionId}
+                          shell={tab.shell}
+                        />
+                      ) : (
+                        <FileWorkbench
+                          cwd={tab.cwd || (tab.sessionId === sessionId ? cwd : "")}
+                          tab={tab}
+                          visible={visible}
+                        />
+                      )
+                    ) : (
+                      <div className="tool-empty">
+                        {error ||
+                          translate(
+                            "请先关联项目，再打开文件或终端",
+                            "Please connect to the item and open the file or terminal.",
+                          )}
+                      </div>
+                    )}
+                  </ToolConversationScope>
+                )}
               </ToolSurface>
               {mirrored && (
                 <UiButton

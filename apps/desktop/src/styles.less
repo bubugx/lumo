@@ -6415,6 +6415,10 @@ html.is-dragging-float iframe {
 .tool-scaled-mirror .plugin-runtime-container {
   min-height: 0;
 }
+.tool-scaled-mirror:has(.browser-pixel-mirror, .plugin-native-backdrop) {
+  --tool-frame-height: var(--tool-snapshot-height);
+  --tool-frame-scale: var(--tool-snapshot-scale);
+}
 .tool-scaled-mirror .plugin-native-backdrop img {
   object-fit: contain;
 }

@@ -1254,7 +1254,13 @@ export function createHubRuntime(get: () => Hub) {
         ? ""
         : transcript(session.messages.slice(0, session.messages.lastIndexOf(last)));
       prompt = [prior, `用户要求执行项目命令：\n${expandedRequest}`].filter(Boolean).join("\n\n");
-    } else if (!team && !step && !resumeId && !nativeSlash) {
+    } else if (
+      !team &&
+      !step &&
+      !resumeId &&
+      !nativeSlash &&
+      (last.attachments?.length || session.messages.some((m) => m !== last && m.role !== "system"))
+    ) {
       if (addressedRole || userText.length > 16_000) {
         const prior = transcript(session.messages.slice(0, session.messages.lastIndexOf(last)));
         prompt = [

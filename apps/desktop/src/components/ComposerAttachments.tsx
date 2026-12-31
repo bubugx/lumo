@@ -14,8 +14,10 @@ import type { Attachment } from "../lib/types";
 import type { RichEditorHandle } from "./RichEditor";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 
+const emptyAttachments: Attachment[] = [];
+
 export function useComposerAttachments(
-  sessionId: string | undefined,
+  scope: { sessionId?: string; draftKey: string } | undefined,
   editor: RefObject<RichEditorHandle | null>,
   notify: (message: string) => void,
   options?: {
@@ -24,20 +26,43 @@ export function useComposerAttachments(
     importFile?: (input: File | string) => Promise<Attachment>;
   },
 ) {
-  const [localAttachments, setLocalAttachments] = useState<Attachment[]>([]);
-  const attachments = options?.value || localAttachments;
+  const { sessionId, draftKey = "" } = scope ?? {};
+  const [drafts, setDrafts] = useState(() => new Map<string, Attachment[]>());
+  const draftFiles = useRef(drafts);
+  const attachments = options?.value ?? drafts.get(draftKey) ?? emptyAttachments;
   const current = useRef({ attachments, options });
   current.current = { attachments, options };
-  const setAttachments = useCallback((update: SetStateAction<Attachment[]>) => {
-    const next = typeof update === "function" ? update(current.current.attachments) : update;
-    current.current.attachments = next;
-    if (current.current.options) current.current.options.onChange(next);
-    else setLocalAttachments(next);
-  }, []);
+  const setAttachments = useCallback(
+    (update: SetStateAction<Attachment[]>, key = draftKey) => {
+      const controlled = current.current.options;
+      const previous = controlled
+        ? current.current.attachments
+        : (draftFiles.current.get(key) ?? emptyAttachments);
+      const next = typeof update === "function" ? update(previous) : update;
+      if (next === previous) return;
+      if (controlled) {
+        current.current.attachments = next;
+        controlled.onChange(next);
+        return;
+      }
+      const updated = new Map(draftFiles.current);
+      if (next.length) updated.set(key, next);
+      else updated.delete(key);
+      draftFiles.current = updated;
+      setDrafts(updated);
+    },
+    [draftKey],
+  );
+  const moveDraftAttachments = (key: string) => {
+    const files = draftFiles.current.get(draftKey);
+    if (!files?.length) return;
+    setAttachments(files, key);
+    setAttachments(emptyAttachments);
+  };
   const [pending, setPending] = useState(0);
   const queue = useRef(Promise.resolve());
-  const currentSession = useRef(sessionId);
-  currentSession.current = sessionId;
+  const currentDraft = useRef(draftKey);
+  currentDraft.current = draftKey;
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -84,7 +109,7 @@ export function useComposerAttachments(
           }
         }
         if (!alive.current) return;
-        if (currentSession.current !== sessionId) {
+        if (currentDraft.current !== draftKey) {
           notify(
             translate(
               "已切换会话，请在目标会话重新添加文件",
@@ -133,7 +158,14 @@ export function useComposerAttachments(
     }
   };
 
-  return { attachments, setAttachments, importing: pending > 0, addAttachments, pickFiles };
+  return {
+    attachments,
+    setAttachments,
+    moveDraftAttachments,
+    importing: pending > 0,
+    addAttachments,
+    pickFiles,
+  };
 }
 
 export function ComposerAttachments({

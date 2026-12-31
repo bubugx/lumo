@@ -93,6 +93,51 @@ test("a replacement cancels a pending composition completion and allows subseque
   }
 });
 
+test("chat drafts keep literal list markers alongside mentions and fenced code", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const draft = [
+    '1) 核对 [@ id="role-1" label="审查员"]',
+    "2) **确认**结果",
+    "",
+    "- 保留说明",
+    "- 保留换行",
+    "",
+    "```text",
+    "1. 原样保留",
+    "2. 代码换行",
+    "```",
+  ].join("\n");
+  try {
+    await act(async () => {
+      root.render(
+        createElement(RichEditor, {
+          value: draft,
+          onChange: () => {},
+          onSubmit: () => {},
+          placeholder: "任务",
+        }),
+      );
+    });
+    const view = container.querySelector('[role="textbox"]')!;
+    const [numbered, bulleted] = view.querySelectorAll("p");
+    expect(view.querySelector("ol, ul")).toBeNull();
+    expect(numbered.textContent).toBe("1) 核对 @审查员2) 确认结果");
+    expect(numbered.querySelector('[data-id="role-1"]')?.textContent).toBe("@审查员");
+    expect(numbered.querySelector("strong")?.textContent).toBe("确认");
+    expect(numbered.querySelectorAll("br")).toHaveLength(1);
+    expect(bulleted.textContent).toBe("- 保留说明- 保留换行");
+    expect(bulleted.querySelectorAll("br")).toHaveLength(1);
+    expect(view.querySelector("pre code")?.textContent).toBe("1. 原样保留\n2. 代码换行");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    container.remove();
+  }
+});
+
 test("formatted records reopen as paragraphs and lists and submit with modified Enter", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");

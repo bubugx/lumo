@@ -3,6 +3,8 @@ import type { Hub } from "./hub-types";
 import { deviceCoordinator, devices } from "./devices";
 import { revealHistoryMessage } from "./message-focus";
 import { useToolDock } from "./tool-dock";
+import { collaborationDeviceTasks, collaborationRequests } from "./collaboration-data";
+import { t } from "./i18n";
 
 export type CollaborationAction = {
   action: string;
@@ -72,31 +74,94 @@ export function resolveCollaborationTarget(hub: Hub, target: CollaborationTarget
   return { session, task, remote: false as const };
 }
 
+export function focusCollaborationMessage(
+  hub: Hub,
+  sessionId: string,
+  messageId: string,
+  approval = false,
+) {
+  const session = hub.sessions.find((item) => item.id === sessionId);
+  if (!session || session.archivedAt)
+    throw Error(t("原会话已移除或归档", "The source conversation was removed or archived"));
+  const message = session.messages.find((item) => item.id === messageId);
+  if (!message)
+    throw Error(t("原执行记录暂不可用", "The original execution record is unavailable"));
+  if (session.collaborationView === "summary")
+    hub.update({
+      sessions: hub.sessions.map((item) =>
+        item === session ? { ...item, collaborationView: "full" } : item,
+      ),
+    });
+  revealHistoryMessage(
+    sessionId,
+    messageId,
+    approval && message.approval ? { approvalId: message.approval.id } : "message",
+  );
+}
+
 /** Navigation and draft targeting only. No model run, approval or file mutation
  * may be triggered merely by reading the collaboration plugin. */
 export async function navigateCollaboration(hub: Hub, args: CollaborationAction) {
   const session = hub.sessions.find((s) => s.id === hub.activeSession);
   if (!session) throw Error("请先打开协作会话");
-  const remote = deviceCoordinator.runs
-    .filter((r) => r.origin?.sessionId === session.id)
-    .flatMap((r) => r.tasks)
-    .find((t) => t.id === (args.attemptId || args.taskId));
+  const remoteTasks = collaborationDeviceTasks(session, deviceCoordinator.runs);
+  const remote = remoteTasks.find(
+    (item) =>
+      item.id === (args.attemptId || args.taskId) && (!args.taskId || item.id === args.taskId),
+  );
   const task = session.teamRun?.tasks.find((t) => t.id === args.taskId);
   const attempt = session.teamRun?.collaboration?.attempts.find(
     (a) => a.attemptId === args.attemptId && a.taskId === task?.id,
   );
-  const message = session.messages.find((m) =>
-    remote
-      ? m.deviceExecution?.taskId === remote.id
-      : m.id === task?.messageId || (!!args.requestId && `approval:${m.id}` === args.requestId),
-  );
-  if (
-    !remote &&
-    !task &&
-    !message &&
-    args.requestId !== session.teamRun?.governance?.interaction?.id
-  )
-    throw Error("任务不属于当前会话或已被调整，请刷新");
+  const message = remote
+    ? session.messages.findLast((item) => item.deviceExecution?.taskId === remote.id)
+    : task && args.attemptId
+      ? session.messages.findLast(
+          (item) =>
+            item.role === "assistant" &&
+            item.runId === args.attemptId &&
+            ((item.teamRunId === session.teamRun?.id && item.teamTaskId === task.id) ||
+              (item.id === task.messageId && !item.teamRunId && !item.teamTaskId)),
+        )
+      : session.messages.find((item) => item.id === task?.messageId);
+
+  if (args.action === "focus" && args.requestId) {
+    const request = collaborationRequests(session, hub.roles, remoteTasks).find(
+      (item) =>
+        item.id === args.requestId &&
+        item.kind !== "reconcile" &&
+        (!args.taskId || item.taskId === args.taskId) &&
+        (!args.attemptId || item.attemptId === args.attemptId),
+    );
+    if (!request)
+      throw Error(
+        t("该请求已处理或有更新，请刷新后重试", "This request has changed. Refresh and try again."),
+      );
+    if (request.deviceId !== "local")
+      return navigateCollaboration(hub, {
+        action: "source-session",
+        taskId: request.taskId,
+        attemptId: request.attemptId,
+      });
+    if (request.messageId) {
+      focusCollaborationMessage(hub, session.id, request.messageId, true);
+    } else {
+      const card = document.querySelector<HTMLElement>(
+        `.conversation[data-session-id="${CSS.escape(session.id)}"] [data-team-request-id="${CSS.escape(request.id)}"]`,
+      );
+      if (!card || !card.getClientRects().length)
+        throw Error(
+          t(
+            "确认卡暂不可用，请打开原会话后重试",
+            "Open the source conversation to view this request.",
+          ),
+        );
+      card.scrollIntoView({ block: "nearest" });
+      card.focus({ preventScroll: true });
+    }
+    return { opened: true };
+  }
+  if (!remote && !task) throw Error("任务不属于当前会话或已被调整，请刷新");
   if (args.action === "reconcile") {
     if (!remote) throw Error("此任务没有待核对的远端派发");
     if (remote.execution?.isolated) {
@@ -129,10 +194,7 @@ export async function navigateCollaboration(hub: Hub, args: CollaborationAction)
       : {
           sessionId: session.id,
           taskId: task!.id,
-          attemptId:
-            attempt?.attemptId ||
-            session.messages.find((m) => m.id === task!.messageId)?.runId ||
-            "",
+          attemptId: args.attemptId || message?.runId || "",
           roleId: task!.roleId,
           label: `${hub.roles.find((r) => r.id === task!.roleId)?.name || "成员"} · ${task!.title}`,
           deviceId: "local",
@@ -171,7 +233,9 @@ export async function navigateCollaboration(hub: Hub, args: CollaborationAction)
       .filter((m) => m.taskId === task.id && (!args.attemptId || m.attemptId === args.attemptId))
       .at(-1);
     if (!manifest) {
-      if (message) revealHistoryMessage(session.id, message.id);
+      if (!message)
+        throw Error(t("原执行记录暂不可用", "The original execution record is unavailable"));
+      focusCollaborationMessage(hub, session.id, message.id);
       hub.notify("该次执行没有不可变成果快照，已定位原执行记录查看现场变更");
       return { opened: true, immutable: false };
     }
@@ -215,9 +279,13 @@ export async function navigateCollaboration(hub: Hub, args: CollaborationAction)
     hub.update({ tool: "files", pluginId: "", pluginSurface: "" });
     return { opened: true };
   }
-  if (message) revealHistoryMessage(session.id, message.id);
-  else document.querySelector(".team-interaction")?.scrollIntoView({ block: "nearest" });
-  return { opened: true };
+  if (args.action === "source-session" || args.action === "focus") {
+    if (!message)
+      throw Error(t("原执行记录暂不可用", "The original execution record is unavailable"));
+    focusCollaborationMessage(hub, session.id, message.id);
+    return { opened: true };
+  }
+  throw Error(t("当前任务不支持该操作", "This action is unavailable for the current task"));
 }
 
 export function openTeamConsole(hub: Hub) {

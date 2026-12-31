@@ -80,6 +80,8 @@ function Decision({ session, request }: { session: Session; request: Request }) 
   return (
     <section
       className="team-decision"
+      data-team-request-id={request.id}
+      tabIndex={-1}
       aria-label={translate("团队需要你的确认", "The team needs your confirmation.")}
     >
       <header className="decision-header">

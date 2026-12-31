@@ -127,8 +127,8 @@ pub(crate) fn load_for_run(file: &Path, store: &HostStore, id: &str) -> Result<V
     Ok(snapshot)
 }
 
-/// Authorize built-in computer calls from the latest validated workspace metadata.
-/// A new/changed file or pending host revision requires the regular snapshot read.
+/// Authorize tool calls from the latest validated workspace metadata.
+/// A new/changed file or pending host revision requires a fresh projection.
 #[cfg(unix)]
 pub(crate) fn current_tool_permissions(file: &Path, store: &HostStore) -> Option<Value> {
     let stamp = std::fs::metadata(file).ok()?;
@@ -158,7 +158,30 @@ fn tool_permissions_at(
     same_generation(file, stamp).then_some(permissions)
 }
 
-pub fn load_profiled(file: &Path, store: &HostStore, mut pages: Option<&mut crate::workspace_history::StartupPages>, phase: impl Fn(&str,std::time::Instant)) -> Result<(Value,Option<String>),String> {
+pub fn load_profiled(file: &Path, store: &HostStore, pages: Option<&mut crate::workspace_history::StartupPages>, phase: impl Fn(&str,std::time::Instant)) -> Result<(Value,Option<String>),String> {
+    load_projection(file, store, pages, phase, true)
+}
+
+/// Authorization projects durable host mutations in memory and leaves routine
+/// workspace publication to callers that need a saved generation.
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn load_tool_permissions(file: &Path, store: &HostStore) -> Result<Value, String> {
+    if let Some(index) = crate::workspace_history::verified_index(file)
+        .and_then(|index| rebase_index(store, index).ok())
+    {
+        crate::host_role_policy::publish(store, &index)?;
+        return Ok(index);
+    }
+    load_projection(file, store, None, |_, _| {}, false).map(|(snapshot, _)| snapshot)
+}
+
+fn load_projection(
+    file: &Path,
+    store: &HostStore,
+    mut pages: Option<&mut crate::workspace_history::StartupPages>,
+    phase: impl Fn(&str, std::time::Instant),
+    publish_projection: bool,
+) -> Result<(Value, Option<String>), String> {
     let root = file.parent().ok_or("会话目录不存在")?;
     let current = read_profiled(file,pages.as_deref_mut(),&phase);
     let started=std::time::Instant::now();
@@ -166,6 +189,10 @@ pub fn load_profiled(file: &Path, store: &HostStore, mut pages: Option<&mut crat
         Ok(Some((snapshot,generation))) => match crate::host_sessions::rebase_owned(store, snapshot) {
             Ok((mut projected, changed)) => {
                 phase("startup_projection",started);
+                if !publish_projection {
+                    crate::host_role_policy::publish(store, &projected)?;
+                    return Ok((projected, None));
+                }
                 let compacted = crate::transcript_payload::compact(root, &mut projected)?;
                 let generation = if changed || compacted {
                     // The returned history base must describe the projected bytes.
@@ -427,6 +454,78 @@ mod tests {
         assert_eq!(archived["sessions"][0]["archivedAt"], 1);
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn tool_authorization_rebases_host_creation_without_invalidating_the_renderer_base() {
+        for paged_history in [false, true] {
+            let (root, store, mut snapshot) = setup();
+            let file = root.join("workspace.json");
+            let text = "已保存历史".repeat(if paged_history { 1000 } else { 1 });
+            let history = json!({"id":"old", "blocks":[{"type":"text", "text":text}]});
+            snapshot["sessions"][0]["messages"][0] = history.clone();
+            save(&file, &store, &mut snapshot).unwrap();
+            let (_, generation) = load_profiled(&file, &store, None, |_, _| {}).unwrap();
+            let generation = generation.unwrap();
+            assert_eq!(generation.starts_with("raw:"), !paged_history);
+            let before = std::fs::read(&file).unwrap();
+            let mut db = store.connection().unwrap();
+            let tx = db.transaction().unwrap();
+            let created = json!({"id":"new", "name":"宿主创建的会话", "messages":[]});
+            let mutation = crate::host_sessions::Mutation {
+                changes: vec![],
+                create: vec![created.clone()],
+                invalidate_native: vec![],
+                archive: Default::default(),
+                relocate: Default::default(),
+            };
+            let commit = crate::host_sessions::commit_creation(
+                &tx,
+                "new",
+                "s",
+                "lumo.session.create",
+                &snapshot,
+                &mutation,
+            )
+            .unwrap();
+            tx.commit().unwrap();
+
+            let permissions = load_tool_permissions(&file, &store).unwrap();
+            assert_eq!(permissions["sessions"][1]["id"], "new");
+            assert_eq!(permissions["hostSessionRevision"], commit.publication.revision);
+            assert_eq!(permissions["hostEventCursor"], snapshot["hostEventCursor"]);
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+
+            snapshot["sessions"].as_array_mut().unwrap().push(created);
+            let output = json!({"id":"response", "blocks":[{"type":"text", "text":"流式回答"}]});
+            snapshot["sessions"][1]["messages"] = json!([output]);
+            snapshot["hostSessionRevision"] = json!(commit.publication.revision);
+            snapshot["_historyDelta"] = json!({"base":generation, "reuse":[]});
+            save(&file, &store, &mut snapshot).unwrap();
+            let saved = load(&file, &store).unwrap();
+            assert_eq!(saved["sessions"][0]["messages"][0], history);
+            assert_eq!(saved["sessions"][1]["messages"][0], output);
+            drop(db);
+            drop(store);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn tool_authorization_preserves_checkpoint_recovery_and_original_backup() {
+        let (root, store, snapshot) = setup();
+        let file = root.join("workspace.json");
+        store.compact(&snapshot, 0).unwrap();
+        std::fs::write(&file, "broken snapshot").unwrap();
+        assert_eq!(load_tool_permissions(&file, &store).unwrap()["sessions"], snapshot["sessions"]);
+        assert_eq!(read(&file).unwrap(), Some(snapshot));
+        let backups: Vec<_> = std::fs::read_dir(&root).unwrap().flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("workspace.recovery-"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(std::fs::read_to_string(backups[0].path()).unwrap(), "broken snapshot");
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn missing_stale_and_corrupt_files_recover_without_losing_original_bytes() {
         for original in [

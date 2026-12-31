@@ -44,7 +44,7 @@ function savedScopes(): Record<ComputerSection, ComputerScope> {
     return Object.fromEntries(
       Object.entries(emptyScopes).map(([section, fallback]) => [
         section,
-        typeof saved[section] === "string" ? saved[section] : fallback,
+        section !== "teams" && typeof saved[section] === "string" ? saved[section] : fallback,
       ]),
     ) as Record<ComputerSection, ComputerScope>;
   } catch {

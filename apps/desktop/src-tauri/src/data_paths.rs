@@ -30,6 +30,14 @@ pub(crate) fn managed_directory(file: &Path, group: &str, id: &str) -> Result<St
     Ok(root.to_string_lossy().into())
 }
 pub fn session_content(cwd: &Path, session_id: &str) -> Result<PathBuf, String> {
+    session_content_path(cwd, session_id, true)
+}
+
+pub(crate) fn existing_session_content(cwd: &Path, session_id: &str) -> Result<PathBuf, String> {
+    session_content_path(cwd, session_id, false)
+}
+
+fn session_content_path(cwd: &Path, session_id: &str, create: bool) -> Result<PathBuf, String> {
     valid_id(session_id)?;
     // Resolve every intermediate directory to reject symlinks escaping the project.
     let base = cwd.canonicalize().map_err(|e| e.to_string())?;
@@ -43,18 +51,19 @@ pub fn session_content(cwd: &Path, session_id: &str) -> Result<PathBuf, String> 
         return Ok(base);
     }
     let mut path = base.clone();
+    let mut resolved = base.clone();
     for component in [".lumo", "sessions", session_id] {
         path.push(component);
-        if path.exists() {
-            let canonical = path.canonicalize().map_err(|e| e.to_string())?;
-            if !canonical.starts_with(&base) {
+        if create && !path.exists() {
+            std::fs::create_dir(&path).map_err(|e| e.to_string())?;
+        } else {
+            resolved = path.canonicalize().map_err(|e| e.to_string())?;
+            if !resolved.starts_with(&base) {
                 return Err("项目 Lumo 目录不能指向项目外部".into());
             }
-        } else {
-            std::fs::create_dir(&path).map_err(|e| e.to_string())?;
         }
     }
-    Ok(path)
+    Ok(if create { path } else { resolved })
 }
 pub fn artifacts(cwd: &Path, session_id: &str) -> Result<PathBuf, String> {
     let root = session_content(cwd, session_id)?;

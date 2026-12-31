@@ -13,7 +13,7 @@ import { t } from "./i18n";
 
 export type TeamCommand = CollaborationCommandInput;
 type CommandReceipt = {
-  result: { teamId: string; taskId?: string; expires?: number };
+  result: { teamId: string; taskId?: string; messageId?: string; expires?: number };
   state: CollaborationState;
   inviteCode?: string;
 };
@@ -24,6 +24,7 @@ export const useTeamCollaboration = create<{
   version: number;
   selectedTeamId?: string;
   requestedView?: "members";
+  chatRequest?: { teamId: string; deviceId?: string; messageId?: string };
 }>(() => ({
   snapshot: emptyCollaboration(),
   loaded: false,
@@ -110,10 +111,10 @@ export function teamTaskGroupFields(team: CollaborationTeam, selected: string, p
   return { group: selected, type: selected ? previousType : "" };
 }
 
-export function collaborationStageName(stage: CollaborationTask["stage"]) {
+export function collaborationStageName(stage: CollaborationTask["stage"], assignee?: string) {
   switch (stage) {
     case "offered":
-      return t("待接收", "Awaiting acceptance");
+      return assignee === "" ? t("未分派", "Unassigned") : t("待接收", "Awaiting acceptance");
     case "clarify":
       return t("待澄清", "Clarifying");
     case "ready":

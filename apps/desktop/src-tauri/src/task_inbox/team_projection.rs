@@ -12,6 +12,72 @@ pub(crate) fn execution_active(db: &rusqlite::Connection, item: &Item) -> Result
         || board::is_active_on(db, item)?)
 }
 
+#[cfg(feature = "desktop")]
+pub(crate) async fn stop_revoked_assignment(app: &Host, local: &str) -> Result<(), String> {
+    let request = {
+        let db = app.store().connection()?;
+        let exists = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_inbox WHERE id=?1)",
+                [local],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(error)?;
+        if !exists {
+            return Ok(());
+        }
+        let item = get_on(&db, local)?;
+        if !board::is_active_on(&db, &item)? {
+            return Ok(());
+        }
+        let command_id = format!("team-revoke-{}-{}", item.id, item.revision);
+        board::Action {
+            id: item.id,
+            revision: item.revision,
+            command_id,
+            action: "stop".into(),
+            note: None,
+            before_id: None,
+            place: false,
+            run_id: None,
+            draft: None,
+        }
+    };
+    let result = board::stop_before_action(app, &request).await;
+    if result.is_err() {
+        board::release_failed_control(&app.store(), &request)?;
+    }
+    result
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn remove_revoked_assignment(
+    db: &rusqlite::Connection,
+    local: &str,
+) -> Result<(), String> {
+    let exists = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_inbox WHERE id=?1)",
+            [local],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(error)?;
+    if exists {
+        let item = get_on(db, local)?;
+        if cleanup::pending(&item) {
+            return Err("工作区正在保存或恢复，请等待完成".into());
+        }
+        if let Some(command) = &item.control_pending {
+            db.execute(
+                "UPDATE host_commands SET status='succeeded',updated_at=?2 WHERE command_id=?1 AND kind='task-inbox.control'",
+                params![command,host_store::now() as i64],
+            ).map_err(error)?;
+        }
+        board::delete_on(db, &item)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn ensure_delivery_ready(db: &rusqlite::Connection, item: &Item) -> Result<(), String> {
     if execution_active(db, item)? {
         return Err("请等待本机执行结束后提交交付".into());

@@ -1,5 +1,9 @@
-import { computerObjectId } from "./computer-identity";
-import type { CollaborationState, CollaborationTask } from "@lumo/protocol/team-collaboration";
+import { computerObjectId, computerReference } from "./computer-identity";
+import {
+  collaborationOwnsExecution,
+  type CollaborationState,
+  type CollaborationTask,
+} from "@lumo/protocol/team-collaboration";
 import {
   inboxCollaborationTaskId,
   taskInboxCanMove,
@@ -54,11 +58,7 @@ export function teamTaskInbox(
   if (!accessible.size) return { rows, byRow };
 
   const itemsById = new Map(items.map((item) => [item.id, item]));
-  const executionIds = new Map(
-    bindings
-      .filter((binding) => binding.mode === "execution")
-      .map((binding) => [binding.taskId, binding.localId]),
-  );
+  const taskBindings = new Map(bindings.map((binding) => [binding.taskId, binding]));
   for (const task of snapshot.tasks) {
     if (!accessible.has(task.teamId)) continue;
     if (
@@ -68,9 +68,11 @@ export function teamTaskInbox(
     )
       continue;
 
-    const localId = executionIds.get(task.id);
+    const binding = taskBindings.get(task.id);
     const execution =
-      task.assignee === snapshot.memberId && localId ? itemsById.get(localId) : undefined;
+      binding && collaborationOwnsExecution(task, binding, snapshot.memberId)
+        ? itemsById.get(binding.localId)
+        : undefined;
     const stage = teamTaskBoardStage(task, execution);
     const shared = sharedInboxItem({ ...task, stage }, snapshot);
     const row =
@@ -85,22 +87,32 @@ export function teamTaskInbox(
 
 export function collaborationInboxVisibility(snapshot: CollaborationState) {
   const teams = new Set(teamsWithAccess(snapshot).map(({ id }) => id));
-  const taskIds = new Set(
-    snapshot.tasks.filter((task) => teams.has(task.teamId)).map(({ id }) => id),
+  const tasks = new Map(
+    snapshot.tasks.filter((task) => teams.has(task.teamId)).map((task) => [task.id, task]),
   );
-  const bindings = new Map(snapshot.bindings.map(({ localId, taskId }) => [localId, taskId]));
+  const boundIds = new Set(snapshot.bindings.map(({ localId }) => localId));
+  const visibleBindings = snapshot.bindings.filter((binding) => {
+    const task = tasks.get(binding.taskId);
+    return (
+      task &&
+      (binding.mode === "outgoing" || collaborationOwnsExecution(task, binding, snapshot.memberId))
+    );
+  });
+  const visibleIds = new Set(visibleBindings.map(({ localId }) => localId));
   const version = JSON.stringify([
     snapshot.enabled,
     [...teams].sort(),
-    [...taskIds].sort(),
-    [...bindings].sort(([a], [b]) => a.localeCompare(b)),
+    [...tasks.keys()].sort(),
+    [...boundIds].sort(),
+    [...visibleIds].sort(),
   ]);
   return {
     version,
     hasTeams: teams.size > 0,
     canView(item: TaskInboxItem) {
-      const taskId = bindings.get(item.id) ?? inboxCollaborationTaskId(item);
-      return taskId === undefined || taskIds.has(taskId);
+      if (boundIds.has(item.id)) return visibleIds.has(item.id);
+      const taskId = inboxCollaborationTaskId(item);
+      return taskId === undefined || tasks.has(taskId);
     },
   };
 }
@@ -134,6 +146,10 @@ export function teamTaskBoardMove(
       : undefined;
   if (task.assignee !== snapshot.memberId || task.stage === "done") return;
   if (task.stage === "offered") return target === "ready" ? "accept" : undefined;
+  const binding = snapshot.bindings.find((entry) => entry.taskId === task.id);
+  if (binding && !collaborationOwnsExecution(task, binding, snapshot.memberId)) return;
+  if (execution && binding?.localId !== (computerReference(execution.id)?.id ?? execution.id))
+    return;
   if (
     execution?.state === "dismissed" ||
     execution?.controlPending ||
@@ -151,10 +167,7 @@ export function teamTaskBoardMove(
     (target === "running" && task.stage !== "running")
   ))
     return;
-  if (!execution)
-    return snapshot.bindings.some(({ taskId, mode }) => taskId === task.id && mode === "execution")
-      ? "execute"
-      : undefined;
+  if (!execution) return binding ? "execute" : undefined;
   const native = taskInboxStage(execution);
   if (native === "review" || native === "done") return;
   if (taskAssignmentRunning(execution) && native !== "running") return;

@@ -37,15 +37,36 @@ impl Context {
             .ok_or("应用目录不可用".into())
     }
     pub(crate) async fn snapshot(&self) -> Result<Value, String> {
+        self.locked_snapshot(crate::host_snapshot::load_compact).await
+    }
+    async fn locked_snapshot(
+        &self,
+        load: fn(&Path, &crate::host_store::HostStore) -> Result<Value, String>,
+    ) -> Result<Value, String> {
         let hub = self.app.state::<crate::Hub>();
         let file = hub.file.clone();
         let host = hub.host.clone();
         let _lock = hub.save_lock.lock().await;
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::host_snapshot::load_compact(&file, &host)
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        tauri::async_runtime::spawn_blocking(move || load(&file, &host))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    async fn permission_snapshot(&self) -> Result<Value, String> {
+        #[cfg(unix)]
+        {
+            let hub = self.app.state::<crate::Hub>();
+            let file = hub.file.clone();
+            let host = hub.host.clone();
+            if let Some(data) = tauri::async_runtime::spawn_blocking(move || {
+                crate::host_snapshot::current_tool_permissions(&file, &host)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            {
+                return Ok(data);
+            }
+        }
+        self.locked_snapshot(crate::host_snapshot::load_tool_permissions).await
     }
     fn graph(&self, root: &Path, args: &Value) -> Result<Value, String> {
         let session = &self.lineage.session_id;
@@ -53,21 +74,8 @@ impl Context {
             .then_some(self.caller.as_str());
         graph(root, session, args, caller)
     }
-    async fn authorize_tool(&self, module: &str, write: bool) -> Result<(), String> {
-        #[cfg(unix)]
-        if module == "computer" && self.lineage.run_id.is_some() && self.lineage.plugins.is_empty() {
-            let hub = self.app.state::<crate::Hub>();
-            let file = hub.file.clone();
-            let host = hub.host.clone();
-            if let Ok(Some(data)) = tauri::async_runtime::spawn_blocking(move || {
-                crate::host_snapshot::current_tool_permissions(&file, &host)
-            }).await {
-                return permissions(&data, &self.lineage, write);
-            }
-        }
-        #[cfg(not(unix))]
-        let _ = module;
-        permissions(&self.snapshot().await?, &self.lineage, write)
+    async fn authorize_tool(&self, write: bool) -> Result<(), String> {
+        permissions(&self.permission_snapshot().await?, &self.lineage, write)
     }
     pub(crate) async fn run(&self) -> Result<Arc<crate::engine::Process>, String> {
         let hub = self.app.state::<crate::Hub>();
@@ -299,7 +307,7 @@ pub(crate) fn execute<'a>(
         if write && id.is_null() {
             return Err("工具写操作缺少请求标识".into());
         }
-        context.authorize_tool(module, write).await?;
+        context.authorize_tool(write).await?;
         if matches!(name, "session_search" | "task_inbox_summary") {
             for plugin_id in &context.lineage.plugins {
                 crate::plugin_api::authorize(&context.app.state::<crate::Hub>(), plugin_id, "session.read")?;
@@ -357,7 +365,7 @@ pub(crate) fn execute<'a>(
         if write && (module.starts_with("plugin:") || name.starts_with("resource_") || name=="task_inbox_propose") && context.lineage.run_id.is_some() {
             context.run().await?.authorize_host_operation("通过统一网关调用工具",json!({"caller":context.caller,"module":module,"tool":name,"arguments":args})).await?;
         }
-        context.authorize_tool(module, write).await?;
+        context.authorize_tool(write).await?;
         if context.lineage.run_id.is_some() {context.run().await?;}
         if module=="gateway" {return Ok(crate::browser_tools::tool_result(context.graph(&root,args)?));}
         if crate::personal_tools::handles(module) {
@@ -425,7 +433,7 @@ pub(crate) fn execute<'a>(
             if context.lineage.run_id.is_some() {
                 context.run().await?;
             }
-            context.authorize_tool(module, write).await?;
+            context.authorize_tool(write).await?;
         }
         result
     })
@@ -921,12 +929,9 @@ pub(crate) async fn plugin_request(
         caller: format!("plugin:{plugin_id}"),
         lineage,
     };
-    let data = context.snapshot().await?;
-    permissions(
-        &data,
-        &context.lineage,
-        context.lineage.background_process.is_some() && method == "tools_call",
-    )?;
+    context
+        .authorize_tool(context.lineage.background_process.is_some() && method == "tools_call")
+        .await?;
     if context.lineage.run_id.is_some() {
         context.run().await?;
     }

@@ -131,17 +131,17 @@ fn source(db: &Connection, local_id: &str, source_id: &str) -> Result<Source, St
     })
 }
 
-fn bound_local(store: &HostStore, task: &str) -> Result<String, String> {
+fn bound_local(store: &HostStore, task: &Value, actor: &str) -> Result<String, String> {
     projection::bindings(store)?
         .into_iter()
-        .find(|binding| binding.task_id == task && binding.mode == "execution")
+        .find(|binding| binding.owns_execution(task, actor))
         .map(|binding| binding.local_id)
         .ok_or("仅当前任务的本机执行节点可以授权上下文".into())
 }
 
-fn sources(store: &HostStore, task_id: &str) -> Result<Value, String> {
+fn sources(store: &HostStore, task: &Value, actor: &str) -> Result<Value, String> {
     let db = store.connection()?;
-    let local_id = bound_local(store, task_id)?;
+    let local_id = bound_local(store, task, actor)?;
     let mut query = db.prepare(
         "SELECT id FROM task_inbox_timeline WHERE task_id=?1 AND kind='note' ORDER BY at DESC,id DESC LIMIT 60"
     ).map_err(error)?;
@@ -338,8 +338,7 @@ async fn read_at_source(
                 || d["source"] != actor
                 || d["deliveryId"].as_str() != delivery_id
         })
-        || (delivery_id.is_none()
-            && (task["assignee"] != actor || bound_local(store, &grant.task_id)? != grant.local_id))
+        || (delivery_id.is_none() && bound_local(store, task, &actor)? != grant.local_id)
     {
         return Err("当前任务或成员授权已变更".into());
     }
@@ -473,7 +472,7 @@ async fn grant(
         return Err("仅任务执行人可以授权本机任务记录".into());
     }
     let task_id = domain::field(task, "id")?;
-    let local_id = bound_local(store, task_id)?;
+    let local_id = bound_local(store, task, actor)?;
     let reader = domain::field(input, "reader")?;
     if reader == actor || !domain::participant(task, reader) {
         return Err("请选择同一任务的其他参与人".into());
@@ -575,7 +574,7 @@ pub(crate) async fn dispatch(app: &AppHandle, request: &Value) -> Result<Value, 
     let snapshot = edge::reassemble(&store, &actor)?;
     let task = projection::task(&snapshot, task_id).ok_or("团队任务不可访问")?;
     let response = match action {
-        "sources" if task["assignee"] == actor => return sources(&store, task_id),
+        "sources" => return sources(&store, task, &actor),
         "grant" => grant(app, &store, &token, &actor, task, request).await,
         "revoke" => revoke(app, &store, &token, &actor, task, request).await,
         _ => return Err("当前操作不在此任务的上下文授权范围内".into()),

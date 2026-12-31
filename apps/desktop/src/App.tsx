@@ -41,6 +41,7 @@ import { useShallow } from "zustand/react/shallow";
 import { ActivityFloat, useExecutionFloatVisibility } from "./components/ActivityFloat";
 import { SubagentsButton } from "./components/Subagents";
 import { useToolDock } from "./lib/tool-dock";
+import { useMessageFocus } from "./lib/message-focus";
 import { CheckpointRecovery } from "./components/CheckpointRecovery";
 import { ClientUpdateDialog, ClientUpdateEntry } from "./components/ClientUpdates";
 import { Conversation } from "./components/Conversation";
@@ -378,10 +379,20 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     id: string;
     sessionId: string;
     deviceId?: string;
+    messageId?: string;
   }>();
+  const teamChatRequest = useTeamCollaboration((state) => state.chatRequest);
   const [teamChatDrafts, setTeamChatDrafts] = useState<
     Record<string, Omit<TeamChatDraft, "commandId">>
   >({});
+  useEffect(
+    () =>
+      useMessageFocus.subscribe(({ sessionId, messageId }) => {
+        if (!messageId || sessionId !== useHub.getState().activeSession) return;
+        setTeamChatTarget((target) => (target?.sessionId === sessionId ? undefined : target));
+      }),
+    [],
+  );
   const selectedTeamChat =
     teamChatTarget?.deviceId === chatDevice && teamChatTarget?.sessionId === activeSessionId
       ? chatTeams.find(({ id }) => id === teamChatTarget?.id)
@@ -411,6 +422,28 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     });
   }, [chatDevice, chatTeam.enabled, chatTeams, computers.computers]);
   const [desktopTarget, setDesktopTarget] = useState<string>();
+  useEffect(() => {
+    if (!teamChatRequest) return;
+    const { teamId, deviceId, messageId } = teamChatRequest;
+    if (deviceId !== chatDevice) {
+      setComputerScope("sessions", deviceId ?? "local");
+      if (!deviceId) leaveComputerSession();
+    }
+    const remote = useComputerWorkspace.getState().active;
+    const hub = useHub.getState();
+    setTeamChatTarget({
+      id: teamId,
+      deviceId,
+      messageId,
+      sessionId: remote
+        ? computerObjectId(remote.deviceId, remote.sessionId || `new:${remote.workspaceId || ""}`)
+        : hub.activeSession,
+    });
+    setTeamChatDetails(false);
+    setDesktopTarget(undefined);
+    useTeamCollaboration.setState({ chatRequest: undefined });
+    hub.update({ page: "workbench" });
+  }, [chatDevice, teamChatRequest]);
   const desktopConnection = useComputerConnection(desktopTarget ?? "");
   const pairedDesktop = devices.state.devices?.find(({ id }) => id === desktopTarget);
   const desktopDevice =
@@ -480,7 +513,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     setChatHistory({ ...chatHistory, index });
     selectChat(id);
   };
-  const canOpenTeamManagement = teamScopes.length > 0;
+  const canOpenTeamManagement =
+    teamScopes.includes("local") || teamScopes.includes(computers.scopes.teams);
   useEffect(() => {
     if (teamLoaded && !canOpenTeamManagement && s.page === "teams") s.update({ page: "inbox" });
   }, [teamLoaded, canOpenTeamManagement, s.page, s.update]);
@@ -1215,6 +1249,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                     self={chatTeam.memberId}
                     details={teamChatDetails}
                     closeDetails={() => setTeamChatDetails(false)}
+                    initialMessageId={teamChatTarget?.messageId}
                     tasks={chatTeam.tasks
                       .filter(({ teamId }) => teamId === selectedTeamChat.id)
                       .sort((a, b) => b.updatedAt - a.updatedAt)}

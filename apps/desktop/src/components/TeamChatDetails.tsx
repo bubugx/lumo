@@ -13,7 +13,7 @@ import { errorText } from "../lib/bridge";
 import { Select } from "./Select";
 import { t } from "../lib/i18n";
 import { useHub } from "../lib/store";
-import { Avatar } from "./Avatar";
+import { TeamMemberAvatar } from "./TeamMemberProfile";
 
 export function openChatTask(teamId: string, taskId?: string, deviceId?: string) {
   setComputerScope("tasks", deviceId ?? "local");
@@ -71,7 +71,7 @@ export function TeamChatDetails({
                 onClick={() => openChatTask(team.id, task.id, deviceId)}
               >
                 <span>{task.title}</span>
-                <span className="badge">{collaborationStageName(task.stage)}</span>
+                <span className="badge">{collaborationStageName(task.stage, task.assignee)}</span>
               </Button>
             ))
           ) : (
@@ -82,7 +82,7 @@ export function TeamChatDetails({
             <ReplySettings teamId={team.id} />
             {team.members.map((member) => (
               <div className="team-chat-detail-member" key={member.id}>
-                <Avatar avatar={member.avatar ?? undefined} name={member.name} size={25} />
+                <TeamMemberAvatar {...member} />
                 <span>{member.name}</span>
                 {member.accessDisabled ? (
                   <span className="badge">{t("已停用", "Disabled")}</span>

@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from "react";
+import React, { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { mentionMatches, type MentionCandidate } from "@lumo/ui/mention-suggestions";
 import { composerToken } from "./composer-catalog";
@@ -40,6 +40,7 @@ function webAnchor(input: HTMLTextAreaElement, start: number): Point {
 }
 
 export function TeamChatComposer({
+  inputRef,
   draft,
   update,
   reply,
@@ -50,6 +51,7 @@ export function TeamChatComposer({
   onFiles,
   onSend,
 }: {
+  inputRef: RefObject<TextInput | null>;
   draft: MobileTeamDraft;
   update: (draft: MobileTeamDraft) => void;
   reply?: string;
@@ -63,7 +65,7 @@ export function TeamChatComposer({
   const { colors } = useMobileTheme();
   const styles = useMobileStyles();
   const { padding, fontSize, lineHeight } = styles.composerInput;
-  const editor = useRef<TextInput>(null);
+  const editor = inputRef;
   const previousReply = useRef(draft.replyTo);
   const selection = useRef<Selection>({ start: draft.text.length, end: draft.text.length });
   const [caret, setCaret] = useState(selection.current.end);

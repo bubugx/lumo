@@ -87,7 +87,7 @@ const actionTitles: Record<string, string> = {
     return uiText("核对任务", "Review task");
   },
   get "source-session"() {
-    return uiText("打开源会话", "Open source session");
+    return uiText("回到这次执行", "Return to this execution");
   },
   get changes() {
     return uiText("查看变更", "View changes");
@@ -239,7 +239,7 @@ function TaskRow({ task, selected, onSelect, actionProps }: any) {
         type="button"
         className="task-open"
         aria-current={selected ? "true" : undefined}
-        onClick={() => onSelect(task.id)}
+        onClick={() => onSelect(task.id, task.attempt?.id)}
         aria-label={uiText("查看执行现场：{0}", "View workspace: {0}", task.title)}
       >
         <span className="task-row-title">
@@ -279,7 +279,11 @@ function TaskRow({ task, selected, onSelect, actionProps }: any) {
             target={{ taskId: task.id, attemptId: task.attempt?.id }}
           />
         )}
-        <Button type="button" className="text-button" onClick={() => onSelect(task.id)}>
+        <Button
+          type="button"
+          className="text-button"
+          onClick={() => onSelect(task.id, task.attempt?.id)}
+        >
           {uiText("查看现场", "View workspace")}
           <ChevronRight size={13} />
         </Button>
@@ -487,24 +491,27 @@ function Handoffs({ items, model, query, onSelect }: any) {
   );
 }
 
-function Attention({ model, onSelect, actionProps }: any) {
+function AttentionSection({
+  title,
+  testId,
+  rows,
+  previewCount,
+}: {
+  title: string;
+  testId: string;
+  rows: React.ReactNode[];
+  previewCount: number;
+}) {
   const [expanded, setExpanded] = useState(false);
-  if (!model.requests.length && !model.alerts.length) return null;
-  const requests = expanded ? model.requests : model.requests.slice(0, 1);
+  if (!rows.length) return null;
   return (
-    <section
-      className="attention"
-      aria-label={uiText("需要关注的事项", "Items needing attention")}
-      data-testid="console-attention"
-    >
+    <section className="attention" aria-label={title} data-testid={testId}>
       <div className="attention-heading">
         <AlertCircle size={14} />
         <strong>
-          {model.requests.length
-            ? uiText("{0} 项需要处理", "Action required: {0}", model.requests.length)
-            : uiText("{0} 项执行需要关注", "Runs needing attention: {0}", model.alerts.length)}
+          {title} <span>{rows.length}</span>
         </strong>
-        {(model.requests.length > 1 || model.alerts.length > 0) && (
+        {rows.length > previewCount && (
           <Button
             className="text-button"
             aria-expanded={expanded}
@@ -515,45 +522,80 @@ function Attention({ model, onSelect, actionProps }: any) {
           </Button>
         )}
       </div>
-      {requests.map((request) => (
-        <div className="attention-row" key={request.id}>
-          <div>
-            <strong>{request.title || uiText("需要处理", "Action required")}</strong>
-            {request.detail && <p>{request.detail}</p>}
-          </div>
-          <ActionButton
-            {...actionProps}
-            action={request.kind === "reconcile" ? "reconcile" : "focus"}
-            target={{
-              requestId: request.id,
-              taskId: request.taskId,
-              attemptId: request.attemptId,
-              deviceId: request.deviceId,
-            }}
-          />
-          {request.taskId && model.taskById.has(asKey(request.taskId)) && (
-            <Button className="text-button" onClick={() => onSelect(request.taskId)}>
-              {uiText("查看现场", "View workspace")}
-            </Button>
-          )}
-        </div>
-      ))}
-      {(expanded || !model.requests.length) &&
-        model.alerts.map((alert) => (
-          <div className="attention-row" key={alert.task.id}>
-            <div>
-              <strong>
-                {alert.label} · {model.taskById.get(asKey(alert.task.id))?.roleName}
-              </strong>
-              <p>{alert.detail}</p>
-            </div>
-            <Button className="text-button" onClick={() => onSelect(alert.task.id)}>
-              {uiText("查看现场", "View workspace")}
-              <ChevronRight size={13} />
-            </Button>
-          </div>
-        ))}
+      {expanded ? rows : rows.slice(0, previewCount)}
     </section>
+  );
+}
+
+function Attention({ model, onSelect, actionProps }: any) {
+  const requestRow = (request) => {
+    const metadata = [request.roleName, request.taskTitle, request.deviceName]
+      .filter(Boolean)
+      .join(" · ");
+    const task = model.taskById.get(asKey(request.taskId));
+    const canOpenAttempt =
+      task &&
+      (!request.attemptId ||
+        task.attempts.some((item) => asKey(item.id) === asKey(request.attemptId)));
+    const reconcile = request.kind === "reconcile";
+    return (
+      <div className="attention-row" key={request.id}>
+        <div>
+          <strong>{request.title || uiText("需要处理", "Action required")}</strong>
+          {metadata && <p title={metadata}>{metadata}</p>}
+          {request.detail && <p>{request.detail}</p>}
+        </div>
+        <ActionButton
+          {...actionProps}
+          action={reconcile ? "reconcile" : "focus"}
+          target={{
+            requestId: request.id,
+            taskId: request.taskId,
+            attemptId: request.attemptId,
+          }}
+        >
+          {request.kind === "question" ? uiText("前往回答", "Open to answer") : undefined}
+        </ActionButton>
+        {canOpenAttempt && (
+          <Button
+            className="text-button"
+            onClick={() => onSelect(request.taskId, request.attemptId)}
+          >
+            {uiText("查看执行", "View execution")}
+          </Button>
+        )}
+      </div>
+    );
+  };
+  const alerts = model.alerts.map((alert) => (
+    <div className="attention-row" key={alert.task.id}>
+      <div>
+        <strong>
+          {alert.label} · {model.taskById.get(asKey(alert.task.id))?.roleName}
+        </strong>
+        <p>{alert.detail}</p>
+      </div>
+      <Button className="text-button" onClick={() => onSelect(alert.task.id)}>
+        {uiText("查看现场", "View workspace")}
+        <ChevronRight size={13} />
+      </Button>
+    </div>
+  ));
+  return (
+    <>
+      <AttentionSection
+        title={uiText("需要我处理", "Needs my input")}
+        testId="console-attention"
+        rows={model.requests.map(requestRow)}
+        previewCount={3}
+      />
+      <AttentionSection
+        title={uiText("执行异常与等待", "Execution issues and waits")}
+        testId="console-execution-alerts"
+        rows={[...model.recoveryRequests.map(requestRow), ...alerts]}
+        previewCount={1}
+      />
+    </>
   );
 }
 
@@ -585,7 +627,13 @@ function TaskDetails({
         ...task,
         attempt,
         message: selectedMessage,
-        ...taskPresentation({ ...task, status: attempt.status, attempt, message: selectedMessage }),
+        ...taskPresentation({
+          ...task,
+          status: attempt.status,
+          attempt,
+          message: selectedMessage,
+          decision: undefined,
+        }),
       }
     : task;
   const artifacts = historical ? attempt.artifacts || [] : task.artifacts;
@@ -598,11 +646,19 @@ function TaskDetails({
     deviceId: attempt?.deviceId || task.deviceId,
     sessionId: attempt?.sessionId,
   };
+  const canOpenSource =
+    (!historical || model.exactExecutionNavigation) &&
+    (target.deviceId === "local" ? attempt?.id || selectedMessage?.id : target.sessionId);
   const relevantChecks = historical
     ? []
     : model.requirements.filter((requirement) =>
         requirement.taskIds?.some((id) => asKey(id) === asKey(task.id)),
       );
+  const roleName = historical
+    ? selectedMessage?.name ||
+      model.roleById.get(asKey(attempt.roleId))?.name ||
+      uiText("未记录角色", "Role not recorded")
+    : task.roleName;
   return (
     <section
       className="task-detail"
@@ -635,7 +691,7 @@ function TaskDetails({
           {task.title}
         </h2>
         <p>
-          {task.roleName}
+          {roleName}
           <span>·</span>
           {attempt?.deviceName || task.deviceName}
           <span>·</span>
@@ -667,7 +723,9 @@ function TaskDetails({
               {uiText("核对与接续", "Review and continue")}
             </ActionButton>
           )}
-          <ActionButton {...actionProps} action="source-session" target={target} />
+          {canOpenSource && (
+            <ActionButton {...actionProps} action="source-session" target={target} />
+          )}
           {model.roleGroups.some(
             (role) => asKey(role.id) === asKey(task.roleId) && role.manageable,
           ) && <ActionButton {...actionProps} action="manage-role" target={target} />}
@@ -1189,14 +1247,18 @@ function App() {
   }, [data?.run?.status, visible]);
   const model = useMemo(() => workspaceView(data, clock), [data, clock, locale]);
   const task = model.taskById.get(asKey(preference.selection?.taskId));
-  const select = useCallback((taskId: string) => {
+  const missingAttempt =
+    task &&
+    preference.selection?.attemptId &&
+    !task.attempts.some((item) => asKey(item.id) === asKey(preference.selection.attemptId));
+  const select = useCallback((taskId: string, attemptId?: string) => {
     returnFocus.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setPreference((old) => ({
       ...old,
       scroll: scrolling.current?.scrollTop ?? old.scroll,
       relation: false,
-      selection: { taskId: asKey(taskId) },
+      selection: { taskId: asKey(taskId), attemptId },
       detailTab: "record",
     }));
   }, []);
@@ -1531,7 +1593,7 @@ function App() {
             )}
           </div>
         </section>
-        {task && (
+        {task && !missingAttempt && (
           <TaskDetails
             key={task.id}
             task={task}
@@ -1544,7 +1606,7 @@ function App() {
             actionProps={actionProps}
           />
         )}
-        {preference.selection && !task && (
+        {preference.selection && (!task || missingAttempt) && (
           <section className="task-detail" data-testid="console-detail-missing">
             <Button className="text-button" onClick={closeDetail}>
               <ArrowLeft size={14} />
@@ -1553,10 +1615,14 @@ function App() {
             <Empty
               size="compact"
               image={false}
-              title={uiText(
-                "当前记录中没有这项任务",
-                "This task is unavailable in the current record",
-              )}
+              title={
+                missingAttempt
+                  ? uiText("这次执行的记录已不可用", "This execution record is unavailable")
+                  : uiText(
+                      "当前记录中没有这项任务",
+                      "This task is unavailable in the current record",
+                    )
+              }
               description={uiText(
                 "任务可能已调整或记录被省略，请返回列表查看最新状态。",
                 "The task may have changed or its record may be incomplete. Return to the list for the latest status.",

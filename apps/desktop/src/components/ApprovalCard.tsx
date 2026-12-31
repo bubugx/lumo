@@ -103,7 +103,12 @@ export function ApprovalCard({
       }
     };
     return (
-      <section className="approval-card concierge-approval" aria-label={heading}>
+      <section
+        className="approval-card concierge-approval"
+        aria-label={heading}
+        data-approval-id={approval.id}
+        tabIndex={-1}
+      >
         <header>
           {project ? (
             <FolderPlus size={18} aria-hidden="true" />
@@ -189,6 +194,8 @@ export function ApprovalCard({
   return (
     <section
       className={`approval-card ${approval.question ? "question-card" : ""}`}
+      data-approval-id={approval.id}
+      tabIndex={-1}
       aria-label={
         approval.question
           ? translate("Agent 需要你的回答", "Agent, I need your answer.")

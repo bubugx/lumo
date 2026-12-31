@@ -54,7 +54,9 @@ flowchart TD
 4. `Client release` 检查 tag、远端发布分支、桌面版本和成功的 Verify 是否指向同一提交，并固定通过 Verify 的工具版本。它构建 macOS ARM64、macOS Intel、Windows x64、Android、Linux x86-64 和 Linux ARM64，生成 `release-provenance.json`，核对源码、版本、服务地址、SHA-256 和适用的更新签名后公开 GitHub Release。
 5. 官网重新下载并核对公开附件，登记下载清单和更新信息，实际验签并检查更新接口。通过后 CI 创建发布 PR，使用 GitHub 的合并接口和必需检查把原始 tag 提交合入 `main`，再启动一次主分支 Verify。发布分支可在回合后清理。官网验收失败时，已公开的 Release 保留，自动回合等待官网重试成功。
 
-发布分支的单提交版本更新可以复用其父提交在 `main` 上通过的原生检查。Verify 会核对桌面 package、Tauri 配置和 Cargo 文件仅更新版本字段，并继续跑工作区检查与版本校验。无法确认父提交、文件内容或验证结果时，执行完整原生检查。
+PR 的 `Verified` 检查记录实际检出的 Git tree。PR 合入后，`main` 的 push 验证会重新跑工作区检查。若 GitHub 关联的同仓库已合入 PR 存在成功的 Verify，且该检查记录的 Git tree 与 `main` 完全相同，复用已有的 macOS、Windows 和 Linux 原生验收。合入时只要文件树发生变化，就按原有检查规则执行。手动 Verify 仍执行完整检查。
+
+发布分支上的单提交版本更新可以复用父提交在 `main` 上通过的 macOS、Windows 和 Linux 原生验收。Verify 核对发布文件范围，并确认桌面 package、Tauri 配置和 Cargo 文件仅修改版本字段。发布分支继续执行工作区检查和版本校验。无法确认父提交、文件内容或验证结果时，执行完整原生验收。正式 tag 构建继续用实际发布包核对独立 Server、桌面 AppImage、签名和公网分发。
 
 桌面 macOS ARM64、macOS Intel、Windows x64 的签名更新与 Android APK 同批分发。Android 保持现有独立移动版本和开发预览签名，不将其声明为正式应用商店签名包；Apple 持久应用身份签名与 Tauri 更新签名也继续分别校验。
 

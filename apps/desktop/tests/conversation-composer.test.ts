@@ -99,9 +99,13 @@ test("ordinary typing keeps the conversation stable and submits the latest persi
   }
 });
 
-test.each([false, true])(
-  "editing the last of twelve queued image tasks restores its text (composition pending: %s)",
-  async (composing) => {
+test.each([
+  { composing: false, text: "检查第12项任务" },
+  { composing: true, text: "检查第12项任务" },
+  { composing: false, text: "1. 核对图片中的文字\n2. 补充验收结果" },
+])(
+  "editing the last of twelve queued image tasks restores its text ($text, IME: $composing)",
+  async ({ composing, text }) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal(
       "ResizeObserver",
@@ -125,7 +129,13 @@ test.each([false, true])(
       role: "user" as const,
       name: "你",
       time: index,
-      blocks: [{ id: `body-${index}`, type: "text" as const, text: `检查第${index + 1}项任务` }],
+      blocks: [
+        {
+          id: `body-${index}`,
+          type: "text" as const,
+          text: index === 11 ? text : `检查第${index + 1}项任务`,
+        },
+      ],
       attachments: [
         { id: `image-${index}`, name: `image-${index}.png`, path: "", mime: "image/png", size: 1 },
       ],
@@ -153,6 +163,8 @@ test.each([false, true])(
     try {
       await act(async () => root.render(createElement(Conversation)));
       const view = container.querySelector('[role="textbox"]') as HTMLElement & { editor: Editor };
+      const editorText = () =>
+        view.editor.state.doc.textBetween(0, view.editor.state.doc.content.size, "\n\n", "\n");
       expect(container.querySelectorAll(".queued-message")).toHaveLength(12);
       if (composing)
         await act(async () => {
@@ -166,31 +178,31 @@ test.each([false, true])(
       expect(container.querySelector(".composer-attachments")?.textContent).toContain(
         "image-11.png",
       );
-      expect(JSON.parse(localStorage.getItem(key)!).text).toBe("检查第12项任务");
-      expect(view.textContent).toBe("检查第12项任务");
+      expect(JSON.parse(localStorage.getItem(key)!).text).toBe(text);
+      expect(editorText()).toBe(text);
       if (composing) {
         await act(async () => {
           view.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
           await new Promise((resolve) => setTimeout(resolve, 10));
         });
-        expect(view.textContent).toBe("检查第12项任务");
-        expect(JSON.parse(localStorage.getItem(key)!).text).toBe("检查第12项任务");
+        expect(editorText()).toBe(text);
+        expect(JSON.parse(localStorage.getItem(key)!).text).toBe(text);
       }
       await act(async () => {
         view.editor.commands.insertContentAt(view.editor.state.doc.content.size - 1, "补充");
       });
-      expect(JSON.parse(localStorage.getItem(key)!).text).toBe("检查第12项任务补充");
+      const amended = text.replaceAll("\n", "  \n") + "补充";
+      expect(editorText()).toBe(text + "补充");
+      expect(JSON.parse(localStorage.getItem(key)!).text).toBe(amended);
       await act(async () => {
         container.querySelectorAll<HTMLButtonElement>(".queue-task-text")[10].click();
       });
       expect(useHub.getState().sessions[0].queuedMessages?.length).toBe(10);
-      expect(JSON.parse(localStorage.getItem(key)!).text).toBe(
-        "检查第12项任务补充\n\n检查第11项任务",
-      );
-      expect(view.textContent).toBe("检查第12项任务补充检查第11项任务");
-      expect(container.querySelector(".composer-attachments")?.textContent).toContain(
-        "image-10.png",
-      );
+      expect(JSON.parse(localStorage.getItem(key)!).text).toBe(amended + "\n\n检查第11项任务");
+      expect(editorText()).toBe(text + "补充\n\n检查第11项任务");
+      const attachments = container.querySelector(".composer-attachments")?.textContent;
+      expect(attachments).toContain("image-11.png");
+      expect(attachments).toContain("image-10.png");
     } finally {
       await act(async () => root.unmount());
       useHub.setState(previous, true);

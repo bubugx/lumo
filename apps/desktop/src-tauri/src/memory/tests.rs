@@ -30,7 +30,7 @@ fn automatic_lumo_receipts_cannot_substantiate_user_preferences() {
     let mut run=request("automatic-result","/fixture");
     prepare(&f.0,&mut run,&source).unwrap();
     assert!(f.store().turn("automatic-result").unwrap().is_none());
-    assert!(!run.prompt.contains("本轮来源编号"));
+    assert!(!run.prompt.contains("sourceRunId="));
 }
 #[test]
 fn lumo_memory_has_a_stable_private_scope_across_working_directories() {
@@ -684,6 +684,46 @@ fn automatic_recall_keeps_conversation_history_local() {
     assert!(!followup.prompt.contains("另一个会话的红点原型图"));
     let scenes = f.store().scenes(&scope("/a"), "效果图").unwrap();
     assert!(scenes.iter().any(|scene| scene["sessionId"] == "other"));
+}
+
+#[test]
+fn automatic_recall_omits_only_extractive_scenes_already_replayed() {
+    use crate::host_preparation::{transcript, REPLAY_CLOSE, REPLAY_OPEN};
+
+    let f = Fixture::new();
+    let prior = "检查 Redis 缓存的过期行为";
+    let answer = "Redis 过期行为已通过测试，验收图保存在验收/Redis.png。";
+    let current = "把 Redis 缓存的验收图发给我";
+    begin(&f, "visible", "/a", prior);
+    finish(&f, "visible", answer);
+    begin(&f, "older", "/a", "验证 Redis 掉线恢复");
+    finish(&f, "older", "Redis 掉线恢复通过了集成测试。");
+    let mut snapshot = snapshot(current);
+    let messages = snapshot["sessions"][0]["messages"].as_array_mut().unwrap();
+    messages.insert(0, json!({"role":"user","name":"用户","blocks":[{"type":"text","text":prior}]}));
+    messages.insert(1, json!({"role":"assistant","name":"助手","blocks":[{"type":"text","text":answer}]}));
+    let replay = format!("{REPLAY_OPEN}{}{REPLAY_CLOSE}", transcript(messages.iter()));
+
+    let mut cold = request("cold", "/a");
+    cold.prompt = replay.clone();
+    prepare(&f.0, &mut cold, &snapshot).unwrap();
+    assert_eq!(cold.prompt.matches(answer).count(), 1);
+    assert!(!cold.prompt.contains("turn:visible"));
+    assert!(cold.prompt.contains("turn:older"));
+    assert!(f.store().scenes(&scope("/a"), "Redis").unwrap().iter().any(|scene| scene["id"] == "turn:visible"));
+
+    let mut warm = request("warm", "/a");
+    warm.prompt = current.into();
+    warm.resume_id = Some("resumed-native-thread".into());
+    prepare(&f.0, &mut warm, &snapshot).unwrap();
+    assert!(warm.prompt.contains("turn:visible"));
+    assert_eq!(cold.instructions, warm.instructions);
+
+    f.store().db.execute("UPDATE memory_summaries SET method='agent' WHERE turn_id='visible'", []).unwrap();
+    let mut synthesized = request("synthesized", "/a");
+    synthesized.prompt = replay;
+    prepare(&f.0, &mut synthesized, &snapshot).unwrap();
+    assert!(synthesized.prompt.contains("turn:visible"));
 }
 
 #[test]

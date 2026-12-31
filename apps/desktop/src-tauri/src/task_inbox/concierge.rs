@@ -57,9 +57,7 @@ pub(crate) fn tools() -> Vec<Value> {
     ]
 }
 
-pub(crate) use crate::concierge_prompt::{is_lumo_turn, INSTRUCTIONS};
-#[cfg(test)]
-pub(crate) use crate::concierge_prompt::ROUTING_REMINDER;
+pub(crate) use crate::concierge_prompt::is_lumo_turn;
 fn owner<'a>(snapshot: &'a Value, session: &str) -> Result<&'a Value, String> {
     snapshot["sessions"]
         .as_array()

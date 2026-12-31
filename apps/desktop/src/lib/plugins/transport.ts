@@ -53,6 +53,7 @@ type PluginLayout = {
   zoom: number;
   radius: number;
   passthrough: boolean;
+  mirror?: boolean;
 };
 
 /** Each mount gets a new native view, process context, socket and event name.
@@ -102,14 +103,29 @@ export class NativePluginTransport {
     }).catch(() => {});
   }
 
-  async layout(
+  layout(
     bounds: PluginBounds,
     visible: boolean,
     zoom: number,
     radius = 0,
     passthrough = false,
   ): Promise<void> {
-    this.nextLayout = { bounds, visible, zoom, radius, passthrough };
+    return this.queueLayout({ bounds, visible, zoom, radius, passthrough });
+  }
+
+  parkMirror(bounds: PluginBounds): Promise<void> {
+    return this.queueLayout({
+      bounds,
+      visible: false,
+      zoom: 1,
+      radius: 0,
+      passthrough: false,
+      mirror: true,
+    });
+  }
+
+  private async queueLayout(layout: PluginLayout): Promise<void> {
+    this.nextLayout = layout;
     if (!this.opened) await this.opening;
     if (this.stopped) return;
     // Keep one native update in flight and replace queued pointer positions.
@@ -130,12 +146,13 @@ export class NativePluginTransport {
     }
   }
 
-  async snapshot(mirror = false): Promise<string | null> {
+  async snapshot(mirror = false, snapshotWidth?: number): Promise<string | null> {
     if (!this.opened) await this.opening;
     if (this.stopped) return null;
     return call<string | null>("plugin_surface_snapshot", {
       instance: this.instance,
       ...(mirror ? { mirror } : {}),
+      ...(mirror && snapshotWidth !== undefined ? { snapshotWidth } : {}),
     });
   }
 

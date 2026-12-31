@@ -1,4 +1,5 @@
 import {
+  collaborationOwnsExecution,
   matchesCollaborationTask,
   memberTeamTaskPageSize,
   type CollaborationCommandInput,
@@ -18,11 +19,14 @@ const actions = new Set([
   "leave-team",
   "create-task",
   "assign",
+  "withdraw",
+  "delete-task",
   "accept",
   "decline",
   "progress",
   "deliver",
   "review",
+  "comment",
   "discuss",
   "reply",
   "resolve",
@@ -42,9 +46,9 @@ function taskView(state: CollaborationState, id: unknown): RemoteCollaborationTa
     parent: parent && { id: parent.id, title: parent.title },
     children: state.tasks
       .filter((entry) => entry.parentId === task.id && entry.teamId === task.teamId)
-      .map(({ id, title, stage }) => ({ id, title, stage })),
-    localId: state.bindings.find(
-      (binding) => binding.taskId === task.id && binding.mode === "execution",
+      .map(({ id, title, stage, assignee }) => ({ id, title, stage, assignee })),
+    localId: state.bindings.find((binding) =>
+      collaborationOwnsExecution(task, binding, state.memberId),
     )?.localId,
   };
 }

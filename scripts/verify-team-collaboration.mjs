@@ -570,11 +570,386 @@ async function verifyReplies({ owner, worker, teamId, workerId, separateId }) {
   }
 }
 
+async function verifyDeferredRetirement(owner, teamId, ownerId) {
+  const created = await command(owner, "create-task", {
+    teamId,
+    assignee: ownerId,
+    title: "Withdraw during workspace cleanup",
+    instruction: "Wait for the local workspace to finish saving",
+  });
+  const taskId = created.result.taskId;
+  const local = created.state.bindings.find((binding) => binding.taskId === taskId).localId;
+  const db = new DatabaseSync(join(owner.directory, "host-runtime", "host.sqlite"), {
+    timeout: 3_000,
+  });
+  try {
+    const workspace = db.prepare(
+      "UPDATE task_inbox SET document=json_set(document,'$.management.workspace',json(?)) WHERE id=?",
+    );
+    workspace.run(
+      JSON.stringify({
+        path: "",
+        source: "",
+        kind: "project",
+        outputRoot: "",
+        status: "releasing",
+      }),
+      local,
+    );
+    const receipt = await command(owner, "withdraw", {
+      taskId,
+      revision: taskOf(created.state, taskId).revision,
+    });
+    assert.match(receipt.state.error, /工作区正在保存或恢复/);
+    assert.equal(taskOf(receipt.state, taskId).assignee, "");
+    assert(receipt.state.bindings.some((binding) => binding.localId === local));
+    workspace.run("null", local);
+    // Read only the cache. A local retry must finish cleanup and clear its own warning.
+    const deadline = Date.now() + 16_000;
+    let view = await state(owner);
+    while (
+      (view.bindings.some((binding) => binding.localId === local) || view.error) &&
+      Date.now() < deadline
+    ) {
+      await delay(100);
+      view = await state(owner);
+    }
+    assert(!view.bindings.some((binding) => binding.localId === local));
+    assert.equal(view.error, undefined);
+    assert.equal(view.connected, true);
+  } finally {
+    db.close();
+  }
+}
+
+async function verifyAssignmentChanges({
+  owner,
+  worker,
+  observer,
+  workerId,
+  observerId,
+  teamId,
+  workerChannel,
+}) {
+  const commandId = randomUUID();
+  const created = await command(owner, "create-task", {
+    teamId,
+    assignee: workerId,
+    title: "Team handoff",
+    instruction: "TASK_HOLD",
+  });
+  const id = created.result.taskId;
+  const offered = await cachedTask(worker, id, "offered");
+  const workerDatabase = join(worker.directory, "host-runtime", "host.sqlite");
+  const db = new DatabaseSync(workerDatabase, { timeout: 3_000 });
+  try {
+    db.prepare("INSERT OR REPLACE INTO task_defaults_settings VALUES (1,1,?)").run(
+      JSON.stringify({ revision: 1, agentId: "codex", permissionMode: "ask" }),
+    );
+    db.prepare("INSERT OR REPLACE INTO task_automation_settings VALUES (1,1,?)").run(
+      JSON.stringify({
+        revision: 1,
+        enabled: true,
+        concurrency: 1,
+        rules: "",
+        columns: [],
+        notificationChannelIds: [],
+      }),
+    );
+    const received = await command(worker, "accept", { taskId: id, revision: offered.revision });
+    const oldLocal = received.state.bindings.find(({ taskId }) => taskId === id).localId;
+    const native = () =>
+      JSON.parse(db.prepare("SELECT document FROM task_inbox WHERE id=?").get(oldLocal).document);
+    db.prepare(
+      "UPDATE task_inbox SET document=json_set(document,'$.draft.automation',json(?)) WHERE id=?",
+    ).run(JSON.stringify({ enabled: true, roleMode: "direct" }), oldLocal);
+    const running = await cachedTask(owner, id, "running").catch((error) => {
+      throw new Error(`${error.message}. Local task: ${JSON.stringify(native())}`, {
+        cause: error,
+      });
+    });
+    const executionLog = join(worker.directory, "assignment-execution.jsonl");
+    for (let i = 0; i < 70; i++) {
+      if ((await readFile(executionLog, "utf8").catch(() => "")).includes('"task":"TASK_HOLD"'))
+        break;
+      await delay(100);
+    }
+    assert.match(await readFile(executionLog, "utf8"), /"task":"TASK_HOLD"/);
+    await assert.rejects(
+      command(observer, "assign", { taskId: id, revision: running.revision, assignee: observerId }),
+      /不允许/,
+    );
+    await assert.rejects(
+      command(worker, "withdraw", { taskId: id, revision: running.revision }),
+      /不允许/,
+    );
+    await assert.rejects(
+      command(worker, "delete-task", { taskId: id, teamId, revision: running.revision }),
+      /不允许/,
+    );
+    const session = native().sessionId;
+    const transfer = await command(owner, "assign", {
+      taskId: id,
+      revision: running.revision,
+      assignee: observerId,
+    });
+    assert.equal(taskOf(transfer.state, id).stage, "offered");
+    const newOffer = await cachedTask(observer, id, "offered");
+    assert.equal(newOffer.assignee, observerId);
+    assert(!(await state(observer)).bindings.some((binding) => binding.taskId === id));
+    let revoked;
+    for (let i = 0; i < 100; i++) {
+      revoked = (await state(worker)).tasks.find(
+        (task) => task.id === id && task.assignee === observerId,
+      );
+      if (revoked) break;
+      await delay(100);
+    }
+    assert(revoked);
+    assert.equal(revoked.summaryOnly, true);
+    assert.equal(revoked.instruction, "");
+    for (
+      let i = 0;
+      i < 100 && db.prepare("SELECT 1 FROM task_inbox WHERE id=?").get(oldLocal);
+      i++
+    ) {
+      await delay(100);
+    }
+    assert.equal(db.prepare("SELECT 1 FROM task_inbox WHERE id=?").get(oldLocal), undefined);
+    assert.equal(
+      db
+        .prepare(
+          "SELECT count(*) AS n FROM host_commands WHERE session_id=? AND kind='agent.run' AND status IN ('accepted','running')",
+        )
+        .get(session).n,
+      0,
+    );
+    assert(!(await state(worker)).bindings.some((binding) => binding.taskId === id));
+    await assert.rejects(
+      command(worker, "progress", { taskId: id, revision: newOffer.revision, stage: "running" }),
+      /不允许/,
+    );
+    await assert.rejects(
+      command(owner, "withdraw", { taskId: id, revision: running.revision }),
+      /版本已更新/,
+    );
+
+    const accepted = await command(observer, "accept", { taskId: id, revision: newOffer.revision });
+    const newLocal = accepted.state.bindings.find(({ taskId }) => taskId === id).localId;
+    assert.notEqual(newLocal, oldLocal);
+    const withdrawn = await update(owner, "withdraw", id);
+    assert.equal(taskOf(withdrawn.state, id).assignee, "");
+    assert.equal(taskOf(withdrawn.state, id).stage, "offered");
+    await cachedTask(observer, id, "offered");
+    assert.equal((await cachedTask(observer, id)).summaryOnly, true);
+    assert(!(await state(observer)).bindings.some((binding) => binding.taskId === id));
+
+    // A new assignment may reuse the team ID but must use a fresh execution.
+    await update(owner, "assign", id, { assignee: workerId });
+    const again = await cachedTask(worker, id, "offered");
+    const execution = await command(worker, "accept", { taskId: id, revision: again.revision });
+    const secondLocal = execution.state.bindings.find(({ taskId }) => taskId === id).localId;
+    assert.notEqual(secondLocal, oldLocal);
+    const secondRevision = taskOf(execution.state, id).revision;
+    await observedRelay.revoke(workerChannel);
+    const away = await command(owner, "assign", {
+      taskId: id,
+      revision: secondRevision,
+      assignee: observerId,
+    });
+    const back = await command(owner, "assign", {
+      taskId: id,
+      revision: taskOf(away.state, id).revision,
+      assignee: workerId,
+    });
+    const recovered = await cachedTask(worker, id, "offered");
+    assert.equal(recovered.revision, taskOf(back.state, id).revision);
+    const newExecution = await command(worker, "accept", {
+      taskId: id,
+      revision: recovered.revision,
+    });
+    const thirdLocal = newExecution.state.bindings.find(({ taskId }) => taskId === id).localId;
+    assert.notEqual(thirdLocal, secondLocal);
+    assert.equal(db.prepare("SELECT 1 FROM task_inbox WHERE id=?").get(secondLocal), undefined);
+    const revision = taskOf(newExecution.state, id).revision;
+    const before = observedRelay.rooms.get(workerChannel)?.mobile;
+    await observedRelay.revoke(workerChannel);
+    const deletion = { teamId, taskId: id, revision };
+    const removed = await command(owner, "delete-task", deletion, commandId);
+    assert.deepEqual(
+      (await command(owner, "delete-task", deletion, commandId)).result,
+      removed.result,
+    );
+    assert(!removed.state.tasks.some((task) => task.id === id));
+    await waitForRelay(() => {
+      const subscriber = observedRelay.rooms.get(workerChannel)?.mobile;
+      return subscriber && subscriber !== before;
+    }, 13_000);
+    for (const node of [worker, observer]) {
+      for (let i = 0; i < 100; i++) {
+        const view = await state(node);
+        if (
+          !view.tasks.some((task) => task.id === id) &&
+          !view.bindings.some((binding) => binding.taskId === id)
+        )
+          break;
+        await delay(100);
+      }
+      const view = await state(node);
+      assert(!view.tasks.some((task) => task.id === id));
+      assert(!view.bindings.some((binding) => binding.taskId === id));
+    }
+    assert.equal(db.prepare("SELECT 1 FROM task_inbox WHERE id=?").get(thirdLocal), undefined);
+
+    const memberOffer = await command(worker, "create-task", {
+      teamId,
+      assignee: observerId,
+      title: "Delete a member's assignment",
+      instruction: "Verify deletion receipts through the team owner",
+    });
+    const memberTask = memberOffer.result.taskId;
+    const memberDelete = {
+      teamId,
+      taskId: memberTask,
+      revision: taskOf(memberOffer.state, memberTask).revision,
+    };
+    const memberDeleteKey = randomUUID();
+    await cachedTask(observer, memberTask, "offered");
+    const memberReceipt = await command(worker, "delete-task", memberDelete, memberDeleteKey);
+    assert(!memberReceipt.state.tasks.some(({ id }) => id === memberTask));
+    assert.deepEqual(
+      (await command(worker, "delete-task", memberDelete, memberDeleteKey)).result,
+      memberReceipt.result,
+    );
+    console.log(
+      "Verified reassignment after acceptance and execution, former assignee scope, withdrawal, offline reassignment back, owner and member deletion replay, and disconnected receiver recovery.",
+    );
+  } finally {
+    db.close();
+  }
+}
+
+async function verifyTaskDiscussions({ owner, worker, observer, teamId, ownerId, workerId }) {
+  const parent = await command(owner, "create-task", {
+    teamId,
+    assignee: ownerId,
+    title: "Release validation",
+    instruction: "Verify the acceptance cases",
+  });
+  const parentId = parent.result.taskId;
+  const child = await command(owner, "create-task", {
+    teamId,
+    parentId,
+    assignee: workerId,
+    title: "Narrow-window checks",
+    instruction: "Check the board in a narrow window",
+  });
+  const childId = child.result.taskId;
+  await update(worker, "accept", childId);
+  const legacy = await update(owner, "discuss", childId, {
+    title: "Check the requirement",
+    anchor: "Acceptance",
+    text: "Need evidence",
+    blocking: true,
+  });
+  const threadId = taskOf(legacy.state, childId).threads[0].id;
+  await update(owner, "resolve", childId, { threadId, text: "Evidence attached" });
+
+  const privateComment = { taskId: childId, text: "Please include the narrow-window result." };
+  await assert.rejects(command(observer, "comment", privateComment), /不允许/);
+  await assert.rejects(command(worker, "comment", { ...privateComment, text: "   " }), /评论内容/);
+  const commentKey = randomUUID();
+  const initialChat = (await chat(owner, teamId)).messages;
+  const commentReceipt = await command(worker, "comment", privateComment, commentKey);
+  const commentedTask = taskOf(commentReceipt.state, childId);
+  assert.equal(commentedTask.comments.length, 1);
+  assert.equal(commentedTask.comments[0].author, workerId);
+  assert.equal(commentedTask.comments[0].text, privateComment.text);
+  assert.equal(commentedTask.threads[0].conclusion, "Evidence attached");
+  assert.equal(taskOf(commentReceipt.state, parentId).comments, undefined);
+  const retriedComment = await command(worker, "comment", privateComment, commentKey);
+  assert.equal(taskOf(retriedComment.state, childId).comments.length, 1);
+  assert.equal(taskOf(await state(owner, true), childId).comments[0].text, privateComment.text);
+  assert.equal(taskOf(await state(observer, true), childId).comments, undefined);
+  assert.deepEqual((await chat(owner, teamId)).messages, initialChat);
+
+  const groupTopic = {
+    taskId: childId,
+    title: "Confirm test scope",
+    text: "Please review the acceptance cases.",
+    blocking: true,
+  };
+  await assert.rejects(command(observer, "discuss-in-chat", groupTopic), /不允许/);
+  await assert.rejects(
+    command(worker, "discuss-in-chat", { ...groupTopic, text: "a".repeat(4000) }),
+    /群消息/,
+  );
+  assert.equal(taskOf(await state(owner), childId).threads.length, 1);
+  const groupTopicId = randomUUID();
+  const postedDiscussion = await command(worker, "discuss-in-chat", groupTopic, groupTopicId);
+  const groupThread = taskOf(postedDiscussion.state, childId).threads[1];
+  assert.equal(postedDiscussion.result.messageId, groupTopicId);
+  assert.equal(groupThread.chatMessageId, groupTopicId);
+  assert.equal(groupThread.blocking, true);
+  assert.deepEqual(
+    (await command(worker, "discuss-in-chat", groupTopic, groupTopicId)).result,
+    postedDiscussion.result,
+  );
+  assert.equal(taskOf(await state(owner), childId).threads.length, 2);
+  await state(observer, true);
+  const chatTopic = (await chat(observer, teamId)).messages.filter(({ id }) => id === groupTopicId);
+  assert.equal(chatTopic.length, 1);
+  assert.equal(chatTopic[0].text, "Confirm test scope\n\nPlease review the acceptance cases.");
+  assert.deepEqual(chatTopic[0].taskRefs, [childId]);
+  assert.deepEqual(taskOf(await state(observer), childId).threads, []);
+  await post(observer, teamId, "Scope reviewed", { replyTo: groupTopicId });
+  await state(observer, true);
+  await state(owner, true);
+  assert.ok((await chat(owner, teamId)).messages.some(({ replyTo }) => replyTo === groupTopicId));
+  await assert.rejects(
+    update(worker, "deliver", childId, { summary: "Blocked by group discussion", artifacts: [] }),
+    /阻塞/,
+  );
+  await update(owner, "resolve", childId, { threadId: groupThread.id, text: "Scope confirmed" });
+  console.log(
+    "Verified private comments on a single task node, participant limits, retries, and separate group discussion with replies.",
+  );
+  await update(worker, "deliver", childId, { summary: "Validated", artifacts: [] });
+}
+
 async function verifyTeamCollaboration(mode) {
   await service.listen({
     port: Number(process.env.LUMO_TEAM_RELAY_TEST_PORT ?? 4545),
     host: "127.0.0.1",
   });
+  if (mode === "assignment") {
+    const directory = join(root, "worker");
+    await mkdir(directory, { recursive: true });
+    await writeFile(
+      join(directory, "workspace.json"),
+      JSON.stringify({
+        version: 1,
+        sessions: [],
+        workspaces: [],
+        profiles: [],
+        roles: [],
+        resources: [],
+        plugins: [],
+        hostEventCursor: 0,
+        hostSessionRevision: 0,
+        agents: [
+          {
+            id: "codex",
+            name: "Assignment fixture",
+            command: process.execPath,
+            protocol: "codex",
+            args: [resolve("apps/desktop/tests/fixtures/queue-peer.mjs")],
+            env: { LUMO_QA_QUEUE_LOG: join(directory, "assignment-execution.jsonl") },
+          },
+        ],
+      }),
+    );
+  }
   const [owner, initialWorker, observer] = await Promise.all(
     ["owner", "worker", "observer"].map(launch),
   );
@@ -598,6 +973,7 @@ async function verifyTeamCollaboration(mode) {
   });
   const teamId = created.result.teamId;
   const ownerId = created.state.memberId;
+  if (mode === "assignment") await verifyDeferredRetirement(owner, teamId, ownerId);
   if (mode === "chat") {
     await post(owner, teamId, "Before membership");
     await state(owner, true);
@@ -615,6 +991,23 @@ async function verifyTeamCollaboration(mode) {
   const observerId = (
     await command(observer, "join", { code: observerInvite.inviteCode, memberName: "Observer" })
   ).state.memberId;
+  if (mode === "assignment") {
+    await verifyAssignmentChanges({
+      owner,
+      worker,
+      observer,
+      workerId,
+      observerId,
+      teamId,
+      workerChannel,
+    });
+    return;
+  }
+
+  if (mode === "discussion") {
+    await verifyTaskDiscussions({ owner, worker, observer, teamId, ownerId, workerId });
+    return;
+  }
 
   // Read only the receiving Host's cache throughout. No explicit refresh is
   // allowed to satisfy an assignment, delivery or review notification.
@@ -1129,6 +1522,7 @@ async function verifyTeamCollaboration(mode) {
   );
   await update(worker, "reply", childId, { threadId, text: "Evidence is available" });
   await update(owner, "resolve", childId, { threadId, text: "Evidence attached" });
+
   const delivery = await update(worker, "deliver", childId, {
     summary: "First pass",
     artifacts: ["https://example.test/result"],
@@ -1399,17 +1793,27 @@ async function verifyTeamCollaboration(mode) {
   await rpc(owner, "host.shutdown");
   await owner.exit;
   const cached = await state(worker, true);
-  assert.equal(cached.connected, false);
+  // Only the first authority stopped. The second team is still reachable.
+  assert.equal(cached.connected, true);
+  assert.deepEqual(cached.offlineTeamIds, [teamId]);
+  assert.equal(cached.error, undefined);
   assert.equal(taskOf(cached, childId).stage, "done");
   const resumed = await launch("owner");
   const restored = await state(resumed, true);
   assert.equal(restored.enabled, true);
   assert.equal(taskOf(restored, parentId).stage, "done");
-  assert.equal((await state(worker, true)).connected, true);
+  const reconnected = await state(worker, true);
+  assert.equal(reconnected.connected, true);
+  assert.deepEqual(reconnected.offlineTeamIds, []);
   await command(observer, "remove-member", { teamId, memberId: workerId });
+  const removedMemberState = await state(worker, true);
   assert.deepEqual(
-    (await state(worker, true)).teams.map(({ id }) => id),
+    removedMemberState.teams.map(({ id }) => id),
     [separateId],
+  );
+  assert.equal(
+    removedMemberState.bindings.find((binding) => binding.taskId === childId).localId,
+    localId,
   );
 
   // A new invitation can restore membership after removal. A suspended member can
@@ -1462,11 +1866,15 @@ async function verifyTeamCollaboration(mode) {
 
 try {
   // Run the chat and task suites separately so their loopback Hosts use independent relay budgets.
-  const mode = process.argv.includes("--replies")
-    ? "replies"
-    : process.argv.includes("--chat")
-      ? "chat"
-      : "tasks";
+  const mode = process.argv.includes("--assignment")
+    ? "assignment"
+    : process.argv.includes("--discussion")
+      ? "discussion"
+      : process.argv.includes("--replies")
+        ? "replies"
+        : process.argv.includes("--chat")
+          ? "chat"
+          : "tasks";
   await verifyTeamCollaboration(mode);
 } finally {
   await Promise.all(

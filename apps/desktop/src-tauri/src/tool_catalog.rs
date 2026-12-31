@@ -8,7 +8,7 @@ use std::{collections::{BTreeMap, BTreeSet}, io::{BufRead,Read,Write}, path::Pat
 const MAX_LOADED:usize=48;
 const MAX_MODULES:usize=8;
 const MAX_LOAD_BYTES:usize=48*1024;
-pub(crate) const INSTRUCTIONS:&str="\nLumo 用 lumo_tools：tools_search 按需查模块/工具，tools_load 加载参数与 instructions；只读 tools_read，写入 tools_call，使用 module/tool/arguments。加载不扩大授权。DeferExecuteTool 的 toolName 用 MCP 入口名，module/tool 放 arguments；不可用须如实说明。模块含 resources 共享资源管理、roles 角色、workflows 工作流、task_inbox 任务、schedules 定时任务；设计搜 design，网页验收搜 browser，技能安装搜 skills，多电脑并行先查 devices，其他能力按需搜索。\n";
+pub(crate) const INSTRUCTIONS:&str="\nLumo 工具用 lumo_tools：tools_search 查模块或工具，tools_load 读参数和 instructions；tools_read 只读，tools_call 写入，传 module/tool/arguments。DeferExecuteTool 用 MCP 入口名作 toolName，module/tool 放入 arguments。加载不授权，工具不可用时如实说明。资源搜 resources、角色 roles、工作流 workflows、任务 task_inbox、定时 schedules、设计 design、网页 browser、技能 skills，多电脑并行先查 devices。\n";
 fn module_instructions(id:&str)->&'static str {
  match id {
   "projects"=>"先读取项目及 revision，再按目标创建、编辑目录、归档或删除。已有会话、计划与任务引用的项目可归档。文件保留在原目录。",
@@ -16,7 +16,7 @@ fn module_instructions(id:&str)->&'static str {
   "plugins"=>"先查询已安装插件或商店版本，按返回的权限与 revision 确认安装和启停。安装确认与启用确认分别绑定实际版本。",
   "accounts"=>"用 account_list 核对 Agent 和账号标识，再用 account_health 按需探测登录、模型和额度。",
   "activity"=>"用 activity_list 读取实际活动和等待原因。若任务属于管家，结合 lumo_task 核对验收阶段。",
-  "concierge"=>crate::task_inbox::concierge::INSTRUCTIONS,
+  "concierge"=>crate::concierge_prompt::TOOL_INSTRUCTIONS,
   "lumo"=>"先用 lumo_guide 查询能力与使用步骤，再按当前用户目标提出方案。指南只读，不授予执行权限；需要实施时遵守用户请求及相关模块 instructions。",
   #[cfg(feature = "desktop")]
   "skills"=>crate::skills::online::INSTRUCTIONS,
@@ -77,13 +77,13 @@ fn browser_reply(bytes:&[u8],raw_snapshot:bool)->Result<Value,String> {
 fn rpc_request(method:&str)->Value {json!({"id":1,"method":method})}
 fn protocol(req:&Value)->Value {json!({"protocolVersion":req["params"]["protocolVersion"].as_str().filter(|v|["2024-11-05","2025-03-26","2025-06-18"].contains(v)).unwrap_or("2024-11-05"),"capabilities":{"tools":{}},"serverInfo":{"name":"lumo-tools","version":"1.0.0"}})}
 pub(crate) fn entry_tools()->Value { let mut tools = json!([
- {"name":"tools_search","description":"搜索 Lumo 和已启用插件的模块或工具，支持中英文，空查询列目录。设计稿、App UI 或画布任务先搜 design 创建或编辑真实节点，网页开发搜 browser。","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":200},"offset":{"type":"integer","minimum":0,"maximum":10000},"limit":{"type":"integer","minimum":1,"maximum":12}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
- {"name":"tools_load","description":"按模块或工具名加载参数和 instructions 并遵守。每次最多 8 项，共 48 项、8 模块。授权变化后重新加载。unload/reset/status 管理加载状态，卸载不清除历史。","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["load","unload","reset","status"]},"module":{"type":"string","maxLength":160},"tools":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":120}}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
- {"name":"tools_call","description":"执行已加载的写工具。使用返回的 module、tool 和符合 schema 的 arguments。每次校验授权与参数，保留原回执，失败不自动重试。","inputSchema":{"type":"object","properties":{"module":{"type":"string","maxLength":160},"tool":{"type":"string","maxLength":120},"arguments":{"type":"object"}},"required":["module","tool","arguments"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true}}
+ {"name":"tools_search","description":"查 Lumo 及启用插件的模块或工具。支持中英文、精确名称和空查询分页。设计搜 design 操作真实画布，网页验收搜 browser。","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":200},"offset":{"type":"integer","minimum":0,"maximum":10000},"limit":{"type":"integer","minimum":1,"maximum":12}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+ {"name":"tools_load","description":"加载指定工具的完整参数和模块 instructions。每次最多 8 项。授权变化后重载；用 unload/reset/status 管理当前连接。","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["load","unload","reset","status"]},"module":{"type":"string","maxLength":160},"tools":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":120}}},"additionalProperties":false},"annotations":{"readOnlyHint":true}},
+ {"name":"tools_call","description":"用加载返回的 module、tool、arguments schema 执行写工具。逐次校验授权与参数，保留原回执；失败勿自动重试。","inputSchema":{"type":"object","properties":{"module":{"type":"string","maxLength":160},"tool":{"type":"string","maxLength":120},"arguments":{"type":"object"}},"required":["module","tool","arguments"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true}}
 ]);
  let mut read = tools[2].clone();
  read["name"] = json!("tools_read");
- read["description"] = json!("执行已加载且 readOnlyHint=true、非 destructiveHint 的只读工具，参数同 tools_call。共享上下文、历史、知识查询用此入口，每次校验会话、权限和参数。");
+ read["description"] = json!("执行已加载的只读工具，要求 readOnlyHint=true 且非 destructiveHint，每次校验授权与参数。");
  read["annotations"] = json!({"readOnlyHint":true,"destructiveHint":false});
  tools.as_array_mut().unwrap().push(read);
  tools
@@ -218,35 +218,61 @@ impl Gateway {
    && response.json::<Value>().await.is_ok_and(|value| value["enabled"] == true)
  }
  fn status(&self)->Value {json!({"loaded":self.loaded,"loadedTools":self.loaded.values().map(BTreeSet::len).sum::<usize>(),"limits":{"tools":MAX_LOADED,"modules":MAX_MODULES},"note":"每个 MCP 连接独立维护加载集合；卸载只限制后续执行，不清除模型已读的历史。"})}
- fn search(&self,args:&Value,modules:&[Module])->Result<Value,String> {
-  let query=args["query"].as_str().unwrap_or("").trim().to_lowercase();
-  let mut terms:Vec<String>=query.split(|c:char|!c.is_alphanumeric()).filter(|s|!s.is_empty()).map(String::from).collect();
-  let chars:Vec<char>=query.chars().collect();
-  for pair in chars.windows(2) {if pair.iter().all(|c|(*c as u32)>127 && c.is_alphanumeric()){terms.push(pair.iter().collect());}}
-  let mut found=Vec::new();
-  for m in modules {
-   let text=format!("{} {} {} {}",m.id,m.label,m.description,json!(m.declared)).to_lowercase();
-   let mut score=if query.is_empty(){1}else{0};
-   score+=terms.iter().filter(|t|text.contains(t.as_str())).count();
-   if !query.is_empty() && m.tools.iter().any(|tool| tool["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&query))) {
-    score+=100;
+ fn search(&self, args: &Value, modules: &[Module]) -> Result<Value, String> {
+  let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
+  let mut terms: Vec<String> = query.split(|c: char| !c.is_alphanumeric())
+   .filter(|term| !term.is_empty()).map(String::from).collect();
+  let chars: Vec<char> = query.chars().collect();
+  terms.extend(chars.windows(2).filter(|pair| pair.iter().all(|c| !c.is_ascii() && c.is_alphanumeric()))
+   .map(|pair| pair.iter().collect::<String>()));
+  let exact_tool = |tool: &Value| tool["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&query));
+  let term_matches = |text: &str| terms.iter().filter(|term| text.contains(term.as_str())).count();
+  let mut found = Vec::new();
+  for module in modules {
+   let exact_module = module.id.eq_ignore_ascii_case(&query);
+   let has_exact_tool = module.tools.iter().chain(&module.declared).any(exact_tool);
+   let text = format!("{} {} {} {}", module.id, module.label, module.description, json!(module.declared)).to_lowercase();
+   let matches_tool_name = !query.is_empty() && module.tools.iter().any(|tool| {
+    tool["name"].as_str().is_some_and(|name| name.to_ascii_lowercase().contains(&query))
+   });
+   let score = term_matches(&text) + usize::from(matches_tool_name);
+   if query.is_empty() || exact_module || has_exact_tool || score > 0 {
+    found.push((module, exact_module, has_exact_tool, score));
    }
-   if score==0 {continue;}
-   let brief_tools=m.tools.iter().map(|t|{
-    let mut tool=json!({"name":t["name"],"loaded":self.loaded.get(&m.id).is_some_and(|s|s.contains(t["name"].as_str().unwrap_or("")))});
-    if !query.is_empty(){tool["description"]=json!(brief(t["description"].as_str().unwrap_or(""),150));}
-    tool
-   }).collect::<Vec<_>>();
-   let declared=m.declared.iter().filter(|t|!m.tools.iter().any(|available|available["name"]==t["name"])).map(|t|
-    if query.is_empty(){json!({"name":t["name"]})}else{t.clone()}
-   ).collect::<Vec<_>>();
-   found.push((score,json!({"module":m.id,"label":m.label,"description":m.description,"toolCount":m.tools.len(),"availableTools":brief_tools,"declaredTools":declared,"authorization":if m.tools.is_empty(){"需要在插件中选择资源并发送到当前会话；发现和加载不会自动授权"}else{"执行仍按当前会话和资源范围校验"}})));
   }
-  found.sort_by(|a,b|b.0.cmp(&a.0));
-  let offset=args["offset"].as_u64().unwrap_or(0) as usize;
-  let limit=args["limit"].as_u64().unwrap_or(6) as usize;
-  let page=found.iter().skip(offset).take(limit).map(|r|&r.1).collect::<Vec<_>>();
-  let mut next=String::from("用 tools_load 加载所需参数，只读用 tools_read，写入用 tools_call。");
+  if found.iter().any(|(_, exact_module, has_exact_tool, _)| *exact_module || *has_exact_tool) {
+   found.retain(|(_, exact_module, has_exact_tool, _)| *exact_module || *has_exact_tool);
+  }
+  found.sort_by_key(|(_, exact_module, _, score)| std::cmp::Reverse((*exact_module, *score)));
+  let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+  let limit = args["limit"].as_u64().unwrap_or(6) as usize;
+  let page = found.iter().skip(offset).take(limit).map(|(module, exact_module, has_exact_tool, _)| {
+   let summarize = |tool: &Value| {
+    let mut preview = json!({"name":tool["name"]});
+    let description = tool["description"].as_str().unwrap_or("");
+    if exact_tool(tool) {
+     preview["description"] = json!(brief(description, 150));
+    } else if *exact_module || (!*has_exact_tool && !query.is_empty() && term_matches(
+     &format!("{} {description}", tool["name"].as_str().unwrap_or("")).to_lowercase()
+    ) > 0) {
+     preview["description"] = json!(brief(description, 72));
+    }
+    preview
+   };
+   let available = module.tools.iter().map(|tool| {
+    let mut preview = summarize(tool);
+    preview["loaded"] = json!(self.loaded.get(&module.id)
+     .is_some_and(|loaded| loaded.contains(tool["name"].as_str().unwrap_or(""))));
+    preview
+   }).collect::<Vec<_>>();
+   let declared = module.declared.iter()
+    .filter(|tool| !module.tools.iter().any(|available| available["name"] == tool["name"]))
+    .map(summarize).collect::<Vec<_>>();
+   json!({"module":module.id,"label":module.label,"description":module.description,
+    "toolCount":available.len(),"availableTools":available,"declaredTools":declared,
+    "authorization":if module.tools.is_empty(){"在插件中把所需资源发送到当前会话"}else{"执行时校验会话和资源授权"}})
+  }).collect::<Vec<_>>();
+  let mut next = String::from("用 tools_load 加载所需工具；只读 tools_read，写入 tools_call。");
   if page.iter().any(|m|m["module"]=="plugin:lumo.figma") {
    next.push_str("设计稿使用 Design 节点工具，已有项目需从插件发送引用，新项目用 design_create。");
   }
@@ -275,15 +301,21 @@ impl Gateway {
    Some(ns)=>ns.contains(t["name"].as_str().unwrap_or("")),
    None=>!(id=="computer" && t["name"]=="computer_open"),
   }).cloned().collect::<Vec<_>>();
-  let unavailable=names.as_ref().into_iter().flatten().filter(|n|!m.tools.iter().any(|t|t["name"]==**n)).map(|n|json!({"name":n,"reason":if m.declared.iter().any(|t|t["name"]==*n){"该工具不适用于当前资源类型或当前会话尚未关联所需资源"}else{"未声明的工具名称；使用 availableTools 中的名称"},"availableTools":m.tools.iter().map(|t|t["name"].clone()).collect::<Vec<_>>()})).collect::<Vec<_>>();
-  if tools.len()>8 {return Err(format!("此模块超过 8 项，请用 tools 指定本次需要的工具。可用名称：{}",json!(m.tools.iter().map(|t|t["name"].clone()).collect::<Vec<_>>())));}
+  let unavailable = names.iter().flatten().filter(|name| !m.tools.iter().any(|tool| tool["name"] == **name))
+   .map(|name| json!({"name":name,"reason":if m.declared.iter().any(|tool| tool["name"] == *name) {
+    "该工具不适用于当前资源类型或当前会话尚未关联所需资源"
+   } else {
+    "未声明的工具名称；使用 availableTools 中的名称"
+   }})).collect::<Vec<_>>();
+  let available_names = || m.tools.iter().filter_map(|tool| tool["name"].as_str()).collect::<Vec<_>>();
+  if tools.len()>8 {return Err(format!("此模块超过 8 项，请用 tools 指定本次需要的工具。可用名称：{}",json!(available_names())));}
   if tools.is_empty(){
    let next=match id {
     "plugin:lumo.figma"=>"已有项目用选取按钮加入当前会话，新建项目先加载 design_create。完全访问不会授予插件资源权限。",
     _ if id.starts_with("plugin:")=>"核对可用名称和当前会话的资源引用。完全访问不会授予插件资源权限。",
     _=>"请从 availableTools 选择当前可用的工具。"
    };
-   return Ok(json!({"module":id,"status":"unavailable","tools":[],"unavailable":unavailable,"availableTools":m.tools.iter().map(|t|t["name"].clone()).collect::<Vec<_>>(),"next":next}));
+   return Ok(json!({"module":id,"status":"unavailable","tools":[],"unavailable":unavailable,"availableTools":available_names(),"next":next}));
   }
   if json!(tools).to_string().len()>MAX_LOAD_BYTES {return Err("工具参数描述过大，请拆分加载指定工具".into());}
   let mut next=self.loaded.clone();
@@ -291,9 +323,17 @@ impl Gateway {
   // Drop unavailable stale grants/tool declarations before refreshing a module.
   entry.retain(|name|m.tools.iter().any(|t|t["name"]==*name));
   entry.extend(tools.iter().filter_map(|t|t["name"].as_str()).map(String::from));
-  if next.len()>MAX_MODULES || next.values().map(BTreeSet::len).sum::<usize>()>MAX_LOADED {return Err("已达到加载上限，请先 unload 不再使用的模块或工具".into());}
+  let loaded_tools = next.values().map(BTreeSet::len).sum::<usize>();
+  if next.len()>MAX_MODULES || loaded_tools>MAX_LOADED {return Err("已达到加载上限，请先 unload 不再使用的模块或工具".into());}
   self.loaded=next;
-  Ok(json!({"module":id,"status":if unavailable.is_empty(){"loaded"}else{"partial"},"tools":tools,"instructions":module_instructions(id),"unavailable":unavailable,"state":self.status(),"next":"readOnlyHint=true 的工具用 tools_read({module,tool,arguments})，写工具用 tools_call；无需等待客户端刷新 tools/list。"}))
+  let mut result = json!({"module":id,"status":if unavailable.is_empty(){"loaded"}else{"partial"},
+   "tools":tools,"instructions":module_instructions(id),"unavailable":unavailable,
+   "state":{"loadedTools":loaded_tools,"loadedModules":self.loaded.len()},
+   "next":"只读 tools_read，写入 tools_call，传 module/tool/arguments。用 action=status 查完整加载状态。"});
+  if !unavailable.is_empty() {
+   result["availableTools"] = json!(available_names());
+  }
+  Ok(result)
  }
  async fn call(&self,args:&Value,modules:&[Module],id:&Value,read_only:bool)->Result<Value,String> {
   let module=args["module"].as_str().ok_or("缺少 module")?;
@@ -688,7 +728,13 @@ mod tests {
   assert_eq!(second["modules"][0]["module"],overview["modules"][2]["module"]);
   let found=gateway.search(&json!({"query":"device_dispatch"}),&modules).unwrap();
   let devices=found["modules"].as_array().unwrap().iter().find(|module|module["module"]=="devices").unwrap();
-  assert!(devices["availableTools"].as_array().unwrap().iter().any(|tool|tool["name"]=="device_dispatch" && tool["description"].is_string()));
+  assert_eq!(found["total"], 1);
+  assert_eq!(devices["availableTools"].as_array().unwrap().len(), devices["toolCount"].as_u64().unwrap() as usize);
+  for tool in devices["availableTools"].as_array().unwrap() {
+   assert_eq!(tool["description"].is_string(), tool["name"] == "device_dispatch");
+  }
+  let fuzzy = gateway.search(&json!({"query":"snapshot"}), &modules).unwrap();
+  assert!(fuzzy["modules"].as_array().unwrap().iter().any(|module| module["module"] == "browser"));
   assert!(!overview.to_string().contains("inputSchema"));
   assert!(!found["next"].as_str().unwrap().contains("design_create"));
   let missing=Gateway::default().load(&json!({"module":"devices","tools":["unknown"]}),&modules).unwrap();
@@ -739,6 +785,10 @@ mod tests {
   assert!(gateway.loaded.is_empty());
   let selected=gateway.load(&json!({"module":"browser","tools":["browser_snapshot","browser_wait","browser_screenshot"]}),&modules).unwrap();
   assert_eq!(selected["tools"].as_array().unwrap().len(),3);
+  for tool in selected["tools"].as_array().unwrap() {
+   let browser = modules.iter().find(|module| module.id == "browser").unwrap();
+   assert_eq!(browser.tools.iter().find(|source| source["name"] == tool["name"]), Some(tool));
+  }
   let instructions=selected["instructions"].as_str().unwrap();
   assert!(instructions.contains("trusted 事件"));
   assert!(instructions.contains("改用 computer 模块或请用户操作"));
@@ -797,7 +847,13 @@ mod tests {
   let partial=payload(&call(&mut g,"tools_load",json!({"module":module,"tools":["design_document","design_preview","unknown_tool"]})).await);
   assert_eq!(partial["status"],"partial"); assert_eq!(partial["tools"].as_array().unwrap().len(),2);
   assert_eq!(partial["unavailable"][0]["name"],"unknown_tool");
+  assert!(partial["unavailable"][0].get("availableTools").is_none());
+  assert!(partial["availableTools"].as_array().unwrap().iter().any(|name| name == "lumo_figma_design_preview"));
   assert!(partial["tools"].as_array().unwrap().iter().any(|t|t["name"]=="lumo_figma_design_preview"));
+  assert!(partial["state"].get("loaded").is_none());
+  let status = payload(&call(&mut g, "tools_load", json!({"action":"status"})).await);
+  assert_eq!(status["loadedTools"], partial["state"]["loadedTools"]);
+  assert_eq!(status["loaded"][module].as_array().unwrap().len(), 4);
   let missing=call(&mut g,"tools_call",json!({"module":module,"tool":"lumo_figma_design_document","arguments":{}})).await;
   assert!(missing["result"]["content"][0]["text"].as_str().unwrap().contains("reference"));
   let read=payload(&call(&mut g,"tools_read",json!({"module":module,"tool":"lumo_figma_design_document","arguments":{"reference":reference}})).await);let page=read["pageIds"][0].as_str().unwrap();

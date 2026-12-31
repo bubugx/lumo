@@ -21,8 +21,10 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       native: ${{ steps.plan.outputs.run }}
+      headless: ${{ steps.plan.outputs.headless }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -140,6 +142,8 @@ jobs:
         run: cargo test --locked --lib cli_install::node_runtime::tests::official_distribution_runs_npm_and_relocated_cli_without_system_node -- --ignored --nocapture
 
   headless-linux:
+    needs: changes
+    if: needs.changes.outputs.headless == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -214,14 +218,30 @@ jobs:
           HEADLESS_LINUX: ${{ needs.headless-linux.result }}
           CHANGES: ${{ needs.changes.result }}
           NATIVE_REQUIRED: ${{ needs.changes.outputs.native }}
+          HEADLESS_REQUIRED: ${{ needs.changes.outputs.headless }}
         run: |
           set -euo pipefail
           test "$CHANGES" = success
           test "$WORKSPACE" = success
-          test "$HEADLESS_LINUX" = success
-          if [[ "$NATIVE_REQUIRED" == true ]]; then
-            test "$NATIVE" = success
-          else
-            test "$NATIVE_REQUIRED" = false
-            test "$NATIVE" = skipped
-          fi
+          require_result() {
+            case "$1:$2" in
+              true:success|false:skipped) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+          require_result "$NATIVE_REQUIRED" "$NATIVE"
+          require_result "$HEADLESS_REQUIRED" "$HEADLESS_LINUX"
+      # PR run metadata identifies the head, while checkout tests the synthetic merge.
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - id: tree
+        if: github.event_name == 'pull_request'
+        run: printf 'sha=%s\n' "$(git rev-parse "$GITHUB_SHA^{tree}")" >> "$GITHUB_OUTPUT"
+      - name: Verified Git tree ${{ steps.tree.outputs.sha }}
+        if: github.event_name == 'pull_request'
+        run: test -n "$TREE"
+        env:
+          TREE: ${{ steps.tree.outputs.sha }}

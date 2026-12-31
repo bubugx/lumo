@@ -175,35 +175,29 @@ export async function verifyConversationScroll(page, output) {
       .locator(".conversation-scroll")
       .evaluate((el) => (el.scrollTop = el.scrollHeight / 3));
     await page.waitForTimeout(150);
-    const reading = await page.locator(".conversation-scroll").evaluate((el) => {
-      const top = el.getBoundingClientRect().top;
-      const row = [...el.querySelectorAll(".messages > .message")].find(
-        (row) => row.getBoundingClientRect().bottom > top,
-      );
-      return {
-        top: el.scrollTop,
-        height: el.scrollHeight,
-        anchor: row?.id,
-        offset: row?.getBoundingClientRect().top - top,
-      };
-    });
-    const top = reading.top;
+    // Virtual spacers change height as rows are measured. Compare the text the
+    // reader sees, sampling its position and the stream counter in the same frame.
+    const readPosition = () =>
+      page.locator(".conversation-scroll").evaluate((el) => {
+        const { top, bottom } = el.getBoundingClientRect();
+        const row = [...el.querySelectorAll(".messages > .message")].find((item) => {
+          const rect = item.getBoundingClientRect();
+          return rect.bottom > top && rect.top < bottom;
+        });
+        return {
+          anchor: row?.id,
+          offset: row?.getBoundingClientRect().top - top,
+          updates: window.__scrollUpdates,
+          distanceToEnd: el.scrollHeight - el.scrollTop - el.clientHeight,
+        };
+      });
+    const reading = await readPosition();
+    assert.ok(reading.anchor && reading.distanceToEnd > 500, JSON.stringify(reading));
     await page.waitForTimeout(250);
-    const stopped = await page.locator(".conversation-scroll").evaluate((el) => {
-      const top = el.getBoundingClientRect().top;
-      const row = [...el.querySelectorAll(".messages > .message")].find(
-        (row) => row.getBoundingClientRect().bottom > top,
-      );
-      return {
-        top: el.scrollTop,
-        height: el.scrollHeight,
-        anchor: row?.id,
-        offset: row?.getBoundingClientRect().top - top,
-      };
-    });
+    const stopped = await readPosition();
+    assert.ok(stopped.updates > reading.updates, "阅读历史期间应有新输出");
     assert.ok(
-      Math.abs((await page.locator(".conversation-scroll").evaluate((el) => el.scrollTop)) - top) <
-        2,
+      stopped.anchor === reading.anchor && Math.abs(stopped.offset - reading.offset) < 2,
       "阅读历史时不能被新输出拖回底部 " + JSON.stringify({ reading, stopped }),
     );
     assert.equal(await page.locator("#message-scroll-0").count(), 0);

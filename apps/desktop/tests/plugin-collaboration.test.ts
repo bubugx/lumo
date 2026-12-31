@@ -2,7 +2,158 @@ import { expect, test } from "vitest";
 import { collaborationSnapshot } from "../src/lib/plugin-collaboration";
 import type { Session, Role } from "../src/lib/types";
 import { recordTeamFrames } from "../src/lib/team-events";
-import { executionProjection } from "../src/lib/collaboration-data";
+import { collaborationRequests, executionProjection } from "../src/lib/collaboration-data";
+import { navigateCollaboration } from "../src/lib/collaboration-actions";
+import { useMessageFocus } from "../src/lib/message-focus";
+import type { Hub } from "../src/lib/hub-types";
+
+function roleExecutionFixture() {
+  const session = {
+    id: "roles",
+    mode: "team",
+    collaborationView: "summary",
+    roleIds: ["builder"],
+    messages: [
+      {
+        id: "old-reply",
+        role: "assistant",
+        teamTaskId: "build",
+        teamRunId: "team",
+        roleId: "builder",
+        runId: "old-attempt",
+        status: "approval",
+        approval: { id: "old", question: false, input: "PRIVATE", title: "PRIVATE" },
+      },
+      {
+        id: "current-reply",
+        role: "assistant",
+        teamTaskId: "build",
+        teamRunId: "team",
+        roleId: "builder",
+        runId: "current-attempt",
+        status: "approval",
+        approval: { id: "question-a", question: true, input: "PRIVATE", title: "PRIVATE" },
+      },
+      {
+        id: "bare-status",
+        role: "assistant",
+        status: "approval",
+        runId: "unrelated",
+      },
+    ],
+    teamRun: {
+      id: "team",
+      status: "active",
+      tasks: [
+        {
+          id: "build",
+          title: "Compile",
+          roleId: "builder",
+          status: "running",
+          messageId: "current-reply",
+        },
+      ],
+      governance: {
+        interaction: { id: "stored-team-question", kind: "question", requestedBy: "lead" },
+      },
+    },
+  } as unknown as Session;
+  const roles = [
+    { id: "builder", name: "Engineer" },
+    { id: "lead", name: "Coordinator" },
+  ] as Role[];
+  return { session, roles };
+}
+
+test("only actionable approvals from the current attempt and waiting governance are projected", () => {
+  const { session, roles } = roleExecutionFixture();
+  const requests = collaborationRequests(session, roles);
+  expect(
+    requests.map(({ id, kind, roleName, taskTitle }) => ({ id, kind, roleName, taskTitle })),
+  ).toEqual([
+    {
+      id: "approval:current-reply:question-a",
+      kind: "question",
+      roleName: "Engineer",
+      taskTitle: "Compile",
+    },
+  ]);
+  expect(JSON.stringify(requests)).not.toContain("PRIVATE");
+  session.messages[1].approval!.question = false;
+  session.teamRun!.status = "waiting";
+  expect(
+    collaborationRequests(session, roles).map((request) => [request.kind, request.roleName]),
+  ).toEqual([
+    ["permission", "Engineer"],
+    ["question", "Coordinator"],
+  ]);
+  session.messages[1].finishedAt = 40;
+  session.teamRun!.status = "complete";
+  expect(collaborationRequests(session, roles)).toEqual([]);
+});
+
+test("a replaced request cannot focus its successor and returns never fall back to a newer attempt", async () => {
+  const { session, roles } = roleExecutionFixture();
+  const hub = {
+    activeSession: session.id,
+    sessions: [session],
+    roles,
+    update: (data) => Object.assign(hub, data),
+  } satisfies Partial<Hub>;
+  const request = {
+    action: "focus",
+    requestId: "approval:current-reply:question-a",
+    taskId: "build",
+    attemptId: "current-attempt",
+  };
+  await expect(
+    navigateCollaboration(hub as Hub, { ...request, attemptId: "old-attempt" }),
+  ).rejects.toThrow();
+  session.messages[1].approval!.id = "question-b";
+  await expect(navigateCollaboration(hub as Hub, request)).rejects.toThrow();
+  await navigateCollaboration(hub as Hub, {
+    ...request,
+    requestId: "approval:current-reply:question-b",
+  });
+  expect(useMessageFocus.getState()).toMatchObject({
+    messageId: "current-reply",
+    target: { approvalId: "question-b" },
+  });
+  expect(hub.sessions[0].collaborationView).toBe("full");
+  await expect(
+    navigateCollaboration(hub as Hub, {
+      action: "source-session",
+      taskId: "build",
+      attemptId: "missing",
+    }),
+  ).rejects.toThrow();
+  await navigateCollaboration(hub as Hub, {
+    action: "source-session",
+    taskId: "build",
+    attemptId: "old-attempt",
+  });
+  expect(useMessageFocus.getState()).toMatchObject({ messageId: "old-reply", target: "message" });
+  useMessageFocus.setState({ sessionId: "", messageId: "" });
+});
+
+test("a recovered old message cannot become the current native attempt in the console", () => {
+  const { session, roles } = roleExecutionFixture();
+  session.messages = session.messages.map((message, index) => ({
+    ...message,
+    blocks: [],
+    time: index,
+  }));
+  session.teamRun!.collaboration = {
+    attempts: [{ attemptId: "current-attempt", taskId: "build", createdAt: 1 }],
+  } as NonNullable<NonNullable<Session["teamRun"]>["collaboration"]>;
+  const snapshot = collaborationSnapshot(session, roles)!;
+  expect(snapshot.attempts.map((attempt) => attempt.id)).toEqual([
+    "current-attempt",
+    "old-attempt",
+  ]);
+  expect(snapshot.run?.tasks[0].attemptId).toBe("current-attempt");
+  expect(snapshot.capabilities.exactExecutionNavigation).toBe(true);
+});
 
 test("handoffs use host outcome identities and distinguish provided context from dependencies", () => {
   const source = { id: "draft", title: "草稿", roleId: "author", status: "completed" };

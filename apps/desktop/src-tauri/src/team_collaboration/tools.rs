@@ -79,9 +79,10 @@ pub(crate) async fn dispatch(context: &Context, name: &str, args: &Value) -> Res
         return Err(super::DISABLED.into());
     }
     context.run().await?;
+    let actor = snapshot["memberId"].as_str().unwrap_or_default();
     let bound = binding.as_ref().and_then(|binding| {
         projection::task(&snapshot, &binding.task_id)
-            .filter(|t| t["assignee"] == snapshot["memberId"])
+            .filter(|task| binding.owns_execution(task, actor))
     });
     if !manager && (bound.is_none() || !context.lineage.plugins.is_empty()) {
         return Err("团队工具仅向管家及当前团队任务的执行会话开放".into());

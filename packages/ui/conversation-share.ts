@@ -490,14 +490,17 @@ export function useShareDraft(
   };
 }
 
-export function useShareManager(call: ShareCall) {
+export function useShareManager(call: ShareCall, active = true) {
   const [shares, setShares] = useState<ShareRecord[]>();
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const busy = useRef(false);
+  const backgroundRead = useRef<Promise<ShareRecord[]> | undefined>(undefined);
 
   async function run(action: () => Promise<void>) {
     if (busy.current) return;
+    // A background list read must not overwrite a newer action's result.
+    backgroundRead.current = undefined;
     busy.current = true;
     setWorking(true);
     setError("");
@@ -511,13 +514,39 @@ export function useShareManager(call: ShareCall) {
     }
   }
 
+  const readShares = async () => (await call<{ shares: ShareRecord[] }>("share_list")).shares;
   function refresh() {
-    return run(async () => setShares((await call<{ shares: ShareRecord[] }>("share_list")).shares));
+    return run(async () => setShares(await readShares()));
   }
 
   useEffect(() => {
-    void refresh();
-  }, []);
+    if (!active || busy.current) return;
+    const initial = shares === undefined;
+    if (initial) {
+      setWorking(true);
+      setError("");
+    }
+    // A previous visit can still be reading a list from before a new share was published.
+    const request = readShares();
+    backgroundRead.current = request;
+    void request
+      .then(
+        (next) => {
+          if (backgroundRead.current !== request) return;
+          setShares(next);
+          setError("");
+        },
+        (error) => {
+          // Keep the last successful list available if revalidation fails.
+          if (initial && backgroundRead.current === request) setError(errorText(error));
+        },
+      )
+      .finally(() => {
+        if (backgroundRead.current !== request) return;
+        backgroundRead.current = undefined;
+        if (initial) setWorking(false);
+      });
+  }, [active]);
 
   return {
     shares,

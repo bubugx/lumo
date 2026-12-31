@@ -29,6 +29,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { EditorContent, useEditor, type UseEditorOptions } from "@tiptap/react";
+import { Extension } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { Markdown } from "@tiptap/markdown";
 import Placeholder from "@tiptap/extension-placeholder";
@@ -99,13 +100,23 @@ function suggestionRows(groups: MentionGroup[]): SuggestionRow[] {
       : []),
   ]);
 }
-function editorMarkdown(value: string) {
-  // Markdown treats a single newline as a soft space. When a draft contains
-  // a literal list prefix, that conversion can both collapse the user's
-  // lines and reintroduce list indentation on the next render. Keep those
-  // lines as hard breaks while the editor treats list markers as plain text.
-  return /(?:^|\n)\s*(?:[-+*]|\d+[.)])\s/.test(value) ? value.replace(/\r?\n/g, "<br>") : value;
-}
+// Chat disables list nodes so Enter can send. Keep imported lists as text
+// with their original markers and line breaks, including inline mentions.
+const LiteralLists = Extension.create({
+  name: "literalLists",
+  markdownTokenName: "list",
+  parseMarkdown(token, helpers) {
+    const lines = (token.raw || "").replace(/\n+$/, "").split("\n");
+    const content = lines.flatMap((line, index) => {
+      const hasBreak = index < lines.length - 1;
+      // Tiptap serializes hard breaks as two spaces followed by a newline.
+      const text = hasBreak ? line.replace(/ {2,}$/, "") : line;
+      const tokens = helpers.tokenizeInline?.(text) ?? [{ type: "text", text }];
+      return [...helpers.parseInline(tokens), ...(hasBreak ? [{ type: "hardBreak" }] : [])];
+    });
+    return helpers.createNode("paragraph", undefined, content);
+  },
+});
 function placeSuggestions(
   popup: HTMLDivElement,
   anchor: { left: number; top: number; bottom: number },
@@ -513,6 +524,7 @@ export const RichEditor = forwardRef<
           heading: { levels: [2, 3] },
         }),
         Markdown,
+        ...(!formatting ? [LiteralLists] : []),
         Placeholder.configure({
           placeholder: () => handlers.current.placeholder,
         }),
@@ -579,7 +591,7 @@ export const RichEditor = forwardRef<
           ],
         }),
       ],
-      content: formatting ? value : editorMarkdown(value),
+      content: value,
       contentType: "markdown",
       onBlur: () => {
         closeSuggestions();
@@ -721,12 +733,12 @@ export const RichEditor = forwardRef<
         clearTimeout(compositionTimer.current);
         composing.current = false;
         emitted.current = value;
-        editor.commands.setContent(formatting ? value : editorMarkdown(value), {
+        editor.commands.setContent(value, {
           contentType: "markdown",
           emitUpdate: false,
         });
       }
-    }, [editor, formatting, value]);
+    }, [editor, value]);
     useEffect(() => {
       editor?.view.dispatch(editor.state.tr);
     }, [editor, placeholder]);

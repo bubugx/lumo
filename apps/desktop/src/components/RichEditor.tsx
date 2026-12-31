@@ -7,15 +7,14 @@ import type { RichEditorHandle } from "@lumo/ui/rich-editor";
 
 /** Bind the shared editor to the current desktop conversation and member avatars. */
 export const RichEditor = forwardRef<RichEditorHandle, ComponentProps<typeof SharedRichEditor>>(
-  (props, ref) => {
+  (
+    {
+      renderMember = (member) => <Avatar avatar={member.avatar} name={member.name} size={22} />,
+      ...props
+    },
+    ref,
+  ) => {
     const scope = useOverlayScope();
-    return (
-      <SharedRichEditor
-        {...props}
-        ref={ref}
-        scope={scope}
-        renderMember={(member) => <Avatar avatar={member.avatar} name={member.name} size={22} />}
-      />
-    );
+    return <SharedRichEditor {...props} ref={ref} scope={scope} renderMember={renderMember} />;
   },
 );

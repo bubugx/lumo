@@ -2,10 +2,13 @@
 import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { CollaborationTeam } from "@lumo/protocol/team-collaboration";
-import type { TeamChatDraft } from "@lumo/protocol/team-chat";
+import type { CollaborationTask, CollaborationTeam } from "@lumo/protocol/team-collaboration";
+import type { TeamChatDraft, TeamChatState } from "@lumo/protocol/team-chat";
 import { TeamChat, TeamChatNavigation } from "../src/components/TeamChat";
+import { TeamChatFile } from "../src/components/TeamChatFile";
+import { TeamTaskDetail } from "../src/components/TeamCollaboration";
 import { sendTeamChat, TeamComputer } from "../src/lib/computer-teams";
+import { useTeamCollaboration } from "../src/lib/team-collaboration";
 import { requestTeamWorkspace } from "@lumo/protocol/team-chat";
 
 const { call, computerRequest } = vi.hoisted(() => ({ call: vi.fn(), computerRequest: vi.fn() }));
@@ -53,6 +56,25 @@ const team: CollaborationTeam = {
   ],
 };
 
+const chatTask: CollaborationTask = {
+  id: "task-1",
+  teamId: "a",
+  title: "Review build",
+  instruction: "",
+  group: "",
+  type: "",
+  createdBy: "author",
+  assigner: "author",
+  assignee: "me",
+  reviewer: "author",
+  stage: "offered",
+  revision: 1,
+  updatedAt: 1,
+  deliveries: [],
+  threads: [],
+  events: [],
+};
+
 let node: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
@@ -65,6 +87,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  useTeamCollaboration.setState({ chatRequest: undefined });
   node.remove();
   vi.unstubAllGlobals();
 });
@@ -102,6 +125,177 @@ test("team chat group starts collapsed and exposes the selected team and unread 
   expect(select).toHaveBeenCalledWith("b");
 });
 
+test("team chat shows the first-message action only after an empty snapshot loads", async () => {
+  const history = Promise.withResolvers<TeamChatState>();
+  call.mockReturnValue(history.promise);
+  await act(async () =>
+    root.render(createElement(TeamChat, { team, self: "me", onDraft: vi.fn() })),
+  );
+  expect(node.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe(
+    "Loading team messages",
+  );
+  expect(node.textContent).not.toContain("No team messages yet");
+
+  await act(async () => history.resolve({ unread: {}, pending: [], messages: [] }));
+  expect(node.querySelector('[role="status"]')).toBeNull();
+  expect(node.querySelector(".team-chat-empty h2")?.textContent).toBe("No team messages yet");
+  expect(node.querySelector(".team-chat-empty button")?.textContent).toBe(
+    "Write the first message",
+  );
+});
+
+test("reopening a task discussion targets its original group message on the same computer", async () => {
+  const task: CollaborationTask = {
+    ...chatTask,
+    stage: "done",
+    revision: 4,
+    threads: [
+      {
+        id: "thread",
+        title: "Test coverage",
+        anchor: "Release",
+        blocking: false,
+        resolved: true,
+        chatMessageId: "topic",
+        messages: [],
+      },
+    ],
+  };
+  const snapshot = {
+    enabled: true,
+    connected: true,
+    memberId: "me",
+    teams: [team],
+    tasks: [task],
+    bindings: [],
+  };
+  await act(async () =>
+    root.render(
+      createElement(
+        TeamComputer.Provider,
+        { value: "remote" },
+        createElement(TeamTaskDetail, { task, snapshot, onTask: vi.fn() }),
+      ),
+    ),
+  );
+  await click("Open team chat");
+  expect(useTeamCollaboration.getState().chatRequest).toEqual({
+    deviceId: "remote",
+    teamId: team.id,
+    messageId: "topic",
+  });
+});
+
+test("a failed attachment preview can retry and displays text as plain content", async () => {
+  const text = "<strong>Release notes</strong>";
+  vi.stubGlobal("URL", { createObjectURL: () => "blob:preview", revokeObjectURL: vi.fn() });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  call.mockRejectedValueOnce(Error("File unavailable")).mockResolvedValueOnce(btoa(text));
+  await act(async () =>
+    root.render(
+      createElement(TeamChatFile, {
+        teamId: team.id,
+        messageId: "message",
+        file: 0,
+        info: { name: "release.md", mime: "application/octet-stream", size: text.length },
+      }),
+    ),
+  );
+  await act(async () => node.querySelector<HTMLButtonElement>(".team-chat-file-trigger")?.click());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.querySelector("[role=alert]")?.textContent).toContain("File unavailable");
+  await act(async () => dialog.querySelector<HTMLButtonElement>("[role=alert] button")?.click());
+  expect(dialog.querySelector("pre")?.textContent).toBe(text);
+  expect(dialog.querySelector("pre strong")).toBeNull();
+});
+
+test("team messages use the team profile image or initial and omit the current year", async () => {
+  const year = new Date().getFullYear();
+  const shared = { text: "Review ready", replyTo: null, mentions: [] };
+  call.mockResolvedValue({
+    unread: {},
+    pending: [],
+    messages: [
+      {
+        ...shared,
+        id: "old",
+        seq: 1,
+        author: "author",
+        at: new Date(year - 1, 11, 31, 9, 5).getTime(),
+      },
+      { ...shared, id: "new", seq: 2, author: "me", at: new Date(year, 0, 1, 9, 5).getTime() },
+    ],
+  });
+  const teamWithAvatar = {
+    ...team,
+    members: team.members.map((member) =>
+      member.id === "author" ? { ...member, avatar: "cGhvdG8=" } : member,
+    ),
+  };
+  await act(async () =>
+    root.render(createElement(TeamChat, { team: teamWithAvatar, self: "me", onDraft: vi.fn() })),
+  );
+  const older = node.querySelector("#team-chat-message-old");
+  const incomingAvatar = older?.querySelector(".team-management-avatar img");
+  expect(incomingAvatar?.getAttribute("src")).toBe("data:image/jpeg;base64,cGhvdG8=");
+  expect(older?.querySelector("time")?.textContent).toContain(String(year - 1));
+  const newer = node.querySelector("#team-chat-message-new");
+  expect(newer?.querySelector(".team-management-avatar")?.textContent).toBe("M");
+  expect(newer?.querySelector("time")?.textContent).not.toContain(String(year));
+  expect(newer?.querySelector("time")?.getAttribute("datetime")).toBe(
+    new Date(year, 0, 1, 9, 5).toISOString(),
+  );
+});
+
+test("pending messages indicate confirmation inside the bubble and keep host rejection visible", async () => {
+  vi.useFakeTimers();
+  try {
+    const queued = {
+      id: "queued",
+      author: "me",
+      text: "Queued",
+      at: 1000,
+      replyTo: null,
+      mentions: [],
+    };
+    const rejected = { ...queued, id: "rejected", error: "Member access changed" };
+    const snapshot: TeamChatState = {
+      unread: {},
+      messages: [],
+      pending: [{ ...queued, error: null }, rejected],
+    };
+    call.mockImplementation(async () => ({ ...snapshot }));
+    await act(async () =>
+      root.render(createElement(TeamChat, { team, self: "me", onDraft: vi.fn() })),
+    );
+    const message = node.querySelector("#team-chat-message-queued");
+    const status = message?.querySelector('.team-chat-bubble [role="status"]');
+    expect(status?.getAttribute("aria-label")).toBe("Waiting for the team host");
+    expect(status?.querySelector("svg.spin")).toBeTruthy();
+    expect(message?.textContent).not.toContain("Waiting for the team host");
+    const failed = node.querySelector("#team-chat-message-rejected");
+    expect(failed?.querySelector("[role=alert]")?.textContent).toBe(rejected.error);
+    expect(failed?.querySelector("[role=status]")).toBeNull();
+
+    await act(async () => {
+      snapshot.messages = [{ ...queued, seq: 1 }];
+      snapshot.pending = [rejected];
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+    expect(node.querySelector("#team-chat-message-queued")).toBe(message);
+    expect(message?.querySelector("[role=status]")).toBeNull();
+    expect(message?.querySelector("button")?.textContent).toBe("Reply");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("sending from the one composer retains the source reply and preserves the draft if the Host rejects it", async () => {
   call.mockImplementation(async (command: string) => {
     if (command === "team_chat_state")
@@ -130,6 +324,7 @@ test("sending from the one composer retains the source reply and preserves the d
     return createElement(TeamChat, { team, self: "me", draft, onDraft: setDraft });
   }
   await act(async () => root.render(createElement(Room)));
+  expect(node.querySelector(".team-chat-empty")).toBeNull();
   await click("Reply");
   await click("Send message");
   expect(call).toHaveBeenCalledWith("team_chat_send", {
@@ -146,30 +341,12 @@ test("room shows its task and member panel and sends a file-only draft", async (
     if (command === "team_chat_reply_settings") return { enabled: false, profileId: "" };
   });
   const draft = { text: "", mentions: [], files: [{ name: "report.txt", data: "eA==" }] };
-  const task = {
-    id: "task-1",
-    teamId: "a",
-    title: "Review build",
-    instruction: "",
-    group: "",
-    type: "",
-    createdBy: "author",
-    assigner: "author",
-    assignee: "me",
-    reviewer: "author",
-    stage: "offered" as const,
-    revision: 1,
-    updatedAt: 1,
-    deliveries: [],
-    threads: [],
-    events: [],
-  };
   await act(async () =>
     root.render(
       createElement(TeamChat, {
         team,
         self: "me",
-        tasks: [task],
+        tasks: [chatTask],
         details: true,
         draft,
         onDraft: vi.fn(),

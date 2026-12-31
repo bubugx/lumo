@@ -197,25 +197,60 @@ describe("role memory provenance and input boundaries", () => {
 
   it("retains task history from original messages when the session has moved to a newer run", () => {
     const session = acceptedSession();
+    session.teamRun!.tasks[0].messageId = "current-output";
     session.messages = [
+      {
+        id: "old-attempt",
+        role: "assistant",
+        roleId: "engineer",
+        teamRunId: "old-run",
+        teamTaskId: "task",
+        teamTaskTitle: "上一轮接口审阅",
+        status: "cancelled",
+        time: 2,
+        name: "工程师",
+        blocks: [],
+      },
       {
         id: "old-output",
         role: "assistant",
         roleId: "engineer",
         teamRunId: "old-run",
-        teamTaskId: "old-task",
+        teamTaskId: "task",
         teamTaskTitle: "上一轮接口审阅",
         status: "completed",
         time: 5,
         name: "工程师",
         blocks: [],
       },
+      {
+        id: "current-output",
+        role: "assistant",
+        roleId: "engineer",
+        teamRunId: "run",
+        teamTaskId: "task",
+        status: "completed",
+        time: 7,
+        name: "工程师",
+        blocks: [],
+      },
     ];
     const records = roleWorkRecords([session], "engineer", "project-a");
-    expect(records.map((record) => [record.title, record.reviewed])).toEqual([
-      ["上一轮接口审阅", false],
-      ["接口约定", true],
+    expect(records.map((record) => [record.title, record.reviewed, record.messageId])).toEqual([
+      ["接口约定", true, "current-output"],
+      ["上一轮接口审阅", false, "old-output"],
     ]);
+    session.teamRun!.tasks[0].messageId = "old-output";
+    expect(
+      roleWorkRecords([session], "engineer", "project-a").find(
+        (record) => record.id === "session:run:task",
+      )?.messageId,
+    ).toBeUndefined();
+    expect(
+      roleWorkRecords([{ ...session, archivedAt: 8 }], "engineer", "project-a").map(
+        (record) => record.messageId,
+      ),
+    ).toEqual([undefined, undefined]);
     expect(roleWorkRecords([session], "engineer", "project-b")).toEqual([]);
   });
 

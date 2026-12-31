@@ -1,5 +1,6 @@
 //! Team rules run at the team owner's edge. A command mutates a single aggregate.
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 const MAX_TEAM_BYTES: usize = 600_000;
@@ -170,8 +171,31 @@ pub(super) fn participant(task: &Value, actor: &str) -> bool {
         .any(|field| task[*field] == actor)
 }
 
+fn manages_assignment<'a>(
+    mut task: &'a Value,
+    actor: &str,
+    parent_task: impl Fn(&str) -> Option<&'a Value>,
+) -> bool {
+    let mut visited = HashSet::new();
+    while task["assigner"] != actor {
+        let Some(parent_id) = task["parentId"].as_str() else {
+            return false;
+        };
+        if !visited.insert(parent_id) {
+            return false;
+        }
+        let Some(parent) =
+            parent_task(parent_id).filter(|parent| parent["teamId"] == task["teamId"])
+        else {
+            return false;
+        };
+        task = parent;
+    }
+    true
+}
+
 /// Only the source and explicitly named reader receive the grant address.
-pub(super) fn scoped_document(document: &Value, actor: &str) -> Value {
+pub(super) fn scoped_document(document: &Value, actor: &str, authoritative: bool) -> Value {
     let team = &document["team"];
     if !has_access(team, actor) {
         return json!({
@@ -183,8 +207,25 @@ pub(super) fn scoped_document(document: &Value, actor: &str) -> Value {
             "tasks": []
         });
     }
+    // Joined replicas already carry the permission issued by the authoritative peer.
+    let authoritative_tasks = authoritative.then(|| {
+        values(document, "tasks")
+            .iter()
+            .filter_map(|task| task["id"].as_str().map(|id| (id, task)))
+            .collect::<HashMap<_, _>>()
+    });
     let mut document = document.clone();
     for task in document["tasks"].as_array_mut().into_iter().flatten() {
+        // Assignment management is scoped independently of the task's private content.
+        if let Some(tasks) = &authoritative_tasks {
+            if task["assigner"] != actor
+                && manages_assignment(task, actor, |id| tasks.get(id).copied())
+            {
+                task["canManageAssignment"] = json!(true);
+            } else if let Some(fields) = task.as_object_mut() {
+                fields.remove("canManageAssignment");
+            }
+        }
         if !participant(task, actor) {
             task["summaryOnly"] = json!(true);
             task["instruction"] = json!("");
@@ -194,6 +235,7 @@ pub(super) fn scoped_document(document: &Value, actor: &str) -> Value {
             if let Some(task) = task.as_object_mut() {
                 task.remove("progress");
                 task.remove("contexts");
+                task.remove("comments");
             }
         } else if let Some(grants) = task.get_mut("contexts").and_then(Value::as_array_mut) {
             grants.retain(|grant| grant["source"] == actor || grant["reader"] == actor);
@@ -212,6 +254,80 @@ fn open_children(doc: &Value, id: &str) -> bool {
     values(doc, "tasks")
         .iter()
         .any(|t| t["parentId"] == id && t["stage"] != "done")
+}
+
+#[cfg(test)]
+mod assignment_tests {
+    use super::*;
+
+    #[test]
+    fn ancestor_assigner_can_manage_descendants_without_reading_private_content() {
+        let mut doc =
+            new_team(&json!({"name": "Team", "memberName": "Owner"}), "owner", 1).unwrap();
+        for member in ["parent-sender", "child-sender", "worker"] {
+            add_member(&mut doc, member, &json!(member), "member", 1).unwrap();
+        }
+        let team_id = doc["team"]["id"].clone();
+        doc["tasks"] = json!([
+            {"id":"root","teamId":team_id,"assigner":"parent-sender","assignee":"child-sender","stage":"ready","revision":1},
+            {"id":"parent","teamId":team_id,"parentId":"root","assigner":"child-sender","assignee":"worker","stage":"ready","revision":1},
+            {"id":"leaf","teamId":team_id,"parentId":"parent","assigner":"worker","reviewer":"worker",
+             "createdBy":"worker","assignee":"child-sender","stage":"offered","revision":1,
+             "instruction":"Private details","comments":[{"text":"Private comment"}],"events":[]},
+        ]);
+        let projected = scoped_document(&doc, "parent-sender", true);
+        let leaf = &projected["tasks"][2];
+        assert_eq!(leaf["canManageAssignment"], true);
+        assert_eq!(leaf["summaryOnly"], true);
+        assert_eq!(leaf["instruction"], "");
+        assert!(leaf.get("comments").is_none());
+        assert!(scoped_document(&doc, "owner", true)["tasks"][2]
+            .get("canManageAssignment")
+            .is_none());
+        assert!(scoped_document(&doc, "parent-sender", false)["tasks"][2]
+            .get("canManageAssignment")
+            .is_none());
+        assert_eq!(
+            scoped_document(&projected, "parent-sender", false)["tasks"][2]["canManageAssignment"],
+            true,
+        );
+
+        let withdraw = json!({"action":"withdraw","taskId":"leaf","revision":1});
+        assert!(apply(&mut doc, "owner", &withdraw, 2).is_err());
+        assert!(apply(
+            &mut doc,
+            "parent-sender",
+            &json!({"action":"comment","taskId":"leaf","text":"No private access"}),
+            2,
+        )
+        .is_err());
+        assert!(apply(
+            &mut doc,
+            "parent-sender",
+            &json!({"action":"delete-task","teamId":team_id,"taskId":"parent","revision":1}),
+            2,
+        )
+        .is_err());
+        apply(&mut doc, "parent-sender", &withdraw, 2).unwrap();
+        assert_eq!(doc["tasks"][2]["assignee"], "");
+        apply(
+            &mut doc,
+            "parent-sender",
+            &json!({"action":"assign","taskId":"leaf","assignee":"worker","revision":2}),
+            3,
+        )
+        .unwrap();
+        assert_eq!(doc["tasks"][2]["assignee"], "worker");
+        apply(
+            &mut doc,
+            "parent-sender",
+            &json!({"action":"delete-task","teamId":team_id,"taskId":"leaf","revision":3}),
+            4,
+        )
+        .unwrap();
+        assert!(task_index(&doc, "leaf").is_none());
+        assert!(task_index(&doc, "parent").is_some());
+    }
 }
 
 fn blocked(task: &Value) -> bool {
@@ -382,7 +498,10 @@ fn update_task(
 ) -> Result<(), String> {
     let index = task_index(doc, id).ok_or("团队任务不存在")?;
     let mut task = doc["tasks"][index].clone();
-    if input["revision"].as_u64() != task["revision"].as_u64() {
+    // Posts append to the current task without replacing any existing work.
+    if !matches!(action, "comment" | "discuss-in-chat")
+        && input["revision"].as_u64() != task["revision"].as_u64()
+    {
         return Err("任务版本已更新，请刷新后重试".into());
     }
     let assignee = task["assignee"] == actor;
@@ -390,25 +509,55 @@ fn update_task(
     let reviewer = task["reviewer"] == actor;
     let stage = field(&task, "stage")?;
     let working = matches!(stage, "clarify" | "ready" | "running");
+    let can_manage = matches!(action, "assign" | "withdraw" | "delete-task")
+        && manages_assignment(&task, actor, |parent| {
+            task_index(doc, parent).map(|index| &doc["tasks"][index])
+        });
+    if action == "delete-task" && can_manage {
+        if input["teamId"] != task["teamId"] {
+            return Err("任务不属于指定团队".into());
+        }
+        if values(doc, "tasks")
+            .iter()
+            .any(|child| child["parentId"] == id)
+        {
+            return Err("请先处理此任务的子任务".into());
+        }
+        array(doc, "tasks").remove(index);
+        return Ok(());
+    }
     let activity = match action {
-        "assign" if assigner && stage == "offered" => {
-            let target = field(input, "assignee")?;
-            if !has_access(&doc["team"], target) {
+        "assign" | "withdraw" if can_manage && (stage == "offered" || working) => {
+            if open_children(doc, id) {
+                return Err("请先处理尚未完成的子任务".into());
+            }
+            let target = if action == "assign" {
+                field(input, "assignee")?
+            } else {
+                ""
+            };
+            if !target.is_empty() && !has_access(&doc["team"], target) {
                 return Err("请选择同一团队中已启用的成员".into());
             }
-            task["assignee"] = json!(target);
-            if target == actor {
-                task["stage"] = json!("ready");
+            if task["assignee"] == target {
+                return Err("任务的分派没有变化".into());
             }
-            "调整任务分派"
+            change_assignment(&mut task, target, actor);
+            if action == "withdraw" {
+                "撤回任务分派"
+            } else {
+                "调整任务分派"
+            }
         }
         "accept" if assignee && stage == "offered" => {
             task["stage"] = json!("ready");
             "接收任务"
         }
         "decline" if assignee && stage == "offered" && !assigner => {
-            task["progress"] = json!(text(&input["note"], 2000, "退回原因", true)?);
-            task["assignee"] = task["assigner"].clone();
+            let note = text(&input["note"], 2000, "退回原因", true)?;
+            let sender = field(&task, "assigner")?.to_owned();
+            change_assignment(&mut task, &sender, actor);
+            task["progress"] = json!(note);
             "退回任务"
         }
         "progress" if assignee && working => {
@@ -483,14 +632,26 @@ fn update_task(
                 "请调整交付"
             }
         }
-        "discuss" | "reply" | "resolve" if stage != "done" && participant(&task, actor) => discuss(
-            &mut task,
-            actor,
-            input,
-            action,
-            assignee || assigner || reviewer,
-            at,
-        )?,
+        "comment" if participant(&task, actor) => {
+            let content = text(&input["text"], 8000, "评论内容", true)?;
+            if !task["comments"].is_array() {
+                task["comments"] = json!([]);
+            }
+            array(&mut task, "comments").push(message(actor, content, at));
+            "发表任务评论"
+        }
+        "discuss" | "discuss-in-chat" | "reply" | "resolve"
+            if stage != "done" && participant(&task, actor) =>
+        {
+            discuss(
+                &mut task,
+                actor,
+                input,
+                action,
+                assignee || assigner || reviewer,
+                at,
+            )?
+        }
         "share-context" if assignee => {
             let grant = &input["grant"];
             let reader = field(grant, "reader")?;
@@ -550,6 +711,20 @@ fn update_task(
     event(&mut task, actor, activity, at);
     doc["tasks"][index] = task;
     Ok(())
+}
+
+fn change_assignment(task: &mut Value, target: &str, actor: &str) {
+    let previous = task["assignee"].as_str().unwrap_or_default().to_owned();
+    // A repeated assignment to the same member must never resume a revoked run.
+    task["assignmentRevision"] = json!(task["revision"].as_u64().unwrap_or(0) + 1);
+    task["assignee"] = json!(target);
+    task["stage"] = json!(if target == actor { "ready" } else { "offered" });
+    if let Some(task) = task.as_object_mut() {
+        task.remove("progress");
+        if let Some(grants) = task.get_mut("contexts").and_then(Value::as_array_mut) {
+            grants.retain(|grant| grant["source"] != previous && grant["reader"] != previous);
+        }
+    }
 }
 
 fn attach_delivery_grants(
@@ -612,19 +787,31 @@ fn discuss(
     actor: &str,
     input: &Value,
     action: &str,
-    participant: bool,
+    can_resolve: bool,
     at: u64,
 ) -> Result<&'static str, String> {
-    let content = text(&input["text"], 8000, "讨论内容", true)?;
+    let group_chat = action == "discuss-in-chat";
+    let content = text(&input["text"], 8000, "讨论内容", !group_chat)?;
+    let anchor = if group_chat {
+        field(task, "title")?.to_owned()
+    } else if action == "discuss" {
+        text(&input["anchor"], 200, "讨论位置", true)?.to_owned()
+    } else {
+        String::new()
+    };
     let threads = array(task, "threads");
-    if action == "discuss" {
+    if action == "discuss" || group_chat {
         if threads.len() >= 100 {
             return Err("讨论数量已达上限".into());
         }
         let title = text(&input["title"], 200, "讨论主题", true)?;
-        let anchor = text(&input["anchor"], 200, "讨论位置", true)?;
         let blocking = input["blocking"].as_bool().ok_or("阻塞标记无效")?;
-        threads.push(json!({"id":id(),"title":title,"anchor":anchor,"blocking":blocking,"resolved":false,"messages":[message(actor,content,at)]}));
+        let mut thread = json!({"id":id(),"title":title,"anchor":anchor,"blocking":blocking,
+            "resolved":false,"messages":[message(actor,content,at)]});
+        if group_chat {
+            thread["chatMessageId"] = json!(field(input, "commandId")?);
+        }
+        threads.push(thread);
         return Ok("发起讨论");
     }
     let thread = threads
@@ -632,7 +819,7 @@ fn discuss(
         .find(|t| t["id"] == input["threadId"] && t["resolved"] == false)
         .ok_or("讨论已解决或不存在")?;
     if action == "resolve" {
-        if !participant && thread["messages"][0]["author"] != actor {
+        if !can_resolve && thread["messages"][0]["author"] != actor {
             return Err("没有确认讨论权限".into());
         }
         thread["resolved"] = json!(true);

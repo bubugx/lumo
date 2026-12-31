@@ -3198,6 +3198,7 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "winreg 0.56.0",
+ "wry",
  "zip 2.6.1",
  "zstd",
 ]

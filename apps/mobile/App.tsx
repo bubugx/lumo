@@ -6,7 +6,10 @@ import { useMobileLanguageLifecycle } from "./mobile-language";
 import { LanguageSettings } from "./LanguageSettings";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { MemberTeamSettings } from "./MemberTeamSettings";
-import { memberTeamTasksCapability } from "@lumo/protocol/team-collaboration";
+import {
+  memberTeamDeliveryCapability,
+  memberTeamTasksCapability,
+} from "@lumo/protocol/team-collaboration";
 import { isRecoverableConnectionError } from "@lumo/protocol/device-channel";
 import {
   ScopedSessionReads,
@@ -2371,12 +2374,12 @@ function Mobile({ locale }: { locale: Locale }) {
   const deviceNameLabel = mobileDeviceLabel(
     state.devices?.find((device) => device.id === deviceId),
   );
-  const shareDeviceId =
+  const canManageShares = !!deviceId && state.authorization !== "revoked" && !remoteApprovalOnly;
+  const sharePageVisible =
+    canManageShares &&
     contentTab === "shares" &&
     connected &&
-    state.snapshot.capabilities?.includes("conversation_share_v1")
-      ? deviceId
-      : undefined;
+    state.snapshot.capabilities?.includes("conversation_share_v1") === true;
   const settingsContent = (
     <View>
       <Text style={styles.utilitySection}>{localize("通用", "General")}</Text>
@@ -2459,7 +2462,7 @@ function Mobile({ locale }: { locale: Locale }) {
       : localize("电脑未连接", "Computer disconnected");
   const backFromPage = utilityPage && !teamChatPage;
   const headerOwnedByContent =
-    !!shareDeviceId ||
+    sharePageVisible ||
     (!remoteApprovalOnly &&
       ((contentTab === "tasks" && state.authorization !== "revoked") ||
         !!activeShare ||
@@ -2654,8 +2657,10 @@ function Mobile({ locale }: { locale: Locale }) {
               active={tab === "tasks"}
               foreground={foreground}
               connectionEpoch={state.connectionEpoch}
+              pageInset={pagePadding}
               indicators={indicators}
               visibleTeamTasks={visibleTeamTasks}
+              teams={teamRooms}
               deviceId={deviceId || ""}
               snapshot={state.snapshot}
               connected={connected}
@@ -2677,6 +2682,15 @@ function Mobile({ locale }: { locale: Locale }) {
             {connectionsContent}
           </ScrollView>
         </RetainedTab>
+        {canManageShares && deviceId && (
+          <ConversationShareManager
+            key={`shares:${deviceId}`}
+            deviceId={deviceId}
+            visible={sharePageVisible}
+            foreground={foreground}
+            onBack={back}
+          />
+        )}
         {remoteApprovalOnly &&
         contentTab !== "device" &&
         contentTab !== "settings" &&
@@ -2727,6 +2741,11 @@ function Mobile({ locale }: { locale: Locale }) {
               connected={connected}
               foreground={foreground}
               visible={picker === null && tab === "team" && !remoteDesktop}
+              deliveryAvailable={
+                state.snapshot.capabilities?.includes(memberTeamDeliveryCapability) === true
+              }
+              taskVersion={state.snapshot.teamCollaborationVersion}
+              pageInset={pagePadding}
               team={activeTeam}
               self={teamChatIndex.snapshot.memberId}
               tasks={teamChatIndex.snapshot.tasks}
@@ -2747,9 +2766,8 @@ function Mobile({ locale }: { locale: Locale }) {
             </View>
           )
         ) : contentTab === "device" ||
-          (contentTab === "tasks" && state.authorization !== "revoked") ? null : shareDeviceId ? (
-          <ConversationShareManager key={shareDeviceId} deviceId={shareDeviceId} onBack={back} />
-        ) : utilityPage ? (
+          (contentTab === "tasks" && state.authorization !== "revoked") ||
+          sharePageVisible ? null : utilityPage ? (
           <ScrollView
             style={{ flex: 1 }}
             contentContainerStyle={styles.utilityContent}

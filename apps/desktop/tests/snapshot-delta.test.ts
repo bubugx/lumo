@@ -1,6 +1,7 @@
 import { gunzipSync } from "node:zlib";
 import { beforeEach, expect, it, vi } from "vitest";
 import { call } from "../src/lib/bridge";
+import { diagnostic } from "../src/lib/diagnostics";
 import { snapshotBytes } from "../src/lib/snapshot-bytes";
 
 const native = vi.hoisted(() => vi.fn());
@@ -36,6 +37,33 @@ beforeEach(async () => {
   native.mockReset().mockResolvedValueOnce(new TextEncoder().encode("null").buffer);
   await load();
   native.mockClear().mockResolvedValue({ generation: "g1" });
+});
+
+it("reports a rejected merge separately and keeps its unaccepted disk generation out of saves", async () => {
+  const original = workspace(message("saved locally"));
+  await save(original);
+  const disk = { ...workspace(message("saved elsewhere")), _historyBase: "a".repeat(64) };
+  native.mockResolvedValueOnce(new TextEncoder().encode(JSON.stringify(disk)).buffer);
+  await expect(
+    call("load_state", {
+      reconcile: () => {
+        throw new Error("incompatible changes");
+      },
+    }),
+  ).rejects.toThrow("incompatible changes");
+  expect(diagnostic).toHaveBeenLastCalledWith(
+    "native_error",
+    "workspace_reconcile",
+    expect.any(Number),
+  );
+
+  await save(original);
+  expect(wire(2)._historyDelta.base).toBe("g1");
+
+  native.mockResolvedValueOnce(new TextEncoder().encode(JSON.stringify(disk)).buffer);
+  const reconciled = await call<typeof original>("load_state", { reconcile: vi.fn() });
+  await save(reconciled);
+  expect(wire(4)._historyDelta).toMatchObject({ base: disk._historyBase, histories: [[0, 0]] });
 });
 
 it("moves acknowledged blocks with their message, preserving edits, deletions and the new cursor", async () => {

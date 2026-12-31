@@ -49,6 +49,51 @@ async function releaseVersionBaseline({ event, workflowSha, git, api, repository
   return parent;
 }
 
+async function verifiedPullRequestTree({ workflowSha, git, api, repository }) {
+  const tree = git("rev-parse", `${workflowSha}^{tree}`).trim();
+  if (!commitSha.test(tree)) return;
+  const pulls = await api(`commits/${workflowSha}/pulls?per_page=10`);
+  const pr = pulls.find(
+    (candidate) =>
+      candidate.merged_at &&
+      candidate.merge_commit_sha === workflowSha &&
+      candidate.base?.ref === "main" &&
+      candidate.base.repo?.full_name === repository &&
+      candidate.head?.repo?.full_name === repository &&
+      commitSha.test(candidate.head.sha),
+  );
+  if (!pr) return;
+
+  const { workflow_runs: runs } = await api(
+    `actions/workflows/verify.yml/runs?head_sha=${pr.head.sha}&event=pull_request&status=success&per_page=5`,
+  );
+  for (const run of runs) {
+    if (
+      run.path !== ".github/workflows/verify.yml" ||
+      run.event !== "pull_request" ||
+      run.head_repository?.full_name !== repository ||
+      run.head_sha !== pr.head.sha ||
+      run.status !== "completed" ||
+      run.conclusion !== "success" ||
+      !Number.isSafeInteger(run.id) ||
+      !Number.isSafeInteger(run.run_attempt)
+    )
+      continue;
+    const { jobs } = await api(
+      `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=20`,
+    );
+    if (!jobs.some((job) => job.name === "headless-linux" && job.conclusion === "success"))
+      continue;
+    const verified = jobs.find((job) => job.name === "Verified" && job.conclusion === "success");
+    if (
+      verified?.steps?.some(
+        (step) => step.name === `Verified Git tree ${tree}` && step.conclusion === "success",
+      )
+    )
+      return run.id;
+  }
+}
+
 export async function nativeVerificationPlan({
   eventName,
   event,
@@ -65,12 +110,26 @@ export async function nativeVerificationPlan({
       if (baseline)
         return {
           run: false,
+          headless: false,
           reason: `Only the release version changed since verified main ${baseline}`,
         };
     } catch {
       // Missing history, a policy violation, or API failure requires native checks.
     }
     return { run: true, reason: "Release source could not reuse a verified main baseline" };
+  }
+  if (eventName === "push" && event.ref === "refs/heads/main" && commitSha.test(workflowSha)) {
+    try {
+      const run = await verifiedPullRequestTree({ workflowSha, git, api, repository });
+      if (run)
+        return {
+          run: false,
+          headless: false,
+          reason: `Git tree matches the workspace and native checks recorded by Verify run ${run}`,
+        };
+    } catch {
+      // The normal comparison below still applies when the PR's evidence is unavailable.
+    }
   }
   const base = eventName === "push" ? event.before : event.pull_request?.base?.sha;
   if (![base, workflowSha].every((sha) => commitSha.test(sha || "") && !/^0+$/.test(sha)))
@@ -112,10 +171,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     event: JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, "utf8")),
     workflowSha: process.env.GITHUB_SHA,
     git: (...args) => execFileSync("git", args, { encoding: "utf8" }),
-    api: githubClient(process.env.GITHUB_REPOSITORY),
+    api: githubClient(process.env.GITHUB_REPOSITORY, { timeout: 5000, readAttempts: 1 }),
     repository: process.env.GITHUB_REPOSITORY,
   });
-  await appendFile(process.env.GITHUB_OUTPUT, `run=${result.run}\n`);
+  await appendFile(
+    process.env.GITHUB_OUTPUT,
+    `run=${result.run}\nheadless=${result.headless ?? true}\n`,
+  );
   await appendFile(
     process.env.GITHUB_STEP_SUMMARY,
     `Native verification: ${result.run ? "required" : "unchanged since verified baseline"}\n\n${result.reason}\n`,

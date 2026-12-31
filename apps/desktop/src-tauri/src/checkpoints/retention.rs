@@ -4,8 +4,8 @@
 //! restore staging directory is ever removed here. The private pending plan
 //! bridges SQLite expiry and Git's compare-and-delete across a process crash.
 use super::*;
-use crate::host_store::{fingerprint, projection_cursor};
-use rusqlite::Connection;
+use crate::host_store::{fingerprint, projection_cursor, session_revision};
+use rusqlite::{Connection, ErrorCode};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashSet},
@@ -14,6 +14,24 @@ use std::{
 
 const RETAIN_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const BATCH: usize = 16;
+
+fn current_projection(db: &Connection, snapshot: &Value) -> Result<bool, String> {
+    let Some(cursor) = projection_cursor(snapshot)? else {
+        return Ok(false);
+    };
+    let revision = session_revision(snapshot)?;
+    let (head, checkpoint, current_revision): (i64, i64, i64) = db
+        .query_row(
+            "SELECT MAX(COALESCE((SELECT MAX(sequence) FROM host_events),0),
+                        (SELECT value FROM host_meta WHERE key='retained_after')),
+                    COALESCE((SELECT cursor FROM host_checkpoint WHERE id=1),0),
+                    (SELECT value FROM host_meta WHERE key='session_revision')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(failure)?;
+    Ok(cursor == head as u64 && cursor >= checkpoint as u64 && revision == current_revision as u64)
+}
 
 #[derive(Serialize, Deserialize)]
 struct Ref {
@@ -114,59 +132,74 @@ fn prepare_guarded<G>(
     // A concurrent commit makes promotion of this snapshot fail atomically.
     // Maintenance will retry from fresh evidence on its next tick.
     let tx = db.transaction().map_err(failure)?;
-    crate::host_store::validate_projection_on(&tx, snapshot)?;
-    let head: i64 = tx.query_row("SELECT MAX(COALESCE((SELECT MAX(sequence) FROM host_events),0),(SELECT value FROM host_meta WHERE key='retained_after'))",[],|r|r.get(0)).map_err(failure)?;
-    if projection_cursor(snapshot)? != Some(head as u64) {
+    if !current_projection(&tx, snapshot)? {
         // An unsynchronized projection is not proof of unreachability.
         return Ok(0);
     }
-    let pinned = serde_json::to_string(&pinned_runs(&tx, snapshot)?).map_err(failure)?;
-    // Decoding the fallback checkpoint can take seconds. Keep the same SQLite
-    // read transaction but acquire the application locks only for publication.
-    let Some(_guard) = lock() else {
-        return Ok(0);
-    };
-    tx.execute(
-        "DELETE FROM task_checkpoint_retention WHERE document IS NULL AND run_id IN (
-      SELECT value FROM json_each(?1))",
-        [&pinned],
-    )
-    .map_err(failure)?;
+    let pinned_runs = pinned_runs(&tx, snapshot)?;
+    let pinned = serde_json::to_string(&pinned_runs).map_err(failure)?;
+    let cutoff = at.checked_sub(RETAIN_MS).map_or(-1, |cutoff| cutoff as i64);
     let candidates = {
-        let mut q = tx.prepare("SELECT c.run_id,MAX(CAST(json_extract(c.document,'$.createdAt') AS INTEGER)),r.observed_at
+        let mut q = tx.prepare("SELECT c.run_id,r.observed_at
           FROM task_checkpoints c JOIN host_commands h ON h.command_id=c.run_id AND h.session_id=c.session_id
           LEFT JOIN task_checkpoint_retention r ON r.run_id=c.run_id
           WHERE h.kind='agent.run' AND h.status IN ('succeeded','failed','cancelled','interrupted')
           AND json_extract(c.document,'$.state') IN ('captured','unavailable')
           AND c.run_id NOT IN (SELECT value FROM json_each(?1))
           AND (r.document IS NULL)
-          GROUP BY c.run_id ORDER BY COALESCE(r.observed_at,0),c.run_id LIMIT ?2").map_err(failure)?;
+          GROUP BY c.run_id
+          HAVING r.observed_at IS NULL OR (r.observed_at BETWEEN 0 AND ?2
+            AND MAX(CAST(json_extract(c.document,'$.createdAt') AS INTEGER)) BETWEEN 0 AND ?2)
+          ORDER BY COALESCE(r.observed_at,0),c.run_id LIMIT ?3").map_err(failure)?;
         let rows = q
-            .query_map(params![pinned, BATCH as i64], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, Option<i64>>(2)?,
-                ))
+            .query_map(params![pinned, cutoff, BATCH as i64], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
             })
             .map_err(failure)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(failure)?
     };
+    let reset_observation = !pinned_runs.is_empty()
+        && tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_checkpoint_retention WHERE document IS NULL
+                  AND run_id IN (SELECT value FROM json_each(?1)))",
+                [&pinned],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(failure)?;
+    if candidates.is_empty() && !reset_observation {
+        return Ok(0);
+    }
+    // Keep the same SQLite read transaction, and only acquire the application
+    // locks after finding an observation or expiry to publish.
+    let Some(_guard) = lock() else {
+        return Ok(0);
+    };
+    let promotion = tx.execute(
+        "DELETE FROM task_checkpoint_retention WHERE document IS NULL AND run_id IN (
+      SELECT value FROM json_each(?1))",
+        [&pinned],
+    );
+    if matches!(
+        promotion
+            .as_ref()
+            .err()
+            .and_then(rusqlite::Error::sqlite_error_code),
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    ) {
+        // Failure to promote the read snapshot is ordinary concurrency. Drop
+        // it without applying changes and reconsider the latest evidence later.
+        return Ok(0);
+    }
+    promotion.map_err(failure)?;
     let mut expired = 0;
-    for (run, created, observed) in candidates {
-        let Some(observed) = observed else {
+    for (run, observed) in candidates {
+        if observed.is_none() {
             tx.execute(
                 "INSERT INTO task_checkpoint_retention(run_id,observed_at) VALUES(?1,?2)",
                 params![run, at as i64],
             )
             .map_err(failure)?;
-            continue;
-        };
-        if observed < 0
-            || created < 0
-            || at.saturating_sub(observed as u64) < RETAIN_MS
-            || at.saturating_sub(created as u64) < RETAIN_MS
-        {
             continue;
         }
         let records = {
@@ -388,7 +421,7 @@ pub(crate) fn scan(file: &Path, store: &HostStore) -> Result<Option<RetentionSna
     (&handle).read_to_end(&mut raw).map_err(failure)?;
     let mut snapshot: Value = serde_json::from_slice(&raw).map_err(failure)?;
     drop(raw);
-    if projection_cursor(&snapshot)? != Some(store.head()?) {
+    if !current_projection(&db, &snapshot)? {
         return Ok(None);
     }
     let visible: HashSet<_> = snapshot["sessions"]

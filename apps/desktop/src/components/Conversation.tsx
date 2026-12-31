@@ -341,10 +341,11 @@ export const Conversation = memo(function Conversation({
   const {
     attachments,
     setAttachments,
+    moveDraftAttachments,
     importing: importingAttachments,
     addAttachments,
     pickFiles,
-  } = useComposerAttachments(session?.id, editorRef, s.notify);
+  } = useComposerAttachments({ sessionId: session?.id, draftKey: draftOwner }, editorRef, s.notify);
   const { dragging: fileDrop, ...fileDropHandlers } = useComposerDropZone(conversationRef, {
     onFiles: addAttachments,
     onError: s.notify,
@@ -532,7 +533,10 @@ export const Conversation = memo(function Conversation({
           draft.mode === "append" && previous.trim() ? `${previous}\n\n${draft.text}` : draft.text,
         );
       }
-      setAttachments((previous) => [...previous, ...draft.attachments]);
+      setAttachments(
+        (previous) => [...previous, ...draft.attachments],
+        draft.sessionId ? `chat:${draft.sessionId}` : undefined,
+      );
       draft.textReferences?.forEach(addReference);
       if (draft.pendingReferenceId && draft.referenceStartedAt !== undefined)
         designPaintStarts.current.set(draft.pendingReferenceId, draft.referenceStartedAt);
@@ -587,6 +591,7 @@ export const Conversation = memo(function Conversation({
       const projectId = workspaceId;
       t = s.newSession(data.mode || "single") || undefined;
       if (t) {
+        moveDraftAttachments(`chat:${t.id}`);
         patchSession(t.id, (x) => ({ ...x, workspaceId: projectId }));
         s.update({ activeWorkspace: projectId });
         t = useHub.getState().sessions.find((x) => x.id === t!.id);
@@ -650,10 +655,12 @@ export const Conversation = memo(function Conversation({
     sendingDrafts.current.add(draftOwner);
     setSendingDrafts((revision) => revision + 1);
     let released = false;
+    let receivingDraft = draftOwner;
     const release = () => {
       if (released) return;
       released = true;
       sendingDrafts.current.delete(draftOwner);
+      sendingDrafts.current.delete(receivingDraft);
       setSendingDrafts((revision) => revision + 1);
     };
     try {
@@ -700,6 +707,12 @@ export const Conversation = memo(function Conversation({
         );
       const target = session || s.newSession("single", workspaceId);
       if (!target) return;
+      const targetDraft = `chat:${target.id}`;
+      if (!session) {
+        receivingDraft = targetDraft;
+        sendingDrafts.current.add(targetDraft);
+        moveDraftAttachments(targetDraft);
+      }
       if (agent && !mentionIds.includes(WORKFLOW_CAPTURE) && target.agentId !== agent.id)
         patchSession(target.id, (current) => ({ ...current, agentId: agent.id, profileId: "" }));
       const sentAttachmentIds = new Set(attachments.map((attachment) => attachment.id));
@@ -772,8 +785,9 @@ export const Conversation = memo(function Conversation({
         });
         await useHub.getState().save();
         updateDraft((value) => (value === draft ? { text: "", mentionIds: [] } : value));
-        setAttachments((value) =>
-          value.filter((attachment) => !sentAttachmentIds.has(attachment.id)),
+        setAttachments(
+          (value) => value.filter((attachment) => !sentAttachmentIds.has(attachment.id)),
+          targetDraft,
         );
         if (references.length)
           removeReferences(
@@ -836,8 +850,10 @@ export const Conversation = memo(function Conversation({
                 current === draft ? { text: "", mentionIds: [] } : current,
               );
               if (sentAttachmentIds.size)
-                setAttachments((current) =>
-                  current.filter((attachment) => !sentAttachmentIds.has(attachment.id)),
+                setAttachments(
+                  (current) =>
+                    current.filter((attachment) => !sentAttachmentIds.has(attachment.id)),
+                  targetDraft,
                 );
               if (references.length)
                 removeReferences(

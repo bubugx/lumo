@@ -194,6 +194,76 @@ test("native verification remains required for missing comparisons, dispatches a
   );
 });
 
+test("main reuses only a merged PR's successful Verify evidence for the exact checked-out tree", async (t) => {
+  const f = await fixture(t);
+  await f.put("apps/desktop/src-tauri/src/lib.rs");
+  const head = f.commit("merged native change");
+  const tree = f.git("rev-parse", `${head}^{tree}`);
+  const pr = {
+    merge_commit_sha: head,
+    merged_at: "2026-12-31T00:00:00Z",
+    base: { ref: "main", repo: { full_name: repository } },
+    head: { sha: "1".repeat(40), repo: { full_name: repository } },
+  };
+  const run = {
+    id: 42,
+    run_attempt: 2,
+    path: ".github/workflows/verify.yml",
+    event: "pull_request",
+    head_repository: { full_name: repository },
+    head_sha: pr.head.sha,
+    status: "completed",
+    conclusion: "success",
+  };
+  const step = { name: `Verified Git tree ${tree}`, conclusion: "success" };
+  const options = {
+    eventName: "push",
+    event: { before: f.base, ref: "refs/heads/main" },
+    workflowSha: head,
+    git: f.git,
+    repository,
+  };
+  const resolvePlan = (pull = pr, verifyRun = run, verifiedStep = step, headless = "success") =>
+    nativeVerificationPlan({
+      ...options,
+      api: async (path) => {
+        if (path === `commits/${head}/pulls?per_page=10`) return [pull];
+        if (
+          path ===
+          `actions/workflows/verify.yml/runs?head_sha=${pr.head.sha}&event=pull_request&status=success&per_page=5`
+        )
+          return { workflow_runs: [verifyRun] };
+        assert.equal(path, "actions/runs/42/attempts/2/jobs?per_page=20");
+        return {
+          jobs: [
+            { name: "headless-linux", conclusion: headless },
+            { name: "Verified", conclusion: "success", steps: [verifiedStep] },
+          ],
+        };
+      },
+    });
+  const result = await resolvePlan();
+  assert.equal(result.run, false);
+  assert.equal(result.headless, false);
+  for (const plan of [
+    await resolvePlan({ ...pr, merge_commit_sha: f.base }),
+    await resolvePlan(pr, { ...run, conclusion: "cancelled" }),
+    await resolvePlan(pr, { ...run, head_repository: { full_name: "fork/lumo" } }),
+    await resolvePlan(pr, run, { ...step, name: `Verified Git tree ${f.base}` }),
+    await resolvePlan(pr, run, { ...step, conclusion: "skipped" }),
+    await resolvePlan(pr, run, step, "skipped"),
+    await nativeVerificationPlan({
+      ...options,
+      api: async () => {
+        throw Error("API unavailable");
+      },
+    }),
+  ]) {
+    assert.equal(plan.run, true);
+    assert.equal(plan.headless ?? true, true);
+  }
+});
+
 test("a version-only release push reuses the verified main parent and rejects other inputs", async (t) => {
   const f = await fixture(t);
   const desktop = "apps/desktop";
@@ -225,8 +295,12 @@ test("a version-only release push reuses the verified main parent and rejects ot
     },
     repository,
   };
-  assert.equal((await nativeVerificationPlan(options)).run, false);
-  assert.equal((await nativeVerificationPlan({ ...options, api: f.api })).run, true);
+  const result = await nativeVerificationPlan(options);
+  assert.equal(result.run, false);
+  assert.equal(result.headless, false);
+  const unverified = await nativeVerificationPlan({ ...options, api: f.api });
+  assert.equal(unverified.run, true);
+  assert.equal(unverified.headless ?? true, true);
 
   for (const [path, content] of [
     [
@@ -256,11 +330,9 @@ test("a version-only release push reuses the verified main parent and rejects ot
       "--no-edit",
     );
     const changed = f.git("rev-parse", "HEAD");
-    assert.equal(
-      (await nativeVerificationPlan({ ...options, workflowSha: changed })).run,
-      true,
-      path,
-    );
+    const plan = await nativeVerificationPlan({ ...options, workflowSha: changed });
+    assert.equal(plan.run, true, path);
+    assert.equal(plan.headless ?? true, true, path);
   }
 });
 
@@ -281,17 +353,22 @@ test("the actual Verified shell gate rejects failed classification, workspace, n
     CHANGES: "success",
     WORKSPACE: "success",
     HEADLESS_LINUX: "success",
+    HEADLESS_REQUIRED: "true",
     NATIVE_REQUIRED: "true",
     NATIVE: "success",
   };
   for (const [changes, expected] of [
     [{}, true],
     [{ NATIVE_REQUIRED: "false", NATIVE: "skipped" }, true],
+    [{ HEADLESS_REQUIRED: "false", HEADLESS_LINUX: "skipped" }, true],
     [{ CHANGES: "failure", NATIVE_REQUIRED: "false", NATIVE: "skipped" }, false],
     [{ WORKSPACE: "failure" }, false],
     [{ HEADLESS_LINUX: "failure" }, false],
     [{ HEADLESS_LINUX: "cancelled" }, false],
     [{ HEADLESS_LINUX: "skipped", NATIVE_REQUIRED: "false", NATIVE: "skipped" }, false],
+    [{ HEADLESS_REQUIRED: "false", HEADLESS_LINUX: "failure" }, false],
+    [{ HEADLESS_REQUIRED: "false", HEADLESS_LINUX: "success" }, false],
+    [{ HEADLESS_REQUIRED: "", HEADLESS_LINUX: "skipped" }, false],
     [{ NATIVE: "failure" }, false],
     [{ NATIVE: "cancelled" }, false],
     [{ NATIVE: "skipped" }, false],

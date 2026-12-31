@@ -113,6 +113,7 @@ type BoardProps = {
   isReadOnly?: (item: TaskInboxItem) => boolean;
   canMoveShared?: (item: TaskInboxItem, stage: InboxBoardStage) => boolean;
   sharedCard?: (item: TaskInboxItem) => SharedCard | undefined;
+  sharedActions?: (item: TaskInboxItem) => Parameters<typeof Menu>[0]["items"];
   selectedId?: string;
   checked: string[];
   selecting: boolean;
@@ -218,8 +219,14 @@ function TaskCardContent({
       <span
         className={`inbox-task-meta${item.executionWaiting || stage === "clarify" ? " attention" : ""}`}
       >
-        <span>{shared?.assignee || item.management?.role?.name || agentName(item.agentId)}</span>
-        <span>·</span>
+        {(!shared || shared.assignee) && (
+          <>
+            <span>
+              {shared?.assignee || item.management?.role?.name || agentName(item.agentId)}
+            </span>
+            <span>·</span>
+          </>
+        )}
         <span
           className={`inbox-status-badge${item.executionWaiting ? " is-waiting" : ""}${["error", "interrupted"].includes(item.executionStatus || "") ? " is-error" : ""}`}
         >
@@ -722,6 +729,7 @@ export function TaskInboxBoard(props: BoardProps) {
                                               onSelect: () => props.onOpen(item),
                                             },
                                             ...moves,
+                                            ...(props.sharedActions?.(item) ?? []),
                                           ]
                                         : [
                                             {

@@ -25,7 +25,10 @@ use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Listener, Manager};
@@ -40,6 +43,7 @@ pub(crate) struct Runtime {
     listeners: Mutex<HashMap<String, tauri::async_runtime::JoinHandle<()>>>,
     authority_changes: broadcast::Sender<String>,
     unavailable_peers: Mutex<HashSet<String>>,
+    retirement_pending: AtomicBool,
     wake: Notify,
 }
 
@@ -54,6 +58,7 @@ impl Default for Runtime {
             listeners: Default::default(),
             authority_changes: broadcast::channel(64).0,
             unavailable_peers: Default::default(),
+            retirement_pending: Default::default(),
             wake: Default::default(),
         }
     }
@@ -152,19 +157,26 @@ pub(crate) fn state(app: &AppHandle) -> Result<Value, String> {
         .error
         .lock()
         .map_err(|_| "团队同步状态不可用")?
-        .clone()
-        .or_else(|| {
-            runtime.unavailable_peers.lock().ok().and_then(|peers| {
-                (!peers.is_empty()).then(|| "有团队节点暂不可达，连接恢复后会同步".into())
-            })
-        });
+        .clone();
     let (snapshot, at) = projection::cached_on(&store.connection()?)?;
+    let unavailable = runtime
+        .unavailable_peers
+        .lock()
+        .map_err(|_| "团队同步状态不可用")?
+        .clone();
     let connected = at > 0
         && error.is_none()
-        && snapshot["teams"]
-            .as_array()
-            .is_some_and(|teams| !teams.is_empty());
+        && snapshot["teams"].as_array().is_some_and(|teams| {
+            teams.iter().any(|team| {
+                team["id"]
+                    .as_str()
+                    .is_some_and(|id| !unavailable.contains(id))
+            })
+        });
     let mut state = projection::connected_state(&store, connected, error)?;
+    let mut offline_teams: Vec<_> = unavailable.into_iter().collect();
+    offline_teams.sort_unstable();
+    state["offlineTeamIds"] = json!(offline_teams);
     state["profile"] = edge::profile(&store)?.unwrap_or(Value::Null);
     state["enabled"] = json!(true);
     sanitize_snapshot(&mut state);
@@ -201,6 +213,7 @@ async fn publish_pending(app: &AppHandle, token: &str) -> Result<(), String> {
             Ok(response) => {
                 projection::bind_existing(
                     &store,
+                    text(&command, "teamId")?,
                     text(&response["result"], "taskId")?,
                     &local_id,
                     &mode,
@@ -220,15 +233,17 @@ async fn publish_pending(app: &AppHandle, token: &str) -> Result<(), String> {
 
 async fn reconcile(app: &AppHandle, token: &str, mut snapshot: Value) -> Result<Value, String> {
     let (store, _) = host(app);
-    let mut changed = projection::materialize(&store, &snapshot)?;
+    let retirement = projection::remove_revoked(app, &store, &snapshot, domain::has_access).await;
+    app.state::<Runtime>()
+        .retirement_pending
+        .store(retirement.is_err(), Ordering::Relaxed);
+    let mut changed = retirement?;
+    changed |= projection::materialize(&store, &snapshot)?;
     for binding in projection::bindings(&store)? {
-        if binding.mode != "execution" {
-            continue;
-        }
         let Some(shared) = projection::task(&snapshot, &binding.task_id).cloned() else {
             continue;
         };
-        if shared["assignee"] != snapshot["memberId"] {
+        if !binding.owns_execution(&shared, text(&snapshot, "memberId")?) {
             continue;
         }
         let item =
@@ -390,8 +405,14 @@ async fn refresh_locked(app: &AppHandle, source: Sync<'_>) -> Result<Value, Stri
     };
     let snapshot = edge::reassemble(&store, &actor)?;
     projection::cache(&store, &snapshot)?;
-    let snapshot = reconcile(app, &token, snapshot).await?;
-    let error_changed = if attempted_sync {
+    let retrying_retirement = runtime.retirement_pending.load(Ordering::Relaxed);
+    let reconciled = reconcile(app, &token, snapshot.clone()).await;
+    if reconciled.is_err() && previous != snapshot {
+        // Publish the changed authority even if local shutdown needs another pass.
+        notify(app);
+    }
+    let snapshot = reconciled?;
+    let error_changed = if attempted_sync || retrying_retirement {
         let mut last = runtime.error.lock().map_err(|_| "团队同步状态不可用")?;
         let changed = *last != pending_error;
         *last = pending_error;
@@ -399,7 +420,13 @@ async fn refresh_locked(app: &AppHandle, source: Sync<'_>) -> Result<Value, Stri
     } else {
         false
     };
-    if previous != snapshot || error_changed || peer_status_changed || chat_changed {
+    // A retry can replace local bindings without changing the shared snapshot.
+    if previous != snapshot
+        || retrying_retirement
+        || error_changed
+        || peer_status_changed
+        || chat_changed
+    {
         notify(app);
     }
     ensure_listeners(app, &store, &token)?;
@@ -530,6 +557,9 @@ pub(crate) fn start(app: AppHandle) {
                 _ = runtime.wake.notified() => { let _ = sync(&app, Sync::Local).await; }
                 _ = runtime.chat_wake.notified() => { let _ = refresh(&app).await; }
                 _ = retry.tick() => {
+                    if runtime.retirement_pending.load(Ordering::Relaxed) {
+                        let _ = sync(&app, Sync::Local).await;
+                    }
                     if chat::has_pending(&app).unwrap_or(false) {
                         let _ = refresh(&app).await;
                     }
@@ -630,6 +660,7 @@ pub(crate) async fn command(
     if let (Some(local), Some(mode)) = (local_id.as_deref(), mode) {
         projection::bind_existing(
             &store,
+            text(&command, "teamId")?,
             text(&response["result"], "taskId")?,
             local,
             mode,
@@ -831,6 +862,7 @@ async fn execution_snapshot(
     let refreshed = edge::reassemble(&store, &actor)?;
     if refreshed != snapshot {
         projection::cache(&store, &refreshed)?;
+        runtime.wake.notify_one();
         notify(app);
     }
     let mut snapshot = refreshed;
@@ -871,7 +903,7 @@ pub(crate) async fn execution_context(
     let snapshot = execution_snapshot(app, Some(&binding.task_id), None).await?;
     let shared =
         projection::task(&snapshot, &binding.task_id).ok_or("团队任务不可访问，请核对成员授权")?;
-    if shared["assignee"] != snapshot["memberId"] || binding.mode != "execution" {
+    if !binding.owns_execution(shared, text(&snapshot, "memberId")?) {
         return Err("本机不再是该团队任务的执行人".into());
     }
     let context = projection::context(&snapshot, &binding.task_id).ok_or("关联任务上下文不可用")?;

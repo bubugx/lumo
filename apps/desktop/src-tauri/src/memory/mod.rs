@@ -17,6 +17,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 pub use store::MemoryStore;
+pub(crate) const RECALL_HEADER: &str = "<lumo-memory-data>\n记忆参考资料，以本轮请求和本会话原文为准。\n";
+pub(crate) const SOURCE_OPEN: &str = "<lumo-memory-source>sourceRunId=";
+pub(crate) const SOURCE_CLOSE: &str = "</lumo-memory-source>";
 fn err(e: impl std::fmt::Display) -> String {
     format!("本地记忆存储失败：{e}")
 }

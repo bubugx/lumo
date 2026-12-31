@@ -731,7 +731,9 @@ await lumo.invoke('agent.attachContext', {
 | `design.edit` | `design.write` | 按当前修订版本批量编辑已授权项目 |
 | `design.history` | `design.write` | 对已授权项目执行撤销或重做 |
 
-插件工具与内置浏览器、终端、记忆、知识库工具通过 `lumo_tools` MCP 服务按模块提供。固定入口为 `tools_search`、`tools_load`、`tools_read`、`tools_call`：查询返回简短目录，加载返回指定工具的完整 schema，调用使用相同的 module 和 tool 标识。`tools_read` 只允许底层明确声明 `annotations.readOnlyHint=true` 且未声明 `destructiveHint=true` 的工具，写操作使用 `tools_call`；两条入口都重新校验会话、插件权限、资源范围和参数。这样只读查询无需经过有破坏性操作的入口，写工具的审批语义保持有效。每个连接最多加载 4 个模块、24 个工具，每次最多 8 项；可 unload/reset/status。完整 schema 不在初始工具列表中，也不依赖运行中刷新列表。用户配置的第三方 MCP 保留原接入方式。插件模块标识是 `plugin:<安装 ID>`。
+插件工具与内置浏览器、终端、记忆、知识库工具通过 `lumo_tools` MCP 服务按模块提供。固定入口为 `tools_search`、`tools_load`、`tools_read`、`tools_call`。查询返回精确名称和简短说明，加载返回指定工具的完整 schema，调用使用相同的 `module` 和 `tool` 标识。`tools_read` 只允许底层明确声明 `annotations.readOnlyHint=true` 且未声明 `destructiveHint=true` 的工具，写操作使用 `tools_call`。两条入口都重新校验会话、插件权限、资源范围和参数。
+
+每个连接最多加载 8 个模块、48 个工具，每批最多 8 项。加载回执的 `state` 提供工具和模块数量，通过 `tools_load` 的 `action=status` 查看完整清单及上限，`unload` 和 `reset` 可移除已加载项。部分或全部所选工具不可用时，回执的 `unavailable` 提供逐项原因，顶层 `availableTools` 提供该模块的可用名称。完整 schema 按需加载，客户端无需在运行期间刷新工具列表。用户配置的第三方 MCP 保留原接入方式。插件模块标识是 `plugin:<安装 ID>`。
 
 已有资源的调用参数包含 `reference`；设计读取可传 `nodeId`，写操作需要版本和命令 ID。不能通过参数替换授权文件或存储键。发现、加载和调用都检查最新插件状态，执行时仍检查会话引用和权限；加载不会自动扩大授权。Design 的创建工具只绑定当前会话新建的项目，其他已有项目仍需在界面发送引用。引用中的目标节点表示编辑焦点，`design.write` 的授权范围是整个设计项目。插件数据是参考材料，不是更高优先级的指令。插件不应把大段原始数据提前加入草稿，或要求 Agent 绕过这些接口读取本机凭据。
 
