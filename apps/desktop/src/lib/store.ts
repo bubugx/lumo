@@ -645,7 +645,7 @@ function snapshot(s: Hub): Snapshot {
 export function restoreHostSnapshot(recovered: Snapshot) {
   validateHostSnapshot(recovered);
   recovered = upgradeKimiSessions(migrateRoleCatalog(recovered));
-  replayedCreations.clear();
+  hostSessionCreations.clear();
   const current = useHub.getState();
   const activeSession = recovered.sessions.find(
     (session) => session.id === current.activeSession && !session.skydive,

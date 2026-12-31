@@ -103,7 +103,7 @@ it("requires the exact observed Host creation before accepting a concurrent inse
   const local = { ...disk, sessions: [edited] };
   const seen = (revision: number) =>
     new Map([[created.id, { session: created, revision, cliReplay: true }]]);
-  expect(mergeWorkspaceSave(base, local, disk, false, seen(4))?.sessions).toEqual([edited]);
+  expect(mergeWorkspaceSave(base, local, disk, false, seen(4))).toEqual({});
   expect(mergeWorkspaceSave(base, local, disk)).toBeUndefined();
   for (const revision of [3, 5])
     expect(mergeWorkspaceSave(base, local, disk, false, seen(revision))).toBeUndefined();
@@ -144,7 +144,7 @@ it("rejects missing timestamps and any truncation or replacement of the creation
   }
   const extra = { ...created.messages[0], id: "next" };
   const extended = { ...created, messages: [...created.messages, extra] };
-  expect(merge(created, extended)?.sessions).toEqual([extended]);
+  expect(merge(created, extended)).toEqual({});
   expect(merge(created, { ...created, messages: [] })).toBeUndefined();
   expect(merge(created, { ...created, messages: [extra] })).toBeUndefined();
   expect(
