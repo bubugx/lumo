@@ -2,6 +2,8 @@
 mod publish;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_tree;
 use super::{
     failure, Entry, Manifest, MAX_FILE, MAX_FILES, MAX_INDEX, MAX_OUTPUT, MAX_TOTAL, TIME_LIMIT,
 };
@@ -589,6 +591,15 @@ impl Tree {
     fn write(&self, git: &Git) -> Result<String, String> {
         let mut levels = Vec::new();
         self.collect_levels(&mut levels, 0, "", 0);
+        // Deep, narrow captures otherwise pay a Windows process launch per
+        // level. Keep the wide-tree path and nonlocal repository fallback.
+        #[cfg(windows)]
+        if levels.len() >= 8
+            && levels.iter().map(Vec::len).sum::<usize>() < 128
+            && local_batches(git)
+        {
+            return windows_tree::write(git, levels);
+        }
         #[cfg(windows)]
         let wide = levels.iter().any(|level| level.len() >= 128) && local_batches(git);
         // Split only between entire trees. Children are complete before
