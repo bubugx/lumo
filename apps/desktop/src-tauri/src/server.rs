@@ -712,7 +712,9 @@ impl Drop for EndpointFile {
 pub fn run() -> Result<(), String> {
     let root =
         host_profile::configured_root(&crate::user_home::directory()?, "studio.lumo.desktop");
-    let Some(_lease) = host_profile::try_lease(&root).map_err(|error| error.to_string())? else {
+    let Some(_lease) =
+        crate::headless_cli::background_lease(&root).map_err(|error| error.to_string())?
+    else {
         return Ok(());
     };
     let server = Arc::new(Server::open(&root)?);

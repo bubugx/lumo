@@ -1299,6 +1299,37 @@ fn ensure_host(root: &Path) -> Result<Endpoint, String> {
     start_host(root)
 }
 
+// A stopping Host removes its endpoint before it finishes draining the runtime
+// and releases desktop.lock. Wait in the new Host itself so the winning process
+// keeps the lease through startup. The CLI still launches only one child.
+pub(crate) fn background_lease(root: &Path) -> io::Result<Option<std::fs::File>> {
+    // Leave time for startup inside the CLI's existing 15-second wait.
+    wait_for_lease(root, Duration::from_secs(12), || {
+        live_endpoint(root).is_some()
+    })
+}
+
+fn wait_for_lease(
+    root: &Path,
+    timeout: Duration,
+    mut owner_ready: impl FnMut() -> bool,
+) -> io::Result<Option<std::fs::File>> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Some(lease) = crate::host_profile::try_lease(root)? {
+            return Ok(Some(lease));
+        }
+        if owner_ready() {
+            return Ok(None);
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        std::thread::sleep(remaining.min(Duration::from_millis(100)));
+        if std::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
+    }
+}
+
 fn start_host(root: &Path) -> Result<Endpoint, String> {
     let executable = host_executable()?;
     let mut try_wait =
@@ -1440,6 +1471,50 @@ async fn wait_for_task(endpoint: &Endpoint, run_id: &Value) -> Result<Value, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_host_waits_for_shutdown_and_keeps_the_lease() {
+        let dir = crate::data_paths::scratch("host-lease-handoff").unwrap();
+        let root = dir.path();
+        let mut previous = crate::host_profile::try_lease(root).unwrap();
+        assert!(previous.is_some());
+        let stale = Endpoint::path(root);
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(stale, b"stale").unwrap();
+        let lease = wait_for_lease(root, Duration::from_secs(2), || {
+            // The old Host finishes cleanup after our first attempt.
+            drop(previous.take());
+            live_endpoint(root).is_some()
+        })
+        .unwrap()
+        .expect("a stale endpoint must not suppress a restart");
+        assert!(crate::host_profile::try_lease(root).unwrap().is_none());
+        drop(lease);
+        assert!(crate::host_profile::try_lease(root).unwrap().is_some());
+    }
+
+    #[test]
+    fn background_host_respects_an_owner_a_timeout_and_lock_errors() {
+        let dir = crate::data_paths::scratch("host-lease-contention").unwrap();
+        let root = dir.path();
+        let _owner = crate::host_profile::try_lease(root).unwrap().unwrap();
+        let mut probes = 0;
+        let other = wait_for_lease(root, Duration::from_secs(2), || {
+            probes += 1;
+            true
+        });
+        assert!(other.unwrap().is_none());
+        assert_eq!(probes, 1);
+        assert!(wait_for_lease(root, Duration::from_millis(20), || false)
+            .unwrap()
+            .is_none());
+        assert!(
+            wait_for_lease(&root.join("desktop.lock"), Duration::ZERO, || {
+                panic!("a filesystem error is not contention")
+            })
+            .is_err()
+        );
+    }
 
     #[test]
     fn new_chat_drops_the_opened_workspace_and_uses_the_launch_project() {
