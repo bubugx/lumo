@@ -200,6 +200,27 @@ fn captures_staged_unstaged_untracked_deleted_and_exact_index_without_changing_b
     assert!(c.reference.unwrap().starts_with("refs/lumo/checkpoints/"));
     assert_eq!(r.git(&["log", "--format=%s"]), b"baseline\n");
 }
+
+#[cfg(windows)]
+#[test]
+fn deep_checkpoint_keeps_nested_files_and_preserves_the_index() {
+    let repo = Repo::new();
+    repo.baseline();
+    let parent = "d/".repeat(18);
+    let nested = format!("{parent}nested [1].txt");
+    let sibling = format!("{parent}sibling/file.txt");
+    repo.write(&nested, b"nested contents");
+    repo.write(&sibling, b"sibling contents");
+    let index = fs::read(repo.project.join(".git/index")).unwrap();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let checkpoint = repo.capture("deep-checkpoint", "before");
+    assert_eq!(checkpoint.state, "captured", "{:?}", checkpoint.reason);
+    assert_eq!(repo.blob(&checkpoint, &nested), b"nested contents");
+    assert_eq!(repo.blob(&checkpoint, &sibling), b"sibling contents");
+    assert_eq!(fs::read(repo.project.join(".git/index")).unwrap(), index);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+}
+
 #[test]
 fn snapshots_do_not_run_filters_or_hooks_and_preserve_crlf() {
     let r = Repo::new();
