@@ -1,14 +1,10 @@
-#[cfg(windows)]
-use crate::cli_process;
 use crate::storage;
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf};
 
 pub(crate) fn read_git_snapshot(cwd: &str, details: bool) -> Result<Value, String> {
     let git = || {
-        let mut command = std::process::Command::new("git");
-        #[cfg(windows)]
-        cli_process::hide_console_std(&mut command);
+        let mut command = crate::git_worktree::command();
         command.current_dir(cwd);
         command
     };

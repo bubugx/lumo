@@ -165,6 +165,28 @@ impl Repo {
         ])
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn deep_workspace_files_are_not_silently_omitted_from_the_checkpoint() {
+    let repo = Repo::new();
+    repo.baseline();
+    repo.git(&["config", "core.longpaths", "false"]);
+    let folder = format!("{0}/{0}/", "deep directory ".repeat(10).trim_end());
+    let path = format!("{folder}new.txt");
+    repo.write(&path, b"local changes\n");
+    repo.write(".gitignore", b"ignored.txt\n");
+    repo.write(&format!("{folder}ignored.txt"), b"ignored\n");
+    let checkpoint = repo.capture("deep", "before");
+    assert_eq!(checkpoint.state, "captured", "{:?}", checkpoint.reason);
+    assert_eq!(repo.blob(&checkpoint, &path), b"local changes\n");
+    assert!(!repo
+        .manifest(&checkpoint)
+        .entries
+        .iter()
+        .any(|entry| entry.path.ends_with("ignored.txt")));
+}
+
 #[test]
 fn captures_staged_unstaged_untracked_deleted_and_exact_index_without_changing_branch() {
     let r = Repo::new();
@@ -200,6 +222,27 @@ fn captures_staged_unstaged_untracked_deleted_and_exact_index_without_changing_b
     assert!(c.reference.unwrap().starts_with("refs/lumo/checkpoints/"));
     assert_eq!(r.git(&["log", "--format=%s"]), b"baseline\n");
 }
+
+#[cfg(windows)]
+#[test]
+fn deep_checkpoint_keeps_nested_files_and_preserves_the_index() {
+    let repo = Repo::new();
+    repo.baseline();
+    let parent = "d/".repeat(18);
+    let nested = format!("{parent}nested [1].txt");
+    let sibling = format!("{parent}sibling/file.txt");
+    repo.write(&nested, b"nested contents");
+    repo.write(&sibling, b"sibling contents");
+    let index = fs::read(repo.project.join(".git/index")).unwrap();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let checkpoint = repo.capture("deep-checkpoint", "before");
+    assert_eq!(checkpoint.state, "captured", "{:?}", checkpoint.reason);
+    assert_eq!(repo.blob(&checkpoint, &nested), b"nested contents");
+    assert_eq!(repo.blob(&checkpoint, &sibling), b"sibling contents");
+    assert_eq!(fs::read(repo.project.join(".git/index")).unwrap(), index);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+}
+
 #[test]
 fn snapshots_do_not_run_filters_or_hooks_and_preserve_crlf() {
     let r = Repo::new();

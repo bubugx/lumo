@@ -2385,7 +2385,7 @@ pub(crate) async fn git_changes_since(
 #[tauri::command]
 async fn git_diff(cwd: String, path: String) -> Result<String, String> {
     storage::within(&cwd, &path)?;
-    let result = background_command("git")
+    let result = git_worktree::background_git()
         .args(["diff", "HEAD", "--", &path])
         .current_dir(&cwd)
         .output()
@@ -2394,7 +2394,7 @@ async fn git_diff(cwd: String, path: String) -> Result<String, String> {
     if result.status.success() && !result.stdout.is_empty() {
         return Ok(String::from_utf8_lossy(&result.stdout).into());
     }
-    let tracked = background_command("git")
+    let tracked = git_worktree::background_git()
         .args(["ls-files", "--error-unmatch", "--", &path])
         .current_dir(&cwd)
         .output()
@@ -2405,7 +2405,7 @@ async fn git_diff(cwd: String, path: String) -> Result<String, String> {
     if result.status.success() && tracked {
         return Ok(String::new());
     }
-    let repo = background_command("git")
+    let repo = git_worktree::background_git()
         .args(["rev-parse", "--is-inside-work-tree"])
         .current_dir(&cwd)
         .output()

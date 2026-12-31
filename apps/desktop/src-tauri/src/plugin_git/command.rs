@@ -1,9 +1,6 @@
 //! Run bounded, noninteractive Git commands selected by the host.
 use std::{path::Path, process::Stdio, sync::LazyLock, time::Duration};
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::Command,
-};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 const LIMIT: usize = 2 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(25);
@@ -116,7 +113,7 @@ async fn run_git(
     credential_path: Option<&str>,
     remote: bool,
 ) -> Result<Output, String> {
-    let mut command = Command::new("git");
+    let mut command = crate::git_worktree::background_git();
     for key in [
         "GIT_DIR",
         "GIT_WORK_TREE",
@@ -178,8 +175,6 @@ async fn run_git(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x08000000);
     #[cfg(unix)]
     command.process_group(0);
 
