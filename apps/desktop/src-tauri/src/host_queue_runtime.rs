@@ -92,7 +92,7 @@ impl PreparedTurn {
         }
         Ok(())
     }
-    fn identity(&self) -> String {
+    pub(crate) fn identity(&self) -> String {
         let r = &self.request;
         fingerprint(
             &json!({"agent":r.agent,"profile":r.profile,"cwd":r.cwd,"additionalDirectories":r.additional_directories,"permission":r.permission_mode,"model":r.native_model,"effort":r.reasoning_effort,"mcp":r.mcp_servers,"knowledge":r.knowledge_paths,"instructions":r.instructions,"nativeKey":self.assistant["nativeKey"]}),
@@ -1405,6 +1405,10 @@ pub async fn host_queue_snapshot(state: State<'_, crate::Hub>) -> Result<Value, 
 #[cfg(test)]
 #[path = "host_queue_runtime/tests/kimi_headless_tests.rs"]
 mod kimi_headless_tests;
+
+#[cfg(test)]
+#[path = "host_queue_runtime/tests/local_acp_tests.rs"]
+mod local_acp_tests;
 
 #[cfg(all(test, feature = "desktop"))]
 mod tests {

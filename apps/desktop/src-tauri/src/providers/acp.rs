@@ -106,7 +106,10 @@ impl ProviderAdapter for Acp {
                 .or_else(|| result["sessionId"].as_str().map(str::to_string))
                 .ok_or("ACP 未返回 sessionId")?;
             p.bind_native_thread(&id).await?;
-            p.emit("session", json!({"id":id}));
+            p.emit("session", json!({
+                "id":id,
+                "acpCanRestore":restore_method(&init["agentCapabilities"]).is_some()
+            }));
             let mut options = if p.reused_thread.is_some() {
                 p.connection.acp_options.lock().await.clone()
             } else {
