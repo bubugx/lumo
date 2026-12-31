@@ -645,6 +645,7 @@ function snapshot(s: Hub): Snapshot {
 export function restoreHostSnapshot(recovered: Snapshot) {
   validateHostSnapshot(recovered);
   recovered = upgradeKimiSessions(migrateRoleCatalog(recovered));
+  replayedCreations.clear();
   const current = useHub.getState();
   const activeSession = recovered.sessions.find(
     (session) => session.id === current.activeSession && !session.skydive,
@@ -945,7 +946,8 @@ export const useHub = create<Hub>((set, get) => ({
                     if (session)
                       hostSessionCreations.set(id, {
                         revision: projected.hostSessionRevision!,
-                        session,
+                        session: structuredClone(session),
+                        cliReplay: event.commandId?.startsWith("remote.create."),
                       });
                   }
                 }

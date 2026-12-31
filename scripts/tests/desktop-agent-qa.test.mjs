@@ -11,13 +11,15 @@ const execute = promisify(execFile);
 
 test("the live resource runner approves scoped probes and cancels disguised executable requests", async () => {
   const root = await mkdtemp(join(tmpdir(), "lumo-qa-permission-"));
-  const command = join(root, "permission-agent");
+  const fixture = join(root, "permission-agent.cjs");
+  const command = process.platform === "win32" ? join(root, "QA 测试 & agent.cmd") : fixture;
   try {
     await writeFile(
-      command,
+      fixture,
       `#!${process.execPath}
 const readline = require('node:readline');
 const path = require('node:path');
+if (process.argv[2] !== 'acp') throw Error('Missing acp argument');
 const send = packet => console.log(JSON.stringify({jsonrpc:'2.0',...packet}));
 let prompt, server, phase = 0;
 const options = [{optionId:'once',kind:'allow_once'}];
@@ -42,6 +44,11 @@ readline.createInterface({input:process.stdin}).on('line', line => {
 `,
       { mode: 0o700 },
     );
+    if (process.platform === "win32")
+      await writeFile(
+        command,
+        `@echo off\r\n"${process.execPath}" "%~dp0permission-agent.cjs" %*\r\n`,
+      );
     await assert.rejects(
       execute(process.execPath, ["scripts/verify-desktop-agent-resources.mjs", "hermes"], {
         timeout: 10000,
@@ -58,6 +65,52 @@ readline.createInterface({input:process.stdin}).on('line', line => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test(
+  "the runtime runner finds a Pi shim on Windows Path and stops its unresponsive Agent",
+  {
+    skip: process.platform !== "win32",
+  },
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "lumo-pi-qa-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const command = join(root, "pi-acp.cmd");
+    await writeFile(command, `@echo off\r\n"${process.execPath}" "%~dp0fixture.cjs"\r\n`);
+    // A spread of process.env can preserve any casing, including for PATHEXT.
+    const copiedEnv = { pAtH: `"${root}"`, PathExt: ".cmd" };
+    assert.deepEqual(vendorCommand("pi", copiedEnv), [command, []]);
+    assert.deepEqual(vendorCommand("pi", { ...copiedEnv, PathExt: ".exe" }), ["pi-acp", []]);
+    await writeFile(
+      join(root, "fixture.cjs"),
+      `
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id } = JSON.parse(line);
+  console.log(JSON.stringify({ id, result: { protocolVersion: 0, agentInfo: { pid: process.pid } } }));
+});
+// Force cleanup of the complete process tree even after stdin reaches EOF.
+setTimeout(() => process.exit(2), 20000);
+`,
+    );
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (/^(path|lumo_qa_pi_acp_command)$/i.test(key)) delete env[key];
+    }
+    env.Path = root + ";" + process.env.PATH;
+    await assert.rejects(
+      execute(process.execPath, ["scripts/verify-desktop-agent-runtimes.mjs", "pi"], {
+        timeout: 15000,
+        env: {
+          ...env,
+          LUMO_DESKTOP_AGENT_EVAL_OUTPUT: root,
+        },
+      }),
+      (error) => error.code === 1 && !error.killed,
+    );
+    const report = JSON.parse(await readFile(join(root, "pi-result.json"), "utf8"));
+    assert.equal(report.cases[0].name, "acp-v1-initialize");
+    assert.throws(() => process.kill(report.agentInfo.pid, 0), { code: "ESRCH" });
+  },
+);
 
 test("QA command overrides preserve arguments and distinguish Kimi Code from chat", () => {
   assert.deepEqual(vendorCommand("kimi-code", { LUMO_QA_KIMI_CODE_COMMAND: "/custom/kimi" }), [

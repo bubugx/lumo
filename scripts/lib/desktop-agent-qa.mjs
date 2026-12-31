@@ -1,8 +1,39 @@
-import { existsSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, delimiter, extname, isAbsolute, join } from "node:path";
 
 const variable = (id) => id.toUpperCase().replaceAll("-", "_");
+
+export async function closeQaAgent(child, closed, grace) {
+  if (!child.pid) return closed;
+  const windows = process.platform === "win32";
+  const timer = setTimeout(() => {
+    if (windows) {
+      // A .cmd shim owns the PID but the Agent inherits the ACP pipes. Killing
+      // only cmd.exe leaves the Agent running and "close" waiting indefinitely.
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      execFile(
+        join(process.env.SystemRoot, "System32", "taskkill.exe"),
+        ["/pid", String(child.pid), "/t", "/f"],
+        { windowsHide: true, timeout: 5000 },
+        (error) => {
+          if (error) child.kill("SIGKILL");
+        },
+      );
+    } else {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {}
+    }
+  }, grace);
+  try {
+    if (windows) child.stdin.end();
+    else process.kill(-child.pid, "SIGTERM");
+  } catch {}
+  await closed;
+  clearTimeout(timer);
+}
 
 export function redactQa(value, env) {
   if (typeof value === "string")
@@ -30,6 +61,33 @@ export function desktopApp(id, name, env = process.env, home = homedir()) {
   return app;
 }
 
+// A plain copy of process.env loses Windows' case-insensitive key lookup.
+export function qaEnvKey(env, key) {
+  if (process.platform !== "win32") return key;
+  return Object.keys(env).find((name) => name.toUpperCase() === key) ?? key;
+}
+
+// A quoted bare command in cmd.exe can expand %~dp0 to the temporary project
+// directory, breaking npm shims that load scripts relative to their own path.
+function cliEntry(command, env) {
+  if (process.platform !== "win32" || basename(command) !== command) return command;
+  const path = env[qaEnvKey(env, "PATH")] ?? "";
+  const extensions = extname(command)
+    ? [""]
+    : (env[qaEnvKey(env, "PATHEXT")] || ".COM;.EXE;.BAT;.CMD")
+        .split(delimiter)
+        .filter((ext) => /^\.(exe|com|bat|cmd)$/i.test(ext));
+  for (const raw of path.split(delimiter)) {
+    const dir = raw.replace(/^"(.*)"$/, "$1");
+    if (!isAbsolute(dir)) continue;
+    for (const ext of extensions) {
+      const file = join(dir, command + ext);
+      if (statSync(file, { throwIfNoEntry: false })?.isFile()) return file;
+    }
+  }
+  return command;
+}
+
 export function vendorCommand(id, env = process.env, home = homedir()) {
   const defaults = {
     cline: ["cline", ["--acp"], "Cline.app", "Contents/MacOS/cline-cli"],
@@ -41,7 +99,7 @@ export function vendorCommand(id, env = process.env, home = homedir()) {
   const spec = defaults[id];
   if (!spec) throw new Error(`Unknown CLI Agent: ${id}`);
   const override = env[`LUMO_QA_${id === "pi" ? "PI_ACP" : variable(id)}_COMMAND`];
-  if (override) return [override, spec[1]];
+  if (override) return [cliEntry(override, env), spec[1]];
   if (spec[2]) {
     try {
       const command = join(desktopApp(id, spec[2], env, home), spec[3]);
@@ -54,5 +112,5 @@ export function vendorCommand(id, env = process.env, home = homedir()) {
     const command = join(home, ".kimi-code/bin/kimi");
     if (existsSync(command)) return [command, spec[1]];
   }
-  return [spec[0], spec[1]];
+  return [cliEntry(spec[0], env), spec[1]];
 }

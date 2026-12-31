@@ -2,7 +2,7 @@ import type { ScheduledTask, Session, Snapshot } from "./types";
 import { pendingBlockPages } from "./snapshot-pages";
 import { sessionResult } from "./sessions";
 
-export type HostSessionCreation = { revision: number; session: Session };
+export type HostSessionCreation = { revision: number; session: Session; cliReplay?: boolean };
 
 export function workspaceSaveConflict(message: string) {
   if (message.includes("会话列表尚未同步宿主变更")) return "host";
@@ -267,7 +267,7 @@ export function mergeWorkspaceSave(
     const original = new Set(base.sessions.map((row) => row.id));
     const local = new Map(current.sessions.map((row) => [row.id, row]));
     const remote = new Map(disk.sessions.map((row) => [row.id, row]));
-    for (const [id, { revision, session }] of hostCreations ?? []) {
+    for (const [id, { revision, session, cliReplay }] of hostCreations ?? []) {
       if (
         revision <= baseRevision ||
         revision > currentRevision ||
@@ -279,6 +279,17 @@ export function mergeWorkspaceSave(
       // row-level base. The same ID can be reused by a later creation.
       const edited = local.get(id),
         next = remote.get(id);
+      if (cliReplay && edited && next && !sameValue(edited, next)) {
+        // A replayed CLI creation can share its ID with a competing write.
+        // Confirm the persisted creation and its original messages first.
+        if (
+          recoverHost ||
+          !Number.isSafeInteger(next.created) ||
+          !sameValue(session, next) ||
+          !next.messages.every((message, index) => sameValue(message, edited.messages[index]))
+        )
+          return;
+      }
       if (
         (edited && edited.created !== session.created) ||
         (next && next.created !== session.created)

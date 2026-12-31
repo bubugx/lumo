@@ -2711,7 +2711,8 @@ fn close_native_runtime(app: &AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let launch_started = std::time::Instant::now();
-    let background = std::env::args().any(|arg| matches!(arg.as_str(), "--headless-host" | "--background"));
+    let headless = std::env::args().any(|arg| arg == "--headless-host");
+    let background = headless || std::env::args().any(|arg| arg == "--background");
     let mut context = tauri::generate_context!();
     if background {
         for window in &mut context.config_mut().app.windows {
@@ -2733,7 +2734,12 @@ pub fn run() {
     diagnostics::install_panic_hook(&destination);
     // Acquire the same lease before opening a window, starting a virtual
     // display, or performing startup recovery.
-    let Some(lease) = data_home::try_lease(&destination).expect("Lumo 无法锁定客户端数据目录") else {
+    let lease = if headless {
+        headless_cli::background_lease(&destination)
+    } else {
+        data_home::try_lease(&destination)
+    };
+    let Some(lease) = lease.expect("Lumo 无法锁定客户端数据目录") else {
         if !background {
             match headless_cli::activate_existing(&destination) {
                 Ok(instance) if instance["privateDisplay"] == true => {
