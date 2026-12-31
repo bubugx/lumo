@@ -215,7 +215,8 @@ mod tests {
     #[test]
     fn host_project_creation_is_idempotent_and_publishes_one_event() {
         let root = std::env::temp_dir().join(format!("lumo-host-project-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
         let store = crate::host_store::HostStore::open(&root.join("host-runtime")).unwrap();
         let file = root.join("workspace.json");
         std::fs::write(
@@ -237,12 +238,19 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let (first, events) = create_host(&file, &store, "room", "request", "Project", "/tmp").unwrap();
+        let path = project.to_str().unwrap();
+        let (first, events) =
+            create_host(&file, &store, "room", "request", "Project", path).unwrap();
         assert_eq!(events.len(), 1);
-        let (second, replayed) = create_host(&file, &store, "room", "request", "Project", "/tmp").unwrap();
+        assert_eq!(
+            first["path"],
+            json!(std::fs::canonicalize(&project).unwrap())
+        );
+        let (second, replayed) =
+            create_host(&file, &store, "room", "request", "Project", path).unwrap();
         assert_eq!(first, second);
         assert!(replayed.is_empty());
-        assert!(create_host(&file, &store, "room", "request", "Different", "/tmp").is_err());
+        assert!(create_host(&file, &store, "room", "request", "Different", path).is_err());
         assert_eq!(store.replay(0, None, 10).unwrap().events.len(), 1);
         let remote_view = list_host(&file, &store, false).unwrap();
         assert!(remote_view["projects"][0].get("path").is_none());
