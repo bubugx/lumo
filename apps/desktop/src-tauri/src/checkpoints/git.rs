@@ -22,7 +22,7 @@ pub(super) struct Git {
 }
 impl Git {
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new("git");
+        let mut cmd = crate::git_worktree::command();
         // Ambient Git variables can redirect a capture into a different repo
         // or index. Disable optional index refresh and replacement objects.
         for key in [
