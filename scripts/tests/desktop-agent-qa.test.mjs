@@ -76,6 +76,10 @@ test(
     t.after(() => rm(root, { recursive: true, force: true }));
     const command = join(root, "pi-acp.cmd");
     await writeFile(command, `@echo off\r\n"${process.execPath}" "%~dp0fixture.cjs"\r\n`);
+    // A spread of process.env can preserve any casing, including for PATHEXT.
+    const copiedEnv = { pAtH: `"${root}"`, PathExt: ".cmd" };
+    assert.deepEqual(vendorCommand("pi", copiedEnv), [command, []]);
+    assert.deepEqual(vendorCommand("pi", { ...copiedEnv, PathExt: ".exe" }), ["pi-acp", []]);
     await writeFile(
       join(root, "fixture.cjs"),
       `

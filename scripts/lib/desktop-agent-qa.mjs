@@ -61,14 +61,20 @@ export function desktopApp(id, name, env = process.env, home = homedir()) {
   return app;
 }
 
+// A plain copy of process.env loses Windows' case-insensitive key lookup.
+export function qaEnvKey(env, key) {
+  if (process.platform !== "win32") return key;
+  return Object.keys(env).find((name) => name.toUpperCase() === key) ?? key;
+}
+
 // A quoted bare command in cmd.exe can expand %~dp0 to the temporary project
 // directory, breaking npm shims that load scripts relative to their own path.
 function cliEntry(command, env) {
   if (process.platform !== "win32" || basename(command) !== command) return command;
-  const path = env.PATH ?? env.Path ?? "";
+  const path = env[qaEnvKey(env, "PATH")] ?? "";
   const extensions = extname(command)
     ? [""]
-    : (env.PATHEXT || ".COM;.EXE;.BAT;.CMD")
+    : (env[qaEnvKey(env, "PATHEXT")] || ".COM;.EXE;.BAT;.CMD")
         .split(delimiter)
         .filter((ext) => /^\.(exe|com|bat|cmd)$/i.test(ext));
   for (const raw of path.split(delimiter)) {

@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { closeQaAgent, vendorCommand } from "./lib/desktop-agent-qa.mjs";
+import { closeQaAgent, qaEnvKey, vendorCommand } from "./lib/desktop-agent-qa.mjs";
 
 const allowed = ["cline", "hermes", "omp", "kimi-code", "pi"];
 if (process.argv.includes("--help")) {
@@ -304,10 +304,7 @@ try {
           // A spread of process.env is case-sensitive even on Windows. Keep
           // the original Path key and don't prepend "." for a bare pi-acp.
           if (isAbsolute(command)) {
-            const key =
-              process.platform === "win32"
-                ? (Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "Path")
-                : "PATH";
+            const key = qaEnvKey(env, "PATH");
             env[key] = [dirname(command), env[key]].filter(Boolean).join(delimiter);
           }
           await writeFile(
