@@ -380,7 +380,6 @@ export async function verifyExperience(page, pass, screenshot, png) {
           : {
               ...session,
               mode: "team",
-              collaborationView: "summary",
               roleIds: [role.id],
               status: "completed",
               messages: [
@@ -415,8 +414,8 @@ export async function verifyExperience(page, pass, screenshot, png) {
       ),
     });
   });
-  const summary = page.getByRole("region", { name: "协作摘要", exact: true });
-  await summary.getByText("设计复核", { exact: true }).waitFor();
+  await page.locator("#message-u").getByText("请复核设计", { exact: true }).waitFor();
+  await page.locator('.team-workflow[data-team-state="complete"]').waitFor();
   assert.equal(await page.getByText("历史复核保留", { exact: false }).count(), 0);
   assert.equal(await page.locator(".workflow-review").count(), 0);
   assert.equal(
@@ -426,5 +425,5 @@ export async function verifyExperience(page, pass, screenshot, png) {
     "qa-snapshot",
   );
   await page.screenshot({ path: resolve(screenshot, "17-workflow-without-evidence-banner.png") });
-  pass("协作摘要显示任务标题，未展示历史复核证据，既存复核快照数据保留");
+  pass("协作会话显示原始请求和完成状态，既存复核快照数据保留");
 }

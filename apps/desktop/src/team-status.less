@@ -1,108 +1,106 @@
 .team-workflow {
+  --team-state-color: var(--muted);
+
+  &[data-team-state="waiting"] {
+    --team-state-color: var(--warning);
+  }
+  &[data-team-state="error"] {
+    --team-state-color: var(--danger);
+  }
+  &[data-team-state="complete"] {
+    --team-state-color: var(--diff-added-text);
+  }
+}
+.team-progress-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-height: 38px;
+  padding: 3px 10px;
 }
 .team-progress-summary {
-  flex: 1 1 max-content;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-.team-progress-summary > * {
-  white-space: nowrap;
-}
-.team-progress-control {
-  width: 30px;
-  height: 30px;
-  border-radius: 7px;
-  color: var(--muted);
-  flex-shrink: 0;
-}
-.team-progress-control:hover {
-  background: var(--soft);
-  color: var(--text);
-}
-.team-live-status {
-  flex-basis: 100%;
-  max-height: min(20vh, 150px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  font-size: 12px;
-  line-height: 1.7;
-  color: var(--muted);
-  padding: 4px 0;
-  overflow-wrap: anywhere;
-}
-
-.team-attention {
-  flex-basis: 100%;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
-  font-size: 12px;
-
-  ul {
-    list-style: none;
-    margin: 4px 0 0;
-    padding: 0;
-    max-height: min(22vh, 144px);
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-  li {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 4px 0;
-  }
-  li + li {
-    border-top: 1px solid var(--border);
-  }
-  li > span {
-    display: grid;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  small {
-    color: var(--muted);
-  }
-}
-
-.team-preparation {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
-  padding: 18px 20px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  margin: 16px 0;
-  color: var(--muted);
-  background: var(--surface);
+  gap: 6px;
+  flex: 1 1 10rem;
+  min-width: 0;
 }
-.team-preparation strong {
-  font-size: 13px;
-  color: var(--text);
+.team-progress-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--team-state-color);
 }
-.team-preparation p {
-  margin: 6px 0;
+.team-progress-copy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  min-width: 0;
+}
+.team-progress-heading,
+.team-progress-meta,
+.team-progress-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 6px;
   font-size: 12px;
-  line-height: 1.7;
+  line-height: 16px;
 }
-.team-preparation small {
-  font-size: 11px;
+.team-progress-heading {
+  overflow-wrap: anywhere;
+
+  strong {
+    font-weight: 600;
+    color: var(--text);
+  }
 }
-.team-preparation time {
-  margin-left: auto;
-  white-space: nowrap;
-  font-size: 11px;
+.team-progress-state {
+  color: var(--team-state-color);
 }
-.team-preparation > svg {
-  flex-shrink: 0;
-  margin-top: 2px;
+.team-progress-meta {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.team-progress-track {
+  display: flex;
+  flex: none;
+  width: 28px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--border);
+  overflow: hidden;
+
+  > span {
+    border-radius: inherit;
+    background: var(--team-state-color);
+  }
+}
+.team-progress-actions {
+  --control-height: 28px;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+  gap: 2px 4px;
+
+  .text-button {
+    min-height: var(--control-height);
+    padding: 0 6px;
+    white-space: nowrap;
+
+    &:hover {
+      background: var(--hover);
+    }
+  }
+  .team-progress-control {
+    flex: none;
+    width: var(--control-height);
+    height: var(--control-height);
+  }
 }
 .collaboration-target {
   display: flex;
@@ -119,9 +117,6 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
-}
-.collaboration-summary {
-  padding: 12px 0;
 }
 .collaboration-delivery {
   display: flex;
@@ -144,23 +139,6 @@
   p {
     line-height: 1.65;
     overflow-wrap: anywhere;
-  }
-}
-.collaboration-summary-item {
-  padding: 18px 0;
-  border-bottom: 1px solid var(--border);
-  > div {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  p {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    color: var(--text-secondary);
-    line-height: 1.7;
-    margin: 10px 0;
   }
 }
 .collaboration-recovery-form {

@@ -86,12 +86,6 @@ export function focusCollaborationMessage(
   const message = session.messages.find((item) => item.id === messageId);
   if (!message)
     throw Error(t("原执行记录暂不可用", "The original execution record is unavailable"));
-  if (session.collaborationView === "summary")
-    hub.update({
-      sessions: hub.sessions.map((item) =>
-        item === session ? { ...item, collaborationView: "full" } : item,
-      ),
-    });
   revealHistoryMessage(
     sessionId,
     messageId,
@@ -288,17 +282,17 @@ export async function navigateCollaboration(hub: Hub, args: CollaborationAction)
   throw Error(t("当前任务不支持该操作", "This action is unavailable for the current task"));
 }
 
-export function openTeamConsole(hub: Hub) {
+export function openTeamConsole(hub: Hub, sessionId = hub.activeSession) {
   const plugin = hub.plugins.find((p) => p.id === "lumo.team-console" && p.enabled);
   if (!plugin) {
-    hub.notify("请先在插件管理中启用团队执行台");
+    hub.notify(t("请先在插件管理中启用团队执行台", "Enable Team Console in Plugins first"));
     return;
   }
   const dock = useToolDock.getState();
   dock.open(
     "plugin",
-    { pluginId: plugin.id, title: "团队执行台", sessionId: hub.activeSession },
-    dock.tabs.find((t) => t.pluginId === plugin.id && t.sessionId === hub.activeSession)?.id,
+    { pluginId: plugin.id, title: t("团队执行台", "Team Console"), sessionId },
+    dock.tabs.find((tab) => tab.pluginId === plugin.id && tab.sessionId === sessionId)?.id,
   );
   hub.update({ tool: "files", pluginId: plugin.id, pluginSurface: "tool" });
 }

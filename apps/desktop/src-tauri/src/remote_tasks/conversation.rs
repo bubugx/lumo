@@ -358,7 +358,12 @@ pub(super) fn read(
     let metadata = metadata(&db, caller, &session)?;
     hydrate(&db, &mut session)?;
     let mut remaining = 300_000;
-    let messages = session["messages"].as_array().ok_or("会话历史不可用")?;
+    let messages: Vec<_> = session["messages"]
+        .as_array()
+        .ok_or("会话历史不可用")?
+        .iter()
+        .filter(|message| message["removedFromConversation"] != true)
+        .collect();
     let end = args["before"]
         .as_u64()
         .map(|n| n as usize)
@@ -445,30 +450,66 @@ pub(crate) fn hydrate(db: &Connection, session: &mut Value) -> Result<(), String
             messages.insert(index, assistant);
         }
     }
-    // The native schedulers persist every actual turn with its original
-    // message ID. Recover its visible result even with no renderer attached.
-    let mut query=db.prepare("SELECT data FROM host_events WHERE session_id=?1 AND kind IN ('team.turn','execution.turn') ORDER BY sequence").map_err(|e|e.to_string())?;
+    // Read turns in their original order and only let the newest retry
+    // replace a reply already present in the saved conversation.
+    let mut query = db.prepare(
+        "SELECT data, LAST_VALUE(json_extract(data,'$.message.runId')) OVER (
+            PARTITION BY json_extract(data,'$.message.id') ORDER BY sequence
+            ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+        ) FROM host_events WHERE session_id=?1 AND kind IN ('team.turn','execution.turn')
+        ORDER BY sequence",
+    ).map_err(|e| e.to_string())?;
     let rows = query
-        .query_map([&id], |row| row.get::<_, String>(0))
+        .query_map([&id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })
         .map_err(|e| e.to_string())?;
     for row in rows {
-        let data: Value =
-            serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let message = data["message"].clone();
+        let (raw, latest_run) = row.map_err(|e| e.to_string())?;
+        let mut data: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let message = data["message"].take();
         let Some(message_id) = message["id"].as_str() else {
             continue;
         };
-        if known.contains(message_id) {
-            continue;
-        }
         let Some(run) = message["runId"].as_str() else {
             continue;
         };
-        if let Some(result) = HostStore::execution_observation_in(db, run, true)? {
-            if let Some(reply) = projected_reply(message, result) {
-                known.insert(reply["id"].as_str().unwrap_or_default().to_owned());
-                insert_by_time(messages, reply);
+        let retry = message["teamRunId"].is_string()
+            && message["retryOf"].is_string()
+            && latest_run.as_deref() == Some(run);
+        let previous = if known.contains(message_id) {
+            if !retry {
+                continue;
             }
+            let Some(index) = messages.iter().position(|old| {
+                old["id"] == message_id
+                    && old["runId"] != run
+                    && old["teamRunId"] == message["teamRunId"]
+                    && old["teamTaskId"] == message["teamTaskId"]
+            }) else {
+                continue;
+            };
+            Some(index)
+        } else {
+            None
+        };
+        let reply = match HostStore::execution_observation_in(db, run, true)? {
+            Some(result) => projected_reply(message.clone(), result),
+            None if retry => Some(message.clone()),
+            None => None,
+        };
+        let Some(reply) = reply else { continue };
+        if let Some(index) = previous {
+            let prior_run = messages[index]["runId"].as_str().map(str::to_owned);
+            let last = messages
+                .iter()
+                .rposition(|old| prior_run.as_deref().is_some_and(|run| old["runId"] == run))
+                .unwrap_or(index);
+            messages[last] = reply;
+            messages.retain(|old| !prior_run.as_deref().is_some_and(|run| old["runId"] == run));
+        } else {
+            known.insert(message_id.to_owned());
+            insert_by_time(messages, reply);
         }
     }
     Ok(())

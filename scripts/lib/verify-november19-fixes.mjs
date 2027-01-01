@@ -101,6 +101,57 @@ export async function verifyRoleDirectory(page, output) {
     await trigger.click();
     await modeButton(name).click();
   };
+  const finishTeamTask = async (phase, tasks = [], error) => {
+    const started = await page.waitForFunction((phase) => {
+      const session = window.__qa.hub.getState().sessions[0];
+      const run = session.teamRun;
+      return (
+        run &&
+        session.messages.find(
+          (message) =>
+            message.teamRunId === run?.id &&
+            message.status === "thinking" &&
+            run.tasks.some((task) => task.id === message.teamTaskId && task.phase === phase) &&
+            window.__calls.some(
+              ({ command, args }) =>
+                command === "run_agent" && args.request.runId === message.runId,
+            ),
+        )?.runId
+      );
+    }, phase);
+    await page.evaluate(
+      ({ runId, phase, tasks, error }) => {
+        const { id: sessionId } = window.__qa.hub.getState().sessions[0];
+        if (error) {
+          window.__qa.event({ sessionId, runId, kind: "done", data: { status: "error", error } });
+          return;
+        }
+        const control = { state: phase === "review" ? "complete" : "continue", tasks };
+        window.__qa.event({
+          sessionId,
+          runId,
+          kind: "text",
+          data: {
+            id: "answer",
+            text: `执行完成\n<lumo-team>${JSON.stringify(control)}</lumo-team>`,
+          },
+        });
+        window.__qa.event({ sessionId, runId, kind: "done", data: { status: "completed" } });
+      },
+      { runId: await started.jsonValue(), phase, tasks, error },
+    );
+    return started.jsonValue();
+  };
+  const plannedTasks = (count) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `check-${index}`,
+      title: `核对交付证据 ${index}`,
+      instruction: "读取并核对指定证据",
+      roleId: index === 0 ? "catalog-12" : "catalog-34",
+      access: "read",
+      paths: [],
+      dependsOn: index === 0 ? [] : [`check-${index - 1}`],
+    }));
   await trigger.getByText("普通对话", { exact: true }).waitFor();
   assert.equal(
     await composer.locator(".composer-bottom").getByRole("button", { name: /角色/ }).count(),
@@ -123,18 +174,30 @@ export async function verifyRoleDirectory(page, output) {
       return {
         background: field.backgroundColor,
         border: field.borderColor,
+        inputBackground: control.backgroundColor,
+        inputBorder: control.borderWidth,
         outlines: [field.outlineStyle, control.outlineStyle],
         shadows: [field.boxShadow, control.boxShadow],
       };
     });
-  await automatic.focus();
-  const restingSearch = await searchAppearance();
-  await search.focus();
-  const focusedSearch = await searchAppearance();
-  assert.notEqual(focusedSearch.background, restingSearch.background);
-  assert.equal(focusedSearch.border, restingSearch.border);
-  assert.deepEqual(focusedSearch.outlines, ["none", "none"]);
-  assert.deepEqual(focusedSearch.shadows, ["none", "none"]);
+  const verifySearchSurface = async () => {
+    await directory.getByRole("button", { name: "返回会话模式", exact: true }).focus();
+    await page.mouse.move(0, 0);
+    const resting = await searchAppearance();
+    await search.hover();
+    const hovered = await searchAppearance();
+    await page.mouse.move(0, 0);
+    await search.focus();
+    const focused = await searchAppearance();
+    assert.notEqual(focused.background, resting.background);
+    assert.equal(focused.background, hovered.background);
+    assert.equal(focused.border, resting.border);
+    assert.equal(focused.inputBackground, "rgba(0, 0, 0, 0)");
+    assert.equal(focused.inputBorder, "0px");
+    assert.deepEqual(focused.outlines, ["none", "none"]);
+    assert.deepEqual(focused.shadows, ["none", "none"]);
+  };
+  await verifySearchSurface();
   await search.fill("不匹配任何角色");
   await directory.getByText("未找到匹配的角色", { exact: true }).waitFor();
   await search.fill("协作角色 12");
@@ -151,7 +214,7 @@ export async function verifyRoleDirectory(page, output) {
     Math.max(...alignment) - Math.min(...alignment) <= 4,
     "role selection, avatar and name align at the top",
   );
-  await page.screenshot({ path: resolve(output, "role-directory-search.png") });
+  await directory.screenshot({ path: resolve(output, "role-directory-search.png") });
   await more.click();
   const menu = page.getByRole("menu");
   for (const name of ["给此角色派活", "工作记录与资料", "编辑角色"])
@@ -164,7 +227,7 @@ export async function verifyRoleDirectory(page, output) {
   assert.equal(await automatic.count(), 0);
   await search.fill("协作角色 34");
   await directory.getByRole("checkbox", { name: "选择角色 协作角色 34" }).check();
-  await directory.getByRole("button", { name: "使用 2 个角色", exact: true }).click();
+  await directory.getByRole("button", { name: "从 2 个角色中分工", exact: true }).click();
   await directory.waitFor({ state: "hidden" });
   await trigger.getByText("2 个角色", { exact: true }).waitFor();
   assert.equal(await trigger.getAttribute("data-mode"), "team");
@@ -178,16 +241,20 @@ export async function verifyRoleDirectory(page, output) {
   assert.equal(await input.locator('[data-type="mention"]').count(), 0);
   assert.equal(await send.isDisabled(), true);
   await input.fill("请让所选角色一起完成任务");
-  await page.evaluate(() => (window.__autoComplete = true));
+  await page.evaluate(() => (window.__autoComplete = false));
   await send.click();
+  const fiveTasks = plannedTasks(5);
+  await finishTeamTask("plan", fiveTasks);
+  for (let index = 0; index < fiveTasks.length; index++) await finishTeamTask("work");
+  await finishTeamTask("review");
   await page.waitForFunction(
     () => window.__qa.hub.getState().sessions[0].teamRun?.status === "complete",
   );
   const run = await page.evaluate(() => window.__qa.hub.getState().sessions[0].teamRun);
-  assert.equal(run.directed, true);
+  assert.equal(run.directed, false);
   assert.deepEqual(
-    run.tasks.map((task) => task.roleId),
-    ["catalog-12", "catalog-34"],
+    run.tasks.filter(({ phase }) => phase === "work").map(({ roleId }) => roleId),
+    fiveTasks.map(({ roleId }) => roleId),
   );
   assert.equal(await input.locator('[data-type="mention"]').count(), 0);
   await trigger.getByText("角色模式", { exact: true }).waitFor();
@@ -225,16 +292,132 @@ export async function verifyRoleDirectory(page, output) {
   await page.keyboard.insertText("优先 ");
   const before = run.id;
   await send.click();
+  await finishTeamTask("plan", plannedTasks(1));
+  await finishTeamTask("work");
+  await finishTeamTask("review");
   await page.waitForFunction((previous) => {
     const current = window.__qa.hub.getState().sessions[0].teamRun;
     return current?.id !== previous && current?.status === "complete";
   }, before);
   const queuedRun = await page.evaluate(() => window.__qa.hub.getState().sessions[0].teamRun);
-  assert.equal(queuedRun.directed, true);
+  assert.equal(queuedRun.directed, false);
   assert.deepEqual(
-    queuedRun.tasks.map(({ roleId }) => roleId),
-    ["catalog-12", "catalog-34"],
+    queuedRun.tasks.filter(({ phase }) => phase === "work").map(({ roleId }) => roleId),
+    ["catalog-12"],
   );
+  assert.deepEqual(queuedRun.availableRoleIds, ["catalog-12", "catalog-34"]);
+
+  const fourRoles = [12, 22, 34, 45];
+  await chooseMode("角色模式");
+  for (const index of fourRoles) {
+    await search.fill(`协作角色 ${index}`);
+    await directory.getByRole("checkbox", { name: `选择角色 协作角色 ${index}` }).check();
+  }
+  await directory.getByRole("button", { name: "从 4 个角色中分工", exact: true }).click();
+  await directory.waitFor({ state: "hidden" });
+  const fourRoleLabel = trigger.getByText("4 个角色", { exact: true });
+  await fourRoleLabel.waitFor();
+  await input.fill("让四个角色协作检查项目");
+  await send.click();
+  await page.waitForFunction((indices) => {
+    const session = window.__qa.hub.getState().sessions[0];
+    const run = session.teamRun;
+    const draft = localStorage.getItem(`lumo.composer.draft.v1:chat:${session.id}`);
+    return (
+      run?.status === "active" &&
+      run.tasks.length === 1 &&
+      run.tasks[0].phase === "plan" &&
+      indices.every((index) => run.availableRoleIds.includes(`catalog-${index}`)) &&
+      session.messages.some((message) => message.teamRunId === run.id && message.runId) &&
+      !JSON.parse(draft || "{}").roleSelection
+    );
+  }, fourRoles);
+  const progress = page.locator(".team-progress-bar");
+  await progress.getByText("尚未派工", { exact: true }).waitFor();
+  await finishTeamTask("plan", plannedTasks(1));
+  await progress.getByText("已完成 0 / 1 项任务", { exact: true }).waitFor();
+  await progress.getByText("1 项执行中", { exact: true }).waitFor();
+  await fourRoleLabel.waitFor();
+  assert.equal(await avatars.count(), 2);
+  const [front, back] = await Promise.all([
+    avatars.nth(0).boundingBox(),
+    avatars.nth(1).boundingBox(),
+  ]);
+  assert(back.x > front.x && back.x < front.x + front.width);
+  assert.equal(await input.locator('[data-type="mention"]').count(), 0);
+  await chooseMode("角色模式");
+  await directory.getByText("本轮已选 4 个角色 · 1 个已参与", { exact: true }).waitFor();
+  for (const index of fourRoles) {
+    await search.fill(`协作角色 ${index}`);
+    const checkbox = directory.getByRole("checkbox", { name: `选择角色 协作角色 ${index}` });
+    assert.equal(await checkbox.isChecked(), true);
+    assert.equal(await checkbox.isDisabled(), true);
+  }
+  await page.keyboard.press("Escape");
+  await directory.waitFor({ state: "hidden" });
+  const attemptsBeforeRetry = () =>
+    page.evaluate(() => {
+      const session = window.__qa.hub.getState().sessions[0];
+      return {
+        users: session.messages.filter(({ role }) => role === "user").map(({ id }) => id),
+        plan: session.teamRun.tasks.find(({ phase }) => phase === "plan"),
+      };
+    });
+  const beforeRetry = await attemptsBeforeRetry();
+  const failure = "DevEco Code 在建立 ACP 连接时超时，任务尚未发送。请在会话中重试。";
+  const failedRun = await finishTeamTask("work", [], failure);
+  const failedReply = page.locator("article.message.assistant").filter({ hasText: failure });
+  const failedReplyId = await failedReply.getAttribute("data-message-id");
+  const reply = page.locator(`article.message.assistant[data-message-id="${failedReplyId}"]`);
+  const messageIds = () =>
+    page.evaluate(() => window.__qa.hub.getState().sessions[0].messages.map(({ id }) => id));
+  const originalIds = await messageIds();
+  const retry = reply.getByRole("button", { name: "重试", exact: true });
+  await retry.click();
+  await fourRoleLabel.waitFor();
+  assert.equal(await avatars.count(), 2);
+  await progress.getByText("1 项执行中", { exact: true }).waitFor();
+  await reply.getByText("正在工作", { exact: true }).waitFor();
+  assert.deepEqual(await messageIds(), originalIds, "Retry must reuse the failed reply's slot");
+  assert.equal(await retry.count(), 0, "A running attempt cannot be retried again");
+  const secondFailure = "第二次尝试连接失败，请重试。";
+  const secondRun = await finishTeamTask("work", [], secondFailure);
+  assert.notEqual(secondRun, failedRun);
+  await reply.getByText(secondFailure, { exact: true }).waitFor();
+  await retry.click();
+  await reply.getByText("正在工作", { exact: true }).waitFor();
+  assert.deepEqual(await messageIds(), originalIds);
+
+  const planReply = page.locator(
+    `article.message.assistant[data-message-id="${beforeRetry.plan.messageId}"]`,
+  );
+  await planReply.getByRole("button", { name: "消息操作", exact: true }).click();
+  await page.getByRole("menuitem", { name: "移除这条消息", exact: true }).click();
+  const removal = page.getByRole("dialog", { name: "移除消息", exact: true });
+  await removal.getByRole("button", { name: "移除消息", exact: true }).click();
+  await planReply.waitFor({ state: "detached" });
+  await progress.getByText("1 项执行中", { exact: true }).waitFor();
+  assert.equal(
+    await page.evaluate((id) => {
+      const session = window.__qa.hub.getState().sessions[0];
+      return session.messages.find((message) => message.id === id)?.removedFromConversation;
+    }, beforeRetry.plan.messageId),
+    true,
+  );
+  assert.notEqual(await finishTeamTask("work"), secondRun);
+  await reply.getByText("执行完成", { exact: true }).waitFor();
+  await finishTeamTask("review");
+  await page.waitForFunction(
+    () => window.__qa.hub.getState().sessions[0].teamRun?.status === "complete",
+  );
+  await trigger.getByText("角色模式", { exact: true }).waitFor();
+  await progress.getByText("已完成 1 / 1 项任务", { exact: true }).waitFor();
+  assert.deepEqual(
+    await attemptsBeforeRetry(),
+    beforeRetry,
+    "Retry must reuse the plan and request",
+  );
+  await page.evaluate(() => (window.__autoComplete = true));
 
   await chooseMode("角色模式");
   await directory.getByRole("button", { name: "新建角色", exact: true }).click();
@@ -293,6 +476,10 @@ export async function verifyRoleDirectory(page, output) {
   await directory.waitFor();
   const menuBounds = await directory.boundingBox();
   assert(menuBounds.x >= 0 && menuBounds.x + menuBounds.width <= 540);
+  await verifySearchSurface();
+  await search.fill("协作角色 12");
+  assert.equal(await directory.locator(".role-directory-row").count(), 1);
+  await directory.screenshot({ path: resolve(output, "role-directory-search-dark.png") });
   await page.screenshot({ path: resolve(output, "role-directory-narrow.png") });
   await page.keyboard.press("Escape");
   assert.deepEqual(await page.evaluate(() => window.__qa.hub.getState().sessions[0].roleIds), []);
@@ -338,7 +525,9 @@ export async function verifyRoleDirectory(page, output) {
     ),
     ["catalog-12"],
   );
-  await page.getByText(/按指定角色执行/).waitFor();
+  const roleHeading = page.locator("article.message.assistant .message-heading").last();
+  await roleHeading.getByText("协作角色 12", { exact: true }).waitFor();
+  assert.doesNotMatch(await roleHeading.innerText(), /按指定角色执行/);
   assert.match(await trigger.innerText(), /协作角色 12/);
   await input.fill("请继续核对项目交付");
   await send.click();
@@ -466,8 +655,8 @@ export async function verifyRoleDirectory(page, output) {
   const openRolePicker = async () => {
     await page
       .getByRole("banner")
-      .getByRole("button", { name: "新建会话选项", exact: true })
-      .click();
+      .getByRole("button", { name: "新建会话", exact: true })
+      .click({ button: "right" });
     await page.getByRole("menuitem", { name: "单角色", exact: true }).click();
     const picker = page.getByRole("dialog", { name: "单角色会话", exact: true });
     await picker.getByRole("combobox", { name: "选择角色", exact: true }).click();

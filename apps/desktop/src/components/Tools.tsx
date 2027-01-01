@@ -37,6 +37,7 @@ import {
 import { desktop, errorText } from "../lib/bridge";
 import { useHub, currentDirectory } from "../lib/store";
 import {
+  teamChatKeyFromToolContext,
   toolPanelView,
   toolTabTitle,
   useToolDock,
@@ -87,6 +88,12 @@ function BrowserTabIcon({ urls }: { urls?: string[] }) {
 }
 
 function syncToolTab(tab?: ToolTab) {
+  const dock = useToolDock.getState();
+  const context = tab?.sessionId ?? dock.context;
+  if (teamChatKeyFromToolContext(context)) {
+    dock.setTeamPanelOpen(context, !!tab);
+    return;
+  }
   useHub.getState().update({
     tool: tab ? toolPanelView(tab.kind) : null,
     pluginId: tab?.pluginId || "",
@@ -119,18 +126,11 @@ function closeToolTab(tab?: ToolTab) {
 
 export function openTeamFilePreview(sessionId: string, file: TeamFileSource) {
   const dock = useToolDock.getState();
+  if (dock.context !== sessionId) return;
   const viewer = dock.tabs.find((tab) => tab.sessionId === sessionId && tab.teamFile);
-  const tool = useHub.getState().tool;
-  const teamFileOpenedDock = !tool || (viewer?.id === dock.activeId && viewer.teamFileOpenedDock);
+  const teamFileOpenedDock =
+    !dock.openTeamPanels[sessionId] || (viewer?.id === dock.activeId && viewer.teamFileOpenedDock);
   syncToolTab(dock.open("files", { sessionId, teamFile: file, teamFileOpenedDock }, viewer?.id));
-}
-
-export function clearTeamFilePreview(sessionId: string) {
-  const dock = useToolDock.getState();
-  const viewer = dock.tabs.find((tab) => tab.sessionId === sessionId && tab.teamFile);
-  if (!viewer) return;
-  dock.close(viewer.id);
-  if (dock.activeId === viewer.id) syncToolTab(undefined);
 }
 
 export function closeActiveTool(sessionId: string) {
@@ -139,7 +139,6 @@ export function closeActiveTool(sessionId: string) {
 }
 
 export function ToolPanel({
-  activeTab,
   sessionId: requestedSessionId,
   visible: panelVisible = true,
   floating = false,
@@ -151,7 +150,6 @@ export function ToolPanel({
 }: {
   sessionId?: string;
   visible?: boolean;
-  activeTab: "changes" | "terminal" | "browser" | "files" | "activity";
   floating?: boolean;
   dockWidth: number;
   viewportHeight: number;
@@ -165,23 +163,26 @@ export function ToolPanel({
     localSessionId = useHub((s) => s.activeSession),
     workspace = useHub((s) => s.activeWorkspace);
   const sessionId = requestedSessionId ?? localSessionId;
+  const teamChat = !!teamChatKeyFromToolContext(sessionId);
   const remote = computerReference(sessionId);
   const pluginId = useHub((s) => s.pluginId),
     pluginSurface = useHub((s) => s.pluginSurface),
     plugins = useHub((s) => s.plugins);
-  const { tabs: allTabs, activeId } = useToolDock();
+  const { tabs: allTabs, activeId, openTeamPanels } = useToolDock();
   const tabs = allTabs.filter((tab) => tab.sessionId === sessionId);
   const terminals = useTerminals((s) => s.items);
   useLayoutEffect(() => {
     const dock = useToolDock.getState();
     if (dock.context === sessionId) return;
     dock.activateContext(sessionId);
+    if (teamChat) return;
     let active = useToolDock
       .getState()
       .tabs.find((tab) => tab.id === useToolDock.getState().activeId);
     const hub = useHub.getState();
     if (!active) {
       const requested =
+        hub.tool &&
         hub.pluginSurface === "tool" &&
         hub.plugins.find((p) => p.id === hub.pluginId && p.enabled && pluginContributions(p)?.tool);
       active = requested
@@ -199,6 +200,10 @@ export function ToolPanel({
         pluginSurface: active.kind === "plugin" ? "tool" : "",
       });
   }, [sessionId]);
+  useLayoutEffect(() => {
+    if (teamChat && openTeamPanels[sessionId] && !tabs.length)
+      useToolDock.getState().open("browser", { sessionId });
+  }, [sessionId, teamChat, openTeamPanels, tabs.length]);
   const mirrors = mirrorTabs(tabs, sessionId, activeId, terminals);
   const surfaceSize = useMemo(() => {
     const style = getComputedStyle(document.documentElement);
@@ -216,12 +221,13 @@ export function ToolPanel({
   const request = useToolRequest(),
     files = useFileRequest();
   const pluginTools = plugins.filter(
-    (p) => !remote && p.enabled && pluginContributions(p)?.tool && p.manifest.panel,
+    (p) => p.enabled && pluginContributions(p)?.tool && p.manifest.panel,
   );
   useEffect(() => {
-    let live = true;
     setCwd("");
     setDirectoryReady(false);
+    if (teamChat) return;
+    let live = true;
     void (
       remote
         ? computerRequest<string>(remote.deviceId, "desktop_workspace", {
@@ -249,7 +255,7 @@ export function ToolPanel({
     return () => {
       live = false;
     };
-  }, [sessionId, workspace]);
+  }, [sessionId, teamChat, workspace]);
   const add = (kind: ToolKind, extra: Partial<ToolTab> = {}) => {
     const tab = useToolDock.getState().open(kind, { cwd, sessionId, ...extra });
     syncToolTab(tab);
@@ -279,7 +285,7 @@ export function ToolPanel({
     if (tab) syncToolTab(tab);
   };
   useEffect(() => {
-    if (!tool || useHub.getState().tool !== tool) return;
+    if (teamChat || !tool || useHub.getState().tool !== tool) return;
     const dock = useToolDock.getState(),
       kind = tool === "changes" ? "files" : tool;
     const selected = dock.tabs
@@ -290,7 +296,7 @@ export function ToolPanel({
       const prior = dock.tabs
         .filter((t) => t.sessionId === sessionId)
         .find((t) => t.kind === "plugin" && t.pluginId === pluginId);
-      const p = pluginTools.find((p) => p.id === pluginId);
+      const p = !remote && pluginTools.find((p) => p.id === pluginId);
       if (p)
         dock.open(
           "plugin",
@@ -311,7 +317,7 @@ export function ToolPanel({
     if (!prior && (kind === "files" || kind === "terminal") && !cwd) return;
     if (prior) dock.select(prior.id);
     else dock.open(kind, { cwd, sessionId });
-  }, [activeTab, tool, pluginId, pluginSurface, cwd, sessionId]);
+  }, [tool, pluginId, pluginSurface, cwd, sessionId]);
   useEffect(() => {
     if (
       !directoryReady ||
@@ -345,7 +351,7 @@ export function ToolPanel({
       .filter((t) => t.sessionId === sessionId)
       .find((t) => t.id === dock.activeId);
     const kind = tool === "terminal" ? "terminal" : tool === "activity" ? "activity" : null;
-    if (!request.revision || request.sessionId !== sessionId || !kind) return;
+    if (teamChat || !request.revision || request.sessionId !== sessionId || !kind) return;
     if (selected?.kind === kind && !selected.shell && selected.sessionId === sessionId) return;
     if (request.revision) {
       const history = dock.tabs
@@ -379,7 +385,7 @@ export function ToolPanel({
     <section className="browser-tools" aria-label={translate("工具", "Tool History")}>
       <h3>{translate("工具", "Tool History")}</h3>
       <div className="browser-tool-grid">
-        {quickTools
+        {(teamChatKeyFromToolContext(tab.sessionId) ? [] : quickTools)
           .filter((t) => t.kind !== "browser")
           .map(({ kind, label, icon: Icon }) => (
             <UiButton
@@ -403,25 +409,27 @@ export function ToolPanel({
               <span>{label}</span>
             </UiButton>
           ))}
-        {pluginTools.map((p) => (
-          <UiButton
-            key={p.id}
-            onClick={() =>
-              launch(tab.id, "plugin", {
-                pluginId: p.id,
-                title: pluginContributions(p)!.tool!.label,
-              })
-            }
-          >
-            <PluginIcon plugin={p} size={19} />
-            <span>
-              {
-                officialPluginMetadata(locale, p.id, { name: pluginContributions(p)!.tool!.label })
-                  .name
+        {!computerReference(tab.sessionId) &&
+          pluginTools.map((p) => (
+            <UiButton
+              key={p.id}
+              onClick={() =>
+                launch(tab.id, "plugin", {
+                  pluginId: p.id,
+                  title: pluginContributions(p)!.tool!.label,
+                })
               }
-            </span>
-          </UiButton>
-        ))}
+            >
+              <PluginIcon plugin={p} size={19} />
+              <span>
+                {
+                  officialPluginMetadata(locale, p.id, {
+                    name: pluginContributions(p)!.tool!.label,
+                  }).name
+                }
+              </span>
+            </UiButton>
+          ))}
       </div>
     </section>
   );
@@ -611,12 +619,17 @@ export function ToolPanel({
                         mirror={mirrored}
                         surfaceSize={surfaceSize}
                         mirrorViewport={mirrorViewport}
-                        startTools={launcher(tab)}
+                        startTools={
+                          teamChatKeyFromToolContext(tab.sessionId) && !pluginTools.length
+                            ? undefined
+                            : launcher(tab)
+                        }
                       />
                     ) : tab.kind === "plugin" ? (
                       plugin && (
                         <PluginHost
                           plugin={plugin}
+                          sessionId={tab.sessionId}
                           visible={visible}
                           mirrored={mirrored}
                           mirrorViewport={mirrorViewport}

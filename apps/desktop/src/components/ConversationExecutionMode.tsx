@@ -3,6 +3,7 @@ import { Button } from "@lumo/ui";
 import { Check, ChevronDown, MessageCircle, UsersRound } from "lucide-react";
 import { t } from "../lib/i18n";
 import type { Role, Session } from "../lib/types";
+import { conversationTeamRun } from "../lib/team-governance";
 import { Avatar } from "./Avatar";
 import { RoleDirectoryPanel } from "./ComposerControls";
 import { Popover } from "./Popover";
@@ -40,7 +41,20 @@ export function ConversationExecutionMode({
     { id: "role", name: t("角色模式", "Role mode"), icon: UsersRound },
   ] as const;
   const current = mode === "single" ? modes[0] : modes[1];
-  const selected = mode === "single" ? [] : roleIds;
+  const draftRoleIds = mode === "single" ? [] : roleIds;
+  const run = conversationTeamRun(session);
+  const participantRoleIds = [
+    ...new Set(
+      run?.tasks.filter((task) => task.status !== "superseded").map((task) => task.roleId),
+    ),
+  ];
+  const activeRun = run?.status === "active" || run?.status === "waiting";
+  const runSelection = activeRun
+    ? session?.messages.find((message) => message.id === run.userMessageId)?.directRoleIds
+    : undefined;
+  const selectedRoleCount = runSelection && runSelection.length > 1 ? runSelection.length : 0;
+  const currentRoleIds = activeRun ? runSelection || participantRoleIds : [];
+  const selected = currentRoleIds.length ? currentRoleIds : draftRoleIds;
   const selectedRoles = selected.flatMap((id) => roles.find((role) => role.id === id) || []);
   const names = selectedRoles.map((role) => role.name);
   const label =
@@ -92,7 +106,10 @@ export function ConversationExecutionMode({
       >
         {directory ? (
           <RoleDirectoryPanel
-            roleIds={selected}
+            roleIds={draftRoleIds}
+            currentRoleIds={currentRoleIds}
+            participantCount={participantRoleIds.length}
+            selectedRoleCount={selectedRoleCount}
             session={session}
             workspaceId={workspaceId}
             projectName={projectName}

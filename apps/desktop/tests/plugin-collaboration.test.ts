@@ -11,7 +11,6 @@ function roleExecutionFixture() {
   const session = {
     id: "roles",
     mode: "team",
-    collaborationView: "summary",
     roleIds: ["builder"],
     messages: [
       {
@@ -119,7 +118,7 @@ test("a replaced request cannot focus its successor and returns never fall back 
     messageId: "current-reply",
     target: { approvalId: "question-b" },
   });
-  expect(hub.sessions[0].collaborationView).toBe("full");
+  expect(hub.sessions[0]).toBe(session);
   await expect(
     navigateCollaboration(hub as Hub, {
       action: "source-session",

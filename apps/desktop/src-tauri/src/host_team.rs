@@ -488,6 +488,19 @@ pub(crate) fn validate_spec(spec: &Spec) -> Result<(), String> {
     Ok(())
 }
 
+fn session_has_active_team(tx: &Transaction<'_>, session: &str) -> Result<bool, String> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM host_teams WHERE session_id=?1 AND (
+            json_array_length(document,'$.active')>0 OR (
+                json_extract(document,'$.spec.team.status')='active' AND
+                json_extract(document,'$.cleared')=0
+            )
+        ))",
+        [session],
+        |row| row.get(0),
+    ).map_err(database)
+}
+
 pub(crate) fn submit_on(tx: &Transaction<'_>, spec: Spec) -> Result<(Workflow, Vec<StoredEvent>), String> {
     validate_spec(&spec)?;
     let payload = serde_json::to_value(&spec).map_err(database)?;
@@ -498,8 +511,7 @@ pub(crate) fn submit_on(tx: &Transaction<'_>, spec: Spec) -> Result<(Workflow, V
     if !command(tx, &spec.team.id, &spec.session_id, "team.start", &payload)? {
         return Ok((read(tx, &spec.team.id)?, vec![]));
     }
-    let busy:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_teams WHERE session_id=?1 AND (json_array_length(document,'$.active')>0 OR (json_extract(document,'$.spec.team.status')='active' AND json_extract(document,'$.cleared')=0)))",[&spec.session_id],|r|r.get(0)).map_err(database)?;
-    if busy {
+    if session_has_active_team(tx, &spec.session_id)? {
         return Err("当前会话已有正在执行的团队任务".into());
     }
     let ordinary:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND kind='agent.run' AND status IN ('accepted','running'))",[&spec.session_id],|r|r.get(0)).map_err(database)?;
@@ -1031,7 +1043,10 @@ fn dispatch_with_pressure(store: &HostStore, id: &str, memory_pressure: bool) ->
         }
     }
     let mut message = member.message.clone();
-    let message_id = uuid::Uuid::new_v4().to_string();
+    let message_id = task
+        .message_id
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     message["id"] = json!(message_id);
     message["runId"] = json!(request.run_id);
     message["teamRunId"] = json!(id);
@@ -1041,6 +1056,9 @@ fn dispatch_with_pressure(store: &HostStore, id: &str, memory_pressure: bool) ->
     let accepted_at = now();
     message["time"] = json!(accepted_at);
     message["status"] = json!("thinking");
+    if task.message_id.is_some() {
+        message["retryOf"] = json!(value.spec.team.user_message_id);
+    }
     if value.collaboration.is_none() {
         let isolation = if message["roleExecution"]["workspaceIds"].as_array()
             .is_some_and(|ids| !ids.is_empty()) { "project" } else { "unknown" };
@@ -1184,7 +1202,72 @@ pub fn finish(
     store: &HostStore,
     id: &str,
     run: &str,
+    result: TurnResult,
+) -> Result<Vec<StoredEvent>, String> {
+    finish_turn(store, id, run, result, None)
+}
+
+pub(crate) fn finish_unstarted(
+    store: &HostStore,
+    id: &str,
+    run: &str,
+    error: &str,
+) -> Result<Vec<StoredEvent>, String> {
+    finish_turn(
+        store,
+        id,
+        run,
+        TurnResult {
+            status: "failed".into(),
+            text: error.into(),
+            thread: None,
+            goal: None,
+        },
+        Some(TurnFailure::Unstarted(error)),
+    )
+}
+
+pub(crate) fn deveco_startup_timed_out(store: &HostStore, run: &str) -> Result<bool, String> {
+    store.connection()?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM host_events WHERE command_id=?1 AND kind='agent.done' AND json_extract(data,'$.code')=?2)",
+        params![run, crate::engine::DEVECO_ACP_STARTUP_TIMEOUT],
+        |row| row.get(0),
+    ).map_err(database)
+}
+
+pub(crate) fn finish_deveco_startup_timeout(
+    store: &HostStore,
+    id: &str,
+    run: &str,
+    result: TurnResult,
+) -> Result<Vec<StoredEvent>, String> {
+    finish_turn(store, id, run, result, Some(TurnFailure::DevecoStartupTimeout))
+}
+
+pub(crate) fn finish_after_capture_failure(
+    store: &HostStore,
+    id: &str,
+    run: &str,
     mut result: TurnResult,
+    error: &str,
+) -> Result<Vec<StoredEvent>, String> {
+    result.status = "failed".into();
+    result.text.push_str(&format!("\n\n{error}"));
+    finish_turn(store, id, run, result, Some(TurnFailure::Capture(error)))
+}
+
+enum TurnFailure<'a> {
+    Unstarted(&'a str),
+    Capture(&'a str),
+    DevecoStartupTimeout,
+}
+
+fn finish_turn(
+    store: &HostStore,
+    id: &str,
+    run: &str,
+    mut result: TurnResult,
+    failure: Option<TurnFailure<'_>>,
 ) -> Result<Vec<StoredEvent>, String> {
     let mut db = store.connection()?;
     let tx = db
@@ -1195,6 +1278,12 @@ pub fn finish(
         return Ok(vec![]);
     };
     let attempt = v.active.remove(index);
+    let active = v.spec.team.status == "active" && !v.cleared;
+    let not_started = matches!(failure, Some(TurnFailure::Unstarted(_) | TurnFailure::DevecoStartupTimeout));
+    if !active && not_started {
+        result.status = "cancelled".into();
+        result.text.clear();
+    }
     // An executor receipt can survive a crash before capture commits. Never
     // reconstruct a missing snapshot from a working directory after restart.
     let missing_snapshot = result.status == "succeeded"
@@ -1208,7 +1297,11 @@ pub fn finish(
     }
     if let Some(target) = v.collaboration.as_mut().and_then(|c|c.attempts.iter_mut().find(|a|a.attempt_id==run)) {
         target.state="finished".into();
-        target.result_status=Some(result.status.clone());
+        target.result_status = Some(if not_started {
+            "not-started".into()
+        } else {
+            result.status.clone()
+        });
         target.finished_at=Some(now());
     }
     let task = v
@@ -1235,15 +1328,31 @@ pub fn finish(
         "cancelled"
     }
     .into();
-    let active = v.spec.team.status == "active" && !v.cleared;
-    let limited = active && !missing_snapshot && result.status == "failed"
+    let limited = active && !missing_snapshot && failure.is_none() && result.status == "failed"
         && attempt.revision == v.spec.team.revision
         && v.spec.members.iter().find(|member| member.id == task_copy.role_id)
             .map(|member| concurrency::rate_limited(&tx, run, member))
             .transpose()?.unwrap_or(false);
+    let retry_startup = active
+        && attempt.revision == v.spec.team.revision
+        && matches!(failure, Some(TurnFailure::DevecoStartupTimeout))
+        && v.progress.startup_retried.insert(task_copy.id.clone());
+    let failure = if missing_snapshot {
+        Some("缺少本次执行的成果快照。请核对保留的工作副本。")
+    } else if !active && not_started {
+        None
+    } else {
+        failure.map(|failure| match failure {
+            TurnFailure::Capture(error) | TurnFailure::Unstarted(error) => error,
+            TurnFailure::DevecoStartupTimeout => crate::engine::DEVECO_ACP_STARTUP_ERROR,
+        })
+    };
     if missing_snapshot && active {
         v.spec.team.status = "error".into();
         v.spec.team.detail = Some(format!("{}缺少成果快照，请先核对保留的工作副本。", task_copy.title));
+    } else if retry_startup {
+        task.status = "pending".into();
+        v.spec.team.detail = Some("DevEco Code 连接超时，正在重新启动此任务".into());
     } else if limited {
         // The executor may already have performed writes. Do not replay a
         // failed turn or cancel unrelated roles. An explicit resume is safe.
@@ -1258,10 +1367,10 @@ pub fn finish(
             "paused"
         }
         .into();
-        v.spec.team.detail = Some(format!(
-            "{}未完成，已暂停团队；请检查执行错误后继续。",
-            task_copy.title
-        ));
+        v.spec.team.detail = Some(match failure {
+            Some(error) => error.into(),
+            None => format!("{}未完成，已暂停团队；请检查执行错误后继续。", task_copy.title),
+        });
     }
     if checkpoint && !v.cleared {
         if attempt.revision != v.spec.team.revision {
@@ -1447,7 +1556,13 @@ pub fn finish(
         succeeded: success && !checkpoint,
     });
     sync_execution(&mut v);
-    let data = json!({"runId":run,"messageId":attempt.message_id,"status":if success{"completed"}else if result.status=="failed"{"error"}else{"cancelled"}});
+    let mut data = json!({"runId":run,"messageId":attempt.message_id,"status":if success{"completed"}else if result.status=="failed"{"error"}else{"cancelled"}});
+    if let Some(error) = failure {
+        data["error"] = json!(error);
+    }
+    if not_started {
+        data["notStarted"] = json!(true);
+    }
     let records = save(&tx, &mut v, Some(("team.finished", data)))?;
     tx.commit().map_err(database)?;
     Ok(records)
@@ -1526,6 +1641,10 @@ pub fn control(
             v.cleared = action == "clear";
         }
         "resume" => {
+            if v.spec.team.status == "active" {
+                tx.commit().map_err(database)?;
+                return Ok((v, vec![]));
+            }
             if v.governance
                 .as_ref()
                 .is_some_and(|g| g.interaction.is_some())
@@ -1534,6 +1653,9 @@ pub fn control(
             }
             if !v.active.is_empty() {
                 return Err("成员正在停止，请稍后继续".into());
+            }
+            if session_has_active_team(&tx, session)? {
+                return Err("当前会话已有正在执行的团队任务".into());
             }
             if v.spec.execution.as_ref().is_some_and(|e| e.kind == "loop")
                 && !v.spec.team.tasks.is_empty()
@@ -1589,8 +1711,10 @@ pub fn control(
                     }
                 }
                 if ["running", "error", "cancelled"].contains(&task.status.as_str()) {
+                    if task.status != "error" {
+                        task.message_id = None;
+                    }
                     task.status = "pending".into();
-                    task.message_id = None;
                 }
             }
         }

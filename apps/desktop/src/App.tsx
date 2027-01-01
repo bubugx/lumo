@@ -24,7 +24,6 @@ import { canControlDesktop, canKeepDesktop } from "@lumo/protocol/remote-types";
 import {
   ArrowLeft,
   ArrowRight,
-  ChevronDown,
   ChevronLeft,
   FolderOpen,
   Hash,
@@ -36,21 +35,12 @@ import {
   Search,
   Settings,
   Share2,
-  SquarePen,
 } from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ActivityFloat, useExecutionFloatVisibility } from "./components/ActivityFloat";
 import { SubagentsButton } from "./components/Subagents";
-import { useToolDock } from "./lib/tool-dock";
+import { teamChatKeyFromToolContext, teamChatToolContext, useToolDock } from "./lib/tool-dock";
 import { useMessageFocus } from "./lib/message-focus";
 import { CheckpointRecovery } from "./components/CheckpointRecovery";
 import { ClientUpdateDialog, ClientUpdateEntry } from "./components/ClientUpdates";
@@ -108,15 +98,10 @@ import type { ConversationShareTarget } from "./lib/conversation-share-mode";
 import ConversationShare from "./components/ConversationShare";
 import { SessionTaskDialog } from "./components/ConversationTask";
 import { RoleConversationPicker } from "./components/RoleConversationPicker";
+import { NewChatButton } from "./components/NewChatButton";
 import { SessionList } from "./components/SessionList";
 import { Menu } from "./components/Select";
-import {
-  clearTeamFilePreview,
-  closeActiveTool,
-  openTeamFilePreview,
-  ToolPanel,
-} from "./components/Tools";
-import { restoreToolTab } from "./lib/tool-resources";
+import { closeActiveTool, openTeamFilePreview, ToolPanel } from "./components/Tools";
 import { UsageViewer } from "./components/UsageViewer";
 import { call, desktop, errorText } from "./lib/bridge";
 import { openWorkspaceBrowser, useTaskBrowser } from "./lib/browser-navigation";
@@ -356,29 +341,6 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const [featureTour, setFeatureTour] = useState(false);
   const [startupError, setStartupError] = useState("");
   const [startupAttempt, setStartupAttempt] = useState(0);
-  const lastTool = useRef<NonNullable<typeof s.tool>>("browser");
-  if (s.tool) lastTool.current = s.tool;
-  const [toolDocked, setToolDocked] = useState(!!s.tool);
-  const animate = useMotion();
-  useEffect(() => {
-    if (s.tool) {
-      setToolDocked(true);
-      return;
-    }
-    if (!toolDocked) return;
-    if (!animate || document.body.classList.contains("resizing")) {
-      setToolDocked(false);
-      return;
-    }
-    // Keep native tool surfaces attached until the panel finishes releasing its space.
-    const timing = getComputedStyle(document.documentElement)
-      .getPropertyValue("--motion-layout")
-      .trim();
-    const duration = parseFloat(timing) * (timing.endsWith("ms") ? 1 : 1000);
-    const timer = window.setTimeout(() => setToolDocked(false), duration || 260);
-    return () => clearTimeout(timer);
-  }, [s.tool, toolDocked, animate]);
-  const dockVisible = !!s.tool || toolDocked;
   useEffect(() => {
     const plugin = s.plugins.find((p) => p.id === s.pluginId);
     if (!plugin) return;
@@ -391,8 +353,14 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       s.update({ page: "workbench", pluginSurface: "tool", tool: "files" });
   }, [s.page, s.pluginSurface, s.pluginId, s.plugins]);
   const chatPage = s.page === "workbench";
-  const chatDevice = teamComputer(computers.scopes.sessions) ?? remoteTarget?.deviceId;
-  const { snapshot: chatTeam } = useComputerTeam(chatDevice, chatPage);
+  const hasLocalChatTeams = useTeamCollaboration(
+    ({ snapshot }) => teamsWithAccess(snapshot).length > 0,
+  );
+  const sessionScope = computers.scopes.sessions;
+  const chatDevice =
+    teamComputer(sessionScope) ??
+    (sessionScope === "all" && !hasLocalChatTeams ? remoteTarget?.deviceId : undefined);
+  const { snapshot: chatTeam, loaded: chatTeamLoaded } = useComputerTeam(chatDevice, chatPage);
   const chatTeams = useMemo(() => teamsWithAccess(chatTeam), [chatTeam]);
   const [teamChatDetails, setTeamChatDetails] = useState(false);
   const teamChatUnread = useTeamChatUnread(chatPage && chatTeams.length > 0, chatDevice);
@@ -414,34 +382,46 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       }),
     [],
   );
-  const selectedTeamChat =
+  const matchingTeamChatTarget =
     teamChatTarget?.deviceId === chatDevice && teamChatTarget?.sessionId === activeSessionId
-      ? chatTeams.find(({ id }) => id === teamChatTarget?.id)
+      ? teamChatTarget
       : undefined;
+  const selectedTeamChat = chatTeams.find(({ id }) => id === matchingTeamChatTarget?.id);
   const selectedChatKey = selectedTeamChat && JSON.stringify([chatDevice, selectedTeamChat.id]);
   useEffect(() => {
-    if (teamChatTarget && !selectedTeamChat) {
+    if (teamChatTarget && (!matchingTeamChatTarget || (chatTeamLoaded && !selectedTeamChat))) {
       setTeamChatTarget(undefined);
       setTeamChatDetails(false);
     }
-  }, [teamChatTarget, selectedTeamChat]);
+  }, [teamChatTarget, matchingTeamChatTarget, chatTeamLoaded, selectedTeamChat]);
   useEffect(() => {
     const validDevices = new Set(computers.computers.map(({ id }) => id));
+    const canKeep = (key: string, keepDisabled = false) => {
+      const [deviceId, teamId] = JSON.parse(key) as [string | null, string];
+      if (deviceId && !validDevices.has(deviceId)) return false;
+      return (
+        deviceId !== (chatDevice ?? null) ||
+        !chatTeamLoaded ||
+        (keepDisabled && !chatTeam.enabled) ||
+        chatTeams.some(({ id }) => id === teamId)
+      );
+    };
     setTeamChatDrafts((previous) => {
-      const remaining = Object.entries(previous).filter(([key]) => {
-        const [deviceId, teamId] = JSON.parse(key) as [string | null, string];
-        if (deviceId && !validDevices.has(deviceId)) return false;
-        return (
-          deviceId !== (chatDevice ?? null) ||
-          !chatTeam.enabled ||
-          chatTeams.some(({ id }) => id === teamId)
-        );
-      });
+      const remaining = Object.entries(previous).filter(([key]) => canKeep(key, true));
       return remaining.length === Object.keys(previous).length
         ? previous
         : Object.fromEntries(remaining);
     });
-  }, [chatDevice, chatTeam.enabled, chatTeams, computers.computers]);
+    const dock = useToolDock.getState();
+    for (const tab of dock.tabs) {
+      const key = teamChatKeyFromToolContext(tab.sessionId);
+      if (key && !canKeep(key)) dock.close(tab.id);
+    }
+    for (const context of Object.keys(dock.openTeamPanels)) {
+      const key = teamChatKeyFromToolContext(context);
+      if (key && !canKeep(key)) dock.setTeamPanelOpen(context, false);
+    }
+  }, [chatDevice, chatTeam.enabled, chatTeamLoaded, chatTeams, computers.computers]);
   const [desktopTarget, setDesktopTarget] = useState<string>();
   useEffect(() => {
     if (!teamChatRequest) return;
@@ -488,28 +468,46 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   }, [activeShare]);
   const taskBrowserSessionId = useTaskBrowser((state) => state.sessionId);
   const toolsPage = chatPage || (s.page === "inbox" && taskBrowserSessionId !== undefined);
-  const toolSessionId =
-    s.page === "inbox" ? (taskBrowserSessionId ?? activeSessionId) : activeSessionId;
   const visibleTeamChatKey = chatPage && !desktopDevice ? selectedChatKey : undefined;
-  useLayoutEffect(() => {
-    if (visibleTeamChatKey) return () => clearTeamFilePreview(toolSessionId);
-  }, [visibleTeamChatKey, toolSessionId]);
+  const teamToolContext = visibleTeamChatKey ? teamChatToolContext(visibleTeamChatKey) : undefined;
+  const toolSessionId =
+    teamToolContext ?? (s.page === "inbox" ? taskBrowserSessionId : undefined) ?? activeSessionId;
+  const teamToolsOpen = useToolDock(
+    (dock) => !!(teamToolContext && dock.openTeamPanels[teamToolContext]),
+  );
+  const toolsOpen = teamToolContext ? teamToolsOpen : !!s.tool;
+  const [dockedContext, setDockedContext] = useState<string>();
+  const animate = useMotion();
+  useEffect(() => {
+    if (toolsOpen) {
+      setDockedContext(toolSessionId);
+      return;
+    }
+    if (dockedContext !== toolSessionId) return;
+    if (!animate || document.body.classList.contains("resizing")) {
+      setDockedContext(undefined);
+      return;
+    }
+    // Keep native tool surfaces attached until the panel finishes releasing its space.
+    const timing = getComputedStyle(document.documentElement)
+      .getPropertyValue("--motion-layout")
+      .trim();
+    const duration = parseFloat(timing) * (timing.endsWith("ms") ? 1 : 1000);
+    const timer = window.setTimeout(() => setDockedContext(undefined), duration || 260);
+    return () => clearTimeout(timer);
+  }, [toolsOpen, toolSessionId, dockedContext, animate]);
+  const dockVisible = toolsOpen || dockedContext === toolSessionId;
+  const collapseTools = () => {
+    if (teamToolContext) useToolDock.getState().setTeamPanelOpen(teamToolContext, false);
+    else s.update({ tool: null });
+  };
   const openTeamChatDetails = () => {
     setTeamChatDetails(true);
-    if (s.tool) s.update({ tool: null });
+    if (teamToolsOpen) collapseTools();
   };
   const showTools = () => {
-    if (visibleTeamChatKey) {
-      const dock = useToolDock.getState();
-      const active = dock.tabs.find(
-        (tab) => tab.id === dock.activeId && tab.sessionId === toolSessionId,
-      );
-      if (active) {
-        restoreToolTab(active);
-        return;
-      }
-    }
-    s.update({ page: "workbench", tool: "browser", pluginId: "", pluginSurface: "" });
+    if (teamToolContext) useToolDock.getState().setTeamPanelOpen(teamToolContext, true);
+    else s.update({ page: "workbench", tool: "browser", pluginId: "", pluginSurface: "" });
   };
   const subagentsOpen = useToolDock(
     (dock) =>
@@ -572,7 +570,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const sidebarVisible = chatPage && !s.sidebarCollapsed;
   const navigationWidth = 52 + (sidebarVisible ? s.sidebarWidth || 260 : 0);
   const maxToolWidth = Math.max(240, viewport.width - navigationWidth);
-  const [toolMaximized, setToolMaximized] = useState(false);
+  const [maximizedToolContext, setMaximizedToolContext] = useState<string>();
+  const toolMaximized = maximizedToolContext === toolSessionId;
   const maxDockWidth =
     subagentsOpen || (visibleTeamChatKey && !toolMaximized)
       ? maxToolWidth - Math.min(300, Math.floor(maxToolWidth / 2))
@@ -580,10 +579,10 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const previousToolWidth = useRef(s.toolWidth || 480);
   const toolWidth =
     toolMaximized && !subagentsOpen ? maxDockWidth : Math.min(s.toolWidth || 480, maxDockWidth);
-  const toolsExpanded = toolsPage && !!s.tool && !subagentsOpen && toolWidth >= maxToolWidth - 1;
+  const toolsExpanded = toolsPage && toolsOpen && !subagentsOpen && toolWidth >= maxToolWidth - 1;
   const toggleToolMaximize = () => {
     if (toolsExpanded) {
-      setToolMaximized(false);
+      setMaximizedToolContext(undefined);
       s.update({
         toolWidth:
           previousToolWidth.current < maxToolWidth - 1
@@ -592,13 +591,14 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       });
     } else {
       previousToolWidth.current = toolWidth;
-      setToolMaximized(true);
+      setMaximizedToolContext(toolSessionId);
     }
   };
   const nativeMac = desktop && /Mac/.test(navigator.platform);
   const isPet = new URLSearchParams(location.search).has("pet");
   const visibleLocalSession =
     chatPage &&
+    !selectedTeamChat &&
     !remoteTarget &&
     !desktopDevice &&
     !activeShare &&
@@ -647,7 +647,12 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
         case "sidebar":
           hub.update({ page: "workbench", sidebarCollapsed: !hub.sidebarCollapsed });
           break;
-        case "tools":
+        case "tools": {
+          const dock = useToolDock.getState();
+          if (hub.page === "workbench" && teamChatKeyFromToolContext(dock.context)) {
+            dock.setTeamPanelOpen(dock.context, !dock.openTeamPanels[dock.context]);
+            break;
+          }
           hub.update({
             page: "workbench",
             tool: hub.tool ? null : "browser",
@@ -655,8 +660,15 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             pluginSurface: "",
           });
           break;
+        }
         case "close": {
           const inConversation = hub.page === "workbench";
+          const dock = useToolDock.getState();
+          if (inConversation && teamChatKeyFromToolContext(dock.context)) {
+            if (dock.openTeamPanels[dock.context]) closeActiveTool(dock.context);
+            else setTeamChatTarget(undefined);
+            break;
+          }
           const remote = inConversation ? useComputerWorkspace.getState().active : undefined;
           const taskBrowser = useTaskBrowser.getState().sessionId;
           if (hub.tool && (inConversation || (hub.page === "inbox" && taskBrowser !== undefined))) {
@@ -931,11 +943,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   if (onboarding && !startupError) return <Onboarding onClose={() => setOnboarding(false)} />;
   if (featureTour) return <FeatureTour onClose={() => setFeatureTour(false)} />;
 
-  const newChatMenu = localChatCreation && (
-    <Menu
-      label={t("新建会话选项", "New chat options")}
-      trigger={<ChevronDown size={14} />}
-      items={[
+  const roleChatOptions = localChatCreation
+    ? [
         {
           label: t("单角色", "Single role"),
           onSelect: () => setRoleChatProject(s.activeWorkspace),
@@ -949,9 +958,12 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             s.newSession("team", s.activeWorkspace);
           },
         },
-      ]}
-    />
-  );
+      ]
+    : undefined;
+  const openNewChat = () => {
+    setTeamChatTarget(undefined);
+    newComputerSession();
+  };
 
   return (
     <div
@@ -1013,18 +1025,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               </UiButton>
             )}
             {chatPage && s.sidebarCollapsed && (
-              <UiButton
-                className="icon-button"
-                title={t("新建会话", "New chat")}
-                onClick={() => {
-                  setTeamChatTarget(undefined);
-                  newComputerSession();
-                }}
-              >
-                <SquarePen size={17} />
-              </UiButton>
+              <NewChatButton onClick={openNewChat} roleOptions={roleChatOptions} />
             )}
-            {chatPage && s.sidebarCollapsed && newChatMenu}
           </div>
           <div
             className="header-title"
@@ -1075,9 +1077,9 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               <UiButton
                 className="icon-button"
                 aria-label={t("群聊详情", "Chat details")}
-                aria-expanded={teamChatDetails && !s.tool}
+                aria-expanded={teamChatDetails && !teamToolsOpen}
                 onClick={() => {
-                  if (teamChatDetails && !s.tool) setTeamChatDetails(false);
+                  if (teamChatDetails && !teamToolsOpen) setTeamChatDetails(false);
                   else openTeamChatDetails();
                 }}
               >
@@ -1144,7 +1146,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 <ListTree size={16} />
               </UiButton>
             )}
-            {chatPage && !s.tool && (
+            {chatPage && !toolsOpen && (
               <UiButton
                 className="icon-button"
                 title={t("展开工具面板", "Show tools panel")}
@@ -1239,18 +1241,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                       }}
                     />
                   )}
-                  <div className="new-chat-actions">
-                    <UiButton
-                      onClick={() => {
-                        setTeamChatTarget(undefined);
-                        newComputerSession();
-                      }}
-                    >
-                      <SquarePen size={16} />
-                      <span>{t("新聊天", "New chat")}</span>
-                    </UiButton>
-                    {newChatMenu}
-                  </div>
+                  <NewChatButton sidebar onClick={openNewChat} roleOptions={roleChatOptions} />
                 </div>
                 <ComputerIndexStatus />
                 <SessionList
@@ -1275,7 +1266,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             </div>
           </div>
           <div
-            className={`main-shell${sidebarVisible ? " beside-sidebar" : ""}${toolsPage && s.tool ? " beside-tools" : ""}${subagentsOpen ? " beside-subagents" : ""}`}
+            className={`main-shell${sidebarVisible ? " beside-sidebar" : ""}${toolsPage && toolsOpen ? " beside-tools" : ""}${subagentsOpen ? " beside-subagents" : ""}`}
             inert={toolsExpanded}
           >
             {(s.page === "settings" || s.page === "tools") && (
@@ -1314,7 +1305,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                       team={selectedTeamChat}
                       self={chatTeam.memberId}
                       details={teamChatDetails}
-                      detailsHidden={!!s.tool}
+                      detailsHidden={teamToolsOpen}
                       openDetails={openTeamChatDetails}
                       closeDetails={() => setTeamChatDetails(false)}
                       initialMessageId={teamChatTarget?.messageId}
@@ -1355,12 +1346,12 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       <div
         className="app-tools-layout"
         hidden={!toolsPage}
-        style={{ width: toolsPage && s.tool ? toolWidth : 0 }}
+        style={{ width: toolsPage && toolsOpen ? toolWidth : 0 }}
       >
         <div
           className={`app-tools ${!dockVisible ? "is-floating" : ""}`}
           hidden={!toolsPage}
-          inert={dockVisible && !s.tool}
+          inert={dockVisible && !toolsOpen}
         >
           <div className="tool-resize-slot">
             <ResizeHandle
@@ -1371,26 +1362,23 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               reverse
               onChange={(toolWidth) => {
                 if (toolWidth < maxToolWidth - 1) previousToolWidth.current = toolWidth;
-                setToolMaximized(false);
+                setMaximizedToolContext(undefined);
                 s.update({ toolWidth });
               }}
-              onCollapse={() => s.update({ tool: null })}
+              onCollapse={collapseTools}
             />
           </div>
           <div id="workbench-tools" className="tool-slot" style={{ width: toolWidth }}>
-            {(s.tool || lastTool.current) && (
-              <ToolPanel
-                sessionId={toolSessionId}
-                visible={toolsPage}
-                activeTab={s.tool || lastTool.current}
-                floating={!dockVisible}
-                dockWidth={toolWidth}
-                viewportHeight={viewport.height}
-                maximized={toolsExpanded}
-                onToggleMaximize={subagentsOpen ? undefined : toggleToolMaximize}
-                onCollapse={() => s.update({ tool: null })}
-              />
-            )}
+            <ToolPanel
+              sessionId={toolSessionId}
+              visible={toolsPage}
+              floating={!dockVisible}
+              dockWidth={toolWidth}
+              viewportHeight={viewport.height}
+              maximized={toolsExpanded}
+              onToggleMaximize={subagentsOpen ? undefined : toggleToolMaximize}
+              onCollapse={collapseTools}
+            />
           </div>
         </div>
       </div>

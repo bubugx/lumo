@@ -136,7 +136,7 @@ const consolePlugin = {
   script: await readFile(resolve("plugins/team-console/index.js"), "utf8"),
 };
 const seed = JSON.stringify({ roles, sessions: [base], consolePlugin });
-const entry = `import React from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub}from'./lib/store';import{useToolDock}from'./lib/tool-dock';import{deviceCoordinator,devices}from'./lib/devices';import{navigateCollaboration,useCollaborationNavigation}from'./lib/collaboration-actions';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';
+const entry = `import React from'react';import{createRoot}from'react-dom/client';import{App}from'./App';import{useHub}from'./lib/store';import{useToolDock}from'./lib/tool-dock';import{deviceCoordinator,devices}from'./lib/devices';import{navigateCollaboration,useCollaborationNavigation}from'./lib/collaboration-actions';import'./styles.less';import'./theme.less';import'./pet.less';import'./onboarding.less';import'./quick-starts.less';import'./motion.less';import'@lumo/ui/style.less';
 localStorage.setItem('lumo.telemetry','false');localStorage.setItem('lumo.composer.draft.v1:chat:workspace-qa',JSON.stringify({text:'已有草稿：保留附件和原始约束',mentionIds:[]}));
 const seed=${seed};const hub=useHub;hub.setState({ready:true,init:async()=>{},scan:async()=>{},save:async()=>{},agents:[{id:'qa',name:'验证执行器',protocol:'codex',command:'qa',args:[],description:'',color:'#777'}],detections:[{id:'qa',installed:true}],roles:seed.roles,resources:[],plugins:[],profiles:[],workspaces:[{id:'project',name:'验收项目',path:'/tmp/lumo-workspace-qa'}],sessions:seed.sessions,activeSession:'workspace-qa',activeWorkspace:'project',petEnabled:false,sidebarCollapsed:false,sidebarWidth:230,tool:null,activityFloatEnabled:false,notify:text=>hub.setState({notice:text}),send:async(...args)=>{window.__sends.push(args)}});
 window.__sends=[];window.__roleSaveFailure=false;window.__roleSaves=0;hub.setState({save:async()=>{window.__roleSaves++;if(window.__roleSaveFailure){window.__roleSaveFailure=false;throw Error('fixture角色配置保存中断')}}});window.__qa={hub,dock:useToolDock,nav:useCollaborationNavigation,manageRole:()=>navigateCollaboration(hub.getState(),{action:'manage-role',taskId:'build',attemptId:'attempt-build'}),devices,consolePlugin:seed.consolePlugin,base:structuredClone(seed.sessions[0]),target:()=>navigateCollaboration(hub.getState(),{action:'supplement',taskId:'build',attemptId:'attempt-build'}),setSession:session=>hub.setState({sessions:[session]}),view:(integrationState)=>{const session=structuredClone(hub.getState().sessions[0]);session.status='idle';session.messages=session.messages.map(m=>({...m,status:m.role==='assistant'?'completed':m.status,finishedAt:Date.now()}));session.teamRun.status='complete';session.teamRun.tasks=session.teamRun.tasks.map(t=>({...t,status:'completed'}));session.teamRun.review={snapshot:'integration-tree',verdict:'pass',evidence:['独立复核基于整合版本通过'],checks:[{requirementId:'r1',passed:true,evidence:'回执与任务一致'}]};session.teamRun.collaboration.manifests=[{id:'manifest-build',taskId:'build',attemptId:'attempt-build',workcopyId:'copy-build',inputCommit:'base-version',commit:'manifest-version',tree:'manifest-tree',files:[{path:'src/device.ts'}],succeeded:true,checkpoint:false,createdAt:Date.now()}];if(integrationState)session.teamRun.collaboration.integration={id:'integration',manifestIds:['manifest-build'],baseCommit:'base-version',commit:'integration-version',tree:'integration-tree',workingDirectory:'/tmp/lumo-workspace-qa/integration',state:integrationState};hub.setState({sessions:[session]});return session;}};
@@ -191,14 +191,182 @@ const server = createServer(async (request, response) => {
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const browser = await chromium.launch({ headless: true, channel: "chrome" });
-const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
+const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 940 } });
 const errors = [],
   checks = [];
 page.on("pageerror", (error) => errors.push(error.message));
 const button = (name) => page.getByRole("button", { name, exact: true });
+
+async function verifyCollaborationRetry() {
+  await page.evaluate(() => {
+    const { base, hub, setSession } = window.__qa;
+    const session = structuredClone(base);
+    const worker = session.teamRun.tasks.find((task) => task.id === "build");
+    const failure = session.messages.find((message) => message.id === "m-build");
+    session.teamRun.status = "error";
+    session.status = "error";
+    worker.status = "error";
+    failure.status = "error";
+    failure.sendError = "工作区存在未解决的 Git 冲突，请解决后继续协作。";
+    setSession(session);
+    const originalControl = hub.getState().controlTeam;
+    window.__retryCalls = [];
+    hub.setState({
+      controlTeam: async (...args) => {
+        window.__retryCalls.push(args);
+        await new Promise((done) => (window.__releaseRetry = done));
+        hub.setState({ controlTeam: originalControl });
+      },
+    });
+  });
+  await page
+    .locator("#message-m-build .message-error")
+    .getByText("工作区存在未解决的 Git 冲突，请解决后继续协作。", { exact: true })
+    .waitFor();
+  const retry = button("重新执行协作");
+  await retry.evaluate((node) => {
+    node.click();
+    node.click();
+  });
+  await page.waitForFunction(() =>
+    document.querySelector(".team-progress-control[aria-busy='true']"),
+  );
+  assert.equal(await retry.isDisabled(), true);
+  assert.deepEqual(await page.evaluate(() => window.__retryCalls), [["workspace-qa", "resume"]]);
+  await page.evaluate(() => window.__releaseRetry());
+  await page.waitForFunction(
+    () => !document.querySelector(".team-progress-control[aria-busy='true']"),
+  );
+
+  await page.evaluate(() => window.__qa.setSession(structuredClone(window.__qa.base)));
+  checks.push("failure-reason-stays-in-conversation-and-retry-has-single-pending-action");
+}
+
+async function verifyProgressLayout() {
+  const progress = page.locator(".team-workflow").locator(".team-progress-bar");
+  const open = progress.getByRole("button", { name: "查看协作", exact: true });
+  await open.waitFor();
+  await progress.evaluate((bar) =>
+    Promise.all(
+      bar
+        .closest(".app-shell")
+        .getAnimations({ subtree: true })
+        .filter((animation) => animation.effect?.getTiming().iterations !== Infinity)
+        .map((animation) => animation.finished.catch(() => {})),
+    ),
+  );
+  assert.equal(await progress.locator(".team-progress-actions > button").count(), 2);
+  assert.equal(await progress.getByRole("button", { name: "暂停协作", exact: true }).count(), 1);
+  assert.equal(await page.locator(".team-workflow > .team-live-status").count(), 0);
+  const layout = await progress.evaluate((bar) => {
+    const center = (selector) => {
+      const rect = bar.querySelector(selector).getBoundingClientRect();
+      return rect.y + rect.height / 2;
+    };
+    const button = bar.querySelector(".text-button");
+    const tray = bar.closest(".task-tray");
+    const composer = tray.nextElementSibling;
+    const trayRect = tray.getBoundingClientRect();
+    const composerRect = composer.getBoundingClientRect();
+    const trayStyle = getComputedStyle(tray);
+    return {
+      height: bar.getBoundingClientRect().height,
+      overflow: bar.scrollWidth > bar.clientWidth + 1,
+      icon: center(".team-progress-icon svg"),
+      heading: center(".team-progress-heading strong"),
+      state: center(".team-progress-state"),
+      track: center(".team-progress-track"),
+      count: center(".team-progress-count"),
+      running: center(".team-progress-meta > span:last-child"),
+      buttonBackground: getComputedStyle(button).backgroundColor,
+      directlyAboveComposer: composer.matches(".conversation-composer-frame"),
+      gapAboveComposer: composerRect.top - bar.getBoundingClientRect().bottom,
+      insetStart: trayRect.left - composerRect.left,
+      insetEnd: composerRect.right - trayRect.right,
+      corners: [trayStyle.borderTopLeftRadius, trayStyle.borderBottomLeftRadius],
+      bottomEdge: trayStyle.borderBottomWidth,
+    };
+  });
+  assert(!layout.overflow);
+  assert(layout.height <= 40, `Expected a compact collaboration bar, got ${layout.height}px`);
+  assert(Math.abs(layout.icon - layout.heading) < 1);
+  assert(Math.abs(layout.state - layout.heading) < 1);
+  assert(Math.abs(layout.track - layout.count) < 1);
+  assert(Math.abs(layout.running - layout.count) < 1);
+  if (page.viewportSize().width === 1440) assert(Math.abs(layout.track - layout.heading) < 1);
+  assert.equal(layout.buttonBackground, "rgba(0, 0, 0, 0)");
+  assert(layout.directlyAboveComposer);
+  assert(Math.abs(layout.gapAboveComposer) < 1);
+  const inset = page.viewportSize().width > 700 ? 12 : 6;
+  assert(Math.abs(layout.insetStart - inset) < 1);
+  assert(Math.abs(layout.insetEnd - inset) < 1);
+  assert.deepEqual(layout.corners, ["16px", "0px"]);
+  assert.equal(layout.bottomEdge, "0px");
+}
+
+async function verifyDockedProgress() {
+  await verifyProgressLayout();
+  await page.screenshot({ path: join(output, "collaboration-progress-docked-light.png") });
+
+  await page.setViewportSize({ width: 480, height: 940 });
+  await button("收起侧边栏").click();
+  await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
+  await page.mouse.move(10, 60);
+  await verifyProgressLayout();
+  await page.screenshot({ path: join(output, "collaboration-progress-docked-dark.png") });
+
+  await page.evaluate(() => {
+    const { base, setSession } = window.__qa;
+    setSession({
+      ...structuredClone(base),
+      execution: {
+        id: "goal",
+        kind: "goal",
+        objective: "按照验收目标检查当前协作状态以及任务之间的依赖关系。".repeat(10),
+        status: "active",
+        createdAt: Date.now(),
+        elapsedMs: 0,
+        iterations: 1,
+      },
+      queuedMessages: [
+        {
+          id: "queued-review",
+          role: "user",
+          name: "你",
+          time: Date.now(),
+          blocks: [{ id: "queued-text", type: "text", text: "查看协作结果" }],
+        },
+      ],
+    });
+  });
+  const tray = page.locator(".task-tray");
+  await tray.locator(".execution-mode-bar").waitFor();
+  assert.equal(await tray.count(), 1);
+  assert.deepEqual(
+    await tray.locator(":scope > *").evaluateAll((rows) => rows.map((row) => row.classList[0])),
+    ["execution-mode-bar", "queue-tray", "team-workflow"],
+  );
+  const objective = tray.locator(".execution-mode-summary > span");
+  assert(await objective.evaluate((node) => node.scrollWidth > node.clientWidth));
+  await verifyProgressLayout();
+  checks.push(
+    "team-progress-shares-the-goal-tray-and-touches-the-composer-on-wide-and-narrow-layouts",
+  );
+}
+
 async function verifyWorkspace() {
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.locator("#message-m-build").waitFor();
+  if (process.argv.includes("--progress-layout")) {
+    await verifyDockedProgress();
+    assert.deepEqual(errors, []);
+    await writeFile(
+      join(output, "result.json"),
+      JSON.stringify({ ok: true, checks, errors }, null, 2),
+    );
+    console.log(`Docked collaboration progress verified: ${output}`);
+    return;
+  }
   assert.equal(
     await page
       .locator(".team-workflow")
@@ -220,12 +388,25 @@ async function verifyWorkspace() {
     session.messages.splice(session.messages.indexOf(attempt), 0, older);
     attempt.status = session.status = "approval";
     attempt.approval = { id: "ask-now", title: "确认目标版本", question: true };
+    attempt.blocks = [];
     session.collaborationView = "summary";
     window.__qa.setSession(session);
   });
-  const attention = page.getByRole("region", { name: "需要我处理", exact: true });
-  await attention.getByText("等待回答", { exact: true }).waitFor();
-  await attention.getByRole("button", { name: /前往处理/ }).click();
+  const conversation = page.locator('.conversation[data-session-id="workspace-qa"]');
+  const attention = conversation.getByRole("region", { name: "需要我处理", exact: true });
+  // Previously saved conversations can still carry the retired summary preference.
+  await page.locator("#message-m-previous").waitFor({ state: "visible" });
+  await page.locator('#message-m-build [data-approval-id="ask-now"]').waitFor();
+  assert.equal(await attention.count(), 0);
+  assert.equal(await conversation.locator(".team-preparation, .team-live-status").count(), 0);
+  await page.evaluate(() =>
+    window.__qa.collaborationAction({
+      action: "focus",
+      requestId: "approval:m-build:ask-now",
+      taskId: "build",
+      attemptId: "attempt-build",
+    }),
+  );
   await page.waitForFunction(() =>
     document.activeElement?.matches("#message-m-build .approval-card"),
   );
@@ -250,31 +431,46 @@ async function verifyWorkspace() {
     };
     window.__qa.setSession(session);
   });
-  await attention.getByRole("button", { name: /前往处理/ }).click();
+  await conversation.locator('[data-team-request-id="confirm-plan"]').waitFor();
+  assert.equal(await attention.count(), 0);
+  await page.evaluate(() =>
+    window.__qa.collaborationAction({ action: "focus", requestId: "confirm-plan" }),
+  );
   await page.waitForFunction(
     () => document.activeElement?.getAttribute("data-team-request-id") === "confirm-plan",
   );
   await page.evaluate(() => {
+    const { hub, setSession } = window.__qa;
     const session = structuredClone(window.__qa.base);
     session.mode = "single";
-    session.teamRun = undefined;
     const attempt = session.messages.find((message) => message.id === "m-build");
     delete attempt.teamRunId;
     delete attempt.teamTaskId;
     attempt.status = session.status = "approval";
     attempt.approval = { id: "role-permission", title: "确认操作", question: false };
-    window.__qa.setSession(session);
+    const originalApprove = hub.getState().approve;
+    window.__roleApproval = null;
+    hub.setState({
+      approve: async (message, allow) => {
+        window.__roleApproval = { messageId: message.id, approvalId: message.approval.id, allow };
+        hub.setState({ approve: originalApprove });
+      },
+    });
+    setSession(session);
   });
-  await attention.getByText("等待授权", { exact: true }).waitFor();
-  await attention.getByRole("button", { name: /前往处理/ }).click();
-  await page.waitForFunction(
-    () => document.activeElement?.getAttribute("data-approval-id") === "role-permission",
-  );
+  const permission = conversation.locator('#message-m-build [data-approval-id="role-permission"]');
+  await permission.waitFor();
+  assert.equal(await attention.count(), 0);
+  await permission.getByRole("button", { name: "允许此次操作", exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => window.__roleApproval), {
+    messageId: "m-build",
+    approvalId: "role-permission",
+    allow: true,
+  });
   await page.evaluate(() => window.__qa.setSession(structuredClone(window.__qa.base)));
-  await attention.waitFor({ state: "hidden" });
   checks.push(
-    "real-question-card-and-coordinator-request-focus-exact-execution-history",
-    "direct-role-permission-focuses-original-card",
+    "team-question-and-confirmation-focus-original-cards-without-duplicate-summaries",
+    "direct-role-permission-submits-from-original-message",
   );
   if (process.argv.includes("--role-execution")) {
     assert.deepEqual(errors, []);
@@ -285,18 +481,7 @@ async function verifyWorkspace() {
     console.log(`Role execution UI verified: ${output}`);
     return;
   }
-  const original = await page.evaluate(() =>
-    JSON.stringify(window.__qa.hub.getState().sessions[0].messages),
-  );
-  await button("协作摘要").click();
-  await page.getByRole("region", { name: "协作摘要" }).waitFor();
-  assert.equal(
-    await page.evaluate(() => JSON.stringify(window.__qa.hub.getState().sessions[0].messages)),
-    original,
-  );
-  await button("完整记录").click();
-  await page.locator("#message-m-build").waitFor();
-  checks.push("optional-summary-preserves-source-messages");
+  await verifyCollaborationRetry();
   const editor = page.locator('.conversation [contenteditable="true"]').last();
   await editor.evaluate((node) => {
     const data = new DataTransfer();
@@ -725,11 +910,23 @@ async function verifyWorkspace() {
       notice: "",
     });
   });
+  await page.setViewportSize({ width: 480, height: 940 });
+  await button("收起侧边栏").click();
+  await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
+  await page.mouse.move(10, 60);
+  await verifyProgressLayout();
+  await page.screenshot({ path: join(output, "collaboration-progress-480-dark.png") });
+  await page.setViewportSize({ width: 1440, height: 940 });
+  await button("展开侧边栏").click();
+  await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
+  const openingMessages = await page.evaluate(() =>
+    JSON.stringify(window.__qa.hub.getState().sessions[0].messages),
+  );
   const openingDraft = await page
     .locator('.conversation [contenteditable="true"]')
     .last()
     .innerText();
-  await button("查看协作").click();
+  await button("查看协作").press("Enter");
   const fullWorkbench = page.locator(".app-tools:not(.is-floating)");
   await fullWorkbench.waitFor({ state: "visible" });
   await page.frameLocator('iframe[title="团队执行台"]').getByTestId("console-view-roles").waitFor();
@@ -748,13 +945,23 @@ async function verifyWorkspace() {
     ),
     true,
   );
+  assert.equal(
+    await page.evaluate(() => JSON.stringify(window.__qa.hub.getState().sessions[0].messages)),
+    openingMessages,
+  );
+  await page.mouse.move(10, 60);
+  await button("查看协作").blur();
+  await verifyProgressLayout();
   await page.screenshot({
     path: join(output, "inline-collaboration-opens-original-workbench.png"),
   });
   await page.evaluate(() =>
     window.__qa.hub.setState({ plugins: [], tool: null, pluginId: "", pluginSurface: "" }),
   );
-  checks.push("inline-collaboration-opens-full-existing-workbench-with-draft-and-session");
+  checks.push(
+    "inline-collaboration-opens-full-existing-workbench-with-draft-and-session",
+    "compact-progress-aligns-indicators-and-offers-one-detail-entry",
+  );
   assert.deepEqual(errors, []);
   await writeFile(
     join(output, "result.json"),

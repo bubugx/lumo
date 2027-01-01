@@ -1,6 +1,8 @@
 import { requestsTeam } from "./team-mention";
 import type { Role, Session } from "./types";
 
+export const directAssignmentTaskTitle = "处理当前指派";
+
 /** A saved workflow must belong to an actual request in this conversation. */
 export function conversationTeamRun(session?: Session) {
   const run = session?.mode === "team" ? session.teamRun : undefined;

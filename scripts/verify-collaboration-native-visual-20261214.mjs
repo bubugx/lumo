@@ -41,7 +41,7 @@ if let row=rows.first(where:{row in
 );
 async function capture(stage) {
   assert(
-    /^(console-(roles|devices|handoffs)-(light|dark)|console-detail-dark|role-memory-light|workspace-summary-light)$/.test(
+    /^(console-(roles|devices|handoffs)-(light|dark)|console-detail-dark|role-memory-light|workspace-progress-light)$/.test(
       stage,
     ),
   );
@@ -143,9 +143,9 @@ localStorage.setItem('lumo.telemetry','false');initializeTheme();window.__visual
  await until(()=>document.querySelector('.role-records'),'Role records');
  [...document.querySelectorAll('.role-records-segments button')].find(b=>b.textContent.includes('资料')).click();
  await until(()=>document.querySelector('.role-memory-row'),'Memory proposals');await wait(150);await post('capture',{stage:'role-memory-light'});
- state().update({page:'workbench',sessions:state().sessions.map(s=>({...s,collaborationView:'summary'}))});
- await until(()=>document.querySelector('[aria-label="协作摘要"]'),'Optional summary');await wait(150);await post('capture',{stage:'workspace-summary-light'});
- await post('result',{passed:true,visualReplay:true,actualModel:false,modelCalls:0,source:'work/collaboration-real-20261214-final/result.json',engine:'production App + native PluginHost in macOS Tauri/WebKit',console:window.__visualConsole,roleProposals:true,optionalSummary:true});
+ state().update({page:'workbench'});
+ await until(()=>document.querySelector('.team-progress-bar .team-progress-actions .text-button'),'Collaboration progress');await wait(150);await post('capture',{stage:'workspace-progress-light'});
+ await post('result',{passed:true,visualReplay:true,actualModel:false,modelCalls:0,source:'work/collaboration-real-20261214-final/result.json',engine:'production App + native PluginHost in macOS Tauri/WebKit',console:window.__visualConsole,roleProposals:true,collaborationProgress:true});
  }catch(error){await post('result',{passed:false,error:String(error),errors,console:window.__visualConsole,body:document.body.innerText.slice(0,3000)})}
 })();`;
 try {

@@ -18,6 +18,7 @@ export function ComputerModelPicker({
   reasoningEffort,
   inherited,
   allowReasoning,
+  showCustomProfiles = true,
   disabled,
   onChange,
   variant = "form",
@@ -32,6 +33,7 @@ export function ComputerModelPicker({
   reasoningEffort?: string;
   inherited?: ModelSelection;
   allowReasoning?: boolean;
+  showCustomProfiles?: boolean;
   disabled?: boolean;
   onChange: (
     patch: Pick<RemoteAgentSelection, "nativeModel" | "reasoningEffort"> & {
@@ -97,6 +99,7 @@ export function ComputerModelPicker({
     <ModelPicker
       agentId={agentId}
       variant={variant}
+      showCustomProfiles={showCustomProfiles}
       inherited={inherited}
       disabled={!!disabled || !agentId || !online}
       session={{ nativeModel, profileId, reasoningEffort }}

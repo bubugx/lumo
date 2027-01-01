@@ -25,6 +25,7 @@ import {
   Copy,
   ListTodo,
   LogOut,
+  MessagesSquare,
   Plus,
   RefreshCw,
   UsersRound,
@@ -34,6 +35,7 @@ import { errorText } from "../lib/bridge";
 import { t, useLocale } from "../lib/i18n";
 import {
   initCollaboration,
+  openTeamChat,
   refreshCollaboration,
   teamsWithAccess,
   useTeamCollaboration,
@@ -190,7 +192,7 @@ function TeamManagementWorkspace({
 
   return (
     <main className="team-management-page" aria-label={t("团队管理", "Team management")}>
-      <div className="team-management-content">
+      <div className="team-management-content" data-view={view}>
         <div className="team-management-actions">
           <ComputerScopePicker section="teams" selectedScope={scope} availableScopes={scopes} />
         </div>
@@ -279,6 +281,10 @@ function TeamManagementWorkspace({
                     <LogOut size={15} aria-hidden="true" /> {t("退出团队", "Leave team")}
                   </Button>
                 )}
+                <Button className="secondary" onClick={() => openTeamChat(team.id, deviceId)}>
+                  <MessagesSquare size={15} aria-hidden="true" />
+                  {t("打开团队群聊", "Open team chat")}
+                </Button>
                 <Button className="primary team-management-board" onClick={() => openBoard()}>
                   {t("打开任务看板", "Open task board")}
                   <ArrowUpRight size={15} aria-hidden="true" />
@@ -319,7 +325,7 @@ function TeamManagementWorkspace({
                 </Button>
               ))}
             </nav>
-            <div hidden={view !== "tasks"}>
+            <div className="team-management-task-view" hidden={view !== "tasks"}>
               <TeamManagementTasks
                 key={team.id}
                 team={team}

@@ -325,23 +325,109 @@ fn checkpoint_continuation_uses_the_saved_attempt_snapshot_and_keeps_the_old_sce
 }
 
 #[test]
-fn dirty_source_refuses_isolation_and_preserves_the_index_and_files() {
-    let f = Fixture::new(vec![task("a", "role1", "write", &[], &[])]);
-    fs::write(f.source.join("base.txt"), "user uncommitted\n").unwrap();
+fn local_roles_share_a_dirty_input_snapshot_without_changing_the_source() {
+    let f = Fixture::new(vec![
+        task("a", "role1", "write", &["a.txt"], &[]),
+        task("b", "role2", "write", &["b.txt"], &[]),
+    ]);
+    let head = workcopy::head(&f.source).unwrap();
+    let branch = workcopy::git(&f.source, &["symbolic-ref", "HEAD"]).unwrap();
+    fs::write(f.source.join("base.txt"), "staged version\n").unwrap();
     workcopy::git(&f.source, &["add", "base.txt"]).unwrap();
+    fs::write(f.source.join("base.txt"), "working version\n").unwrap();
+    fs::write(f.source.join("draft.txt"), "user draft\n").unwrap();
+    fs::write(f.source.join(".gitignore"), "ignored.txt\n").unwrap();
+    fs::write(f.source.join("ignored.txt"), "ignored\n").unwrap();
     let before = workcopy::git(&f.source, &["diff", "--cached", "--binary"]).unwrap();
-    let launch = dispatch(&f.store, "team").unwrap().unwrap();
-    assert!(prepare(&f.store, "team", &launch.attempt.run_id)
-        .unwrap_err_string()
-        .contains("未提交"));
+    let (first, a) = f.dispatch();
+    fs::write(Path::new(&a.working_directory).join("a.txt"), "agent output\n").unwrap();
+    fs::write(f.source.join("base.txt"), "later source edit\n").unwrap();
+    let (_, b) = f.dispatch();
+    assert_ne!(a.working_directory, b.working_directory);
+    assert_eq!(a.input_commit, b.input_commit);
+    assert_ne!(a.input_commit, head);
+    for target in [&a, &b] {
+        let cwd = Path::new(&target.working_directory);
+        assert_eq!(fs::read_to_string(cwd.join("base.txt")).unwrap(), "working version\n");
+        assert_eq!(fs::read_to_string(cwd.join("draft.txt")).unwrap(), "user draft\n");
+        assert!(!cwd.join("ignored.txt").exists());
+    }
+    assert!(!Path::new(&b.working_directory).join("a.txt").exists());
+    assert!(!f.source.join("a.txt").exists());
+    assert_eq!(workcopy::head(&f.source).unwrap(), head);
+    assert_eq!(workcopy::git(&f.source, &["symbolic-ref", "HEAD"]).unwrap(), branch);
     assert_eq!(
         workcopy::git(&f.source, &["diff", "--cached", "--binary"]).unwrap(),
         before
     );
     assert_eq!(
         fs::read_to_string(f.source.join("base.txt")).unwrap(),
-        "user uncommitted\n"
+        "later source edit\n"
     );
+    f.finish(&first, report());
+    let state = get(&f.store, "team").unwrap().collaboration.unwrap();
+    assert_eq!(state.source_head.as_deref(), Some(head.as_str()));
+    assert_eq!(state.manifests[0].files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+}
+
+#[test]
+fn a_failed_preflight_can_resume_the_same_workflow_and_retry_unstarted_members() {
+    let f = Fixture::new(vec![task("a", "role1", "write", &[], &[])]);
+    let first = dispatch(&f.store, "team").unwrap().unwrap();
+    let error = "未启动执行：项目存在未解决的冲突";
+    let events = finish_unstarted(&f.store, "team", &first.attempt.run_id, error).unwrap();
+    assert_eq!(events[0].data["teamRun"]["detail"], error);
+    let finished = &events[1].data;
+    assert_eq!(finished["runId"], first.attempt.run_id);
+    assert_eq!(finished["status"], "error");
+    assert_eq!(finished["error"], error);
+    assert_eq!(finished["notStarted"], true);
+
+    fs::write(f.source.join("base.txt"), "user draft\n").unwrap();
+    control(&f.store, "resume", "team", "session", "resume", None).unwrap();
+    let (second, prepared) = f.dispatch();
+    finish_unstarted(&f.store, "team", &second.attempt.run_id, "Agent startup failed").unwrap();
+    control(&f.store, "resume-again", "team", "session", "resume", None).unwrap();
+    let (third, retry) = f.dispatch();
+    assert_ne!(second.attempt.run_id, third.attempt.run_id);
+    assert_eq!(prepared.input_commit, retry.input_commit);
+    assert!(retry.source_attempt_id.is_none());
+    let (value, events) = control(&f.store, "repeat-resume", "team", "session", "resume", None).unwrap();
+    assert!(events.is_empty());
+    assert_eq!(value.active[0].run_id, third.attempt.run_id);
+}
+
+#[test]
+fn reviewed_dirty_input_can_land_after_the_user_commits_the_same_tree() {
+    let mut review = task("review", "role2", "read", &[], &["code"]);
+    review.phase = "review".into();
+    let f = Fixture::new(vec![task("code", "role1", "write", &[], &[]), review]);
+    fs::write(f.source.join("base.txt"), "user draft\n").unwrap();
+    let (launch, target) = f.dispatch();
+    fs::write(Path::new(&target.working_directory).join("agent.txt"), "result\n").unwrap();
+    f.finish(&launch, report());
+    let (review, _) = f.dispatch();
+    let snapshot = review::snapshot(&get(&f.store, "team").unwrap());
+    f.finish(&review, format!("<lumo-team>{}</lumo-team>", json!({
+        "state":"complete","tasks":[],"review":{"snapshot":snapshot,"verdict":"pass","evidence":["verified combined copy"],"checks":[]}
+    })));
+    let (value, _) = prepare_integration(&f.store, "team", "session").unwrap();
+    let integration = value.collaboration.unwrap().integration.unwrap();
+    assert!(finalize(&f.store, "still-dirty", "team", "session", &integration.id).is_err());
+    workcopy::git(&f.source, &["restore", "base.txt"]).unwrap();
+    assert!(finalize(&f.store, "missing-draft", "team", "session", &integration.id)
+        .err().unwrap().contains("派工时"));
+    fs::write(f.source.join("base.txt"), "user draft\n").unwrap();
+    workcopy::git(&f.source, &["add", "base.txt"]).unwrap();
+    workcopy::git(&f.source, &["commit", "-m", "user saves draft"]).unwrap();
+    let user_commit = workcopy::head(&f.source).unwrap();
+    let (value, _) = finalize(&f.store, "finalize", "team", "session", &integration.id).unwrap();
+    let result = value.collaboration.unwrap().integration.unwrap();
+    let landed = result.finalized_commit.unwrap();
+    assert_eq!(workcopy::head(&f.source).unwrap(), landed);
+    assert_eq!(workcopy::tree(&f.source, &landed).unwrap(), integration.tree);
+    assert_eq!(workcopy::git(&f.source, &["rev-parse", "HEAD^"]).unwrap(), user_commit);
+    assert_eq!(fs::read_to_string(f.source.join("agent.txt")).unwrap(), "result\n");
 }
 
 #[test]
@@ -1114,6 +1200,14 @@ fn remote_expected_input_version_must_match_before_any_workcopy_or_writer_is_sta
         .unwrap()
         .attempts
         .is_empty());
+
+    db.execute("UPDATE host_teams SET document=json_set(document,'$.spec.expectedBaseCommit',?1) WHERE id='team'",[&original]).unwrap();
+    fs::write(f.source.join("base.txt"), "local edits on the destination computer\n").unwrap();
+    let error = prepare(&f.store, "team", &launch.attempt.run_id).unwrap_err_string();
+    assert!(error.contains("未提交"));
+    let state = get(&f.store, "team").unwrap().collaboration.unwrap();
+    assert!(state.base_commit.is_none());
+    assert!(state.attempts.is_empty());
 }
 
 trait ErrorText {

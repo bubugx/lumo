@@ -145,6 +145,9 @@ export function RoleDirectoryPanel({
   workspaceId,
   projectName,
   roleIds,
+  currentRoleIds,
+  participantCount,
+  selectedRoleCount,
   disabled,
   onBack,
   onClose,
@@ -156,6 +159,9 @@ export function RoleDirectoryPanel({
   workspaceId?: string;
   projectName?: string;
   roleIds: string[];
+  currentRoleIds: string[];
+  participantCount: number;
+  selectedRoleCount: number;
   disabled?: boolean;
   onBack: () => void;
   onClose: () => void;
@@ -178,7 +184,8 @@ export function RoleDirectoryPanel({
     teamSession ? state.get(teamSession.id) : undefined,
   );
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState(roleIds);
+  const [draftRoleIds, setSelected] = useState(roleIds);
+  const selected = disabled && currentRoleIds.length ? currentRoleIds : draftRoleIds;
   const term = query.trim().toLocaleLowerCase();
   const available = s.roles
     .filter((role) => !role.archivedAt)
@@ -199,7 +206,6 @@ export function RoleDirectoryPanel({
   );
   const selectedRoles = available.filter(({ role }) => selected.includes(role.id));
   const automatic = teamSession ? availableRoles(s.roles, s.detections).length : 0;
-  const participants = new Set(teamSession?.teamRun?.tasks.map((task) => task.roleId)).size;
   const back = translate("返回会话模式", "Back to conversation modes");
   return (
     <div className="role-directory-panel">
@@ -231,9 +237,19 @@ export function RoleDirectoryPanel({
         {teamSession ? (
           <>
             <span>
-              {translate("{0} 个可自动调用", "{0} available for automatic assignment", automatic)}
-              {participants > 0 &&
-                translate(" · {0} 个已参与", " · {0} participating", participants)}
+              {selectedRoleCount
+                ? translate(
+                    "本轮已选 {0} 个角色",
+                    "{0} roles selected for this run",
+                    selectedRoleCount,
+                  )
+                : translate(
+                    "{0} 个可自动调用",
+                    "{0} available for automatic assignment",
+                    automatic,
+                  )}
+              {participantCount > 0 &&
+                translate(" · {0} 个已参与", " · {0} participating", participantCount)}
             </span>
             {onConcurrency && (
               <UiButton
@@ -398,7 +414,7 @@ export function RoleDirectoryPanel({
           onClick={() => onAssign(selectedRoles.map(({ role }) => role))}
         >
           {selectedRoles.length > 1
-            ? translate("使用 {0} 个角色", "Use {0} roles", selectedRoles.length)
+            ? translate("从 {0} 个角色中分工", "Plan with {0} selected roles", selectedRoles.length)
             : translate("使用此角色", "Use this role")}
         </UiButton>
       </div>

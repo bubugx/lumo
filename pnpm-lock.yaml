@@ -152,6 +152,9 @@ importers:
       '@lezer/highlight':
         specifier: ^1.2.5
         version: 1.2.5
+      '@lumo/design-tokens':
+        specifier: workspace:*
+        version: link:../../packages/design-tokens
       '@lumo/i18n':
         specifier: workspace:*
         version: link:../../packages/i18n

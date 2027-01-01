@@ -17,7 +17,11 @@ import { computerReference } from "./computer-identity";
 import { computerRequest, useComputerConnection, useComputerWorkspace } from "./computer-workspace";
 import { devices } from "./devices";
 import { t } from "./i18n";
-import { useTeamCollaboration } from "./team-collaboration";
+import {
+  changesTeamMembership,
+  useTeamCollaboration,
+  type TeamCommandReceipt,
+} from "./team-collaboration";
 
 export const TeamComputer = createContext<string | undefined>(undefined);
 export const useTeamComputer = () => useContext(TeamComputer);
@@ -47,7 +51,7 @@ export function teamCall<T>(
   );
 }
 
-export function sendComputerTeamCommand<T>(
+export async function sendComputerTeamCommand(
   deviceId: string,
   command: CollaborationCommand,
   localId?: string,
@@ -62,10 +66,22 @@ export function sendComputerTeamCommand<T>(
       images,
       uid,
       (uploads) =>
-        teamCall<T>(deviceId, "team_collaboration_command", { request, localId, uploads }),
+        teamCall<TeamCommandReceipt>(deviceId, "team_collaboration_command", {
+          request,
+          localId,
+          uploads,
+        }),
     );
   }
-  return teamCall<T>(deviceId, "team_collaboration_command", { request: command, localId });
+  const receipt = await teamCall<TeamCommandReceipt>(deviceId, "team_collaboration_command", {
+    request: command,
+    localId,
+  });
+  if (changesTeamMembership(command.action)) {
+    requests.delete(deviceId);
+    publish(deviceId, { snapshot: receipt.state, loaded: true, error: "" });
+  }
+  return receipt;
 }
 
 export async function sendTeamChat(

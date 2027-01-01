@@ -17,9 +17,19 @@ try {
     const avatar = await entry.locator("img.lumo-entry-icon").boundingBox();
     const row = await entry.boundingBox();
     const adjacentRow = await newChat.boundingBox();
+    const editSlot = newChat.locator(".sidebar-action-icon");
+    const editSlotBounds = await editSlot.boundingBox();
+    const editIcon = await editSlot.locator("svg").boundingBox();
+    const entryLabel = await entry.locator(".sidebar-action-label").boundingBox();
+    const newChatLabel = await newChat.locator(".sidebar-action-label").boundingBox();
     assert.deepEqual([avatar.width, avatar.height], [20, 20], "管家头像应与侧栏图标等大");
     assert.equal(row.width, adjacentRow.width, "管家入口应占满一行");
     assert.equal(row.height, adjacentRow.height, "管家入口应与新聊天等高");
+    assert.equal(avatar.x, editSlotBounds.x, "管家头像应与新聊天图标对齐");
+    assert.equal(entryLabel.x, newChatLabel.x, "管家名称应与新聊天文字对齐");
+    assert.deepEqual([editIcon.width, editIcon.height], [16, 16], "新聊天应使用小号侧栏图标");
+    assert.equal(adjacentRow.height, 31, "新聊天应使用紧凑行高");
+    assert.equal(await page.getByRole("button", { name: "新建会话选项", exact: true }).count(), 0);
   };
   await entry.waitFor();
   await verifySidebarEntry();
@@ -67,7 +77,7 @@ try {
   assert.equal(await page.locator(".execution-float").isVisible(), false);
   const titleGap = await page.evaluate(() => {
     const title = document.querySelector(".welcome h1").getBoundingClientRect();
-    const description = document.querySelector(".lumo-welcome-description").getBoundingClientRect();
+    const description = document.querySelector(".welcome-description").getBoundingClientRect();
     return description.top - title.bottom;
   });
   assert.ok(titleGap >= 10, `Welcome description gap: ${titleGap}`);

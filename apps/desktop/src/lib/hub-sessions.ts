@@ -4,7 +4,13 @@ import type { Session } from "./types";
 import { agentSelection, lastAgentSelection } from "./agent-selection";
 import { lumoSelection } from "./lumo-settings";
 import { uid } from "./bridge";
-import { forkSessionSnapshot, sessionBusy, sessionResult } from "./sessions";
+import {
+  canRemoveConversationMessage,
+  forkSessionSnapshot,
+  isTeamReply,
+  sessionBusy,
+  sessionResult,
+} from "./sessions";
 import { withViewedSessionResult } from "./remote-session-version";
 import { defaultLaunchSelection, inspectLaunchSelection, canStartLaunch } from "./launch-selection";
 import { inspectRoleAssignment } from "./role-mode";
@@ -159,28 +165,41 @@ export function sessionActions(
     removeMessages(id, messageIds) {
       const s = get(),
         source = s.sessions.find((t) => t.id === id);
-      if (!source || source.archivedAt || sessionBusy(source)) {
-        s.notify("请先停止任务并恢复会话，再移除消息");
+      if (!source) return;
+      const requested = new Set(messageIds);
+      const matches = source.messages.filter(
+        (message) => requested.has(message.id) && !message.removedFromConversation,
+      );
+      if (!matches.length) return;
+      if (matches.some((message) => !canRemoveConversationMessage(source, message))) {
+        s.notify("请先停止相关执行或恢复归档会话，再移除消息");
         return;
       }
-      const removed = new Set(messageIds);
-      const matches = source.messages.filter((message) => removed.has(message.id));
-      if (!matches.length) return;
+      const teamReplies = new Set(matches.filter(isTeamReply).map((message) => message.id));
+      const removed = new Set(
+        matches.filter((message) => !teamReplies.has(message.id)).map((message) => message.id),
+      );
       patchSession(id, (t) => ({
         ...t,
-        messages: t.messages.filter((m) => !removed.has(m.id)),
-        removedDeviceTaskIds: [
-          ...new Set([
-            ...(t.removedDeviceTaskIds || []),
-            ...matches.flatMap((message) =>
-              message.deviceExecution ? [message.deviceExecution.taskId] : [],
-            ),
-          ]),
-        ],
-        nativeIds: {},
-        teamRun: undefined,
-        execution: undefined,
-        checkpointRestore: undefined,
+        messages: t.messages
+          .filter((m) => !removed.has(m.id))
+          .map((m) => (teamReplies.has(m.id) ? { ...m, removedFromConversation: true } : m)),
+        ...(removed.size > 0 && {
+          removedDeviceTaskIds: [
+            ...new Set([
+              ...(t.removedDeviceTaskIds || []),
+              ...matches.flatMap((message) =>
+                removed.has(message.id) && message.deviceExecution
+                  ? [message.deviceExecution.taskId]
+                  : [],
+              ),
+            ]),
+          ],
+          nativeIds: {},
+          teamRun: undefined,
+          execution: undefined,
+          checkpointRestore: undefined,
+        }),
       }));
     },
     markSessionViewed(id, resultId) {

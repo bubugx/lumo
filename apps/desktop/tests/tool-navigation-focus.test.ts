@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openWorkspaceBrowser, useTaskBrowser } from "../src/lib/browser-navigation";
 import { restoreToolTab } from "../src/lib/tool-resources";
 import { openArtifact, useFileRequest } from "../src/lib/file-preview";
-import { useToolDock } from "../src/lib/tool-dock";
+import { teamChatToolContext, useToolDock } from "../src/lib/tool-dock";
 import {
   registerTaskArtifactPreview,
   useTaskArtifactPreview,
@@ -18,7 +18,13 @@ vi.mock("../src/lib/store", () => ({ useHub: { getState: () => hub } }));
 beforeEach(() => {
   hub.page = "settings";
   hub.update.mockReset();
-  useToolDock.setState({ context: "current", selected: {}, tabs: [], activeId: "" });
+  useToolDock.setState({
+    context: "current",
+    selected: {},
+    tabs: [],
+    activeId: "",
+    openTeamPanels: {},
+  });
   useTaskBrowser.setState({ sessionId: undefined });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -31,6 +37,36 @@ it("opens agent browser tabs behind the editor without taking focus", () => {
   expect(dock.activeId).toBe(selected.id);
   expect(dock.tabs).toHaveLength(2);
   expect(dock.tabs[1]).toMatchObject({ browserId: "run", url: "https://example.test/second" });
+  expect(hub.update).not.toHaveBeenCalled();
+});
+
+it("isolates group tools by team and computer while preserving the conversation's selected tool", () => {
+  hub.page = "workbench";
+  const dock = useToolDock.getState();
+  const consoleTab = dock.open("plugin", { pluginId: "lumo.team-console" });
+  const local = teamChatToolContext(JSON.stringify([null, "team"]));
+  const remote = teamChatToolContext(JSON.stringify(["host", "team"]));
+
+  dock.activateContext(local);
+  expect(useToolDock.getState().activeId).toBe("");
+  const browser = dock.open("browser", { url: "https://example.test/team" });
+  restoreToolTab(browser);
+  dock.setTeamPanelOpen(local, false);
+  openWorkspaceBrowser("https://example.test/background", undefined, "current", "agent");
+  expect(useToolDock.getState().activeId).toBe(browser.id);
+  expect(hub.update).not.toHaveBeenCalled();
+
+  dock.activateContext(remote);
+  expect(useToolDock.getState().activeId).toBe("");
+  restoreToolTab(browser);
+  expect(useToolDock.getState().openTeamPanels).toEqual({});
+
+  dock.activateContext("current");
+  expect(useToolDock.getState().activeId).toBe(consoleTab.id);
+  dock.activateContext(local);
+  expect(useToolDock.getState().activeId).toBe(browser.id);
+  restoreToolTab(browser);
+  expect(useToolDock.getState().openTeamPanels).toEqual({ [local]: true });
   expect(hub.update).not.toHaveBeenCalled();
 });
 

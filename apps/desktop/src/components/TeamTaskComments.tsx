@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Button, MessageFeedback } from "@lumo/ui";
+import { Children, useEffect, useRef, useState, type ReactNode } from "react";
+import { Button, Empty, MessageFeedback } from "@lumo/ui";
 import {
   teamTaskCommentLimit,
   teamTaskCommentThreads,
   type CollaborationTask,
   type TeamTaskComment,
 } from "@lumo/protocol/team-collaboration";
+import { MessageSquare } from "lucide-react";
 import { t, useLocale } from "../lib/i18n";
 import {
   emptyTeamCommentDraft,
@@ -20,11 +21,13 @@ export function TeamTaskComments({
   task,
   memberName,
   memberAvatar,
+  hideHeading,
   children,
 }: {
   task: CollaborationTask;
   memberName: (id: string) => string;
   memberAvatar: (id: string) => string | null | undefined;
+  hideHeading?: boolean;
   children?: ReactNode;
 }) {
   const locale = useLocale();
@@ -151,9 +154,9 @@ export function TeamTaskComments({
 
   return (
     <section key={task.id} className="team-task-comment-section">
-      <h3>{t("任务评论", "Task comments")}</h3>
+      {!hideHeading && <h3>{t("任务评论", "Task comments")}</h3>}
       <div className="team-task-comment-list" ref={list} data-comment-task={task.id}>
-        {threads.length ? (
+        {!!threads.length && (
           <ul className="team-task-comments">
             {threads.map(({ comment, replies }, index) => (
               <li key={comment.id} ref={index === threads.length - 1 ? lastComment : undefined}>
@@ -171,8 +174,18 @@ export function TeamTaskComments({
               </li>
             ))}
           </ul>
-        ) : (
-          <p className="team-collaboration-muted">{t("暂无评论", "No comments yet")}</p>
+        )}
+        {!threads.length && !Children.toArray(children).length && (
+          <Empty
+            className="team-task-empty"
+            size="compact"
+            image={<MessageSquare strokeWidth={1.5} />}
+            title={t("暂无评论", "No comments yet")}
+            description={t(
+              "在下方留下反馈、问题或补充说明。",
+              "Leave feedback, a question or additional details below.",
+            )}
+          />
         )}
         {children}
       </div>

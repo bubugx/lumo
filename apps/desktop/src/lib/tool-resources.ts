@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { shallow } from "zustand/shallow";
 import { call, desktop, errorText } from "./bridge";
 import { useHub } from "./store";
-import { toolPanelView, useToolDock, type ToolTab } from "./tool-dock";
+import { teamChatKeyFromToolContext, toolPanelView, useToolDock, type ToolTab } from "./tool-dock";
 import { listen } from "@tauri-apps/api/event";
 import { sessionSubagents, type Subagent } from "./subagents";
 import type { TaskInboxItem } from "@lumo/protocol/task-inbox";
@@ -102,11 +102,19 @@ export function watchTerminals() {
 }
 export function restoreToolTab(tab: ToolTab) {
   const hub = useHub.getState();
+  const dock = useToolDock.getState();
+  if (tab.sessionId && teamChatKeyFromToolContext(tab.sessionId)) {
+    if (tab.sessionId === dock.context) {
+      dock.select(tab.id);
+      dock.setTeamPanelOpen(tab.sessionId, true);
+    }
+    return;
+  }
   const taskPage =
     hub.page === "inbox" &&
     tab.kind === "browser" &&
     useTaskBrowser.getState().sessionId === tab.sessionId;
-  useToolDock.getState().select(tab.id);
+  dock.select(tab.id);
   hub.update({
     tool: toolPanelView(tab.kind),
     pluginId: tab.pluginId || "",

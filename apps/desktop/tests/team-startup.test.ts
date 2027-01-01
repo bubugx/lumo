@@ -7,7 +7,7 @@ import {
 } from "../src/lib/team-concurrency";
 import { acceptRoleMemory, emptyRoleRecords, proposeRoleMemory } from "../src/lib/role-records";
 import type { Hub } from "../src/lib/hub-types";
-import type { Session, Role, TeamTask } from "../src/lib/types";
+import type { Session, Role, TeamTask, TeamRun } from "../src/lib/types";
 const mock = vi.hoisted(() => ({ call: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../src/lib/bridge", () => ({
   desktop: true,
@@ -56,6 +56,34 @@ function setup() {
   return { hub, runtime: createHubRuntime(() => hub) };
 }
 describe("native team startup failure", () => {
+  it.each(["error", "complete"] as const)(
+    "keeps an early host %s event when the start response arrives later",
+    async (status) => {
+      const { hub, runtime } = setup();
+      hub.roles[0].profileId = "";
+      hub.resources = [];
+      mock.call.mockImplementation(async (command, args) => {
+        if (command !== "host_team_start") return;
+        const teamRun = args.spec.team as TeamRun;
+        hub.sessions[0] = {
+          ...hub.sessions[0],
+          teamRun: { ...teamRun, hostManaged: true, status, detail: "host receipt" },
+          teamVersions: { [teamRun.id]: 2 },
+        };
+        return {
+          id: teamRun.id,
+          sessionId: "s",
+          revision: 1,
+          teamRun: { ...teamRun, hostManaged: true },
+          execution: null,
+          status: "thinking",
+        };
+      });
+      await runtime.startTeam("s", "u");
+      expect(hub.sessions[0].teamRun).toMatchObject({ status, detail: "host receipt" });
+      expect(mock.call).not.toHaveBeenCalledWith("host_team_control", expect.anything());
+    },
+  );
   it("archives only large process blocks when a turn finishes and preserves the original reply", async () => {
     const { hub, runtime } = setup();
     const reply = { id: "answer", type: "text", text: "正文".repeat(12_000) } as const;
@@ -264,26 +292,74 @@ function prepareReadyHub() {
   return state;
 }
 
-it("dispatches only the selected roles even when the task asks them to work together", async () => {
-  const { hub, runtime } = prepareReadyHub();
-  hub.roles.push(
-    { ...hub.roles[0], id: "builder", name: "工程师", automaticPaused: true },
-    { ...hub.roles[0], id: "reviewer", name: "审阅者" },
-  );
-  const user = hub.sessions[0].messages[0];
-  user.mentionIds = ["builder", "reviewer"];
-  user.directRoleIds = user.mentionIds;
-  user.blocks[0].text = "请工程师和审阅者一起完成任务";
+it.each(["核对交付证据", "请所选角色一起核对交付证据"])(
+  "plans work within the explicitly selected roles for %s",
+  async (request) => {
+    const { hub, runtime } = prepareReadyHub();
+    hub.roles.push(
+      { ...hub.roles[0], id: "builder", name: "工程师", automaticPaused: true },
+      { ...hub.roles[0], id: "reviewer", name: "审阅者" },
+      { ...hub.roles[0], id: "writer", name: "文档作者" },
+      { ...hub.roles[0], id: "manager", name: "项目经理" },
+    );
+    const selections = ["builder", "reviewer", "writer", "manager"];
+    const user = hub.sessions[0].messages[0];
+    user.directRoleIds = selections;
+    user.blocks[0].text = request;
 
-  await runtime.startTeam("s", "u", user.mentionIds);
+    await runtime.startTeam("s", "u");
+
+    const spec = mock.call.mock.calls.find(([command]) => command === "host_team_start")?.[1].spec;
+    expect(spec.members.map((member: { id: string }) => member.id)).toEqual(selections);
+    expect(spec.governance.catalog.map((role: { id: string }) => role.id)).toEqual(selections);
+    expect(spec.explicitRoleIds).toEqual(selections);
+    expect(spec.team).toMatchObject({
+      directed: false,
+      selectionMode: "auto",
+      availableRoleIds: selections,
+      coordinatorId: "manager",
+      tasks: [],
+    });
+    expect(spec.sharedContext.objective).toBe(request);
+  },
+);
+
+it("still directly assigns a single selected role in a team conversation", async () => {
+  const { hub, runtime } = prepareReadyHub();
+  const user = hub.sessions[0].messages[0];
+  user.directRoleIds = ["lead"];
+
+  await runtime.startTeam("s", "u");
 
   const spec = mock.call.mock.calls.find(([command]) => command === "host_team_start")?.[1].spec;
-  expect(spec.members.map((member: { id: string }) => member.id)).toEqual(user.directRoleIds);
-  expect(spec.explicitRoleIds).toEqual(user.directRoleIds);
-  expect(spec.team).toMatchObject({ directed: true, availableRoleIds: user.directRoleIds });
-  expect(spec.team.tasks.map((task: { roleId: string }) => task.roleId)).toEqual(
-    user.directRoleIds,
-  );
+  expect(spec.team.directed).toBe(true);
+  expect(spec.team.tasks).toMatchObject([{ roleId: "lead", phase: "work", status: "pending" }]);
+});
+
+it("retries a team start with planning and the same selected roles after a host start failure", async () => {
+  const { hub, runtime } = prepareReadyHub();
+  hub.roles.push({ ...hub.roles[0], id: "builder" }, { ...hub.roles[0], id: "reviewer" });
+  hub.sessions[0].messages[0].directRoleIds = ["lead", "reviewer"];
+  const respond = mock.call.getMockImplementation()!;
+  let attempted = false;
+  mock.call.mockImplementation((command, args) => {
+    if (command === "host_team_start" && !attempted) {
+      attempted = true;
+      throw Error("宿主暂时不可用");
+    }
+    return respond(command, args);
+  });
+
+  await expect(runtime.startTeam("s", "u")).rejects.toThrow("宿主暂时不可用");
+  await runtime.resumeTeam("s");
+
+  const spec = mock.call.mock.calls.findLast(([command]) => command === "host_team_start")?.[1]
+    .spec;
+  expect(spec.governance.catalog.map((role: { id: string }) => role.id)).toEqual([
+    "lead",
+    "reviewer",
+  ]);
+  expect(spec.team).toMatchObject({ directed: false, tasks: [] });
 });
 
 it("passes user JSON that resembles a control block to the native team unchanged", async () => {

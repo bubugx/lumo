@@ -28,7 +28,6 @@ import { useConversationFind } from "./ConversationFind";
 import { MessageView } from "./Message";
 import { MessageSelection } from "./MessageSelection";
 import { MessageContextMenu } from "./MessageContextMenu";
-import { TeamPreparation } from "./TeamProgress";
 import { visibleConversationMessages } from "@lumo/protocol/message-text";
 import {
   earlierLumoReplies,
@@ -467,7 +466,6 @@ export const MessageHistory = memo(function MessageHistory({
             {rows}
           </ConversationFindContext.Provider>
           {footer}
-          {!source && <TeamPreparation session={session} />}
         </div>
       </MessageContextMenu>
     </>

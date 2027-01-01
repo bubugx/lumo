@@ -18,7 +18,9 @@ import { MessageFileChanges } from "./MessageFileChanges";
 import { MessagePluginDeliveries } from "./MessagePluginDeliveries";
 import { Button as UiButton } from "@lumo/ui";
 import {
+  canRemoveConversationMessage,
   failedUserMessage,
+  isTeamReply,
   sessionBusy,
   messageChangesReady,
   deliverySegments,
@@ -58,6 +60,7 @@ import { agentStatusText } from "../lib/agent-status-text";
 import { ExecutionTrace } from "./ExecutionTrace";
 import { AgentRunStatus } from "./AgentRunStatus";
 import { visibleTeamBlocks } from "../lib/team";
+import { directAssignmentTaskTitle } from "../lib/team-governance";
 import {
   canReadFullMessage,
   messageMarkdownText,
@@ -363,6 +366,8 @@ export const MessageView = memo(function MessageView({
     ownerId,
     checkpointDirectory,
     failed,
+    retryTeam,
+    removable,
     disabled,
     agent,
     role,
@@ -384,31 +389,39 @@ export const MessageView = memo(function MessageView({
         failed: source
           ? source.failed.has(m.id)
           : !!session && m.role === "user" && failedUserMessage(session, m.id),
+        retryTeam:
+          !source &&
+          session?.mode === "team" &&
+          session.teamRun?.status === "error" &&
+          (m.role === "user"
+            ? session.teamRun.userMessageId === m.id
+            : m.role === "assistant" &&
+              m.status === "error" &&
+              m.teamRunId === session.teamRun.id &&
+              session.teamRun.tasks.some(
+                (task) =>
+                  task.id === m.teamTaskId &&
+                  task.status === "error" &&
+                  (task.messageId === m.id ||
+                    deliverySegments(m, session)?.some((part) => part.id === task.messageId)),
+              )),
         disabled:
           submitting ||
           !session ||
           !!session.archivedAt ||
           sessionBusy(session) ||
           (!!source && !source.online),
+        removable:
+          (!submitting || isTeamReply(m)) &&
+          (!source || source.online) &&
+          canRemoveConversationMessage(session, m),
         agent: state.agents.find((a) => a.id === m.agentId),
         role: source ? undefined : state.roles.find((r) => r.id === m.roleId),
       };
     }),
   );
   const s = useHub.getState();
-  const assignment =
-    m.roleId && m.roleExecution?.assignment === "specified" ? m.roleExecution : undefined;
-  const assignmentScope =
-    m.roleId && m.roleExecution?.workspaceIds?.length
-      ? m.roleExecution.workspaceIds
-          .map(
-            (id) =>
-              source?.session.projectDirectories?.find((directory) => directory.id === id)?.name ||
-              (!source && s.workspaces.find((workspace) => workspace.id === id)?.name) ||
-              translate("原项目", "Original project"),
-          )
-          .join("、")
-      : undefined;
+  const taskTitle = m.teamTaskTitle === directAssignmentTaskTitle ? undefined : m.teamTaskTitle;
   const send = source?.send || s.send;
   const mentionCatalog = useHub(
     useShallow(({ resources, roles, plugins, agents }) =>
@@ -490,6 +503,17 @@ export const MessageView = memo(function MessageView({
       </UiButton>
     );
   const showChanges = !concierge && changesReady && !!m.fileChanges?.length;
+  const resumeFailedTeam = async () => {
+    if (!session || !retryTeam || disabled) return;
+    setSubmitting(true);
+    try {
+      await s.controlTeam(session.id, "resume");
+    } catch (error) {
+      s.notify(errorText(error));
+    } finally {
+      setSubmitting(false);
+    }
+  };
   const editMessage = async () => {
     if (disabled) return;
     if (!source) {
@@ -627,6 +651,16 @@ export const MessageView = memo(function MessageView({
       {executionLink}
       {settled && (
         <>
+          {retryTeam && (
+            <UiButton
+              disabled={disabled}
+              loading={submitting}
+              onClick={() => void resumeFailedTeam()}
+            >
+              <RotateCcw aria-hidden="true" />
+              {translate("重试", "Try again")}
+            </UiButton>
+          )}
           {taskLink}
           {!showChanges && checkpointDirectory && m.runId && ownerId && (
             <TaskCheckpoints cwd={checkpointDirectory} sessionId={ownerId} runId={m.runId} />
@@ -760,7 +794,7 @@ export const MessageView = memo(function MessageView({
                   },
                   {
                     label: translate("移除这条消息", "Remove this message"),
-                    disabled,
+                    disabled: !removable,
                     danger: true,
                     onSelect: () => setDeleting(true),
                   },
@@ -883,13 +917,7 @@ export const MessageView = memo(function MessageView({
             </Suspense>
           )}
           {role && <span className="message-agent-label">{agent?.name}</span>}
-          {assignment && (
-            <span className="message-task-title">
-              {translate("按指定角色执行", "Specified role")}
-              {assignmentScope && ` · ${assignmentScope}`}
-            </span>
-          )}
-          {m.teamTaskTitle && <span className="message-task-title">{m.teamTaskTitle}</span>}
+          {taskTitle && <span className="message-task-title">{taskTitle}</span>}
           {m.role !== "user" && <time>{formatTime(concierge ? lumoMessageTime(m) : m.time)}</time>}
           {ownerId && relatedLabel && (
             <UiButton
@@ -1058,28 +1086,13 @@ export const MessageView = memo(function MessageView({
               </p>
             </div>
           )}
-        {!concierge &&
-          m.status === "thinking" &&
-          !stopped &&
-          !m.blocks.length &&
-          m.teamTaskTitle && (
-            <p className="team-live-status">
-              {m.name}
-              {translate(" 正在", " Currently")}
-              {m.teamTaskTitle}
-              {translate(
-                "，等待 Agent 返回内容；执行输出会实时显示在这里。",
-                "Waiting for Agent to return content; execution output will be displayed here in real time.",
-              )}
-            </p>
-          )}
         {!concierge && m.status === "thinking" && !stopped && !m.blocks.length && (
           <div
             className="thinking-dots"
             role="status"
             aria-label={
-              m.teamTaskTitle
-                ? translate("正在{0}", "{0} in progress", m.teamTaskTitle)
+              taskTitle
+                ? translate("正在{0}", "{0} in progress", taskTitle)
                 : translate("正在等待 Agent 输出", "Message Waiting for Agent output.")
             }
           >
@@ -1192,24 +1205,26 @@ export const MessageView = memo(function MessageView({
                     <Pencil aria-hidden="true" />
                     {translate("编辑", "Edit")}
                   </UiButton>
-                  {failed && (
+                  {(failed || retryTeam) && (
                     <UiButton
                       disabled={disabled}
                       onClick={() =>
-                        void send(
-                          m.blocks
-                            .filter((b) => b.type === "text")
-                            .map((b) => b.text)
-                            .join("\n"),
-                          m.attachments,
-                          {
-                            sessionId: session!.id,
-                            retryMessageId: m.id,
-                            mentionIds: m.mentionIds,
-                            contextIds: m.contextIds,
-                            commands: m.commands,
-                          },
-                        ).catch((error) => s.notify(errorText(error)))
+                        retryTeam
+                          ? void resumeFailedTeam()
+                          : void send(
+                              m.blocks
+                                .filter((b) => b.type === "text")
+                                .map((b) => b.text)
+                                .join("\n"),
+                              m.attachments,
+                              {
+                                sessionId: session!.id,
+                                retryMessageId: m.id,
+                                mentionIds: m.mentionIds,
+                                contextIds: m.contextIds,
+                                commands: m.commands,
+                              },
+                            ).catch((error) => s.notify(errorText(error)))
                       }
                     >
                       <RotateCcw aria-hidden="true" />
@@ -1243,7 +1258,7 @@ export const MessageView = memo(function MessageView({
                           setBranching(true);
                         },
                       },
-                      ...(!disabled
+                      ...(removable
                         ? [
                             {
                               label: translate("移除这条消息", "Remove this message"),
@@ -1321,10 +1336,15 @@ export const MessageView = memo(function MessageView({
             onClose={() => setDeleting(false)}
           >
             <p>
-              {translate(
-                "从此会话中移除这条消息。后续发送将使用保留的历史重新建立上下文，项目文件会保留。",
-                "Remove this message from the session. Future messages will re-establish context using the preserved history, and project files will be preserved.",
-              )}
+              {isTeamReply(m)
+                ? translate(
+                    "从会话中移除这条角色回复。协作任务、执行记录和项目文件会保留。",
+                    "Remove this role reply from the conversation. Collaboration tasks, execution records and project files will be preserved.",
+                  )
+                : translate(
+                    "从此会话中移除这条消息。后续发送将使用保留的历史重新建立上下文，项目文件会保留。",
+                    "Remove this message from the session. Future messages will re-establish context using the preserved history, and project files will be preserved.",
+                  )}
             </p>
             <div className="form-actions">
               <UiButton className="secondary" onClick={() => setDeleting(false)}>
@@ -1332,7 +1352,7 @@ export const MessageView = memo(function MessageView({
               </UiButton>
               <UiButton
                 className="primary danger"
-                disabled={disabled}
+                disabled={!removable}
                 onClick={() => {
                   if (source)
                     void source

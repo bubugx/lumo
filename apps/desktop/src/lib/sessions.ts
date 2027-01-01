@@ -136,6 +136,20 @@ export function deliverySegments(message: Session["messages"][number], session?:
   return historyIndex(session.messages).assistantRuns.get(message.runId);
 }
 
+export function isTeamReply(message: Message) {
+  return message.role === "assistant" && !!message.teamRunId;
+}
+
+export function canRemoveConversationMessage(session: Session | undefined, message: Message) {
+  if (!session || session.archivedAt || message.removedFromConversation) return false;
+  if (!isTeamReply(message)) return !sessionBusy(session);
+  return (
+    (message.status === undefined ||
+      ["completed", "error", "cancelled"].includes(message.status)) &&
+    (!message.runId || !historyIndex(session.messages).activeRuns.has(message.runId))
+  );
+}
+
 export function messageChangesReady(message: Session["messages"][number], session?: Session) {
   if (!["completed", "error", "cancelled"].includes(message.status || "")) return false;
   if (
@@ -216,34 +230,38 @@ export function forkSessionSnapshot(
     archivedAt: undefined,
     pinnedAt: undefined,
     viewedResultId: undefined,
-    messages: fork.messages.map((message) => ({
-      ...message,
-      blocks: message.blocks.map((block) =>
-        message.teamRunId && block.type === "text"
-          ? { ...block, text: visibleTeamText(block.text) }
-          : block,
-      ),
-      id: crypto.randomUUID(),
-      approval: undefined,
-      runId: undefined,
-      hostQueued: undefined,
-      retryOf: undefined,
-      queueRevision: undefined,
-      queueOrdinal: undefined,
-      nativeKey: undefined,
-      executionId: undefined,
-      teamRunId: undefined,
-      teamTaskId: undefined,
-      teamTaskTitle: undefined,
-      status: ["thinking", "approval"].includes(message.status || "")
-        ? "cancelled"
-        : message.status,
-    })),
+    messages: fork.messages
+      .filter((message) => !message.removedFromConversation)
+      .map((message) => ({
+        ...message,
+        blocks: message.blocks.map((block) =>
+          message.teamRunId && block.type === "text"
+            ? { ...block, text: visibleTeamText(block.text) }
+            : block,
+        ),
+        id: crypto.randomUUID(),
+        approval: undefined,
+        runId: undefined,
+        hostQueued: undefined,
+        retryOf: undefined,
+        queueRevision: undefined,
+        queueOrdinal: undefined,
+        nativeKey: undefined,
+        executionId: undefined,
+        teamRunId: undefined,
+        teamTaskId: undefined,
+        teamTaskTitle: undefined,
+        status: ["thinking", "approval"].includes(message.status || "")
+          ? "cancelled"
+          : message.status,
+      })),
   };
 }
 
 // Associate failures with the user turn up to the next user message.
 export function failedUserMessage(session: Session, messageId: string): boolean {
+  if (session.teamRun?.userMessageId === messageId && session.teamRun.status === "complete")
+    return false;
   const index = historyIndex(session.messages);
   return (
     index.failedTurns.has(messageId) ||

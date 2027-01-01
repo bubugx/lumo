@@ -41,6 +41,9 @@ pub(crate) mod skydive_warm;
 pub(crate) mod history;
 type EventSink = Arc<dyn Fn(AgentEvent) + Send + Sync>;
 type Pending = HashMap<u64, oneshot::Sender<Result<Value, String>>>;
+pub(crate) const DEVECO_ACP_STARTUP_TIMEOUT: &str = "deveco_acp_startup_timeout";
+pub(crate) const DEVECO_ACP_STARTUP_ERROR: &str =
+    "DevEco Code 在建立 ACP 连接时超时，任务尚未发送。请在会话中重试。";
 pub(crate) struct Connection {
     pub id: String,
     pub agent_id: String,
@@ -123,6 +126,7 @@ pub struct Process {
     finalizer: Mutex<Option<tokio::task::JoinHandle<()>>>,
     driver_started: AtomicBool,
     acp_prompt_started: AtomicBool,
+    deveco_initialize_timed_out: AtomicBool,
     acp_output_received: AtomicBool,
     acp_cancel_sent: AtomicBool,
     acp_prompt_warning: std::sync::Mutex<Option<String>>,
@@ -337,6 +341,13 @@ impl Process {
                 fields.remove("error");
             }
         }
+        if data["status"] == "error" && self.deveco_initialize_timed_out.load(Ordering::Acquire) {
+            data["error"] = json!(DEVECO_ACP_STARTUP_ERROR);
+            // Only authorize a fresh attempt after the timed-out child has exited.
+            if *self.connection.exited.borrow() {
+                data["code"] = json!(DEVECO_ACP_STARTUP_TIMEOUT);
+            }
+        }
         if self.outcome_claimed.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -422,6 +433,10 @@ impl Process {
     }
     fn rpc_timeout_error(&self, method: &str) -> String {
         if method == "initialize" {
+            if self.request.agent.protocol == "acp" && self.request.agent.id == "deveco" {
+                self.deveco_initialize_timed_out.store(true, Ordering::Release);
+                return DEVECO_ACP_STARTUP_ERROR.into();
+            }
             format!("{} 启动后未响应，任务尚未开始执行。请在执行任务的电脑上打开「设置 → Agents」，重新检测或重新安装 CLI 后重试。", self.request.agent.name)
         } else {
             format!("Agent 协议请求超时：{method}")
@@ -617,7 +632,12 @@ impl Process {
         {
             capabilities["_meta"] = json!({"parameterizedModelPicker":true});
         }
-        let value = self.rpc("initialize", json!({"protocolVersion":1,"clientInfo":{"name":"lumo","version":"0.1.0"},"clientCapabilities":capabilities})).await?;
+        let response = self.rpc("initialize", json!({"protocolVersion":1,"clientInfo":{"name":"lumo","version":"0.1.0"},"clientCapabilities":capabilities})).await;
+        if self.deveco_initialize_timed_out.load(Ordering::Acquire) {
+            self.connection.close();
+            self.connection.wait_closed().await?;
+        }
+        let value = response?;
         if value["protocolVersion"] != 1 { return Err("ACP 版本不兼容".into()); }
         *initialized = Some(value.clone());
         Ok(value)
@@ -1567,6 +1587,7 @@ fn make_process(
         finalizer: Mutex::new(None),
         driver_started: AtomicBool::new(false),
         acp_prompt_started: AtomicBool::new(false),
+        deveco_initialize_timed_out: AtomicBool::new(false),
         acp_output_received: AtomicBool::new(false),
         acp_cancel_sent: AtomicBool::new(false),
         acp_prompt_warning: Default::default(),

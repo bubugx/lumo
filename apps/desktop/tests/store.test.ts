@@ -5,7 +5,7 @@ import { LUMO_MENTION } from "../src/lib/lumo-guide";
 import { MANUAL_ROLE_MENTION_PREFIX } from "../src/lib/role-mode";
 import { WORKFLOW_CAPTURE } from "../src/lib/workflow-authoring";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentEvent, Session } from "../src/lib/types";
+import type { AgentEvent, Message, Session } from "../src/lib/types";
 import type { StoredHostEvent } from "../src/lib/host-stream";
 import { flushScheduledNotifications } from "../src/lib/schedule-notifications";
 import { SnapshotCommittedError } from "../src/lib/snapshot-delta";
@@ -43,6 +43,7 @@ import {
   handleEvent,
   publishPet,
   setSessionMode,
+  controlHostTeam,
   setSessionPermission,
   syncHostEvents,
   restoreHostSnapshot,
@@ -245,6 +246,152 @@ beforeEach(() => {
     if (command === "run_agent") complete(args!.request as Record<string, unknown>);
   });
 });
+it("shares one host resume for rapid repeated controls and serializes the next pause", async () => {
+  const team: NonNullable<Session["teamRun"]> = {
+    id: "team-control",
+    coordinatorId: "architect",
+    userMessageId: "original",
+    status: "error",
+    hostManaged: true,
+    tasks: [],
+  };
+  useHub.setState({ sessions: [{ ...session("team"), teamRun: team }] });
+  const resume = Promise.withResolvers<void>();
+  mock.call.mockImplementation(async (command, args) => {
+    if (command !== "host_team_control") return;
+    if (args.action === "resume") await resume.promise;
+    return {
+      id: team.id,
+      sessionId: "task",
+      revision: args.action === "resume" ? 1 : 2,
+      teamRun: { ...team, status: args.action === "resume" ? "active" : "paused" },
+      execution: null,
+      status: args.action === "resume" ? "thinking" : "cancelled",
+    };
+  });
+  const first = controlHostTeam("task", team.id, "resume");
+  expect(controlHostTeam("task", team.id, "resume")).toBe(first);
+  const pause = controlHostTeam("task", team.id, "pause");
+  await vi.waitFor(() =>
+    expect(mock.call).toHaveBeenCalledWith(
+      "host_team_control",
+      expect.objectContaining({ action: "resume" }),
+    ),
+  );
+  expect(mock.call).not.toHaveBeenCalledWith(
+    "host_team_control",
+    expect.objectContaining({ action: "pause" }),
+  );
+  resume.resolve();
+  await Promise.all([first, pause]);
+  expect(
+    mock.call.mock.calls
+      .filter(([command]) => command === "host_team_control")
+      .map(([, args]) => args.action),
+  ).toEqual(["resume", "pause"]);
+  expect(useHub.getState().sessions[0].teamRun?.status).toBe("paused");
+});
+
+it("restores a missing failed team view from the saved revision and resumes the original work", async () => {
+  const messages: Message[] = [
+    { id: "original", role: "user", name: "你", time: 1, blocks: [] },
+    {
+      id: "finished",
+      role: "assistant",
+      name: "设计评审专家",
+      time: 2,
+      status: "completed",
+      teamRunId: "team",
+      teamTaskId: "review",
+      blocks: [],
+    },
+    {
+      id: "failed",
+      role: "assistant",
+      name: "动效设计师",
+      time: 3,
+      status: "error",
+      teamRunId: "team",
+      teamTaskId: "motion",
+      blocks: [],
+    },
+  ];
+  const saved = {
+    ...seed,
+    hostEventCursor: 9324,
+    sessions: [
+      {
+        ...session("team"),
+        status: "error",
+        messages,
+        teamStateSequence: 9322,
+        teamVersions: { team: 13 },
+      },
+    ],
+  };
+  const task = {
+    phase: "work",
+    title: "执行指派",
+    access: "read",
+    instruction: "",
+    paths: [],
+    dependsOn: [],
+  } as const;
+  const view = {
+    id: "team",
+    sessionId: "task",
+    revision: 13,
+    status: "error",
+    execution: null,
+    teamRun: {
+      id: "team",
+      coordinatorId: "architect",
+      userMessageId: "original",
+      hostManaged: true,
+      status: "error",
+      tasks: [
+        { ...task, id: "review", roleId: "architect", status: "completed", messageId: "finished" },
+        { ...task, id: "motion", roleId: "motion-designer", status: "error", messageId: "failed" },
+      ],
+    },
+  };
+  mock.call.mockImplementation(async (command, args) => {
+    if (command === "load_state") return saved;
+    if (command === "host_event_replay") return emptyReplay(args.cursor);
+    if (command === "host_team_list") return [view];
+    if (command === "host_team_control")
+      return {
+        ...view,
+        revision: 14,
+        status: "thinking",
+        teamRun: {
+          ...view.teamRun,
+          status: "active",
+          tasks: [
+            view.teamRun.tasks[0],
+            { ...task, id: "motion", roleId: "motion-designer", status: "pending" },
+          ],
+        },
+      };
+  });
+
+  await useHub.getState().init();
+  expect(useHub.getState().sessions[0].teamRun).toMatchObject(view.teamRun);
+  expect(mock.call).not.toHaveBeenCalledWith("host_team_control", expect.anything());
+  await useHub.getState().controlTeam("task", "resume");
+  expect(mock.call).toHaveBeenCalledWith(
+    "host_team_control",
+    expect.objectContaining({ id: "team", action: "resume" }),
+  );
+  expect(useHub.getState().sessions[0].messages).toEqual(messages);
+  expect(
+    useHub.getState().sessions[0].teamRun?.tasks.map(({ id, status }) => [id, status]),
+  ).toEqual([
+    ["review", "completed"],
+    ["motion", "pending"],
+  ]);
+});
+
 describe("explicit role dispatch", () => {
   it("persists a point assignment and records the role and project on the executed turn", async () => {
     useHub.setState({
@@ -4209,6 +4356,61 @@ it("removes selected messages and invalidates the old native context", () => {
   useHub.getState().removeMessages("task", ["remove"]);
   expect(useHub.getState().sessions[0].messages.map((m) => m.id)).toEqual(["keep", "keep-too"]);
   expect(useHub.getState().sessions[0].nativeIds).toEqual({});
+});
+
+it("removes a settled team reply from the conversation during another role attempt", () => {
+  const failed: Message = {
+    id: "failed-reply",
+    role: "assistant",
+    name: "设计系统顾问",
+    time: 2,
+    status: "error",
+    blocks: [],
+    runId: "old-attempt",
+    teamRunId: "team",
+    teamTaskId: "review",
+  };
+  const live: Message = {
+    ...failed,
+    id: "live-reply",
+    status: "thinking",
+    time: 3,
+    runId: "new-attempt",
+  };
+  const closedSegment: Message = {
+    ...live,
+    id: "closed-segment",
+    segmentClosed: true,
+    status: "completed",
+  };
+  const active: Session = {
+    ...session("team"),
+    status: "thinking",
+    nativeIds: { key: "thread" },
+    messages: [failed, closedSegment, live],
+    teamRun: {
+      id: "team",
+      hostManaged: true,
+      userMessageId: "request",
+      coordinatorId: "lead",
+      status: "active",
+      tasks: [],
+    },
+  };
+  useHub.setState({ sessions: [active] });
+  useHub.getState().removeMessages(active.id, [live.id, closedSegment.id]);
+  expect(useHub.getState().sessions[0]).toBe(active);
+
+  useHub.getState().removeMessages(active.id, [failed.id]);
+  const next = useHub.getState().sessions[0];
+  expect(next.messages).toEqual([
+    { ...failed, removedFromConversation: true },
+    closedSegment,
+    live,
+  ]);
+  expect(next.teamRun).toBe(active.teamRun);
+  expect(next.nativeIds).toBe(active.nativeIds);
+  expect(next.status).toBe("thinking");
 });
 
 it("loads a role-referenced disabled skill and knowledge scope without leaking them to another role", async () => {

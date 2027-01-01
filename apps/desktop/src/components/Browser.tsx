@@ -19,7 +19,7 @@ import { useHub } from "../lib/store";
 import { normalizeBrowserUrl } from "../lib/browser";
 import { pollBrowser } from "../lib/browser-poll";
 import { restoreToolTab } from "../lib/tool-resources";
-import { useToolDock, type ToolTab } from "../lib/tool-dock";
+import { teamChatKeyFromToolContext, useToolDock, type ToolTab } from "../lib/tool-dock";
 export type BrowserReference = {
   url: string;
   title: string;
@@ -162,7 +162,8 @@ export function Browser({
   const localFileRef = useRef(localFile);
   localFileRef.current = localFile;
   const [picking, setPicking] = useState(false);
-  const activeSession = useHub((s) => s.activeSession);
+  const teamChat = !!teamChatKeyFromToolContext(tab.sessionId);
+  const activeSession = useHub((s) => (teamChat ? "" : s.activeSession));
   const [annotation, setAnnotation] = useState<{ source: string; sessionId: string } | null>(null);
   const [capturing, setCapturing] = useState(false);
   const annotationGeneration = useRef(0);
@@ -178,7 +179,7 @@ export function Browser({
     localFile?.path ||
     (localSource.current ? artifactPath(localSource.current.source.split("#")[0]) : null);
   const fileReference =
-    filePath && (tab.sessionId || activeSession)
+    !teamChat && filePath && (tab.sessionId || activeSession)
       ? { cwd: "", path: filePath, sessionId: tab.sessionId || activeSession }
       : undefined;
   const host = useRef<HTMLDivElement>(null);

@@ -1,6 +1,10 @@
 //! Local model replies to team messages and Lumo's team task summaries.
 use super::{chat, client, domain, edge, host, require_enabled, Runtime};
-use crate::{host_store::HostStore, types::Profile, Hub};
+use crate::{
+    host_store::HostStore,
+    types::{Agent, Profile, RunRequest},
+    Hub,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -177,38 +181,77 @@ pub(super) fn create_tasks(
     Ok(result)
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Settings {
     enabled: bool,
-    profile_id: String,
+    #[serde(flatten)]
+    selection: Selection,
     #[serde(skip)]
     after: i64,
     #[serde(skip)]
     revision: i64,
 }
 
+#[derive(Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Selection {
+    profile_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_model: Option<String>,
+}
+
+impl Selection {
+    fn configured(&self) -> bool {
+        !self.profile_id.is_empty() || self.agent_id.is_some()
+    }
+}
+
 pub(super) fn schema(db: &Connection) -> Result<(), String> {
-    db.execute_batch(
+    let tx = crate::task_inbox::write_transaction(db)?;
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS team_chat_reply_settings(
         team TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0,
         profile TEXT NOT NULL DEFAULT '', after_seq INTEGER NOT NULL DEFAULT 0,
-        revision INTEGER NOT NULL DEFAULT 0
+        revision INTEGER NOT NULL DEFAULT 0, agent_id TEXT, native_model TEXT
     )",
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    for column in ["agent_id", "native_model"] {
+        let exists = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('team_chat_reply_settings') WHERE name=?1)",
+                [column],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !exists {
+            tx.execute(
+                &format!("ALTER TABLE team_chat_reply_settings ADD COLUMN {column} TEXT"),
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())
 }
 
 fn settings(db: &Connection, team: &str) -> Result<Settings, String> {
     db.query_row(
-        "SELECT enabled,profile,after_seq,revision FROM team_chat_reply_settings WHERE team=?1",
+        "SELECT enabled,profile,agent_id,native_model,after_seq,revision FROM team_chat_reply_settings WHERE team=?1",
         [team],
         |row| {
             Ok(Settings {
                 enabled: row.get(0)?,
-                profile_id: row.get(1)?,
-                after: row.get(2)?,
-                revision: row.get(3)?,
+                selection: Selection {
+                    profile_id: row.get(1)?,
+                    agent_id: row.get(2)?,
+                    native_model: row.get(3)?,
+                },
+                after: row.get(4)?,
+                revision: row.get(5)?,
             })
         },
     )
@@ -217,30 +260,110 @@ fn settings(db: &Connection, team: &str) -> Result<Settings, String> {
     .map_err(|e| e.to_string())
 }
 
-fn profile(app: &AppHandle, id: &str) -> Result<(Profile, String), String> {
-    if id.is_empty() {
+fn supports_agent(entry: &Value) -> bool {
+    matches!(entry["protocol"].as_str(), Some("codex" | "claude"))
+}
+
+fn read_config(hub: &Hub) -> Result<Value, String> {
+    let file = std::fs::File::open(&hub.file).map_err(|_| "无法读取本机模型设置")?;
+    serde_json::from_reader(std::io::BufReader::new(file))
+        .map_err(|_| "无法读取本机模型设置".into())
+}
+
+pub(crate) fn options(hub: &Hub) -> Result<Value, String> {
+    let config = read_config(hub)?;
+    let options = |key: &str, filter: fn(&Value) -> bool| -> Vec<Value> {
+        config[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|entry| filter(entry))
+            .filter_map(|entry| {
+                Some(json!({"id":entry["id"].as_str()?,"name":entry["name"].as_str()?}))
+            })
+            .collect()
+    };
+    Ok(json!({
+        "profiles": options("profiles", |_| true),
+        "agents": options("agents", supports_agent),
+    }))
+}
+
+enum ReplyModel {
+    Profile(Profile, String),
+    Agent(Agent),
+}
+
+fn model(hub: &Hub, selection: &Selection) -> Result<ReplyModel, String> {
+    if !selection.configured() {
         return Err("请在群聊详情的成员设置中选择智能体回复模型".into());
     }
-    let hub = app.state::<Hub>();
-    let config = std::fs::File::open(&hub.file)
-        .ok()
-        .and_then(|file| serde_json::from_reader::<_, Value>(std::io::BufReader::new(file)).ok())
-        .ok_or("无法读取本机模型设置")?;
-    let entry = config["profiles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|entry| entry["id"] == id)
-        .ok_or("群聊回复模型已移除")?;
+    let config = read_config(hub)?;
+    let find = |key: &str, id: &str| {
+        config[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry["id"] == id)
+    };
+    if let Some(id) = &selection.agent_id {
+        let entry = find("agents", id)
+            .filter(|entry| supports_agent(entry))
+            .ok_or("所选 Agent 已移除或不支持群聊回复")?;
+        let agent = serde_json::from_value(entry.clone()).map_err(|_| "Agent 设置无效")?;
+        return Ok(ReplyModel::Agent(agent));
+    }
+    let entry = find("profiles", &selection.profile_id).ok_or("群聊回复模型已移除")?;
     let mut profile: Profile = serde_json::from_value(entry.clone()).map_err(|_| "模型设置无效")?;
     let root = hub.file.parent().ok_or("客户端配置目录不可用")?;
     let key = crate::storage::load_model_credentials(root, &mut profile)?;
-    Ok((profile, key))
+    Ok(ReplyModel::Profile(profile, key))
+}
+
+async fn generate(
+    hub: &Hub,
+    selection: &Selection,
+    instructions: &str,
+    prompt: &str,
+) -> Result<String, String> {
+    match model(hub, selection)? {
+        ReplyModel::Profile(profile, key) => {
+            crate::model_gateway::draft(&profile, &key, instructions, prompt).await
+        }
+        ReplyModel::Agent(mut agent) => {
+            let run_id = uuid::Uuid::new_v4().to_string();
+            let scratch = crate::data_paths::scratch(&run_id)?;
+            let cwd = dunce::canonicalize(scratch.path()).map_err(|_| "群聊回复目录不可用")?;
+            let cwd = cwd.to_str().ok_or("群聊回复目录编码无效")?;
+            if cwd.contains(['*', '?', '[', ']']) {
+                return Err("群聊回复目录不能包含通配符".into());
+            }
+            // Chat participants control the prompt. Codex must confirm a
+            // read-only grant scoped to this empty directory before starting.
+            let scoped = agent.protocol == "codex";
+            let root = hub.file.parent().ok_or("客户端配置目录不可用")?;
+            let search = crate::cli_install::managed_path(root, &hub.path);
+            let search = crate::prepare_agent_launch(&mut agent, &search).await?;
+            let mut request: RunRequest = serde_json::from_value(json!({
+                "runId":run_id, "sessionId":"", "agent":agent, "cwd":cwd, "prompt":prompt,
+                "instructions":instructions, "action":"textDraft", "nativeModel":selection.native_model,
+                "permissionMode":"ask", "resourceInstallation":false,
+            }))
+            .map_err(|_| "无法准备群聊回复请求")?;
+            request.plugin_read_scope = scoped;
+            request.state_root = Some(root.join("agent-state").to_string_lossy().into_owned());
+            crate::engine::text_draft(request, search, None, None).await
+        }
+    }
 }
 
 pub(super) fn require_model(app: &AppHandle, team: &str) -> Result<(), String> {
     let (store, _) = host(app);
-    profile(app, &settings(&store.connection()?, team)?.profile_id).map(|_| ())
+    model(
+        &app.state::<Hub>(),
+        &settings(&store.connection()?, team)?.selection,
+    )
+    .map(|_| ())
 }
 
 #[tauri::command]
@@ -265,18 +388,32 @@ pub(crate) async fn configure(
     chat::require_member(&store, &actor, team)?;
     let db = store.connection()?;
     if let Some(patch) = patch {
-        let enabled = patch["enabled"].as_bool().ok_or("请选择代答开关")?;
-        let id = patch["profileId"].as_str().ok_or("请选择模型")?;
-        if enabled || (!id.is_empty() && id != settings(&db, team)?.profile_id) {
-            profile(app, id)?;
+        let mut next: Settings =
+            serde_json::from_value(patch.clone()).map_err(|_| "群聊回复设置无效")?;
+        let selection = &mut next.selection;
+        selection.agent_id = selection.agent_id.take().filter(|id| !id.is_empty());
+        selection.native_model = selection.native_model.take().filter(|id| !id.is_empty());
+        if selection.agent_id.is_some() && !selection.profile_id.is_empty()
+            || selection.native_model.as_deref().is_some_and(|id| {
+                selection.agent_id.is_none() || id.len() > 250 || id.chars().any(char::is_control)
+            })
+        {
+            return Err("群聊回复 Agent 或模型设置无效".into());
+        }
+        if next.enabled || (selection.configured() && *selection != settings(&db, team)?.selection)
+        {
+            model(&app.state::<Hub>(), selection)?;
         }
         // Enabling automation starts after the messages already present on this device.
         db.execute(
-            "INSERT INTO team_chat_reply_settings VALUES (?1,?2,?3,?4,1)
+            "INSERT INTO team_chat_reply_settings(team,enabled,profile,after_seq,revision,agent_id,native_model)
+             VALUES (?1,?2,?3,?4,1,?5,?6)
              ON CONFLICT(team) DO UPDATE SET enabled=excluded.enabled, profile=excluded.profile,
+               agent_id=excluded.agent_id, native_model=excluded.native_model,
                after_seq=CASE WHEN excluded.enabled AND NOT enabled THEN max(after_seq,excluded.after_seq) ELSE after_seq END,
                revision=revision+1",
-            params![team, enabled, id, chat::latest(&db, team)?],
+            params![team, next.enabled, selection.profile_id, chat::latest(&db, team)?,
+                selection.agent_id, selection.native_model],
         ).map_err(|e| e.to_string())?;
     }
     Ok(json!(settings(&db, team)?))
@@ -560,13 +697,13 @@ pub(super) async fn run(app: &AppHandle) -> Result<(), String> {
             } else {
                 MEMBER_INSTRUCTIONS
             };
-            let answer = match profile(app, &config.profile_id) {
-                Ok((model, key)) => {
-                    crate::model_gateway::draft(&model, &key, instructions, &context.to_string())
-                        .await
-                }
-                Err(error) => Err(error),
-            };
+            let answer = generate(
+                &app.state::<Hub>(),
+                &config.selection,
+                instructions,
+                &context.to_string(),
+            )
+            .await;
             let runtime = app.state::<Runtime>();
             let _gate = runtime.gate.lock().await;
             require_enabled(&store)?;
@@ -616,6 +753,39 @@ pub(super) async fn run(app: &AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_reply_settings_keep_the_model_and_cursor_after_schema_upgrade() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE team_chat_reply_settings(
+                team TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0,
+                profile TEXT NOT NULL DEFAULT '', after_seq INTEGER NOT NULL DEFAULT 0,
+                revision INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO team_chat_reply_settings VALUES ('team',1,'existing-profile',23,4);",
+        )
+        .unwrap();
+        schema(&db).unwrap();
+        schema(&db).unwrap();
+        let existing = settings(&db, "team").unwrap();
+        assert_eq!(
+            json!(existing),
+            json!({"enabled":true,"profileId":"existing-profile"})
+        );
+        assert_eq!(existing.after, 23);
+        assert_eq!(existing.revision, 4);
+
+        db.execute(
+            "UPDATE team_chat_reply_settings SET profile='', agent_id='codex', native_model='chosen' WHERE team='team'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            json!(settings(&db, "team").unwrap()),
+            json!({"enabled":true,"profileId":"","agentId":"codex","nativeModel":"chosen"})
+        );
+    }
 
     #[test]
     fn lumo_task_creation_uses_the_current_senders_intent() {

@@ -298,6 +298,69 @@ fn definitive_rate_limit_failure_preserves_siblings_without_replaying_the_failed
 }
 
 #[test]
+fn deveco_startup_timeout_retries_once_then_allows_resuming_only_unfinished_work() {
+    let f = Fixture::new();
+    crate::host_queue::schema(&f.store).unwrap();
+    let mut s = independent(2, Some(json!({"mode":"custom","limit":1})));
+    s.team.directed = true;
+    s.members[1].request.agent.id = "deveco".into();
+    s.members[1].request.agent.protocol = "acp".into();
+    submit(&f.store, s).unwrap();
+    let completed = launch(&f);
+    assert_eq!(completed.attempt.task_id, "work0");
+    finish_launch(&f, &completed, result("complete", vec![]));
+
+    let report_timeout = |attempt: &Launch| {
+        let run = &attempt.attempt.run_id;
+        f.store.claim(run, "session", "agent.run", &Value::Null).unwrap();
+        f.store.transition(run, "running", &Value::Null).unwrap();
+        f.store.record_agent_events(&[crate::types::AgentEvent {
+            run_id: run.clone(),
+            session_id: "session".into(),
+            kind: "done".into(),
+            data: json!({"status":"error","code":crate::engine::DEVECO_ACP_STARTUP_TIMEOUT}),
+        }]).unwrap();
+        assert!(deveco_startup_timed_out(&f.store, run).unwrap());
+        let failed = f.store.execution_result(run).unwrap().unwrap();
+        let events = finish_deveco_startup_timeout(&f.store, "team", run, failed).unwrap();
+        assert!(events.iter().any(|event| event.kind == "team.finished" && event.data["notStarted"] == true));
+    };
+    let first = launch(&f);
+    assert_eq!(first.attempt.task_id, "work1");
+    report_timeout(&first);
+
+    let retry = launch(&f);
+    assert_eq!(retry.attempt.task_id, first.attempt.task_id);
+    assert_eq!(retry.attempt.message_id, first.attempt.message_id);
+    assert_ne!(retry.attempt.run_id, first.attempt.run_id);
+    report_timeout(&retry);
+    let failed = get(&f.store, "team").unwrap();
+    assert_eq!(failed.spec.team.status, "error");
+    assert!(dispatch(&f.store, "team").unwrap().is_none());
+
+    control(&f.store, "retry-from-message", "team", "session", "resume", None).unwrap();
+    let resumed = launch(&f);
+    assert_eq!(resumed.attempt.task_id, first.attempt.task_id);
+    assert_eq!(resumed.attempt.message_id, retry.attempt.message_id);
+    assert_ne!(resumed.attempt.run_id, retry.attempt.run_id);
+    let turn = resumed.events.iter().find(|e| e.kind == "team.turn").unwrap();
+    let reply = &turn.data["message"];
+    assert_eq!(reply["retryOf"], failed.spec.team.user_message_id);
+    assert_eq!(reply["blocks"], json!([]));
+    let mut session = json!({"id":"session","messages":[
+        {"id":retry.attempt.message_id,"role":"assistant","runId":retry.attempt.run_id,
+         "teamRunId":"team","teamTaskId":retry.attempt.task_id,"status":"error"}
+    ]});
+    let db = f.store.connection().unwrap();
+    crate::remote_tasks::conversation::hydrate(&db, &mut session).unwrap();
+    assert_eq!(session["messages"], json!([reply]));
+    finish_launch(&f, &resumed, result("complete", vec![]));
+    let complete = get(&f.store, "team").unwrap();
+    assert_eq!(complete.spec.team.status, "complete");
+    assert_eq!(complete.spec.team.tasks[0].message_id.as_ref(), Some(&completed.attempt.message_id));
+}
+
+#[test]
 fn concierge_defaults_and_legacy_idempotency_are_compatible() {
     assert_eq!(Concurrency::from_settings(&json!({})), Concurrency::Auto);
     assert_eq!(

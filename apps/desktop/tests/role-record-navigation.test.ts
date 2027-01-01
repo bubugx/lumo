@@ -84,7 +84,6 @@ it("opens the original message from a role's historical team execution", async (
       status: "active",
       tasks: [],
     },
-    collaborationView: "summary",
     created: 0,
     nativeIds: {},
   };
@@ -122,7 +121,7 @@ it("opens the original message from a role's historical team execution", async (
       page: "workbench",
       activeSession: session.id,
       activeWorkspace: session.workspaceId,
-      sessions: [{ collaborationView: "full", teamRun: { id: "current-run" } }],
+      sessions: [{ teamRun: { id: "current-run" } }],
     });
     expect(useMessageFocus.getState()).toMatchObject({
       sessionId: session.id,

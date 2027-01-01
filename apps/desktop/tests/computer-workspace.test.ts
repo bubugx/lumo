@@ -134,7 +134,7 @@ beforeEach(() => {
     computers: mock.records,
     indexes: {},
     active: undefined,
-    scopes: { sessions: "local", tasks: "local", schedules: "local" },
+    scopes: { sessions: "local", tasks: "local", schedules: "local", teams: "local" },
   });
   useComputerDrafts.setState({ drafts: {} });
   useComputerTasks.setState({ pages: {} });
@@ -189,11 +189,21 @@ test("computer entry requires a known authorized other host, dedupes pairings, a
   expect(managedComputers(records.slice(0, 4), "me")).toEqual([]);
 });
 
-test("first authorization keeps local scope, temporary disconnect retains scope, removal clears scope and index", async () => {
+test("startup clears a saved scope for an unavailable computer and later changes respect authorization", async () => {
   mock.records = [];
   mock.call.mockResolvedValue({ id: "me", name: "本机" });
+  useComputerWorkspace.setState({
+    computers: [],
+    scopes: { sessions: "old-host", tasks: "all", schedules: "local", teams: "local" },
+  });
   await initComputerWorkspace();
   expect(useComputerWorkspace.getState().computers).toEqual([]);
+  expect(useComputerWorkspace.getState().scopes).toEqual({
+    sessions: "local",
+    tasks: "local",
+    schedules: "local",
+    teams: "local",
+  });
   mock.records = [device("new-host")];
   mock.snapshots.set("new-host", { status: "offline", snapshot: snapshot() });
   mock.listeners.forEach((listener) => listener());

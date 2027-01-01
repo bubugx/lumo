@@ -13,6 +13,18 @@
   margin-inline: auto;
   padding: 24px 36px 36px;
   color: var(--text);
+
+  &[data-view="tasks"]:has(.team-management-execution, .team-management-tasks-empty) {
+    display: flex;
+    flex-direction: column;
+    block-size: 100%;
+
+    > .team-management-task-view {
+      display: flex;
+      flex: 1;
+      min-block-size: 370px;
+    }
+  }
 }
 
 .team-management-header,
@@ -185,6 +197,8 @@ button.team-management-board {
 
 .team-management-workspace {
   display: grid;
+  flex: 1;
+  min-width: 0;
   grid-template-columns: minmax(0, 1fr) minmax(305px, 33%);
   align-items: start;
   gap: 20px;
@@ -195,6 +209,18 @@ button.team-management-board {
 
   > :only-child {
     grid-column: 1 / -1;
+  }
+
+  > .team-management-panel:has(> .team-management-tasks-empty) {
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+  }
+
+  &:has(> .team-management-execution) > .team-management-panel {
+    display: flex;
+    flex-direction: column;
+    max-block-size: 100%;
   }
 }
 
@@ -247,6 +273,10 @@ button.team-management-board {
       color: var(--muted);
     }
   }
+}
+
+.team-management-tasks-empty {
+  flex: 1;
 }
 
 .team-management-task-toolbar {
@@ -374,13 +404,18 @@ button.team-management-more-statuses {
 }
 
 .team-management-execution {
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
   min-width: 0;
+  min-height: 0;
   padding: 12px 4px 0 16px;
+  border-inline-start: 1px solid var(--border);
 }
 
 .team-management-execution-header {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
   padding-block-end: 12px;
@@ -403,9 +438,15 @@ button.team-management-more-statuses {
 
 .team-management-task-dialog {
   width: min(460px, calc(100vw - 36px));
+  height: min(620px, 88dvh);
 
   .modal-header {
     gap: 8px;
+  }
+
+  > .modal-body {
+    display: flex;
+    flex: 1;
   }
 
   .team-management-execution-body {
@@ -414,10 +455,13 @@ button.team-management-more-statuses {
 }
 
 .team-management-execution-body {
-  display: grid;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   gap: 16px;
   min-width: 0;
-  padding: 16px 0;
+  min-height: 0;
+  padding: 16px 0 0;
   overflow-wrap: anywhere;
 
   h4,
@@ -454,6 +498,7 @@ button.team-management-more-statuses {
 
 .team-management-execution-title {
   display: grid;
+  flex: none;
   justify-items: start;
   gap: 8px;
 
@@ -466,6 +511,22 @@ button.team-management-more-statuses {
   p {
     color: var(--text-secondary);
     font-size: 12px;
+  }
+}
+
+.team-management-task-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+
+  > h4 {
+    min-width: 0;
+  }
+
+  > .team-task-status {
+    flex: none;
+    white-space: nowrap;
   }
 }
 
@@ -506,9 +567,16 @@ button.team-management-more-statuses {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   width: 100%;
+
+  &:empty {
+    display: none;
+  }
+
+  > button {
+    margin-inline-start: auto;
+  }
 }
 
 .team-management-task-note {
@@ -644,13 +712,31 @@ button.team-management-open-task {
   }
 }
 
-.team-management-detail-tabs {
+.team-management-detail-toolbar {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex: none;
+  align-items: center;
+  gap: 8px;
   border-bottom: 1px solid var(--border);
 
+  > .team-task-start-discussion {
+    flex: none;
+    min-height: 30px;
+    padding-inline: 8px;
+    font-size: 12px;
+  }
+}
+
+.team-management-detail-tabs {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+
   > button {
+    flex: none;
     min-height: 34px;
     gap: 5px;
     padding-inline: 7px;
@@ -661,6 +747,10 @@ button.team-management-open-task {
     border-end-end-radius: 0;
   }
 
+  > button:focus-visible {
+    outline-offset: -2px;
+  }
+
   > button[aria-selected="true"] {
     border-block-end-color: var(--accent);
     color: var(--text);
@@ -669,8 +759,20 @@ button.team-management-open-task {
 }
 
 .team-management-detail-panel {
-  display: grid;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   gap: 12px;
+  min-height: 0;
+  overflow: auto;
+
+  &[data-tab="comment"] {
+    overflow: visible;
+  }
+
+  &:focus-visible {
+    outline-offset: -2px;
+  }
 
   dl {
     padding-top: 0;
@@ -724,11 +826,16 @@ button.team-management-open-task {
 }
 
 .team-management-category-list {
+  --team-group-action-width: 30px;
+  --team-group-action-icon-size: 15px;
+  --team-group-action-inset: calc(
+    (var(--team-group-action-width) - var(--team-group-action-icon-size)) / 2
+  );
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface);
 
-  &[data-dragging] :is(summary, button.team-management-category-task[data-movable]) {
+  &[data-dragging] :is(summary, .team-management-category-grip[data-movable]) {
     cursor: grabbing;
   }
 
@@ -738,7 +845,7 @@ button.team-management-open-task {
 
   summary {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto var(--team-group-action-width);
     align-items: center;
     gap: 10px;
     min-height: 43px;
@@ -770,7 +877,8 @@ button.team-management-open-task {
       color: var(--muted);
     }
 
-    svg {
+    > svg {
+      justify-self: center;
       transform: rotate(-90deg);
     }
   }
@@ -800,10 +908,25 @@ button.team-management-open-task {
 
   > li {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 30px;
+    grid-template-columns: 32px minmax(0, 1fr);
     align-items: center;
     gap: 4px;
     min-width: 0;
+    padding-inline-end: var(--team-group-action-inset);
+
+    &:has(> .icon-button) {
+      grid-template-columns: 32px minmax(0, 1fr) var(--team-group-action-width);
+      padding-inline-end: 0;
+    }
+
+    > .icon-button {
+      width: var(--team-group-action-width);
+
+      > svg {
+        width: var(--team-group-action-icon-size);
+        height: var(--team-group-action-icon-size);
+      }
+    }
 
     &[data-dragging] {
       opacity: 0.55;
@@ -816,28 +939,15 @@ button.team-management-open-task {
 
   button.team-management-category-task {
     display: grid;
-    grid-template-columns: 14px minmax(0, 1fr) minmax(60px, 20%) clamp(68px, 22%, 135px);
+    grid-template-columns: minmax(0, 1fr) minmax(60px, 20%) clamp(68px, 22%, 135px);
     align-items: center;
     gap: 8px;
     min-width: 0;
     min-height: 36px;
+    padding-inline: 0;
     text-align: start;
     white-space: normal;
     overflow-wrap: anywhere;
-
-    &[data-movable] {
-      cursor: grab;
-      user-select: none;
-    }
-
-    > span:first-of-type {
-      grid-column: 2;
-    }
-
-    > svg {
-      color: var(--muted);
-      touch-action: none;
-    }
 
     > .team-task-status {
       justify-self: end;
@@ -848,6 +958,63 @@ button.team-management-open-task {
 
   small {
     color: var(--muted);
+  }
+}
+
+.team-management-category-grip,
+.team-management-category-lock {
+  display: grid;
+  align-self: stretch;
+  place-items: center;
+  border-radius: var(--ui-radius);
+  color: var(--muted);
+  opacity: 0.65;
+  user-select: none;
+
+  &[data-movable] {
+    color: var(--text-secondary);
+    opacity: 1;
+    cursor: grab;
+    touch-action: none;
+    -webkit-user-drag: none;
+
+    &:hover {
+      background: var(--hover);
+    }
+  }
+
+  > svg {
+    pointer-events: none;
+  }
+}
+
+.team-management-category-drag-preview {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(280px, 65vw);
+  margin: 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 14%);
+  font-size: 13px;
+  pointer-events: none;
+
+  > svg {
+    flex: none;
+    color: var(--muted);
+  }
+
+  > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 

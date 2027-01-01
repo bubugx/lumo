@@ -9,6 +9,8 @@ import { TeamChatFile } from "../src/components/TeamChatFile";
 import { OpenTeamFilePreview, TeamFilePreview } from "../src/components/TeamFilePreview";
 import type { TeamFileSource } from "../src/lib/tool-dock";
 import { TeamTaskDetail } from "../src/components/TeamCollaboration";
+import { TeamManagementGroups } from "../src/components/TeamManagementGroups";
+import { TeamManagementTasks } from "../src/components/TeamManagementTasks";
 import { sendTeamChat, TeamComputer } from "../src/lib/computer-teams";
 import { useTeamCollaboration } from "../src/lib/team-collaboration";
 import { requestTeamWorkspace } from "@lumo/protocol/team-chat";
@@ -31,6 +33,10 @@ vi.mock("../src/lib/bridge", () => ({
   call,
   errorText: (error: Error) => error.message,
   uid: () => "local-message",
+}));
+vi.mock("../src/components/Companion", () => ({
+  Companion: ({ interactive }: { interactive: boolean }) =>
+    createElement("div", { role: interactive ? "button" : "img" }),
 }));
 vi.mock("../src/components/Select", () => ({ Select: () => null, Menu: () => null }));
 vi.mock("../src/components/WorkspaceCode", () => ({
@@ -107,33 +113,105 @@ function click(label: string) {
   return act(async () => button?.click());
 }
 
-test("team chat group starts collapsed and exposes the selected team and unread counts", async () => {
+test("pressing the task group grip leaves opening task details to the task button", async () => {
+  const openTask = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(TeamManagementGroups, {
+        team: { ...team, groups: ["Release"] },
+        tasks: [chatTask],
+        memberId: "me",
+        canManage: false,
+        busy: false,
+        onAdd: vi.fn(),
+        onOpenTask: openTask,
+      }),
+    ),
+  );
+  const grip = node.querySelector<HTMLElement>(".team-management-category-grip")!;
+  grip.setPointerCapture = vi.fn();
+  grip.hasPointerCapture = vi.fn(() => true);
+  grip.releasePointerCapture = vi.fn();
+  await act(async () => {
+    for (const [type, clientX] of [
+      ["pointerdown", 20],
+      ["pointermove", 22],
+      ["pointerup", 22],
+    ] as const) {
+      const event = new MouseEvent(type, { bubbles: true, button: 0, clientX });
+      grip.dispatchEvent(
+        Object.assign(event, { pointerId: 1, isPrimary: true, pointerType: "mouse" }),
+      );
+    }
+    grip.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+  });
+  expect(openTask).not.toHaveBeenCalled();
+  expect(grip.setPointerCapture).toHaveBeenCalledExactlyOnceWith(1);
+  expect(grip.releasePointerCapture).toHaveBeenCalledExactlyOnceWith(1);
+  await act(async () =>
+    node.querySelector<HTMLButtonElement>(".team-management-category-task")!.click(),
+  );
+  expect(openTask).toHaveBeenCalledExactlyOnceWith(chatTask.id);
+});
+
+test("another member’s task shows a lock and its group permission instead of a drag grip", async () => {
+  const openTask = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(TeamManagementGroups, {
+        team: { ...team, groups: ["Release"] },
+        tasks: [{ ...chatTask, assignee: "author", summaryOnly: true }],
+        memberId: "me",
+        canManage: false,
+        busy: false,
+        onAdd: vi.fn(),
+        onOpenTask: openTask,
+      }),
+    ),
+  );
+  expect(node.querySelector(".team-management-category-grip")).toBeNull();
+  const lock = node.querySelector<HTMLElement>(".team-management-category-lock[role=img]")!;
+  expect(lock.getAttribute("aria-label")).toBe("The assigner or assignee can change the group");
+  await act(async () => lock.click());
+  expect(openTask).not.toHaveBeenCalled();
+  await act(async () =>
+    node.querySelector<HTMLButtonElement>(".team-management-category-task")!.click(),
+  );
+  expect(openTask).toHaveBeenCalledExactlyOnceWith(chatTask.id);
+});
+
+test("unread counts appear on the collapsed group or on the expanded rooms", async () => {
   const select = vi.fn();
   await act(async () =>
     root.render(
       createElement(TeamChatNavigation, {
         teams: [team, { ...team, id: "b", name: "Docs" }],
         active: "a",
-        unread: { b: 120 },
+        unread: { a: 4, b: 120, unavailable: 6 },
         select,
       }),
     ),
   );
-  const group = node.querySelector("button[aria-expanded]");
-  expect(group?.getAttribute("aria-expanded")).toBe("false");
+  const group = node.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  expect(group.getAttribute("aria-expanded")).toBe("false");
+  expect(group.querySelector(".badge")?.getAttribute("aria-label")).toBe("124 unread");
   expect(node.querySelector("[aria-current=page]")?.parentElement?.hidden).toBe(true);
-  await act(async () => (group as HTMLButtonElement).click());
-  expect(group?.getAttribute("aria-expanded")).toBe("true");
-  expect(node.querySelector("[aria-current=page]")?.textContent).toBe("Delivery");
+  await act(async () => group.click());
+  expect(group.getAttribute("aria-expanded")).toBe("true");
+  expect(group.querySelector(".badge")).toBeNull();
+  expect(node.querySelector("[aria-current=page]")?.textContent).toBe("Delivery4");
   const docs = Array.from(node.querySelectorAll("button")).find(
     (button) => button.textContent === "Docs99+",
   );
   expect(docs?.querySelector(".badge")?.textContent).toBe("99+");
   await act(async () => docs?.click());
   expect(select).toHaveBeenCalledWith("b");
+  await act(async () => group.click());
+  expect(group.querySelector(".badge")?.textContent).toBe("99+");
+  expect(node.querySelector("[aria-current=page]")?.parentElement?.hidden).toBe(true);
 });
 
-test("team chat shows the first-message action only after an empty snapshot loads", async () => {
+test("team chat shows its welcome and the regular composer after an empty snapshot loads", async () => {
   const history = Promise.withResolvers<TeamChatState>();
   call.mockReturnValue(history.promise);
   await act(async () =>
@@ -146,10 +224,14 @@ test("team chat shows the first-message action only after an empty snapshot load
 
   await act(async () => history.resolve({ unread: {}, pending: [], messages: [] }));
   expect(node.querySelector('[role="status"]')).toBeNull();
-  expect(node.querySelector(".team-chat-empty h2")?.textContent).toBe("No team messages yet");
-  expect(node.querySelector(".team-chat-empty button")?.textContent).toBe(
-    "Write the first message",
+  const welcome = node.querySelector(".team-chat-empty.welcome");
+  expect(welcome?.querySelector("h1")?.textContent).toBe("No team messages yet");
+  expect(welcome?.querySelector('.welcome-mascot[aria-hidden="true"] [role="img"]')).toBeTruthy();
+  expect(welcome?.querySelector(".welcome-description")?.textContent).toContain(
+    "Ask @Lumo Assistant to recap chats or create tasks.",
   );
+  expect(welcome?.querySelector('button, [role="button"]')).toBeNull();
+  expect(node.querySelector(".team-chat .composer-area textarea")).toBeTruthy();
 });
 
 test("jumping to an older discussion can page through the intervening chat messages", async () => {
@@ -322,62 +404,82 @@ test("reopening a task discussion targets its original group message on the same
   });
 });
 
-test("an unassigned team member can publish a task topic and open its group message", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
-  const task = { ...chatTask, assignee: "author", summaryOnly: true };
-  const snapshot = {
-    enabled: true,
-    connected: true,
-    memberId: "me",
-    teams: [team],
-    tasks: [task],
-    bindings: [],
-  };
-  computerRequest.mockImplementation(async (_device, _method, { operation }) => ({
-    value:
-      operation === "team_collaboration_command"
-        ? { result: { teamId: team.id, taskId: task.id, messageId: "new-topic" }, state: snapshot }
-        : { snapshot, version: "1" },
-  }));
-  await act(async () =>
-    root.render(
-      createElement(
-        TeamComputer.Provider,
-        { value: "remote" },
-        createElement(TeamTaskDetail, { task, snapshot, onTask: vi.fn() }),
+test.each(["task detail", "team management"] as const)(
+  "an unassigned team member can publish a task topic and open its group message from %s",
+  async (surface) => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const task: CollaborationTask = {
+      ...chatTask,
+      assignee: "author",
+      stage: surface === "team management" ? "done" : chatTask.stage,
+      summaryOnly: true,
+    };
+    const snapshot = {
+      enabled: true,
+      connected: true,
+      memberId: "me",
+      teams: [team],
+      tasks: [task],
+      bindings: [],
+    };
+    computerRequest.mockImplementation(async (_device, _method, { operation }) => ({
+      value:
+        operation === "team_collaboration_command"
+          ? {
+              result: { teamId: team.id, taskId: task.id, messageId: "new-topic" },
+              state: snapshot,
+            }
+          : { snapshot, version: "1" },
+    }));
+    await act(async () =>
+      root.render(
+        createElement(
+          TeamComputer.Provider,
+          { value: "remote" },
+          surface === "task detail"
+            ? createElement(TeamTaskDetail, { task, snapshot, onTask: vi.fn() })
+            : createElement(TeamManagementTasks, {
+                team,
+                tasks: [task],
+                snapshot,
+                onOpen: vi.fn(),
+              }),
+        ),
       ),
-    ),
-  );
-  await click("Comments & discussion");
-  await click("Start discussion");
-  const dialog = document.querySelector('[role="dialog"]');
-  expect(dialog).not.toBeNull();
-  expect(dialog?.querySelector('[type="checkbox"]')).toBeNull();
-  await act(async () => dialog?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click());
-  expect(computerRequest).toHaveBeenCalledWith("remote", "native_team_workspace", {
-    operation: "team_collaboration_command",
-    args: {
-      request: expect.objectContaining({
-        action: "discuss-in-chat",
-        taskId: task.id,
-        title: task.title,
-        text: "",
-        blocking: false,
-      }),
-    },
-  });
-  expect(useTeamCollaboration.getState().chatRequest).toEqual({
-    deviceId: "remote",
-    teamId: team.id,
-    messageId: "new-topic",
-  });
-});
+    );
+    await click(surface === "task detail" ? "Comments & discussion" : "Group discussions");
+    await click("Start discussion");
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.querySelector('[type="checkbox"]')).toBeNull();
+    await act(async () =>
+      dialog?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click(),
+    );
+    expect(computerRequest).toHaveBeenCalledWith("remote", "native_team_workspace", {
+      operation: "team_collaboration_command",
+      args: {
+        request: expect.objectContaining({
+          action: "discuss-in-chat",
+          taskId: task.id,
+          title: task.title,
+          text: "",
+          blocking: false,
+        }),
+      },
+    });
+    expect(useTeamCollaboration.getState().chatRequest).toEqual({
+      deviceId: "remote",
+      teamId: team.id,
+      messageId: "new-topic",
+    });
+  },
+);
 
 test("related task replies keep the parent draft and use the selected child on its own computer", async () => {
   const child = {

@@ -153,7 +153,7 @@ function Entry({
           : Loader2;
   return (
     <Button
-      className={`lumo-entry${active ? " active" : ""}`}
+      className={`lumo-entry sidebar-action${active ? " active" : ""}`}
       aria-label={translate("Lumo 统一管家", "Lumo Assistant")}
       aria-current={active ? "page" : undefined}
       title={
@@ -163,8 +163,13 @@ function Entry({
       loading={busy}
       onClick={onOpen}
     >
-      {!busy && <LumoAppearanceImage className="lumo-entry-icon" appearance={appearance} />}
-      <span className="lumo-entry-name">Lumo</span>
+      {!busy && (
+        <LumoAppearanceImage
+          className="sidebar-action-icon lumo-entry-icon"
+          appearance={appearance}
+        />
+      )}
+      <span className="sidebar-action-label lumo-entry-name">Lumo</span>
       {activity && (
         <span
           className="lumo-entry-status"

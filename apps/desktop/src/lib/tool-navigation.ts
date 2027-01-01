@@ -3,9 +3,12 @@ import { useComputerWorkspace } from "./computer-workspace";
 import { create } from "zustand";
 import { isTerminalActivity } from "./activity";
 import { useHub } from "./store";
+import { teamChatKeyFromToolContext, useToolDock } from "./tool-dock";
 
 export function canFocusTool(sessionId: string, source: "user" | "agent") {
   const { activeSession, page } = useHub.getState();
+  if (page === "workbench" && teamChatKeyFromToolContext(useToolDock.getState().context))
+    return false;
   const remote = useComputerWorkspace.getState().active;
   const current = remote ? computerObjectId(remote.deviceId, remote.sessionId) : activeSession;
   return (

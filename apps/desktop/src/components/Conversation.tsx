@@ -96,8 +96,6 @@ import { RichEditor, type RichEditorHandle } from "./RichEditor";
 import { WorkflowQuestion } from "./WorkflowQuestion";
 import { TaskTray } from "./TaskTray";
 import { TeamInteraction } from "./TeamInteraction";
-import { TeamProgress } from "./TeamProgress";
-import { CollaborationSummary } from "./CollaborationSummary";
 import { CollaborationInspection } from "./CollaborationInspection";
 import { CollaborationDelivery } from "./CollaborationDelivery";
 import { CollaborationRecovery } from "./CollaborationRecovery";
@@ -478,6 +476,7 @@ export const Conversation = memo(function Conversation({
   }, [embedded, hidden]);
   const conciergeHidden =
     session?.kind === "lumo" && (hidden || (!embedded && s.page !== "workbench"));
+  const share = useConversationShareMode(session?.id);
   const layout = useConversationScroll(session?.id, session?.messages, hidden || conciergeHidden);
   const installed = useMemo(
     () => s.agents.filter((a) => s.detections.some((d) => d.id === a.id && d.installed)),
@@ -1039,7 +1038,6 @@ export const Conversation = memo(function Conversation({
       release();
     }
   };
-  const share = useConversationShareMode(session?.id);
   const canDictate = !hidden && !inert && !share?.preview && !session?.archivedAt;
   const dictation = useComposerVoice(draftOwner, canDictate, {
     read: () => getDraft().text,
@@ -1100,11 +1098,7 @@ export const Conversation = memo(function Conversation({
       )}
       <ConversationTimeline layout={layout} sessionId={session?.id}>
         {session?.messages.length ? (
-          !share && session.collaborationView === "summary" && session.teamRun ? (
-            <CollaborationSummary session={session} />
-          ) : (
-            <MessageHistory key={session.id} session={session} onReference={addReference} />
-          )
+          <MessageHistory key={session.id} session={session} onReference={addReference} />
         ) : (
           <ConversationWelcome
             lumo={session?.kind === "lumo"}
@@ -1140,8 +1134,6 @@ export const Conversation = memo(function Conversation({
             </p>
           )
         )}
-        <TaskTray session={session} embedded={embedded} />
-        <TeamProgress session={session} />
         {session && <CollaborationDelivery session={session} />}
         <TeamInteraction session={session} />
         {!!session?.roleContext?.fromMessage && (
@@ -1182,6 +1174,7 @@ export const Conversation = memo(function Conversation({
         {taskReview && !workflowQuestion && (
           <ConversationTaskReview item={taskReview} disabled={busy || submitting} />
         )}
+        <TaskTray session={session} embedded={embedded} />
         <ConversationComposerFrame fileDrop={fileDrop}>
           {session && workflowQuestion ? (
             <WorkflowQuestion

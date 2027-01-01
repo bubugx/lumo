@@ -1,10 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
-import { Button, Checkbox, MessageFeedback } from "@lumo/ui";
+import { Button, MessageFeedback } from "@lumo/ui";
 import {
   Activity,
   ChevronRight,
   ListChecks,
-  MessageCirclePlus,
   MessageSquare,
   MoreHorizontal,
   ShieldAlert,
@@ -18,19 +17,18 @@ import {
   type CollaborationTask,
   type CollaborationTeam,
 } from "@lumo/protocol/team-collaboration";
-import { teamChatTextLimit } from "@lumo/protocol/team-chat";
 import { taskInboxStage, type TaskInboxItem } from "@lumo/protocol/task-inbox";
 import { useTeamComputer } from "../lib/computer-teams";
 import { t } from "../lib/i18n";
 import {
   canChangeTeamTaskGroup,
   collaborationStageName,
+  openTeamChat,
   teamTaskGroup,
   teamTaskGroupFields,
   teamTaskGroupLabel,
   teamTaskGroups,
   teamsWithAccess,
-  useTeamCollaboration,
   type TeamCommand,
 } from "../lib/team-collaboration";
 import { taskAssignmentRunning, teamDeliveryBlockers } from "../lib/team-task-inbox";
@@ -39,6 +37,7 @@ import { Modal } from "./Modal";
 import { Menu } from "./Select";
 import { TeamTaskContext } from "./TeamTaskContext";
 import { TeamTaskComments } from "./TeamTaskComments";
+import { canBlockTaskDiscussion, TeamTaskDiscussionButton } from "./TeamTaskDiscussion";
 import { DiscussionBadge } from "./TeamChatDiscussions";
 import { TeamDeliveryCard, TeamTaskDeliveryDialog } from "./TeamDelivery";
 import { TeamTaskStatus, TeamTaskTree, teamTaskForest } from "./TeamTaskFlow";
@@ -236,9 +235,8 @@ export function TeamTaskForm({
 }
 
 const stages: CollaborationStage[] = ["offered", "clarify", "ready", "running", "review", "done"];
-const discussionTitleLimit = 200;
 
-type DetailsAction = "decline" | "deliver" | "review" | "discuss" | "progress" | "classify-task";
+type DetailsAction = "decline" | "deliver" | "review" | "progress" | "classify-task";
 type DetailTab = "details" | "comments" | "activity";
 
 export function TeamTaskDetail({
@@ -264,7 +262,6 @@ export function TeamTaskDetail({
   const [collapsedCommentNodes, setCollapsedCommentNodes] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [discussionId, setDiscussionId] = useState("");
   const tabsId = useId();
   const detailsTab = useRef<HTMLButtonElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -286,11 +283,6 @@ export function TeamTaskDetail({
   const assigner = task.assigner === snapshot.memberId;
   const reviewer = task.reviewer === snapshot.memberId;
   const commentTask = commentTree.tasksById.get(commentId) ?? task;
-  const discussionTask = commentTree.tasksById.get(discussionId);
-  const canManageDiscussion = (entry: CollaborationTask) =>
-    entry.stage !== "done" &&
-    [entry.assignee, entry.assigner, entry.reviewer].includes(snapshot.memberId);
-  const canDiscuss = (entry: CollaborationTask) => entry.stage !== "done";
   const working = ["clarify", "ready", "running"].includes(task.stage);
   const delivery = task.deliveries.at(-1);
   const rev = { taskId: task.id, revision: task.revision };
@@ -309,16 +301,6 @@ export function TeamTaskDetail({
     switch (form) {
       case "decline":
         input = { action: "decline", ...rev, note: value("note") };
-        break;
-      case "discuss":
-        if (!discussionTask) return;
-        input = {
-          action: "discuss-in-chat",
-          taskId: discussionTask.id,
-          title: value("title"),
-          text: value("text"),
-          blocking: canManageDiscussion(discussionTask) && value("blocking") === "on",
-        };
         break;
       case "progress": {
         const phase = value("stage");
@@ -340,14 +322,11 @@ export function TeamTaskDetail({
       default:
         return;
     }
-    void submit(input, ({ result }) => {
-      setForm(undefined);
-      if (input.action === "discuss-in-chat") openDiscussionChat(result.messageId);
-    });
+    void submit(input, () => setForm(undefined));
   }
 
   function openDiscussionChat(messageId?: string) {
-    useTeamCollaboration.setState({ chatRequest: { teamId: task.teamId, deviceId, messageId } });
+    openTeamChat(task.teamId, deviceId, messageId);
   }
 
   const chatDiscussions = commentTask.threads.filter((thread) => thread.chatMessageId);
@@ -357,7 +336,7 @@ export function TeamTaskDetail({
     const role = currentTeam.members.find(({ id }) => id === snapshot.memberId)?.role;
     const canResolve = thread.chatMessageId
       ? author || role === "owner" || role === "admin"
-      : canManageDiscussion(commentTask) || (!thread.blocking && author);
+      : canBlockTaskDiscussion(commentTask, snapshot.memberId) || (!thread.blocking && author);
     return (
       <details
         className="team-task-thread"
@@ -415,7 +394,7 @@ export function TeamTaskDetail({
             {t("打开团队群聊", "Open team chat")}
           </Button>
         )}
-        {!thread.resolved && (thread.chatMessageId ? canResolve : canDiscuss(commentTask)) && (
+        {!thread.resolved && (thread.chatMessageId ? canResolve : commentTask.stage !== "done") && (
           <form
             onSubmit={(event) => {
               event.preventDefault();
@@ -468,7 +447,6 @@ export function TeamTaskDetail({
     decline: t("退回任务", "Return task"),
     deliver: t("提交交付", "Submit delivery"),
     review: t("验收交付", "Review delivery"),
-    discuss: t("发起讨论", "Start discussion"),
     progress: t("更新进展", "Update progress"),
     "classify-task": t("调整分组", "Change group"),
   };
@@ -646,16 +624,13 @@ export function TeamTaskDetail({
                       inDetail
                     />
                   )}
-                  <Button
-                    className="primary team-task-start-discussion"
+                  <TeamTaskDiscussionButton
+                    key={commentTask.id}
+                    task={commentTask}
+                    teamName={team.name}
+                    memberId={snapshot.memberId}
                     disabled={busy}
-                    onClick={() => {
-                      setDiscussionId(commentTask.id);
-                      setForm("discuss");
-                    }}
-                  >
-                    <MessageCirclePlus size={16} aria-hidden="true" /> {actionLabel.discuss}
-                  </Button>
+                  />
                 </div>
               </header>
               <TeamTaskComments
@@ -819,8 +794,7 @@ export function TeamTaskDetail({
           onClose={() => setForm(undefined)}
         />
       ) : (
-        form &&
-        (form !== "discuss" || (discussionTask && canDiscuss(discussionTask))) && (
+        form && (
           <Modal
             title={actionLabel[form]}
             className="team-collaboration-modal"
@@ -836,36 +810,6 @@ export function TeamTaskDetail({
                   multiline
                   max={2000}
                 />
-              )}
-              {form === "discuss" && (
-                <>
-                  <p className="team-discussion-destination">
-                    {t(
-                      "发布到「{0}」群聊，团队成员可见。",
-                      "Posts to the {0} chat, where all team members can see it.",
-                      team.name,
-                    )}
-                  </p>
-                  <Field
-                    name="title"
-                    label={t("讨论主题", "Subject")}
-                    initial={discussionTask?.title}
-                    max={discussionTitleLimit}
-                  />
-                  <Field
-                    name="text"
-                    label={t("讨论内容（选填）", "Message (optional)")}
-                    multiline
-                    required={false}
-                    max={teamChatTextLimit - discussionTitleLimit - 2}
-                  />
-                  {discussionTask && canManageDiscussion(discussionTask) && (
-                    <label className="team-discussion-blocking">
-                      <Checkbox name="blocking" />
-                      <span>{t("阻塞交付", "Blocks delivery")}</span>
-                    </label>
-                  )}
-                </>
               )}
               {form === "progress" && (
                 <>

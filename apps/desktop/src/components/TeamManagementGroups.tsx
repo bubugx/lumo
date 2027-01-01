@@ -1,7 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { createPortal } from "react-dom";
 import { Button, MessageFeedback, message } from "@lumo/ui";
 import type { CollaborationTask, CollaborationTeam } from "@lumo/protocol/team-collaboration";
-import { ArrowRightLeft, ChevronDown, GripVertical, Plus } from "lucide-react";
+import { ArrowRightLeft, ChevronDown, GripVertical, LockKeyhole, Plus } from "lucide-react";
 import { t } from "../lib/i18n";
 import {
   canChangeTeamTaskGroup,
@@ -16,12 +23,24 @@ import { TeamTaskStatus } from "./TeamTaskFlow";
 
 type GroupDrag = {
   task: CollaborationTask;
-  element: HTMLButtonElement;
+  source: HTMLSpanElement;
   pointerId: number;
+  pointerType: string;
   x: number;
   y: number;
   started: boolean;
 };
+
+type GroupDragPreview = {
+  task: CollaborationTask;
+  x: number;
+  y: number;
+  group?: string;
+};
+
+function movedFromStart(event: MouseEvent, drag: GroupDrag) {
+  return Math.hypot(event.clientX - drag.x, event.clientY - drag.y) >= 6;
+}
 
 export function TeamManagementGroups({
   team,
@@ -45,11 +64,9 @@ export function TeamManagementGroups({
   const [opened, setOpened] = useState<string | undefined>(() =>
     tasks.some((task) => !teamTaskGroup(task)) ? "" : undefined,
   );
-  const [dragged, setDragged] = useState<string>();
-  const [dropGroup, setDropGroup] = useState<string>();
+  const [preview, setPreview] = useState<GroupDragPreview>();
   const list = useRef<HTMLUListElement>(null);
   const drag = useRef<GroupDrag>(undefined);
-  const suppressClick = useRef(false);
   const dismissMoveNotice = useRef<() => void>(undefined);
   const headings = useRef(new Map<string, HTMLElement>());
   const groups = ["", ...teamTaskGroups(team, tasks).filter(Boolean)];
@@ -84,7 +101,7 @@ export function TeamManagementGroups({
     );
   }
 
-  function destination(event: PointerEvent, task: CollaborationTask) {
+  function destination(event: MouseEvent, task: CollaborationTask) {
     if (disabled) return;
     const target = document
       .elementFromPoint(event.clientX, event.clientY)
@@ -98,30 +115,85 @@ export function TeamManagementGroups({
     const active = drag.current;
     if (!active) return;
     drag.current = undefined;
-    if (active.element.hasPointerCapture(active.pointerId))
-      active.element.releasePointerCapture(active.pointerId);
-    setDragged(undefined);
-    setDropGroup(undefined);
+    if (active.source.hasPointerCapture(active.pointerId))
+      active.source.releasePointerCapture(active.pointerId);
+    setPreview(undefined);
   }, []);
 
+  const actions = useRef({ destination, move });
+  actions.current = { destination, move };
+
   useEffect(() => {
+    const update = (event: PointerEvent) => {
+      const active = drag.current;
+      if (!active || active.pointerId !== event.pointerId) return;
+      if (!active.started) {
+        if (!movedFromStart(event, active)) return;
+        active.started = true;
+      }
+      event.preventDefault();
+      setPreview({
+        task: active.task,
+        x: event.clientX,
+        y: event.clientY,
+        group: actions.current.destination(event, active.task),
+      });
+    };
+    const finish = (event: MouseEvent) => {
+      const active = drag.current;
+      if (!active) return;
+      const moved = active.started || movedFromStart(event, active);
+      const group = moved ? actions.current.destination(event, active.task) : undefined;
+      endDrag();
+      if (group !== undefined) actions.current.move(active.task, group);
+    };
+    const pointerUp = (event: PointerEvent) => {
+      if (drag.current?.pointerId === event.pointerId) finish(event);
+    };
+    const mouseUp = (event: MouseEvent) => {
+      // Use the mouse release if pointerup did not reach the document.
+      if (event.button === 0 && drag.current?.pointerType === "mouse") finish(event);
+    };
+    const cancel = (event: PointerEvent) => {
+      if (drag.current?.pointerId === event.pointerId) endDrag();
+    };
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape") endDrag();
     };
+    document.addEventListener("pointermove", update, { capture: true, passive: false });
+    document.addEventListener("pointerup", pointerUp, true);
+    document.addEventListener("mouseup", mouseUp, true);
+    document.addEventListener("pointercancel", cancel, true);
     window.addEventListener("keydown", escape);
     window.addEventListener("blur", endDrag);
     return () => {
+      document.removeEventListener("pointermove", update, true);
+      document.removeEventListener("pointerup", pointerUp, true);
+      document.removeEventListener("mouseup", mouseUp, true);
+      document.removeEventListener("pointercancel", cancel, true);
       window.removeEventListener("keydown", escape);
       window.removeEventListener("blur", endDrag);
     };
   }, [endDrag]);
 
   useEffect(() => {
-    if (drag.current && (disabled || !drag.current.element.isConnected)) endDrag();
+    if (drag.current && (disabled || !drag.current.source.isConnected)) endDrag();
   }, [tasks, disabled, endDrag]);
 
-  function cancelPointer(event: PointerEvent) {
-    if (drag.current?.pointerId === event.pointerId) endDrag();
+  function startDrag(event: ReactPointerEvent<HTMLSpanElement>, task: CollaborationTask) {
+    if (!event.isPrimary || event.button !== 0) return;
+    endDrag();
+    const source = event.currentTarget;
+    source.setPointerCapture(event.pointerId);
+    drag.current = {
+      task,
+      source,
+      pointerId: event.pointerId,
+      pointerType: event.pointerType,
+      x: event.clientX,
+      y: event.clientY,
+      started: false,
+    };
   }
 
   return (
@@ -129,8 +201,8 @@ export function TeamManagementGroups({
       <header className="team-management-section-heading">
         <p className="team-management-sync-status">
           {t(
-            "按工作主题归集相关任务，例如版本发布、客户反馈。",
-            "Organize related tasks by initiative, such as releases or customer feedback.",
+            "按工作主题归集任务。任务的分派人或执行人可以调整分组。",
+            "Organize tasks by initiative. Each task’s assigner or assignee can change its group.",
           )}
         </p>
         {canManage && (
@@ -145,28 +217,11 @@ export function TeamManagementGroups({
         ref={list}
         className="team-management-category-list"
         aria-busy={busy}
-        data-dragging={!!dragged || undefined}
-        onPointerMove={(event) => {
+        data-dragging={!!preview || undefined}
+        onLostPointerCapture={(event) => {
           const active = drag.current;
-          if (!active || active.pointerId !== event.pointerId) return;
-          if (!active.started) {
-            if (Math.hypot(event.clientX - active.x, event.clientY - active.y) < 6) return;
-            active.started = true;
-            suppressClick.current = true;
-            setDragged(active.task.id);
-          }
-          event.preventDefault();
-          setDropGroup(destination(event, active.task));
+          if (active?.source === event.target && active.pointerId === event.pointerId) endDrag();
         }}
-        onPointerUp={(event) => {
-          const active = drag.current;
-          if (!active || active.pointerId !== event.pointerId) return;
-          const group = active.started ? destination(event, active.task) : undefined;
-          endDrag();
-          if (group !== undefined) move(active.task, group);
-        }}
-        onPointerCancel={cancelPointer}
-        onLostPointerCapture={cancelPointer}
       >
         {groups.map((value) => {
           const related = tasksByGroup.get(value) ?? [];
@@ -175,7 +230,7 @@ export function TeamManagementGroups({
               <details
                 open={opened === value}
                 data-team-task-group={value}
-                data-drop-target={dropGroup === value || undefined}
+                data-drop-target={preview?.group === value || undefined}
               >
                 <summary
                   ref={(element) => {
@@ -201,36 +256,45 @@ export function TeamManagementGroups({
                   {related.length ? (
                     <ul className="team-management-category-tasks">
                       {related.map((task) => {
-                        const canMove = groups.length > 1 && canChangeTeamTaskGroup(task, memberId);
+                        const canChangeGroup = canChangeTeamTaskGroup(task, memberId);
+                        const canMove = canChangeGroup && groups.length > 1;
+                        const canDrag = canMove && !disabled;
+                        const dragHint = !canChangeGroup
+                          ? t(
+                              "任务分派人或执行人可调整分组",
+                              "The assigner or assignee can change the group",
+                            )
+                          : canMove
+                            ? t("拖动到其他分组", "Drag to another group")
+                            : t("暂无其他可移入的分组", "No other groups to move this task to");
                         return (
-                          <li key={task.id} data-dragging={dragged === task.id || undefined}>
+                          <li
+                            key={task.id}
+                            data-dragging={preview?.task.id === task.id || undefined}
+                          >
+                            <span
+                              className={
+                                canMove
+                                  ? "team-management-category-grip"
+                                  : "team-management-category-lock"
+                              }
+                              data-movable={canDrag || undefined}
+                              title={dragHint}
+                              role={canMove ? undefined : "img"}
+                              aria-label={canMove ? undefined : dragHint}
+                              aria-hidden={canMove || undefined}
+                              draggable={false}
+                              onDragStart={(event) => event.preventDefault()}
+                              onPointerDown={
+                                canDrag ? (event) => startDrag(event, task) : undefined
+                              }
+                            >
+                              {canMove ? <GripVertical size={15} /> : <LockKeyhole size={14} />}
+                            </span>
                             <Button
                               className="plain team-management-category-task"
-                              data-movable={(canMove && !disabled) || undefined}
-                              onPointerDown={(event) => {
-                                if (!event.isPrimary || event.button !== 0 || drag.current) return;
-                                suppressClick.current = false;
-                                if (!canMove || disabled) return;
-                                const element = event.currentTarget;
-                                drag.current = {
-                                  task,
-                                  element,
-                                  pointerId: event.pointerId,
-                                  x: event.clientX,
-                                  y: event.clientY,
-                                  started: false,
-                                };
-                                element.setPointerCapture(event.pointerId);
-                              }}
-                              onClick={(event) => {
-                                if (suppressClick.current && event.detail > 0) {
-                                  suppressClick.current = false;
-                                  return;
-                                }
-                                onOpenTask(task.id);
-                              }}
+                              onClick={() => onOpenTask(task.id)}
                             >
-                              {canMove && <GripVertical size={14} aria-hidden="true" />}
                               <span>{task.title}</span>
                               <small>
                                 {memberNames.get(task.assignee) ??
@@ -278,6 +342,18 @@ export function TeamManagementGroups({
           );
         })}
       </ul>
+      {preview &&
+        createPortal(
+          <div
+            className="team-management-category-drag-preview"
+            aria-hidden="true"
+            style={{ transform: `translate3d(${preview.x}px, ${preview.y}px, 0)` }}
+          >
+            <GripVertical size={15} />
+            <span>{preview.task.title}</span>
+          </div>,
+          document.body,
+        )}
     </section>
   );
 }
