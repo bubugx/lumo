@@ -2387,9 +2387,21 @@ pub(crate) async fn git_changes_since(
 #[tauri::command]
 async fn git_diff(cwd: String, path: String) -> Result<String, String> {
     let (file, parent) = file_preview::workspace_git_target(&cwd, &path)?;
+    // The target has passed the workspace check. Git tracks the link itself,
+    // so independently check its parent before using the literal entry name.
+    let requested = std::path::Path::new(&path);
+    let link = requested.file_name().is_some() && std::path::Path::new(&cwd).join(requested).is_symlink();
+    let (file, parent) = if link {
+        let name = requested.file_name().ok_or("请选择文件")?;
+        let folder = requested.parent().and_then(|p| p.to_str()).ok_or("文件父目录不存在")?;
+        let parent = storage::within(&cwd, folder)?;
+        (parent.join(name), parent)
+    } else {
+        (file, parent)
+    };
     // Keep directory requests (including ".") rooted in the workspace. For
     // files, discover nested repositories from the nearest surviving parent.
-    let (directory, relative) = if file.is_dir() {
+    let (directory, relative) = if !link && file.is_dir() {
         (std::path::Path::new(&cwd), std::path::Path::new(&path))
     } else {
         let directory = file_preview::git_directory(&parent)?;
@@ -3671,6 +3683,62 @@ mod git_tests {
             .is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn legacy_diff_preserves_tracked_symlink_retarget() {
+        use std::fs;
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as symlink;
+
+        let workspace = std::env::temp_dir().join(format!("lumo-link-{}", uuid::Uuid::new_v4()));
+        let repo = workspace.join("repo");
+        let link = repo.join("latest.txt");
+        fs::create_dir_all(repo.join("files")).unwrap();
+        for name in ["old.txt", "new.txt"] {
+            fs::write(repo.join("files").join(name), "unchanged\n").unwrap();
+        }
+        let created = symlink("files/old.txt", &link);
+        #[cfg(windows)]
+        if created.as_ref().is_err_and(|e| e.raw_os_error() == Some(1314)) {
+            // Windows without Developer Mode or the create-symbolic-link privilege.
+            fs::remove_dir_all(workspace).unwrap();
+            return;
+        }
+        created.unwrap();
+        let git = |args: &[&str]| {
+            let result = git_worktree::command()
+                .args(["-c", "user.name=QA", "-c", "user.email=qa@example.test",
+                    "-c", "commit.gpgsign=false"])
+                .args(args).current_dir(&repo).output().unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        };
+        git(&["init", "-q"]);
+        git(&["config", "core.symlinks", "true"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "fixture"]);
+        fs::remove_file(&link).unwrap();
+        symlink("files/new.txt", &link).unwrap();
+
+        let cwd = repo.to_string_lossy().into_owned();
+        let diff = git_diff(cwd.clone(), "latest.txt".into()).await.unwrap();
+        let text = diff.replace('\\', "/");
+        assert!(text.contains("-files/old.txt") && text.contains("+files/new.txt"), "{diff}");
+        let outer = workspace.to_string_lossy().into_owned();
+        assert_eq!(git_diff(outer, "repo/latest.txt".into()).await.unwrap(), diff);
+        fs::remove_file(&link).unwrap();
+        fs::write(workspace.join("outside.txt"), "outside\n").unwrap();
+        symlink("../outside.txt", &link).unwrap();
+        assert!(git_diff(cwd.clone(), "latest.txt".into()).await.is_err());
+        // A link outside the workspace must not select its repository even
+        // when the destination passes the target check.
+        let external_link = workspace.join("external.txt");
+        symlink("repo/files/new.txt", &external_link).unwrap();
+        assert!(git_diff(cwd, external_link.to_string_lossy().into_owned()).await.is_err());
+        fs::remove_dir_all(workspace).unwrap();
+    }
+
     #[tokio::test]
     async fn legacy_diff_uses_nested_repository_after_parent_removal() {
         let workspace = std::env::temp_dir().join(format!("lumo-legacy-diff-{}", uuid::Uuid::new_v4()));
