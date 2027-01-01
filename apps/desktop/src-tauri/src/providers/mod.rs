@@ -173,6 +173,27 @@ pub(super) fn adapter(protocol: &str) -> Result<&'static dyn ProviderAdapter, St
     }
 }
 
+// Some ACP bridges use the empty arguments object as their permission title.
+// Only change the presentation copy. Replies must use the original request.
+pub(crate) fn display_acp_tool_name(method: &str, input: &mut Value) {
+    if method != "session/request_permission" {
+        return;
+    }
+    let Some(tool) = input.get_mut("toolCall") else {
+        return;
+    };
+    if !tool["title"].is_null() && !matches!(tool["title"].as_str().map(str::trim), Some("" | "{}")) {
+        return;
+    }
+    if let Some(name) = tool["_meta"]["toolName"].as_str().filter(|name| {
+        !name.is_empty()
+            && name.len() <= 256
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+    }) {
+        tool["title"] = json!(name);
+    }
+}
+
 async fn handle_client_request(p: &Arc<Process>, v: &Value) -> bool {
     let method = v["method"].as_str().unwrap_or("");
     let params = &v["params"];
@@ -204,7 +225,15 @@ async fn handle_client_request(p: &Arc<Process>, v: &Value) -> bool {
             if let Some(fields) = input.as_object_mut() {
                 fields.insert("approvalMethod".into(), json!(method));
             }
-            p.register_protocol_approval(id.clone(),v.clone(),json!({"id":id,"title":params["reason"].as_str().or(params["toolCall"]["title"].as_str()).or(params["message"].as_str()).or(params["title"].as_str()).unwrap_or(method),"input":input,"question":method=="item/tool/requestUserInput"})).await;
+            display_acp_tool_name(method, &mut input);
+            let title = params["reason"].as_str()
+                .or(input["toolCall"]["title"].as_str())
+                .or(params["message"].as_str())
+                .or(params["title"].as_str())
+                .unwrap_or(method);
+            p.register_protocol_approval(id.clone(), v.clone(), json!({
+                "id":id, "title":title, "input":input, "question":method=="item/tool/requestUserInput"
+            })).await;
         } else {
             let _=p.write(json!({"jsonrpc":"2.0","id":v["id"],"error":{"code":-32601,"message":"Lumo does not implement this client capability"}})).await;
         }
