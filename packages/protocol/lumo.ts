@@ -32,6 +32,8 @@ export type LumoWork = {
   archived?: boolean;
   agentId: string;
   roleId?: string;
+  roleName?: string;
+  roleVersion?: number;
   reason?: string;
   taskId?: string;
   workspaceId?: string;

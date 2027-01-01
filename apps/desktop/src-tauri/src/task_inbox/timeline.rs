@@ -50,7 +50,16 @@ enum Detail {
     Archive {
         archived: bool,
     },
-    Session,
+    Session {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        previous_session_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        previous_role: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+    },
     Run {
         status: String,
         finished_at: Option<u64>,
@@ -134,7 +143,7 @@ pub(super) fn record_changes(db: &Connection, before: &Item, after: &Item) -> Re
             uuid::Uuid::new_v4().to_string()
         };
         let at = match &detail {
-            Detail::Session => after.updated_at,
+            Detail::Session { .. } => after.updated_at,
             Detail::RecordedProgress { .. } => before.created_at,
             _ => at,
         };
@@ -247,7 +256,20 @@ pub(super) fn record_changes(db: &Connection, before: &Item, after: &Item) -> Re
         })?;
     }
     if after.session_id.is_some() && before.session_id != after.session_id {
-        record(Detail::Session)?;
+        let mut previous_session_id = None;
+        if let Some(previous) = &before.session_id {
+            let reassigned: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND kind='inbox.session.reassign' AND status='succeeded')",
+                [previous], |row| row.get(0),
+            ).map_err(error)?;
+            if reassigned { previous_session_id = Some(previous.clone()); }
+        }
+        record(Detail::Session {
+            session_id: after.session_id.clone(),
+            previous_role: previous_session_id.as_ref().and_then(|_| before.management.role.as_ref().map(|role| role.name.clone())),
+            previous_session_id,
+            role: after.management.role.as_ref().map(|role| role.name.clone()),
+        })?;
     }
     if before.recorded_stage.as_deref() == Some("running")
         && after.recorded_stage.as_deref() != Some("running")

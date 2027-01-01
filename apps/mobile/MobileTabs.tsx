@@ -49,8 +49,16 @@ export function MobileTabs<T extends string>({
         return;
     }
     event.preventDefault();
-    document.getElementById(`${id}-${tabs[next].value}`)?.focus();
-    onChange(tabs[next].value);
+    const nextValue = tabs[next].value;
+    const targetId = `${id}-${nextValue}`;
+    const target = document.getElementById(targetId);
+    target?.focus();
+    onChange(nextValue);
+    // Switching to or from team tasks can remount the tab bar.
+    requestAnimationFrame(() => {
+      if (target && !target.isConnected && document.activeElement === document.body)
+        document.getElementById(targetId)?.focus();
+    });
   }
 
   return (
@@ -112,8 +120,8 @@ const useStyles = createThemedStyles(({ colors }) => ({
     bottom: compactControl.inset - 2,
     left: 0,
     right: 0,
-    borderRadius: 9,
-    backgroundColor: colors.canvas,
+    borderRadius: 10,
+    backgroundColor: colors.segmentedTrack,
   },
   tab: {
     minHeight: compactControl.targetSize,
@@ -132,7 +140,12 @@ const useStyles = createThemedStyles(({ colors }) => ({
   segment: { flexShrink: 1 },
   face: compactControl.face,
   lineFace: { paddingHorizontal: 0 },
-  activeFace: { backgroundColor: colors.surface },
+  activeFace: {
+    backgroundColor: colors.surface,
+    ...(Platform.OS === "android" && Number(Platform.Version) < 28
+      ? { elevation: 1 }
+      : { boxShadow: `0 1px 2px ${colors.shadow}14` }),
+  },
   label: {
     ...compactControl.label,
     textAlign: "center",

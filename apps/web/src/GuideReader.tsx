@@ -358,7 +358,7 @@ function GuideSearch({
         }
       }}
     >
-      <div className="guide-search-field">
+      <div className="guide-search-field lumo-search-focus">
         <Search size={16} aria-hidden="true" />
         <Input
           ref={input}

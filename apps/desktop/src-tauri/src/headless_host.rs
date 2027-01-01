@@ -118,6 +118,10 @@ async fn dispatch(app: &AppHandle, method: &str, params: Value) -> Result<Value,
             params["teamId"].as_str().map(str::to_owned),
             params["before"].as_i64(),
         ),
+        "collaboration.chat.topics" => crate::team_collaboration::chat::topics(
+            app, params["teamId"].as_str().ok_or("请选择团队群聊")?,
+            params["discussionId"].as_str(), params["before"].as_i64(),
+        ),
         "collaboration.chat.send" => {
             let team = params["teamId"].as_str().ok_or("请选择团队群聊")?;
             let draft = serde_json::from_value(params["draft"].clone()).map_err(|_| "群消息格式无效")?;
@@ -134,6 +138,14 @@ async fn dispatch(app: &AppHandle, method: &str, params: Value) -> Result<Value,
         "collaboration.chat.reply_settings" => {
             let team = params["teamId"].as_str().ok_or("请选择团队群聊")?;
             crate::team_collaboration::chat_reply::configure(app, team, params.get("settings")).await
+        }
+        "collaboration.comment.image" => {
+            let team = params["teamId"].as_str().ok_or("请选择团队")?;
+            let task = params["taskId"].as_str().ok_or("请选择团队任务")?;
+            let comment = params["messageId"].as_str().ok_or("请选择评论")?;
+            let file = params["file"].as_u64().and_then(|v| usize::try_from(v).ok()).ok_or("请选择附件")?;
+            let data = crate::team_collaboration::comment_files::fetch(app, team, task, comment, file).await?;
+            Ok(json!({"data":data}))
         }
         "collaboration.chat.read" => {
             let team = params["teamId"].as_str().ok_or("请选择团队群聊")?;

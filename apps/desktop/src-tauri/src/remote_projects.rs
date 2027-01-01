@@ -55,13 +55,39 @@ pub fn browse(path: &str) -> Result<Value, String> {
         json!({"path":selected,"parent":parent,"name":selected.file_name().unwrap_or_default().to_string_lossy(),"entries":entries}),
     )
 }
-pub fn select(path: &str) -> Result<Value, String> {
+fn select(path: &str) -> Result<Value, String> {
     let root = std::fs::canonicalize(home()?).map_err(|e| e.to_string())?;
     let selected = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
     if !selected.starts_with(root) {
         return Err("只能选择电脑用户目录中的项目".into());
     }
     target(&selected)
+}
+
+pub(crate) fn select_host(
+    file: &Path,
+    store: &crate::host_store::HostStore,
+    path: &str,
+) -> Result<(Value, Vec<crate::host_store::StoredEvent>), String> {
+    let mut project = select(path)?;
+    let snapshot = crate::host_snapshot::load(file, store)?;
+    if let Some(existing) = snapshot["workspaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["path"] == project["path"] && entry["filePath"] == project["filePath"])
+    {
+        return Ok((existing.clone(), vec![]));
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    project["id"] = json!(id);
+    commit_project(
+        store,
+        &snapshot,
+        project,
+        &format!("remote.project.{id}"),
+        &id,
+    )
 }
 pub fn target(path: &Path) -> Result<Value, String> {
     let selected = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
@@ -165,15 +191,26 @@ pub(crate) fn create_host(
         "remote-project-{}",
         &crate::host_store::fingerprint(&json!({"room": room}))[..24]
     );
+    commit_project(store, &snapshot, project, &command, &session)
+}
+
+fn commit_project(
+    store: &crate::host_store::HostStore,
+    snapshot: &Value,
+    project: Value,
+    command: &str,
+    session: &str,
+) -> Result<(Value, Vec<crate::host_store::StoredEvent>), String> {
+    let project_id = project["id"].as_str().ok_or("项目标识无效")?.to_owned();
     let mut db = store.connection()?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| error.to_string())?;
     let committed = crate::host_sessions::commit_change(
         &tx,
-        &command,
-        &session,
-        &snapshot,
+        command,
+        session,
+        snapshot,
         crate::host_sessions::Change {
             collection: crate::host_sessions::Collection::Workspaces,
             id: project_id,

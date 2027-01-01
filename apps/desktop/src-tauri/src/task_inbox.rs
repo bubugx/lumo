@@ -6,6 +6,7 @@ pub(crate) mod board;
 mod cleanup;
 pub(crate) mod connections;
 mod dispatch;
+mod execution_site;
 pub(crate) mod concierge;
 pub(crate) mod team_projection;
 mod projects;
@@ -33,6 +34,8 @@ use tauri::{AppHandle, Emitter, Manager};
 pub struct Draft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation: Option<automation::Policy>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_dispatch: bool,
     pub title: String,
     pub instruction: String,
     #[serde(default)]
@@ -100,6 +103,8 @@ pub struct Item {
     pub run_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_site: Option<execution_site::Site>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -523,6 +528,7 @@ fn submit_initial_with_permission_replay(
         session_id: None,
         run_id: None,
         execution_status: None,
+        execution_site: None,
         truncated: false,
         stage: None,
         order: Some(-(now as i64)),
@@ -623,7 +629,9 @@ pub(crate) fn list(
         .map_err(error)?;
     let mut items = Vec::new();
     for id in ids {
-        items.push(summary(get_on(&db, &id)?));
+        let mut item = get_on(&db, &id)?;
+        execution_site::project_on(&db, &mut item, false)?;
+        items.push(summary(item));
     }
     Ok(Page {
         items,
@@ -692,7 +700,8 @@ pub(crate) fn update_on(
             item.management.error = None;
         }
         "edit" | "ready" if item.state == "pending" => {
-            let next = draft.ok_or("缺少任务内容")?;
+            let mut next = draft.ok_or("缺少任务内容")?;
+            next.manual_dispatch |= item.draft.manual_dispatch;
             validate(&next)?;
             automation::validate_policy_references(tx, id, next.automation.as_ref())?;
             item.draft = next;
@@ -918,6 +927,7 @@ pub(crate) async fn propose_from_session(
         let request = args["requestId"].as_str().ok_or("缺少请求标识")?;
         let draft = Draft {
             automation: None,
+            manual_dispatch: false,
             title: args["title"].as_str().ok_or("缺少任务名称")?.into(),
             instruction: args["instruction"].as_str().ok_or("缺少任务说明")?.into(),
             note: "".into(),
@@ -1013,7 +1023,8 @@ pub async fn task_inbox_get(app: Host, id: String, compact: Option<bool>) -> Res
     tokio::task::spawn_blocking(move || {
         let mut connection = store.connection()?;
         let db = connection.transaction().map_err(error)?;
-        let item = get_on(&db, &id)?;
+        let mut item = get_on(&db, &id)?;
+        execution_site::project_on(&db, &mut item, compact != Some(true))?;
         Ok(if compact == Some(true) { summary(item) } else { item })
     })
         .await
@@ -1110,7 +1121,8 @@ pub async fn task_inbox_start(
     revision: u64,
     draft: Draft,
 ) -> Result<Item, String> {
-    automation::start_item(&app, id, revision, draft, dispatch::StartMode::Manual).await
+    let item = automation::start_item(&app, id, revision, draft, dispatch::StartMode::Manual).await?;
+    Ok(execution_site::after_command(app.store(), item).await)
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1122,14 +1134,18 @@ pub async fn task_inbox_action(app: Host, request: board::Action) -> Result<Item
     }
     crate::team_task_projection::guard_user_action(&app.store(), &request.id, &request.action)?;
     if ["archive", "unarchive", "release", "restore-workspace", "enable-auto", "pause-auto", "queue", "request-cleanup", "cancel-cleanup"].contains(&request.action.as_str()) {
-        return automation::manage(&app, request).await;
+        let item = automation::manage(&app, request).await?;
+        return Ok(execution_site::after_command(app.store(), item).await);
     }
-    if request.action == "rework" {
-        return automation::rework(&app, request).await;
+    if matches!(request.action.as_str(), "rework" | "continue-session" | "reassign-role") {
+        let item = automation::rework(&app, request).await?;
+        return Ok(execution_site::after_command(app.store(), item).await);
     }
     let runtime = app.task_automation();
     let _gate = runtime.gate.lock().await;
-    board::task_inbox_action(app.clone(), request).await
+    let item = board::task_inbox_action(app.clone(), request).await?;
+    drop(_gate);
+    Ok(execution_site::after_command(app.store(), item).await)
 }
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn task_inbox_record(

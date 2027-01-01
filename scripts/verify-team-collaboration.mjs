@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { crc32 } from "node:zlib";
 import { createApp } from "../apps/server/src/app.ts";
 import { teamChatFileLimit } from "../packages/protocol/team-chat.ts";
 import { LocalRelayRouter } from "../apps/server/src/relay-router.ts";
@@ -133,11 +134,12 @@ async function update(node, action, id, input = {}) {
   const task = taskOf(await state(node, true), id);
   return command(node, action, { taskId: id, revision: task.revision, ...input });
 }
-async function cachedTask(node, id, stage) {
+async function cachedTask(node, id, stage, minRevision = 0) {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
     const task = (await state(node)).tasks.find((entry) => entry.id === id);
-    if (task && (stage === undefined || task.stage === stage)) return task;
+    if (task && task.revision >= minRevision && (stage === undefined || task.stage === stage))
+      return task;
     await delay(50);
   }
   throw Error(`Task ${id} did not update through the relay to ${stage || "the local cache"}`);
@@ -146,7 +148,7 @@ async function cachedTask(node, id, stage) {
 async function waitForRelay(predicate, timeout = 8_000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
-    const value = predicate();
+    const value = await predicate();
     if (value) return value;
     await delay(25);
   }
@@ -189,6 +191,23 @@ function insertNote(node, id, text) {
   } finally {
     database.close();
   }
+}
+
+function configureDirectExecution(db, enabled = true) {
+  // Acceptance creates the local task and can start scheduling immediately.
+  db.prepare("INSERT OR REPLACE INTO task_defaults_settings VALUES (1,1,?)").run(
+    JSON.stringify({ revision: 1, agentId: "codex", permissionMode: "ask", roleMode: "direct" }),
+  );
+  db.prepare("INSERT OR REPLACE INTO task_automation_settings VALUES (1,1,?)").run(
+    JSON.stringify({
+      revision: 1,
+      enabled,
+      concurrency: 1,
+      rules: "",
+      notificationChannelIds: [],
+      columns: [],
+    }),
+  );
 }
 
 async function verifyChat({ owner, worker, observer, teamId, ownerId, workerId, separateId }) {
@@ -334,19 +353,7 @@ async function verifyChat({ owner, worker, observer, teamId, ownerId, workerId, 
   );
   const settingsDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"));
   try {
-    settingsDb
-      .prepare("INSERT OR REPLACE INTO task_defaults_settings VALUES (1,1,?)")
-      .run(JSON.stringify({ revision: 1, agentId: "codex", permissionMode: "ask" }));
-    settingsDb.prepare("INSERT OR REPLACE INTO task_automation_settings VALUES (1,1,?)").run(
-      JSON.stringify({
-        revision: 1,
-        enabled: true,
-        concurrency: 1,
-        rules: "",
-        notificationChannelIds: [],
-        columns: [],
-      }),
-    );
+    configureDirectExecution(settingsDb);
   } finally {
     settingsDb.close();
   }
@@ -382,12 +389,6 @@ async function verifyChat({ owner, worker, observer, teamId, ownerId, workerId, 
   assert(execution);
   const executionDb = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"));
   try {
-    // Enable the existing per-task scheduling policy, as the task settings UI does.
-    executionDb
-      .prepare(
-        "UPDATE task_inbox SET document=json_set(document,'$.draft.automation',json(?)) WHERE id=?",
-      )
-      .run(JSON.stringify({ enabled: true, roleMode: "direct" }), execution.localId);
     let native;
     for (let attempt = 0; attempt < 100; attempt++) {
       native = JSON.parse(
@@ -398,6 +399,8 @@ async function verifyChat({ owner, worker, observer, teamId, ownerId, workerId, 
       await delay(220);
     }
     assert.equal(native.stage, "review", JSON.stringify(native));
+    assert.equal(native.automation?.roleMode, "direct");
+    assert.equal(native.management.attempt, 1);
     const launches = (await readFile(executionLog, "utf8")).trim().split("\n").map(JSON.parse);
     assert.equal(
       launches.filter(({ kind, task }) => kind === "turn" && task === "TASK_OFFLINE_TEAM").length,
@@ -437,9 +440,17 @@ async function verifyReplies({ owner, worker, teamId, workerId, separateId }) {
     requests.push(request);
     const input = request.messages.at(-1).content;
     const { request: query } = JSON.parse(typeof input === "string" ? input : input[0].text);
-    const content = query.includes("OUT_OF_SCOPE")
-      ? "SKIP"
-      : "Verified only the shared task status.";
+    const content = query.includes("自动整理验收")
+      ? JSON.stringify({
+          summary: "需要补齐窄窗口的验收记录。",
+          tasks: [
+            { title: "补齐窄窗口验收", instruction: "核对讨论输入框位置，并附一张验收截图。" },
+            { title: "Shared onboarding", instruction: "Use the existing onboarding task." },
+          ],
+        })
+      : query.includes("OUT_OF_SCOPE")
+        ? "SKIP"
+        : "Verified only the shared task status.";
     res.setHeader("content-type", "application/json");
     res.end(
       JSON.stringify({
@@ -522,7 +533,7 @@ async function verifyReplies({ owner, worker, teamId, workerId, separateId }) {
     });
     await config(owner, teamId, { enabled: false, profileId });
     const lumo = randomUUID();
-    await post(owner, teamId, "Summarize this thread", {
+    await post(owner, teamId, "Only summarize this thread", {
       commandId: lumo,
       agentTarget: "lumo",
       replyTo: rootMessage,
@@ -560,10 +571,41 @@ async function verifyReplies({ owner, worker, teamId, workerId, separateId }) {
       1,
     );
     assert.equal(replica.find(({ replyTo }) => replyTo === lumo).agent, "lumo");
+    const create = randomUUID();
+    const query = "请自动整理验收群聊，创建团队任务。";
+    await post(worker, teamId, query, { commandId: create, agentTarget: "lumo" });
+    let taskReply;
+    for (let attempt = 0; attempt < 160; attempt++) {
+      taskReply = (await chat(owner, teamId)).messages.find(
+        ({ agent, replyTo }) => agent === "lumo" && replyTo === create,
+      );
+      if (taskReply) break;
+      await delay(200);
+    }
+    assert(taskReply, "Lumo should confirm creation in the original chat");
+    assert.equal(taskReply.author, workerId);
+    assert.match(taskReply.text, /已创建 1 项团队任务，关联 1 项已有任务/);
+    const shared = (await state(owner)).tasks.filter(({ title }) => title === "补齐窄窗口验收");
+    assert.equal(shared.length, 1);
+    assert.equal(shared[0].assignee, workerId);
+    assert.equal(shared[0].stage, "ready");
+    assert.deepEqual(taskReply.taskRefs, [shared[0].id, taskId]);
+    await post(worker, teamId, query, { commandId: create, agentTarget: "lumo" });
+    const received = await state(worker, true);
+    assert.equal(received.tasks.filter(({ title }) => title === "补齐窄窗口验收").length, 1);
+    assert.equal(
+      taskOf(received, shared[0].id).instruction,
+      "核对讨论输入框位置，并附一张验收截图。",
+    );
+    assert(received.bindings.some((binding) => binding.taskId === shared[0].id));
+    assert.equal(
+      (await chat(worker, teamId)).messages.filter(({ replyTo }) => replyTo === create).length,
+      1,
+    );
     await config(worker, teamId, { enabled: false, profileId });
     assert.equal((await config(worker, teamId)).enabled, false);
     console.log(
-      "Verified member opt-in, scoped model input, tag and source sync, refusal, and local Lumo summary.",
+      "Verified member opt-in, scoped model input, summary-only replies, and automatic team task creation with a synced chat receipt.",
     );
   } finally {
     await new Promise((done) => model.close(done));
@@ -643,26 +685,17 @@ async function verifyAssignmentChanges({
   const workerDatabase = join(worker.directory, "host-runtime", "host.sqlite");
   const db = new DatabaseSync(workerDatabase, { timeout: 3_000 });
   try {
-    db.prepare("INSERT OR REPLACE INTO task_defaults_settings VALUES (1,1,?)").run(
-      JSON.stringify({ revision: 1, agentId: "codex", permissionMode: "ask" }),
-    );
-    db.prepare("INSERT OR REPLACE INTO task_automation_settings VALUES (1,1,?)").run(
-      JSON.stringify({
-        revision: 1,
-        enabled: true,
-        concurrency: 1,
-        rules: "",
-        columns: [],
-        notificationChannelIds: [],
-      }),
-    );
+    configureDirectExecution(db, false);
     const received = await command(worker, "accept", { taskId: id, revision: offered.revision });
     const oldLocal = received.state.bindings.find(({ taskId }) => taskId === id).localId;
     const native = () =>
       JSON.parse(db.prepare("SELECT document FROM task_inbox WHERE id=?").get(oldLocal).document);
-    db.prepare(
-      "UPDATE task_inbox SET document=json_set(document,'$.draft.automation',json(?)) WHERE id=?",
-    ).run(JSON.stringify({ enabled: true, roleMode: "direct" }), oldLocal);
+    assert.equal(native().automation?.roleMode, "direct");
+    // Finish acceptance before scheduling. An unrelated queue event wakes only
+    // the scheduler, so the sender must learn about dispatch from the task itself.
+    await cachedTask(owner, id, "ready");
+    configureDirectExecution(db);
+    await rpc(worker, "run.submit", { workspaceId: "", agentId: "codex", text: "TASK_WAKE" });
     const running = await cachedTask(owner, id, "running").catch((error) => {
       throw new Error(`${error.message}. Local task: ${JSON.stringify(native())}`, {
         cause: error,
@@ -829,7 +862,15 @@ async function verifyAssignmentChanges({
   }
 }
 
-async function verifyTaskDiscussions({ owner, worker, observer, teamId, ownerId, workerId }) {
+async function verifyTaskDiscussions({
+  owner,
+  worker,
+  observer,
+  teamId,
+  ownerId,
+  workerId,
+  observerId,
+}) {
   const parent = await command(owner, "create-task", {
     teamId,
     assignee: ownerId,
@@ -845,7 +886,24 @@ async function verifyTaskDiscussions({ owner, worker, observer, teamId, ownerId,
     instruction: "Check the board in a narrow window",
   });
   const childId = child.result.taskId;
+  await assert.rejects(update(observer, "accept", childId), /不允许/);
   await update(worker, "accept", childId);
+  const summary = "The narrow-window run is ready for review.";
+  const progressed = await update(worker, "progress", childId, {
+    stage: "ready",
+    summary,
+  });
+  const observedProgress = await cachedTask(
+    observer,
+    childId,
+    "ready",
+    taskOf(progressed.state, childId).revision,
+  );
+  assert.equal(observedProgress.summaryOnly, true);
+  assert.equal(observedProgress.progress, summary);
+  await assert.rejects(update(observer, "progress", childId, { stage: "running" }), /不允许/);
+  await assert.rejects(update(observer, "assign", childId, { assignee: observerId }), /不允许/);
+  await assert.rejects(context(observer, "sources", childId), /授权范围|执行节点/);
   const legacy = await update(owner, "discuss", childId, {
     title: "Check the requirement",
     anchor: "Acceptance",
@@ -853,24 +911,45 @@ async function verifyTaskDiscussions({ owner, worker, observer, teamId, ownerId,
     blocking: true,
   });
   const threadId = taskOf(legacy.state, childId).threads[0].id;
+  await update(observer, "reply", childId, { threadId, text: "I checked the narrow layout." });
+  await assert.rejects(
+    update(observer, "resolve", childId, { threadId, text: "Cannot close a delivery blocker" }),
+    /没有确认讨论权限/,
+  );
   await update(owner, "resolve", childId, { threadId, text: "Evidence attached" });
 
-  const privateComment = { taskId: childId, text: "Please include the narrow-window result." };
-  await assert.rejects(command(observer, "comment", privateComment), /不允许/);
-  await assert.rejects(command(worker, "comment", { ...privateComment, text: "   " }), /评论内容/);
+  const comment = { taskId: childId, text: "Please include the narrow-window result." };
+  await assert.rejects(command(observer, "comment", { ...comment, text: "   " }), /评论内容/);
   const commentKey = randomUUID();
   const initialChat = (await chat(owner, teamId)).messages;
-  const commentReceipt = await command(worker, "comment", privateComment, commentKey);
+  const commentReceipt = await command(observer, "comment", comment, commentKey);
   const commentedTask = taskOf(commentReceipt.state, childId);
   assert.equal(commentedTask.comments.length, 1);
-  assert.equal(commentedTask.comments[0].author, workerId);
-  assert.equal(commentedTask.comments[0].text, privateComment.text);
+  assert.equal(commentedTask.comments[0].author, observerId);
+  assert.equal(commentedTask.comments[0].text, comment.text);
+  assert.equal(commentedTask.summaryOnly, true);
+  assert.equal(commentedTask.instruction, "");
+  assert.equal(commentedTask.contexts, undefined);
+  assert.equal(commentedTask.progress, summary);
+  assert.ok(commentedTask.events.some(({ text }) => text === "更新执行进度"));
   assert.equal(commentedTask.threads[0].conclusion, "Evidence attached");
   assert.equal(taskOf(commentReceipt.state, parentId).comments, undefined);
-  const retriedComment = await command(worker, "comment", privateComment, commentKey);
+  const retriedComment = await command(observer, "comment", comment, commentKey);
   assert.equal(taskOf(retriedComment.state, childId).comments.length, 1);
-  assert.equal(taskOf(await state(owner, true), childId).comments[0].text, privateComment.text);
-  assert.equal(taskOf(await state(observer, true), childId).comments, undefined);
+  assert.equal(taskOf(await state(owner, true), childId).comments[0].text, comment.text);
+  const reply = await command(observer, "reply-comment", {
+    ...comment,
+    replyTo: commentedTask.comments[0].id,
+    text: "Please attach the dark theme as well.",
+  });
+  const syncedReply = await cachedTask(
+    worker,
+    childId,
+    undefined,
+    taskOf(reply.state, childId).revision,
+  );
+  assert.equal(syncedReply.comments[1].text, "Please attach the dark theme as well.");
+  assert.equal(taskOf(await state(observer, true), childId).comments.length, 2);
   assert.deepEqual((await chat(owner, teamId)).messages, initialChat);
 
   const groupTopic = {
@@ -879,7 +958,7 @@ async function verifyTaskDiscussions({ owner, worker, observer, teamId, ownerId,
     text: "Please review the acceptance cases.",
     blocking: true,
   };
-  await assert.rejects(command(observer, "discuss-in-chat", groupTopic), /不允许/);
+  await assert.rejects(command(observer, "discuss-in-chat", groupTopic), /阻塞讨论/);
   await assert.rejects(
     command(worker, "discuss-in-chat", { ...groupTopic, text: "a".repeat(4000) }),
     /群消息/,
@@ -896,12 +975,18 @@ async function verifyTaskDiscussions({ owner, worker, observer, teamId, ownerId,
     postedDiscussion.result,
   );
   assert.equal(taskOf(await state(owner), childId).threads.length, 2);
+  const syncedDiscussion = await cachedTask(
+    observer,
+    childId,
+    undefined,
+    taskOf(postedDiscussion.state, childId).revision,
+  );
+  assert.equal(syncedDiscussion.threads[1].chatMessageId, groupTopicId);
   await state(observer, true);
   const chatTopic = (await chat(observer, teamId)).messages.filter(({ id }) => id === groupTopicId);
   assert.equal(chatTopic.length, 1);
   assert.equal(chatTopic[0].text, "Confirm test scope\n\nPlease review the acceptance cases.");
   assert.deepEqual(chatTopic[0].taskRefs, [childId]);
-  assert.deepEqual(taskOf(await state(observer), childId).threads, []);
   await post(observer, teamId, "Scope reviewed", { replyTo: groupTopicId });
   await state(observer, true);
   await state(owner, true);
@@ -911,10 +996,384 @@ async function verifyTaskDiscussions({ owner, worker, observer, teamId, ownerId,
     /阻塞/,
   );
   await update(owner, "resolve", childId, { threadId: groupThread.id, text: "Scope confirmed" });
+  const observerTopic = await command(observer, "discuss-in-chat", {
+    ...groupTopic,
+    title: "Follow-up from a team member",
+    blocking: false,
+  });
+  const followUp = taskOf(observerTopic.state, childId).threads.find(
+    (thread) => thread.chatMessageId === observerTopic.result.messageId,
+  );
+  assert.equal(followUp.blocking, false);
+  await update(observer, "resolve", childId, { threadId: followUp.id, text: "Follow-up recorded" });
   console.log(
-    "Verified private comments on a single task node, participant limits, retries, and separate group discussion with replies.",
+    "Verified notification-driven progress, comments and discussions, retries, and participant-only task actions and delivery blockers.",
   );
   await update(worker, "deliver", childId, { summary: "Validated", artifacts: [] });
+  const observedDelivery = await cachedTask(observer, childId, "review");
+  assert.deepEqual(observedDelivery.deliveries, []);
+  assert.ok(!(await state(observer)).bindings.some(({ taskId }) => taskId === childId));
+}
+
+async function verifyCommentImages({ owner, worker, observer, teamId, workerId, observerId }) {
+  const {
+    result: { taskId },
+  } = await command(owner, "create-task", {
+    teamId,
+    title: "Review image comments",
+    instruction: "Private instructions",
+    assignee: workerId,
+  });
+  await cachedTask(observer, taskId, "offered");
+  const pixel = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jK1sAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const payload = Buffer.from(`QA\0${"x".repeat(160 * 1024)}`);
+  const chunk = Buffer.alloc(12 + payload.length);
+  chunk.writeUInt32BE(payload.length);
+  chunk.write("tEXt", 4);
+  payload.copy(chunk, 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+  const png = Buffer.concat([pixel.subarray(0, -12), chunk, pixel.subarray(-12)]);
+  const image = { name: "layout.png", data: png.toString("base64") };
+  const readImage = (node, messageId, overrideTask = taskId) =>
+    rpc(node, "collaboration.comment.image", { teamId, taskId: overrideTask, messageId, file: 0 });
+
+  const key = randomUUID();
+  const input = { taskId, text: "", images: [image] };
+  const receipt = await command(observer, "comment", input, key);
+  const posted = taskOf(receipt.state, taskId);
+  assert.equal(posted.summaryOnly, true);
+  assert.equal(posted.instruction, "");
+  assert.equal(posted.comments.length, 1);
+  const [comment] = posted.comments;
+  assert.equal(comment.author, observerId);
+  assert.equal(comment.text, "");
+  assert.deepEqual(comment.attachments, [
+    { name: image.name, size: png.length, mime: "image/png" },
+  ]);
+  assert.equal(
+    taskOf((await command(observer, "comment", input, key)).state, taskId).comments.length,
+    1,
+  );
+  assert.equal(
+    (await cachedTask(worker, taskId, "offered", posted.revision)).comments[0].id,
+    comment.id,
+  );
+  assert.equal((await readImage(owner, comment.id)).data, image.data);
+  assert.equal((await readImage(worker, comment.id)).data, image.data);
+  await assert.rejects(readImage(worker, comment.id, randomUUID()), /不存在或不可访问/);
+  await assert.rejects(
+    command(observer, "comment", {
+      taskId,
+      text: "",
+      images: [{ name: "not-image.png", data: "aGVsbG8=" }],
+    }),
+    /PNG/,
+  );
+
+  const replied = await command(owner, "reply-comment", {
+    taskId,
+    text: "Image reply",
+    replyTo: comment.id,
+    images: [image],
+  });
+  const replyTask = taskOf(replied.state, taskId);
+  const reply = (await cachedTask(observer, taskId, "offered", replyTask.revision)).comments[1];
+  assert.equal(reply.replyTo, comment.id);
+  assert.equal(reply.text, "Image reply");
+  assert.equal((await readImage(observer, reply.id)).data, image.data);
+  await command(owner, "member-access", { teamId, memberId: observerId, enabled: false });
+  await assert.rejects(readImage(observer, reply.id), /停用|撤销|不可访问|没有|请选择|仅/);
+  console.log(
+    "Verified image-only comments, image replies, automatic metadata sync, byte-for-byte reads, safe retry and membership checks.",
+  );
+}
+
+async function verifyCommentExecutionContext({
+  owner,
+  worker,
+  observer,
+  teamId,
+  ownerId,
+  workerId,
+  observerId,
+}) {
+  const create = async (title, assignee, parentId) =>
+    (
+      await command(owner, "create-task", {
+        teamId,
+        parentId,
+        title,
+        instruction: "Implement the team layout",
+        assignee,
+      })
+    ).result.taskId;
+  const parentId = await create("Layout rollout", ownerId);
+  const taskId = await create("Update the tablet layout", workerId, parentId);
+  await command(owner, "comment", { taskId: parentId, text: "Feedback on the parent only" });
+  const opening = await command(observer, "comment", {
+    taskId,
+    text: "Use the compact toolbar for tablets.",
+  });
+  const [comment] = taskOf(opening.state, taskId).comments;
+  const discussion = await update(owner, "discuss", taskId, {
+    title: "Tablet layout",
+    anchor: "requirements",
+    text: "Confirm which layout to use.",
+    blocking: false,
+  });
+  const [thread] = taskOf(discussion.state, taskId).threads;
+  await update(owner, "resolve", taskId, {
+    threadId: thread.id,
+    text: "Use two columns on tablets.",
+  });
+
+  const db = new DatabaseSync(join(worker.directory, "host-runtime", "host.sqlite"), {
+    timeout: 3_000,
+  });
+  const readPromptContext = async (index) => {
+    const path = join(worker.directory, "assignment-execution.jsonl");
+    const prompt = await waitForRelay(async () => {
+      const log = await readFile(path, "utf8").catch((error) => {
+        if (error.code === "ENOENT") return "";
+        throw error;
+      });
+      return log
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map(JSON.parse)
+        .filter(({ kind }) => kind === "turn")[index]?.prompt;
+    }, 25_000);
+    assert.doesNotMatch(prompt, /Feedback on the parent only/);
+    const shared = prompt.match(/\[Lumo 团队任务共享上下文[^\n]+\]\n([^\n]+)/)?.[1];
+    assert(shared, "The Agent turn must include the team task context");
+    return JSON.parse(shared);
+  };
+  try {
+    configureDirectExecution(db);
+    const accepted = await update(worker, "accept", taskId);
+    const { localId } = accepted.state.bindings.find((binding) => binding.taskId === taskId);
+    const initial = await readPromptContext(0);
+    assert.equal(initial.taskId, taskId);
+    assert.equal(initial.currentTaskComments.recentComments[0].text, comment.text);
+    assert.equal(initial.currentTaskComments.recentComments[0].author, observerId);
+    assert.equal(
+      initial.currentTaskDiscussions.threads[0].conclusion,
+      "Use two columns on tablets.",
+    );
+    await waitForRelay(() => {
+      const { document } = db.prepare("SELECT document FROM task_inbox WHERE id=?").get(localId);
+      return JSON.parse(document).stage === "review";
+    });
+    await update(worker, "deliver", taskId, { summary: "First revision", artifacts: [] });
+
+    const reply = await command(observer, "reply-comment", {
+      taskId,
+      replyTo: comment.id,
+      text: "Keep the toolbar labels visible.",
+    });
+    await update(owner, "review", taskId, {
+      version: 1,
+      verdict: "rework",
+      feedback: "Address the additional feedback.",
+    });
+    const continued = await readPromptContext(1);
+    const recent = continued.currentTaskComments.recentComments;
+    assert.deepEqual(
+      recent.map(({ id }) => id),
+      taskOf(reply.state, taskId).comments.map(({ id }) => id),
+    );
+    assert.equal(recent[1].replyTo, comment.id);
+    assert.equal(recent[1].text, "Keep the toolbar labels visible.");
+  } finally {
+    db.close();
+  }
+  console.log(
+    "Verified the Agent receives task comments and discussion conclusions on first execution, and updated replies on rework.",
+  );
+}
+
+async function verifyPendingConversation({
+  owner,
+  worker,
+  observer,
+  teamId,
+  workerId,
+  observerId,
+}) {
+  const {
+    result: { taskId },
+  } = await command(owner, "create-task", {
+    teamId,
+    assignee: workerId,
+    title: "Discuss before accepting the task",
+    instruction: "Private instructions for the assigned member",
+  });
+  const pending = await cachedTask(observer, taskId, "offered");
+  assert.equal(pending.summaryOnly, true);
+  assert.equal(pending.instruction, "");
+
+  const commentText = "I can review the plan before the assignee accepts.";
+  const comment = await command(observer, "comment", { taskId, text: commentText });
+  const commented = taskOf(comment.state, taskId);
+  assert.equal(commented.comments[0].author, observerId);
+  assert.equal(commented.comments[0].text, commentText);
+  assert.equal(
+    (await cachedTask(worker, taskId, "offered", commented.revision)).comments[0].text,
+    commentText,
+  );
+
+  const discussion = await command(observer, "discuss-in-chat", {
+    taskId,
+    title: "Check the plan",
+    text: "Let's review the plan before execution.",
+    blocking: false,
+  });
+  const discussed = taskOf(discussion.state, taskId);
+  const synced = await cachedTask(worker, taskId, "offered", discussed.revision);
+  const topic = synced.threads[0];
+  const discussionId = discussion.result.messageId;
+  const readTopic = (node, id) =>
+    rpc(node, "collaboration.chat.topics", { teamId, discussionId: id });
+  const changeStatus = (node, status) =>
+    update(node, "discussion-status", taskId, { threadId: topic.id, status });
+  const seenInChat = async (node, id) => {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const room = await chat(node, teamId);
+      const result =
+        room.messages.find((message) => message.id === id) ??
+        room.pending.find((message) => message.id === id && message.error);
+      if (result) return result;
+      await delay(50);
+    }
+    throw Error(`Group chat did not receive ${id}`);
+  };
+  assert.equal(topic.chatMessageId, discussionId);
+  assert.equal(topic.messages[0].author, observerId);
+  assert.equal(topic.blocking, false);
+  assert.equal(topic.status, "active");
+  for (const node of [owner, worker]) {
+    const message = await seenInChat(node, discussionId);
+    assert.equal(message.author, observerId);
+    assert.deepEqual(message.discussion, {
+      title: "Check the plan",
+      text: "Let's review the plan before execution.",
+      taskId,
+      taskTitle: pending.title,
+    });
+    assert.deepEqual(await readTopic(node), { messageIds: [discussionId] });
+  }
+
+  const replyId = randomUUID();
+  const nestedId = randomUUID();
+  const otherId = randomUUID();
+  await post(worker, teamId, "The plan looks good", { commandId: replyId, replyTo: discussionId });
+  await seenInChat(owner, replyId);
+  await post(owner, teamId, "Document the result", { commandId: nestedId, replyTo: replyId });
+  await post(owner, teamId, "A separate room message", { commandId: otherId });
+  await seenInChat(observer, otherId);
+  assert.deepEqual(
+    (await readTopic(observer, discussionId)).messages.map(({ id }) => id),
+    [replyId, nestedId],
+  );
+  await assert.rejects(readTopic(observer, otherId), /讨论不可访问/);
+
+  await assert.rejects(changeStatus(worker, "paused"), /发起人或团队管理员/);
+  const paused = await changeStatus(observer, "paused");
+  const pausedOnWorker = await cachedTask(
+    worker,
+    taskId,
+    "offered",
+    taskOf(paused.state, taskId).revision,
+  );
+  assert.equal(pausedOnWorker.threads[0].status, "paused");
+  const pausedReply = randomUUID();
+  await post(worker, teamId, "Reply to a paused discussion", {
+    commandId: pausedReply,
+    replyTo: nestedId,
+  });
+  assert.match((await seenInChat(worker, pausedReply)).error, /讨论已暂停/);
+  await command(owner, "member-role", { teamId, memberId: workerId, role: "admin" });
+  const resumed = await changeStatus(worker, "active");
+  assert.equal(taskOf(resumed.state, taskId).threads[0].status, "active");
+  const resumedReply = randomUUID();
+  await post(worker, teamId, "Reply after resuming", {
+    commandId: resumedReply,
+    replyTo: discussionId,
+  });
+  await seenInChat(owner, resumedReply);
+  const closed = await changeStatus(worker, "closed");
+  const closedOnObserver = await cachedTask(
+    observer,
+    taskId,
+    "offered",
+    taskOf(closed.state, taskId).revision,
+  );
+  assert.equal(closedOnObserver.threads[0].status, "closed");
+  assert.equal(closedOnObserver.threads[0].resolved, true);
+  assert.deepEqual(
+    (await readTopic(observer, discussionId)).messages.map(({ id }) => id),
+    [replyId, nestedId, resumedReply],
+  );
+  const closedReply = randomUUID();
+  await post(observer, teamId, "Reply after closure", {
+    commandId: closedReply,
+    replyTo: discussionId,
+  });
+  assert.match((await seenInChat(observer, closedReply)).error, /讨论已结束/);
+  await assert.rejects(
+    command(observer, "accept", { taskId, revision: closedOnObserver.revision }),
+    /不允许/,
+  );
+  console.log(
+    "Verified pending-task comments, authored discussion cards, scoped replies, and author/admin pause, resume, and close across three hosts.",
+  );
+}
+
+async function verifyGroupMoves({ owner, worker, observer, teamId, workerId }) {
+  const created = await command(owner, "create-task", {
+    teamId,
+    title: "Move tasks between groups",
+    instruction: "Verify classification from each member's Host",
+    assignee: workerId,
+  });
+  const { taskId } = created.result;
+  const original = await cachedTask(observer, taskId, "offered");
+  assert.equal(original.summaryOnly, true);
+  assert.deepEqual([original.group, original.type], ["", ""]);
+
+  const move = (host, revision, group, type = "") =>
+    command(host, "classify-task", { taskId, revision, group, type });
+  await assert.rejects(move(observer, original.revision, "默认分组"), /成员角色不允许/);
+  await move(worker, original.revision, "默认分组");
+  const grouped = await cachedTask(observer, taskId, "offered", original.revision + 1);
+  assert.equal(grouped.group, "默认分组");
+  await assert.rejects(move(owner, original.revision, ""), /任务版本已更新/);
+
+  await move(owner, grouped.revision, "", "设计");
+  const legacy = await cachedTask(worker, taskId, "offered", grouped.revision + 1);
+  assert.deepEqual([legacy.group, legacy.type], ["", "设计"]);
+  await move(worker, legacy.revision, "");
+  const ungrouped = await cachedTask(observer, taskId, "offered", legacy.revision + 1);
+  assert.deepEqual([ungrouped.group, ungrouped.type], ["", ""]);
+
+  await finishPushedTask(owner, worker, taskId);
+  const completed = await cachedTask(worker, taskId, "done");
+  await assert.rejects(move(observer, completed.revision, "默认分组"), /成员角色不允许/);
+  const regrouped = taskOf((await move(worker, completed.revision, "默认分组")).state, taskId);
+  assert.equal(regrouped.stage, "done");
+  assert.deepEqual(regrouped.deliveries, completed.deliveries);
+  const observerTask = await cachedTask(observer, taskId, "done", regrouped.revision);
+  assert.equal(observerTask.group, "默认分组");
+  await move(owner, regrouped.revision, "");
+  assert.equal((await cachedTask(worker, taskId, "done", regrouped.revision + 1)).group, "");
+  console.log(
+    "Verified group moves for pending and completed tasks, preserved deliveries, legacy type clearing, revision checks, and team-wide sync.",
+  );
 }
 
 async function verifyTeamCollaboration(mode) {
@@ -922,7 +1381,7 @@ async function verifyTeamCollaboration(mode) {
     port: Number(process.env.LUMO_TEAM_RELAY_TEST_PORT ?? 4545),
     host: "127.0.0.1",
   });
-  if (mode === "assignment") {
+  if (mode === "assignment" || mode === "comment-context") {
     const directory = join(root, "worker");
     await mkdir(directory, { recursive: true });
     await writeFile(
@@ -982,7 +1441,15 @@ async function verifyTeamCollaboration(mode) {
   const workerId = (
     await command(worker, "join", { code: workerInvite.inviteCode, memberName: "Worker" })
   ).state.memberId;
-  const workerChannel = await waitForRelay(() => observedRelay.connectedEdges()[0]);
+  const workerChannel = [
+    "comment-context",
+    "discussion",
+    "comment-images",
+    "pending-conversation",
+    "group-moves",
+  ].includes(mode)
+    ? undefined
+    : await waitForRelay(() => observedRelay.connectedEdges()[0]);
   await assert.rejects(
     command(observer, "join", { code: workerInvite.inviteCode, memberName: "Observer" }),
     /邀请已被使用/,
@@ -1005,7 +1472,31 @@ async function verifyTeamCollaboration(mode) {
   }
 
   if (mode === "discussion") {
-    await verifyTaskDiscussions({ owner, worker, observer, teamId, ownerId, workerId });
+    await verifyTaskDiscussions({ owner, worker, observer, teamId, ownerId, workerId, observerId });
+    return;
+  }
+  if (mode === "comment-images") {
+    await verifyCommentImages({ owner, worker, observer, teamId, workerId, observerId });
+    return;
+  }
+  if (mode === "comment-context") {
+    await verifyCommentExecutionContext({
+      owner,
+      worker,
+      observer,
+      teamId,
+      ownerId,
+      workerId,
+      observerId,
+    });
+    return;
+  }
+  if (mode === "pending-conversation") {
+    await verifyPendingConversation({ owner, worker, observer, teamId, workerId, observerId });
+    return;
+  }
+  if (mode === "group-moves") {
+    await verifyGroupMoves({ owner, worker, observer, teamId, workerId });
     return;
   }
 
@@ -1531,7 +2022,10 @@ async function verifyTeamCollaboration(mode) {
   const summaryOnly = taskOf(await state(observer, true), childId);
   assert.equal(summaryOnly.summaryOnly, true);
   assert.equal(summaryOnly.instruction, "");
-  assert.deepEqual(summaryOnly.threads, []);
+  assert.equal(
+    summaryOnly.threads.find((thread) => thread.id === threadId).conclusion,
+    "Evidence attached",
+  );
   assert.deepEqual(summaryOnly.deliveries, []);
   assert.equal(summaryOnly.contexts, undefined);
 
@@ -1866,15 +2360,17 @@ async function verifyTeamCollaboration(mode) {
 
 try {
   // Run the chat and task suites separately so their loopback Hosts use independent relay budgets.
-  const mode = process.argv.includes("--assignment")
-    ? "assignment"
-    : process.argv.includes("--discussion")
-      ? "discussion"
-      : process.argv.includes("--replies")
-        ? "replies"
-        : process.argv.includes("--chat")
-          ? "chat"
-          : "tasks";
+  const mode =
+    [
+      "assignment",
+      "comment-context",
+      "comment-images",
+      "discussion",
+      "pending-conversation",
+      "group-moves",
+      "replies",
+      "chat",
+    ].find((name) => process.argv.includes(`--${name}`)) ?? "tasks";
   await verifyTeamCollaboration(mode);
 } finally {
   await Promise.all(
@@ -1882,10 +2378,13 @@ try {
       if (child.exitCode === null && child.signalCode === null) {
         child.kill("SIGTERM");
         await Promise.race([exit, delay(5000, null, { ref: false })]);
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill("SIGKILL");
+          await exit;
+        }
       }
     }),
   );
   await service.close();
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 8 });
 }

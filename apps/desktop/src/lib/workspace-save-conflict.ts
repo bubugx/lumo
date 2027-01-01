@@ -280,15 +280,17 @@ export function mergeWorkspaceSave(
       const edited = local.get(id),
         next = remote.get(id);
       if (cliReplay && edited && next && !sameValue(edited, next)) {
-        // A replayed CLI creation can share its ID with a competing write.
-        // Confirm the persisted creation and its original messages first.
-        if (
-          recoverHost ||
-          !Number.isSafeInteger(next.created) ||
+        if (recoverHost || !Number.isSafeInteger(next.created)) return;
+        const creation = session.hostCreationCommandId;
+        if (creation) {
+          if (edited.hostCreationCommandId !== creation || next.hostCreationCommandId !== creation)
+            return;
+        } else if (
           !sameValue(session, next) ||
           !next.messages.every((message, index) => sameValue(message, edited.messages[index]))
-        )
+        ) {
           return;
+        }
       }
       if (
         (edited && edited.created !== session.created) ||

@@ -98,15 +98,17 @@ test("collaboration consent changes without interrupting desktop control or its 
     const desktopId = activeId();
     await startRemoteAccess();
     expect(activeId()).toBe(desktopId);
+    const taskCenterBootstrap = { teamsEnabled: false, teamVersion: 0 };
     expect(packets()).toContainEqual({
       type: "consent",
       allowed: true,
       scope: "collaboration_screen",
+      taskCenterBootstrap,
     });
     await boundary.listener({
       payload: { type: "packet", payload: hello(false), connectionId: activeId() },
     });
-    expect(packets().at(-1)).toEqual({ type: "consent", allowed: true });
+    expect(packets().at(-1)).toEqual({ type: "consent", allowed: true, taskCenterBootstrap });
     const oldId = activeId();
     await remoteStart(config);
     const newId = activeId();

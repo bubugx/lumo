@@ -91,7 +91,6 @@ function TeamManagementWorkspace({
   const self = team?.members.find(({ id }) => id === snapshot.memberId);
   const role = self?.role;
   const profile = snapshot.profile ?? self;
-  const [group, setGroup] = useState<string>();
   const initializing = !loaded;
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -112,7 +111,6 @@ function TeamManagementWorkspace({
   function selectTeam(id: string) {
     useTeamCollaboration.setState({ selectedTeamId: id });
     setView("tasks");
-    setGroup(undefined);
     setInvitation(undefined);
   }
 
@@ -160,6 +158,15 @@ function TeamManagementWorkspace({
   }
 
   const canManage = role === "owner" || role === "admin";
+  const memberRows = (team?.members ?? []).map((member) => {
+    const own = member.id === snapshot.memberId;
+    const manageable =
+      !own &&
+      member.role !== "owner" &&
+      (role === "owner" || (role === "admin" && member.role === "member"));
+    return { member, own, manageable };
+  });
+  const showMemberActions = memberRows.some(({ manageable }) => manageable);
   const tasks = useMemo(
     () =>
       snapshot.tasks
@@ -318,8 +325,6 @@ function TeamManagementWorkspace({
                 team={team}
                 snapshot={snapshot}
                 tasks={tasks}
-                group={group}
-                onClearGroup={() => setGroup(undefined)}
                 onOpen={openBoard}
               />
             </div>
@@ -351,33 +356,28 @@ function TeamManagementWorkspace({
                       <tr>
                         <th scope="col">{t("姓名", "Name")}</th>
                         <th scope="col">{t("团队角色", "Team role")}</th>
-                        <th scope="col">{t("操作", "Actions")}</th>
+                        {showMemberActions && <th scope="col">{t("操作", "Actions")}</th>}
                       </tr>
                     </thead>
                     <tbody>
-                      {team.members.map((member) => {
-                        const own = member.id === snapshot.memberId;
-                        const manageable =
-                          !own &&
-                          member.role !== "owner" &&
-                          (role === "owner" || (role === "admin" && member.role === "member"));
-                        return (
-                          <tr key={member.id}>
-                            <th scope="row">
-                              <div className="team-management-member">
-                                <TeamMemberAvatar {...member} />
-                                <span>{member.name}</span>
-                                {own && <small>{t("你", "You")}</small>}
-                              </div>
-                            </th>
-                            <td>
-                              <span className="team-management-role" data-role={member.role}>
-                                {roleName(member.role)}
-                              </span>
-                              {member.accessDisabled && (
-                                <small>{t("访问已停用", "Access suspended")}</small>
-                              )}
-                            </td>
+                      {memberRows.map(({ member, own, manageable }) => (
+                        <tr key={member.id}>
+                          <th scope="row">
+                            <div className="team-management-member">
+                              <TeamMemberAvatar {...member} />
+                              <span>{member.name}</span>
+                              {own && <small>{t("你", "You")}</small>}
+                            </div>
+                          </th>
+                          <td>
+                            <span className="team-management-role" data-role={member.role}>
+                              {roleName(member.role)}
+                            </span>
+                            {member.accessDisabled && (
+                              <small>{t("访问已停用", "Access suspended")}</small>
+                            )}
+                          </td>
+                          {showMemberActions && (
                             <td>
                               {manageable && (
                                 <Menu
@@ -456,9 +456,9 @@ function TeamManagementWorkspace({
                                 />
                               )}
                             </td>
-                          </tr>
-                        );
-                      })}
+                          )}
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
@@ -468,13 +468,10 @@ function TeamManagementWorkspace({
                 key={team.id}
                 team={team}
                 tasks={tasks}
+                memberId={snapshot.memberId}
                 canManage={canManage}
                 busy={busy}
                 onAdd={() => setDialog("groups")}
-                onOpen={(value) => {
-                  setGroup(value);
-                  setView("tasks");
-                }}
                 onOpenTask={openBoard}
               />
             ) : null}

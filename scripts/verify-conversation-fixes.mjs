@@ -150,6 +150,13 @@ export async function call(command,args={}){
    if(!item)throw Error('任务不存在或已移除');return item;
  }
  if(command==='task_inbox_resources')return {resources:[]};
+ if(command==='task_inbox_from_session'){
+   const existing=(window.__qaTaskItems||[]).find(item=>item.id===args.proposal.idempotencyKey);
+   if(existing)return structuredClone(existing);
+   const item={...args.proposal.draft,id:args.proposal.idempotencyKey,revision:1,state:'pending',stage:'ready',createdAt:Date.now(),updatedAt:Date.now(),projectRequired:false,requiredParameters:[],source:{kind:'agent',id:'session:'+args.sessionId,name:'来源会话',sessionId:args.sessionId,eventId:args.messageId}};
+   window.__qaTaskItems=[...(window.__qaTaskItems||[]),item];
+   return structuredClone(item);
+ }
  if(command==='task_inbox_timeline')return {entries:[],before:null};
  if(command==='session_deliveries')return {
    resources:args.sessionId==='resource-manual'?[{key:'requirements/qa',pluginId:'requirements',pluginName:'需求',kind:'requirement',id:'qa',title:'补充资料需求',association:'session'}]:[],
@@ -218,6 +225,7 @@ export async function call(command,args={}){
    if(command==='host_team_list'||command==='host_execution_list'||command==='notification_channels'||command==='task_inbox_summary_list')return [];
  if(command==='team_collaboration_state')return ${JSON.stringify(emptyCollaboration())};
  if(command==='host_queue_snapshot')return {entries:[],sessions:[]};
+ if(command==='host_command_receipt')return window.__roleSiteReceipt?.commandId===args.commandId ? window.__roleSiteReceipt : null;
  if(command==='claim_onboarding')return false;
  if(command==='detect_agents')return args.agents.map(a=>({id:a.id,installed:['codex','cursor','claude'].includes(a.id)}));
  if(command==='library_directory')return '/qa/library';

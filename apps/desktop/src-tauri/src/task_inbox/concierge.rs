@@ -42,7 +42,7 @@ pub(crate) fn tools() -> Vec<Value> {
         spec("lumo_organize_apply", "按 lumo_organize_work 返回的 fingerprint 原子整理会话。可批量应用普通空闲会话的唯一目录匹配。对于主题候选，显式传 workspaceId 并在原会话确认后关联。不会归档、删除或启动会话。重复 requestId 返回原回执，预览过期会拒绝。", json!({"requestId":id,"fingerprint":{"type":"string","minLength":1,"maxLength":160},"sinceDays":{"type":"integer","minimum":1,"maximum":3650},"limit":{"type":"integer","minimum":1,"maximum":40},"query":{"type":"string","maxLength":200},"items":{"type":"array","minItems":1,"maxItems":40,"items":{"type":"object","additionalProperties":false,"required":["sessionId"],"properties":{"sessionId":id,"workspaceId":id,"name":{"type":"string","minLength":1,"maxLength":120}}}}}), json!(["requestId","fingerprint","items"]), false),
         spec("lumo_project_setup", "用户明确指定的项目未登记或缺少工作目录时，在原会话请用户创建项目或关联真实文件夹。已有项目传 workspaceId，新项目传 name。保存后返回 workspaceId，使用它接续本次请求。取消后等待用户指示。", json!({"workspaceId":id,"name":{"type":"string","minLength":1,"maxLength":120}}), json!([]), false),
         spec("lumo_team_dispatch", "在原会话展示整套多角色方案，请用户确认后一次性启动真实团队会话。先用 lumo_find_work 核对已有工作、用 lumo_roles 选择至少两个不同职责的已配置角色。每项包含角色、工作、交付和依赖，依赖引用本方案内的步骤 ID。有此前同一项目团队时提供 priorTeamSessionId，自动读取原交接、验收和产物记录。用相同 requestId 重试同一方案。", team::properties(&id), json!(["requestId","workspaceId","title","objective","coordinatorId","tasks"]), false),
-        spec("lumo_dispatch", "项目代码修改、缺陷修复、开发和测试必须先调用本工具，用 kind=task 创建项目任务并立即启动执行会话，不能在管家主会话直接实施；默认 task。kind=session 用于需要独立上下文的一次性只读项目问询，不创建任务卡片。问答、状态查询和简单系统操作直接处理。明确请求不重复询问，范围不清先澄清。复用现有队列、依赖和执行并发设置。requestId 在本管家会话内保持稳定；重试相同请求返回原任务，不重启失败或已完成的任务。workspaceIds 指定参与执行的项目，各项目的关联目录共同参与执行；省略继承当前会话项目，空数组表示无项目。独立入口须查询用户点名项目的真实 ID。优先按 lumo_roles 的职责和复杂度选择 roleId；未指定沿用管家执行器和模型。权限始终继承管家。返回受理不表示完成。子任务等待执行槽位时如实说明原因。", json!({"requestId":id,"title":{"type":"string","minLength":1,"maxLength":160},"instruction":{"type":"string","minLength":1,"maxLength":64000},"workspaceIds":{"type":"array","maxItems":12,"uniqueItems":true,"items":id},"kind":{"enum":["task","session"]},"roleId":id,"agentId":id,"profileId":{"type":"string","maxLength":160},"nativeModel":{"type":"string","maxLength":240},"reasoningEffort":{"type":"string","maxLength":40},"reason":{"type":"string","maxLength":1000},"stepId":id,"dependencies":{"type":"array","maxItems":20,"uniqueItems":true,"items":id}}), json!(["requestId","title","instruction"]), false),
+        spec("lumo_dispatch", "项目代码修改、缺陷修复、开发和测试必须先调用本工具，用 kind=task 创建项目任务并立即启动执行会话，不能在管家主会话直接实施；默认 task。kind=session 用于需要独立上下文的一次性只读项目问询，不创建任务卡片。问答、状态查询和简单系统操作直接处理。明确请求不重复询问，范围不清先澄清。复用现有队列、依赖和执行并发设置。requestId 在本管家会话内保持稳定；重试相同请求返回原任务，不重启失败或已完成的任务。workspaceIds 指定参与执行的项目，各项目的关联目录共同参与执行；省略继承当前会话项目，空数组表示无项目。独立入口须查询用户点名项目的真实 ID。本轮用户点名角色时沿用该 roleId；否则按 lumo_roles 选择，未选角色时沿用管家执行器和模型。权限始终继承管家。返回受理不表示完成。子任务等待执行槽位时如实说明原因。", json!({"requestId":id,"title":{"type":"string","minLength":1,"maxLength":160},"instruction":{"type":"string","minLength":1,"maxLength":64000},"workspaceIds":{"type":"array","maxItems":12,"uniqueItems":true,"items":id},"kind":{"enum":["task","session"]},"roleId":id,"agentId":id,"profileId":{"type":"string","maxLength":160},"nativeModel":{"type":"string","maxLength":240},"reasoningEffort":{"type":"string","maxLength":40},"reason":{"type":"string","maxLength":1000},"stepId":id,"dependencies":{"type":"array","maxItems":20,"uniqueItems":true,"items":id}}), json!(["requestId","title","instruction"]), false),
         spec("lumo_task", "查询管家派发的任务和实际执行结果。先查原任务再处理进度追问、补充和验收。团队详情返回 handoff，包括有来源的交接、验收及产物。任务的 stage 表示管理阶段，review 为待审核，done 为已通过审核；status 表示执行结果。waiting 为 question 或 permission 时请用户在任务详情的执行会话处理。省略 id 分页列出；指定 id 可用 waitMs 等待执行，最多 25 秒。", json!({"id":id,"offset":page["offset"],"limit":page["limit"],"waitMs":{"type":"integer","minimum":0,"maximum":25000}}), json!([]), true),
         spec("lumo_continue", "把明确的补充要求加入匹配的原任务或普通会话，保留会话历史、项目、执行器和角色。已完成或已通过审核的任务也可以继续执行，完成后再次验收。先查进度或按项目核对已有工作，使用实际任务 ID 或会话 ID；第一次继续此前未关联的工作时指定项目 ID。运行中加入原会话队列，等待当前轮次结束。kind=team 可向本管家安排的未完成团队补充要求，自动读取原交接、最近验收和产物来源。commandId 在当前管家会话内保持稳定以便重试。", json!({"id":id,"kind":{"enum":["task","session","team"]},"workspaceId":id,"commandId":id,"instruction":{"type":"string","minLength":1,"maxLength":64000}}), json!(["id","kind","commandId","instruction"]), false),
         spec("lumo_stop", "按用户要求停止当前管家派发的任务；先 lumo_task 读取最新 revision。commandId 对同一停止操作保持稳定，重复调用不影响后续新执行。保留任务、会话和成果。", json!({"id":id,"revision":{"type":"integer","minimum":0},"commandId":id}), json!(["id","revision","commandId"]), false),
@@ -108,8 +108,18 @@ fn task_result(store: &HostStore, item: &Item, detail: bool) -> Result<Value, St
         .as_deref()
         .and_then(|value| serde_json::from_str::<Value>(value).ok())
         .unwrap_or(Value::Null);
+    let role = item.management.role.as_ref();
+    let specified = item.draft.automation.as_ref()
+        .filter(|policy| policy.role_mode == "specified")
+        .and_then(|policy| policy.role_id.as_deref());
+    let requested = &source["requestedRole"];
+    let requested = specified.filter(|id| requested["id"] == *id).map(|_| requested);
+    let role_name = role.map(|choice|choice.name.as_str())
+        .or_else(|| requested.and_then(|value| value["name"].as_str()));
+    let role_version = role.map(|choice|choice.version)
+        .or_else(|| requested.and_then(|value| value["version"].as_u64()));
     Ok(
-        json!({"id":item.id,"kind":"task","runId":item.run_id,"agentId":item.draft.agent_id,"sourceRunId":source["runId"],"reason":source["reason"],"roleId":item.management.role.as_ref().and_then(|r|r.id.clone()),"revision":item.revision,"title":item.draft.title,"sessionId":item.session_id,"workspaceIds":projects::ids(&item.draft),
+        json!({"id":item.id,"kind":"task","runId":item.run_id,"agentId":item.draft.agent_id,"sourceRunId":source["runId"],"reason":source["reason"],"roleId":role.and_then(|choice|choice.id.as_deref()).or(specified),"roleName":role_name,"roleVersion":role_version,"revision":item.revision,"title":item.draft.title,"sessionId":item.session_id,"workspaceIds":projects::ids(&item.draft),
         "stage":item.stage,"status":status,"archived":item.management.archived_at.is_some(),"updatedAt":item.updated_at,
         "waiting":item.execution_waiting.as_ref().or(item.management.waiting_reason.as_ref()).cloned().or_else(||if item.execution_status.as_deref()==Some("queued"){Some("已进入执行队列，宿主会在任务完成后自动续接".into())}else{None}),
         "error":item.management.error,
@@ -231,6 +241,15 @@ pub async fn lumo_work_list(
 }
 
 fn proposal(snapshot: &Value, session: &str, args: &Value) -> Result<(Proposal, Source), String> {
+    proposal_for_dispatch(snapshot, session, args, false)
+}
+
+fn proposal_for_dispatch(
+    snapshot: &Value,
+    session: &str,
+    args: &Value,
+    user_selected: bool,
+) -> Result<(Proposal, Source), String> {
     let parent = owner(snapshot, session)?;
     let ids: Vec<String> = if let Some(ids) = args.get("workspaceIds") {
         serde_json::from_value(ids.clone()).map_err(error)?
@@ -249,6 +268,7 @@ fn proposal(snapshot: &Value, session: &str, args: &Value) -> Result<(Proposal, 
     };
     let mut draft = Draft {
         automation: None,
+        manual_dispatch: false,
         title: args["title"].as_str().ok_or("缺少任务名称")?.into(),
         instruction: args["instruction"].as_str().ok_or("缺少任务说明")?.into(),
         note: String::new(),
@@ -265,7 +285,7 @@ fn proposal(snapshot: &Value, session: &str, args: &Value) -> Result<(Proposal, 
         permission_mode: parent["permissionMode"].as_str().unwrap_or("auto").into(),
         parameters: BTreeMap::new(),
     };
-    policy::select(snapshot, parent, args, &mut draft)?;
+    policy::select(snapshot, parent, args, user_selected, &mut draft)?;
     validate(&draft)?;
     projects::resolve(snapshot, &draft)?;
     let request = args["requestId"].as_str().ok_or("缺少请求标识")?.to_owned();
@@ -330,12 +350,28 @@ pub(crate) fn dispatch<'a>(
         let method = name.to_owned();
         let input = args.clone();
         let runtime_run = run_id.to_owned();
+        let routing_run = run.clone();
         // Check identity before requesting approval or exposing the project catalog.
         let prepared=tokio::task::spawn_blocking(move || {
         let save=next.save_mutex();let _lock=save.blocking_lock();
         let store=next.store(); let file=next.workspace_file();
         let snapshot=crate::host_snapshot::load_compact(&file,&store)?;
-        owner(&snapshot,&session)?;
+        let parent=owner(&snapshot,&session)?;
+        let explicit_role = || {
+            let request = &routing_run.request;
+            let user = request.logical_turn.as_ref().map(|turn| turn.user_message_id.as_str());
+            let selected = policy::explicit_for_run(&snapshot, parent, &runtime_run, user)?;
+            let in_transcript = user.is_some_and(|id| parent["messages"].as_array().into_iter()
+                .flatten().any(|message| message["role"] == "user" && message["id"] == id));
+            if selected.is_some() || user.is_none() || in_transcript { return Ok(selected); }
+            // Native/remote queues can start before the renderer publishes the
+            // user turn. Read the same durable source used for launch admission.
+            let queued = crate::host_queue::logical_user(&store.connection()?, request)?;
+            queued.as_ref().map_or(Ok(None), |user| {
+                crate::host_preparation::role_dispatch::addressed(&snapshot, user)
+                    .map(|role| role.map(str::to_owned))
+            })
+        };
         let offset=input["offset"].as_u64().unwrap_or(0) as usize;
         let limit=input["limit"].as_u64().unwrap_or(10) as usize;
         match method.as_str() {
@@ -354,7 +390,12 @@ pub(crate) fn dispatch<'a>(
             "lumo_organize_work"=>organize::preview(&store,&snapshot,&session,&input),
             "lumo_organize_apply"=>organize::confirmation(&store,&snapshot,&session,&input),
             "lumo_project_setup"=>project_work::setup_request(&snapshot,&input),
-            "lumo_team_dispatch"=>team::confirmation(&store.connection()?,&snapshot,&session,&input),
+            "lumo_team_dispatch"=>{
+                if explicit_role()?.is_some() {
+                    return Err("本轮已指定一位执行角色，请使用 lumo_dispatch 派发".into());
+                }
+                team::confirmation(&store.connection()?,&snapshot,&session,&input)
+            },
             "lumo_history"=>{
                 let query=input["query"].as_str().unwrap_or("").to_lowercase();
                 let mut messages=Vec::new();
@@ -374,15 +415,32 @@ pub(crate) fn dispatch<'a>(
                 Ok(json!({"items":messages.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"total":total}))
             },
             "lumo_task"=>if let Some(id)=input["id"].as_str(){work_result(&store,&session,id,true)}else{task_page(&store,&session,offset,limit)},
-            "lumo_continue" if input["kind"]=="team"=>Ok(Value::Null),
-            "lumo_continue"=>followup::confirmation(&store,&snapshot,&session,&input),
+            "lumo_continue"=>{
+                let selected=explicit_role()?;
+                if input["kind"]=="team" {
+                    if selected.is_some() {
+                        return Err("本轮已指定一位执行角色，不能接续不同的多角色团队".into());
+                    }
+                    return Ok(Value::Null);
+                }
+                let target=followup::confirmation(&store,&snapshot,&session,&input)?;
+                if selected.as_deref().is_some_and(|id| target["roleId"] != id) {
+                    return Err("原工作与本轮点名的角色不同。请从原任务改派，或为指定角色新建任务".into());
+                }
+                Ok(target)
+            },
             "lumo_state"|"lumo_checkpoint"|"lumo_goal"|"lumo_output"=>runtime::tool(&store,&snapshot,&session,&runtime_run,&method,&input),
             "lumo_stop"=>{
                 let work=work_result(&store,&session,input["id"].as_str().unwrap(),false)?;
                 if work["status"]=="deleted" {return Err(runtime::DELETED_TASK_NOTICE.into());}
                 Ok(Value::Null)
             },
-            "lumo_dispatch"=>{let (proposal,source)=proposal(&snapshot,&session,&input)?;Ok(json!({"proposal":proposal,"source":source,"confirm":snapshot["lumoSettings"]["confirmDispatch"]==true}))},
+            "lumo_dispatch"=>{
+                let role=explicit_role()?;
+                let input=policy::dispatch_args(input,role.as_deref())?;
+                let (proposal,source)=proposal_for_dispatch(&snapshot,&session,&input,role.is_some())?;
+                Ok(json!({"proposal":proposal,"source":source,"dispatchArgs":input,"userSelectedRole":role.is_some(),"confirm":snapshot["lumoSettings"]["confirmDispatch"]==true}))
+            },
             _=>Err("未知管家工具".into())
         }
     }).await.map_err(error)??;
@@ -463,28 +521,30 @@ pub(crate) fn dispatch<'a>(
             return task_result(&app.store(), &item, true);
         }
         if name == "lumo_dispatch" {
+            let dispatch_args = &prepared["dispatchArgs"];
+            let user_selected_role = prepared["userSelectedRole"] == true;
             if prepared["confirm"] == true {
-                run.authorize_host_confirmation("Lumo 派发确认", args.clone())
+                run.authorize_host_confirmation("Lumo 派发确认", dispatch_args.clone())
                     .await?;
             } else if *run.permission_mode.lock().await == crate::types::PermissionMode::Ask {
-                run.authorize_host_operation("Lumo 分派任务", args.clone())
+                run.authorize_host_operation("Lumo 分派任务", dispatch_args.clone())
                     .await?;
             }
             if *run.done.borrow() || *run.cancel.borrow() {
                 return Err("任务已结束".into());
             }
-            if args["kind"] == "session" {
-                return sessions::dispatch(app, run_id, args, &prepared).await;
+            if dispatch_args["kind"] == "session" {
+                return sessions::dispatch(app, run_id, dispatch_args, &prepared).await;
             }
             let store = app.store();
             let file = app.workspace_file();
             let parent_session = run.request.session_id.clone();
             let parent_run = run_id.to_owned();
-            let dispatch_args = args.clone();
+            let dispatch_args = dispatch_args.clone();
             let item = tokio::task::spawn_blocking(move || {
                 let snapshot = crate::host_snapshot::load_compact(&file, &store)?;
                 let (fresh_proposal, fresh_source) =
-                    proposal(&snapshot, &parent_session, &dispatch_args)?;
+                    proposal_for_dispatch(&snapshot, &parent_session, &dispatch_args, user_selected_role)?;
                 runtime::submit(
                     &store,
                     &snapshot,
@@ -900,6 +960,46 @@ mod tests {
         assert_ne!(continued["queuedRunId"], run);
     }
     #[test]
+    fn continuing_role_work_reuses_the_original_conversation_and_role() {
+        let mut f = Fixture::new();
+        f.snapshot["roles"] = json!([{
+            "id":"reviewer","name":"评审","agentId":"codex","configurationVersion":3
+        }]);
+        f.snapshot["sessions"].as_array_mut().unwrap().push(json!({
+            "id":"role-existing","name":"原评审","workspaceId":"project","directory":f.root,
+            "mode":"single","agentId":"codex","permissionMode":"ask","nativeIds":{},
+            "messages":[{"id":"early-review","role":"assistant","name":"评审","roleId":"reviewer",
+                "blocks":[{"id":"review-text","type":"text","text":"建议测试恢复路径"}]}]
+        }));
+        let parent = prepare_parent(&mut f);
+        let input = json!({"id":"role-existing","kind":"session","workspaceId":"project",
+            "commandId":"continue-role","instruction":"验证重试"});
+        let approved = followup::confirmation(&f.store, &f.snapshot, "manager", &input).unwrap();
+        assert_eq!(approved["roleId"], "reviewer");
+        let mut restricted = f.snapshot.clone();
+        restricted["lumoSettings"] = json!({"roleIds":[]});
+        assert!(followup::confirmation(&f.store, &restricted, "manager", &input)
+            .unwrap_err().contains("管家可调用范围"));
+        let file = f.root.join("workspace.json");
+        crate::storage::save(&file, &restricted).unwrap();
+        assert!(followup::enqueue(&f.store, &file, "manager", &parent.run_id, &input, &approved)
+            .is_err_and(|error| error.contains("管家可调用范围")));
+        crate::storage::save(&file, &f.snapshot).unwrap();
+        let (queued, _) = followup::enqueue(
+            &f.store, &file, "manager", &parent.run_id, &input, &approved,
+        ).unwrap();
+        assert_eq!(queued["work"]["sessionId"], "role-existing");
+        assert_eq!(queued["work"]["roleId"], "reviewer");
+        assert_eq!(queued["work"]["roleVersion"], 3);
+        let db = f.store.connection().unwrap();
+        let cwd: String = db.query_row(
+            "SELECT json_extract(document,'$.request.cwd') FROM host_queue_jobs LIMIT 1",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(std::path::Path::new(&cwd), dunce::canonicalize(&f.root).unwrap());
+    }
+
+    #[test]
     fn one_off_sessions_use_host_queue_without_task_rows_and_replay_without_new_directories() {
         let mut f = Fixture::new();
         let request = prepare_parent(&mut f);
@@ -1045,6 +1145,30 @@ mod tests {
             0
         );
     }
+    #[test]
+    fn concierge_dispatch_keeps_the_role_on_the_original_user_turn() {
+        let mut f = Fixture::new();
+        f.snapshot["roles"] = json!([
+            {"id":"reviewer","name":"评审","agentId":"codex","automaticPaused":true},
+            {"id":"writer","name":"写作","agentId":"codex"}
+        ]);
+        f.snapshot["sessions"][0]["messages"] = json!([
+            {"id":"first","role":"user","mentionIds":["reviewer"],"directRoleIds":["reviewer"]},
+            {"id":"later","role":"user","mentionIds":["writer"],"directRoleIds":["writer"]}
+        ]);
+        let parent = owner(&f.snapshot, "manager").unwrap();
+        let selected = policy::explicit_for_run(&f.snapshot, parent, "first-run", Some("first")).unwrap();
+        assert_eq!(selected.as_deref(), Some("reviewer"));
+        let resolved = policy::dispatch_args(args(), selected.as_deref()).unwrap();
+        let (proposal, _) = proposal_for_dispatch(&f.snapshot, "manager", &resolved, true).unwrap();
+        assert_eq!(proposal.draft.automation.unwrap().role_id.as_deref(), Some("reviewer"));
+        let mut changed = args();
+        changed["roleId"] = json!("writer");
+        assert!(policy::dispatch_args(changed, selected.as_deref()).is_err());
+        assert!(super::proposal(&f.snapshot, "manager", &resolved).is_err());
+        assert!(policy::explicit_for_run(&f.snapshot, parent, "other-run", None).unwrap().is_none());
+    }
+
     #[test]
     fn existing_role_capabilities_drive_executor_and_model_without_increasing_permissions() {
         let mut f = Fixture::new();

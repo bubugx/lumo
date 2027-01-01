@@ -37,6 +37,7 @@ import { watchGitChanges } from "../lib/run-file-changes";
 import { sameArtifactPath, useSessionArtifacts } from "../lib/session-artifacts";
 import { executionSources } from "../lib/execution-overview";
 import { SourcePreview } from "./SourceWorkbench";
+import { TeamFilePreview } from "./TeamFilePreview";
 import { sessionBusy } from "../lib/sessions";
 import { syncPluginState } from "../lib/plugin-state-sync";
 import {
@@ -93,6 +94,29 @@ const refreshPriority = { files: 0, observed: 1, cached: 2, fresh: 3 } as const;
 type RefreshMode = keyof typeof refreshPriority;
 const emptyChanges: Changed[] = [];
 export function FileWorkbench({
+  cwd,
+  visible = true,
+  tab,
+  onClose,
+}: {
+  cwd: string;
+  visible?: boolean;
+  tab: ToolTab;
+  onClose?: () => void;
+}) {
+  if (tab.teamFile && onClose)
+    return (
+      <TeamFilePreview
+        key={tab.teamFile.id}
+        file={tab.teamFile}
+        visible={visible}
+        close={onClose}
+      />
+    );
+  return <WorkspaceFileWorkbench cwd={cwd} visible={visible} tab={tab} />;
+}
+
+function WorkspaceFileWorkbench({
   cwd,
   visible = true,
   tab,

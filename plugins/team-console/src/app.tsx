@@ -1,4 +1,4 @@
-import { uiText, useUiLocale } from "@lumo/ui/locale";
+import { getUiLocale, uiText, useUiLocale } from "@lumo/ui/locale";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Button, Empty, ErrorState, SearchInput, message, useMotion } from "@lumo/ui";
@@ -7,6 +7,11 @@ import { Pipeline } from "@lumo/team-view/Pipeline";
 import { ResourceDeliveries } from "@lumo/team-view/ResourceDeliveries";
 import { durationLabel, timeLabel } from "@lumo/team-view/pipeline";
 import { labels, timelineFor } from "@lumo/team-view/model";
+import {
+  executionIsolationLabel,
+  executionVerificationStatus,
+  type ExecutionSite,
+} from "@lumo/protocol/execution-site";
 import {
   Activity,
   AlertCircle,
@@ -17,6 +22,7 @@ import {
   ChevronRight,
   Circle,
   Clock3,
+  FilePenLine,
   FileText,
   GitBranch,
   Link2,
@@ -242,25 +248,24 @@ function TaskRow({ task, selected, onSelect, actionProps }: any) {
         onClick={() => onSelect(task.id, task.attempt?.id)}
         aria-label={uiText("查看执行现场：{0}", "View workspace: {0}", task.title)}
       >
-        <span className="task-row-title">
-          <strong title={task.title}>{task.title}</strong>
-          <Status task={task} />
-        </span>
+        <strong className="task-row-title" title={task.title}>
+          {task.title}
+        </strong>
         <span className="task-row-meta">
-          <span>
-            <Monitor size={12} />
-            {task.deviceName}
+          <span title={task.deviceName}>
+            <Monitor size={13} aria-hidden="true" />
+            <span>{task.deviceName}</span>
           </span>
           <span>{phaseLabels[task.phase] || uiText("任务", "Task")}</span>
           {branch && (
-            <span title={branch}>
-              <GitBranch size={12} />
-              {branch}
+            <span className="task-row-branch" title={branch}>
+              <GitBranch size={13} aria-hidden="true" />
+              <span>{branch}</span>
             </span>
           )}
           {task.timing?.elapsedMs !== undefined && (
             <span>
-              <Clock3 size={12} />
+              <Clock3 size={13} aria-hidden="true" />
               {durationLabel(task.timing.elapsedMs)}
             </span>
           )}
@@ -271,21 +276,30 @@ function TaskRow({ task, selected, onSelect, actionProps }: any) {
           </span>
         )}
       </Button>
+      <div className="task-row-status">
+        <Status task={task} />
+      </div>
       <div className="task-row-actions">
         {task.canSupplement && (
           <ActionButton
             {...actionProps}
             action="supplement"
+            className="icon-button"
+            title={actionTitles.supplement}
+            aria-label={actionTitles.supplement}
             target={{ taskId: task.id, attemptId: task.attempt?.id }}
-          />
+          >
+            <FilePenLine size={14} aria-hidden="true" />
+          </ActionButton>
         )}
         <Button
           type="button"
-          className="text-button"
+          className="text-button task-workspace-button"
+          title={uiText("查看现场", "View workspace")}
           onClick={() => onSelect(task.id, task.attempt?.id)}
         >
-          {uiText("查看现场", "View workspace")}
-          <ChevronRight size={13} />
+          <span>{uiText("查看现场", "View workspace")}</span>
+          <ChevronRight size={14} aria-hidden="true" />
         </Button>
       </div>
     </article>
@@ -335,7 +349,9 @@ function TaskGroups({ groups, kind, selected, matches, onSelect, actionProps }: 
               </span>
               <div>
                 <h2>
-                  {group.name || uiText("未命名", "Untitled")}
+                  <span className="group-name" title={group.name}>
+                    {group.name || uiText("未命名", "Untitled")}
+                  </span>
                   {group.coordinator && (
                     <span className="quiet-tag">{uiText("总调度", "Coordinator")}</span>
                   )}
@@ -344,16 +360,18 @@ function TaskGroups({ groups, kind, selected, matches, onSelect, actionProps }: 
                   {kind === "devices" ? (
                     <>
                       <span className={`connection-state ${group.status}`}>
-                        <Circle size={7} fill="currentColor" />
+                        <Circle size={7} fill="currentColor" aria-hidden="true" />
                         {connectionLabels[group.status] ||
                           uiText("状态未记录", "Status not recorded")}
                       </span>
                       {group.workspaceName && (
-                        <span title={group.projectPath}>{group.workspaceName}</span>
+                        <span title={group.projectPath || group.workspaceName}>
+                          {group.workspaceName}
+                        </span>
                       )}
                     </>
                   ) : (
-                    <>
+                    <span>
                       {running
                         ? uiText("{0} 项执行中", "Running: {0}", running)
                         : waiting
@@ -361,13 +379,13 @@ function TaskGroups({ groups, kind, selected, matches, onSelect, actionProps }: 
                           : complete === group.tasks.length && complete
                             ? uiText("本轮任务已结束", "This run has ended")
                             : uiText("按任务调度", "Assigned per task")}
-                    </>
+                    </span>
                   )}
-                  <span>
-                    {complete} / {group.tasks.length} {uiText("项完成", "completed")}
-                  </span>
                 </p>
               </div>
+              <span className="group-completion">
+                {complete} / {group.tasks.length} {uiText("项完成", "completed")}
+              </span>
               {kind === "devices" && running > 0 && (
                 <span className="group-occupancy">
                   {running} {uiText("项占用", "in use")}
@@ -494,23 +512,25 @@ function Handoffs({ items, model, query, onSelect }: any) {
 function AttentionSection({
   title,
   testId,
+  kind,
   rows,
   previewCount,
 }: {
   title: string;
   testId: string;
+  kind: "input" | "recovery";
   rows: React.ReactNode[];
   previewCount: number;
 }) {
   const [expanded, setExpanded] = useState(false);
   if (!rows.length) return null;
+  const Icon = kind === "input" ? AlertCircle : Activity;
   return (
-    <section className="attention" aria-label={title} data-testid={testId}>
+    <section className={`attention attention-${kind}`} aria-label={title} data-testid={testId}>
       <div className="attention-heading">
-        <AlertCircle size={14} />
-        <strong>
-          {title} <span>{rows.length}</span>
-        </strong>
+        <Icon size={16} aria-hidden="true" />
+        <h2>{title}</h2>
+        <span className="attention-count">{rows.length}</span>
         {rows.length > previewCount && (
           <Button
             className="text-button"
@@ -528,6 +548,7 @@ function AttentionSection({
 }
 
 function Attention({ model, onSelect, actionProps }: any) {
+  if (!model.requests.length && !model.recoveryRequests.length && !model.alerts.length) return null;
   const requestRow = (request) => {
     const metadata = [request.roleName, request.taskTitle, request.deviceName]
       .filter(Boolean)
@@ -540,62 +561,150 @@ function Attention({ model, onSelect, actionProps }: any) {
     const reconcile = request.kind === "reconcile";
     return (
       <div className="attention-row" key={request.id}>
-        <div>
+        <div className="attention-copy">
           <strong>{request.title || uiText("需要处理", "Action required")}</strong>
-          {metadata && <p title={metadata}>{metadata}</p>}
-          {request.detail && <p>{request.detail}</p>}
+          {metadata && (
+            <p className="attention-meta" title={metadata}>
+              {metadata}
+            </p>
+          )}
+          {request.detail && <p className="attention-summary">{request.detail}</p>}
         </div>
-        <ActionButton
-          {...actionProps}
-          action={reconcile ? "reconcile" : "focus"}
-          target={{
-            requestId: request.id,
-            taskId: request.taskId,
-            attemptId: request.attemptId,
-          }}
-        >
-          {request.kind === "question" ? uiText("前往回答", "Open to answer") : undefined}
-        </ActionButton>
-        {canOpenAttempt && (
-          <Button
-            className="text-button"
-            onClick={() => onSelect(request.taskId, request.attemptId)}
+        <div className="attention-actions">
+          <ActionButton
+            {...actionProps}
+            className="attention-primary"
+            action={reconcile ? "reconcile" : "focus"}
+            target={{
+              requestId: request.id,
+              taskId: request.taskId,
+              attemptId: request.attemptId,
+            }}
           >
-            {uiText("查看执行", "View execution")}
-          </Button>
-        )}
+            {request.kind === "question" ? uiText("前往回答", "Open to answer") : undefined}
+          </ActionButton>
+          {canOpenAttempt && (
+            <Button
+              className="text-button attention-view"
+              onClick={() => onSelect(request.taskId, request.attemptId)}
+            >
+              {uiText("查看执行", "View execution")}
+            </Button>
+          )}
+        </div>
       </div>
     );
   };
   const alerts = model.alerts.map((alert) => (
     <div className="attention-row" key={alert.task.id}>
-      <div>
+      <div className="attention-copy">
         <strong>
           {alert.label} · {model.taskById.get(asKey(alert.task.id))?.roleName}
         </strong>
-        <p>{alert.detail}</p>
+        {alert.detail && <p className="attention-summary">{alert.detail}</p>}
       </div>
-      <Button className="text-button" onClick={() => onSelect(alert.task.id)}>
-        {uiText("查看现场", "View workspace")}
-        <ChevronRight size={13} />
-      </Button>
+      <div className="attention-actions">
+        <Button className="text-button attention-view" onClick={() => onSelect(alert.task.id)}>
+          {uiText("查看现场", "View workspace")}
+          <ChevronRight size={13} aria-hidden="true" />
+        </Button>
+      </div>
     </div>
   ));
   return (
-    <>
+    <div className="attention-stack">
       <AttentionSection
         title={uiText("需要我处理", "Needs my input")}
         testId="console-attention"
+        kind="input"
         rows={model.requests.map(requestRow)}
         previewCount={3}
       />
       <AttentionSection
         title={uiText("执行异常与等待", "Execution issues and waits")}
         testId="console-execution-alerts"
+        kind="recovery"
         rows={[...model.recoveryRequests.map(requestRow), ...alerts]}
         previewCount={1}
       />
-    </>
+    </div>
+  );
+}
+
+function ExecutionEnvironment({
+  site,
+  deviceName,
+  offline,
+}: {
+  site?: ExecutionSite;
+  deviceName: string;
+  offline: boolean;
+}) {
+  const verification = site?.verification;
+  const date = verification && new Date(verification.at);
+  const recordedTime = date && Number.isFinite(date.getTime()) ? date : undefined;
+  const directoryLabel =
+    site?.locationSource === "queue"
+      ? uiText("派发工作目录", "Dispatch directory")
+      : uiText("执行工作目录", "Run working directory");
+  return (
+    <details className="detail-execution-site" data-testid="console-execution-environment">
+      <summary>
+        <Monitor size={14} aria-hidden="true" />
+        {uiText("执行环境", "Execution environment")}
+        <ChevronRight size={14} aria-hidden="true" />
+      </summary>
+      <dl className="detail-facts">
+        <dt>{uiText("执行电脑", "Execution computer")}</dt>
+        <dd>{deviceName}</dd>
+        <dt>{directoryLabel}</dt>
+        <dd>
+          {site?.directory ? (
+            <code dir="ltr">{site.directory}</code>
+          ) : (
+            uiText("目录未记录", "Directory not recorded")
+          )}
+        </dd>
+        {!!site?.additionalDirectories?.length && (
+          <>
+            <dt>{uiText("附加目录", "Additional directories")}</dt>
+            <dd>
+              {site.additionalDirectories.map((path, index) => (
+                <code key={`${index}:${path}`} dir="ltr">
+                  {path}
+                </code>
+              ))}
+            </dd>
+          </>
+        )}
+        <dt>{uiText("隔离方式", "Isolation")}</dt>
+        <dd>{executionIsolationLabel(site?.isolation || "unknown", uiText)}</dd>
+        <dt>
+          {offline
+            ? uiText("上次宿主核验", "Last known host verification")
+            : uiText("最近宿主核验", "Latest host verification")}
+        </dt>
+        <dd className="site-verification-value">
+          {verification && recordedTime ? (
+            <>
+              <span>
+                {verification.status === "not-started"
+                  ? uiText("宿主未启动本轮执行", "Host skipped this attempt")
+                  : executionVerificationStatus(verification.status, uiText)}
+              </span>
+              <time dateTime={recordedTime.toISOString()}>
+                {new Intl.DateTimeFormat(getUiLocale(), {
+                  dateStyle: "medium",
+                  timeStyle: "medium",
+                }).format(recordedTime)}
+              </time>
+            </>
+          ) : (
+            uiText("暂无宿主核验记录", "No host verification recorded")
+          )}
+        </dd>
+      </dl>
+    </details>
   );
 }
 
@@ -637,13 +746,14 @@ function TaskDetails({
       }
     : task;
   const artifacts = historical ? attempt.artifacts || [] : task.artifacts;
+  const deviceId = attempt?.deviceId || task.deviceId;
   const device =
-    model.deviceGroups.find((item) => item.id === (attempt?.deviceId || task.deviceId)) ||
-    task.device;
+    model.deviceGroups.find((item) => item.id === deviceId) ||
+    (deviceId === task.deviceId ? task.device : undefined);
   const target = {
     taskId: task.id,
     attemptId: attempt?.id,
-    deviceId: attempt?.deviceId || task.deviceId,
+    deviceId,
     sessionId: attempt?.sessionId,
   };
   const canOpenSource =
@@ -659,6 +769,18 @@ function TaskDetails({
       model.roleById.get(asKey(attempt.roleId))?.name ||
       uiText("未记录角色", "Role not recorded")
     : task.roleName;
+  const deviceName =
+    attempt?.deviceName ||
+    device?.name ||
+    (deviceId === task.deviceId ? task.deviceName : uiText("电脑未记录", "Computer not recorded"));
+  const site = attempt?.executionSite;
+  const offline = deviceId !== "local" && device?.status === "offline";
+  const stopStatus = attempt?.stopStatus;
+  const environmentWarnings = [
+    offline && uiText("执行电脑离线", "Host offline"),
+    stopStatus === "requested" && executionVerificationStatus("stopping", uiText),
+    stopStatus === "uncertain" && executionVerificationStatus("stop-unconfirmed", uiText),
+  ].filter(Boolean);
   return (
     <section
       className="task-detail"
@@ -674,12 +796,12 @@ function TaskDetails({
           <ArrowLeft size={14} />
           {uiText("返回", "Back")}
         </Button>
-        <span className="detail-location">
-          {uiText("执行现场", "Workspace")}
-          {historical && uiText(" · 历史执行", " · Past run")}
-        </span>
+        <span className="detail-location">{uiText("执行现场", "Workspace")}</span>
+        {historical && (
+          <span className="detail-history-label">{uiText("历史执行", "Past run")}</span>
+        )}
         <Button
-          className="icon-button"
+          className="icon-button detail-close"
           aria-label={uiText("关闭执行现场", "Close workspace")}
           onClick={onBack}
         >
@@ -690,29 +812,46 @@ function TaskDetails({
         <h2 tabIndex={-1} data-selectable="true">
           {task.title}
         </h2>
-        <p>
-          {roleName}
-          <span>·</span>
-          {attempt?.deviceName || task.deviceName}
-          <span>·</span>
+        <div className="detail-meta">
+          <span className="detail-role" title={roleName}>
+            {roleName}
+          </span>
           <Status task={shown} />
-        </p>
+        </div>
         {task.attempts.length > 1 && (
           <Select
+            className="detail-attempt-trigger"
+            classes={{ menu: "detail-attempt-menu" }}
             label={uiText("查看执行尝试", "View execution attempt")}
             value={asKey(attempt?.id)}
             options={task.attempts.map((item, index) => ({
               value: asKey(item.id),
-              label: uiText(
-                "第 {0} 次执行 · {1}{2}",
-                "Attempt {0} · {1}{2}",
-                index + 1,
-                item.deviceName || task.deviceName,
-                asKey(item.id) === asKey(task.attempt?.id) ? uiText(" · 当前", " · Current") : "",
-              ),
+              label: uiText("第 {0} 次执行", "Attempt {0}", index + 1),
+              description: [
+                asKey(item.id) === asKey(task.attempt?.id)
+                  ? uiText("当前执行", "Current run")
+                  : uiText("历史执行", "Past run"),
+                item.deviceName ||
+                  model.deviceGroups.find((device) => device.id === item.deviceId)?.name,
+                item.executionSite?.directory,
+              ]
+                .filter(Boolean)
+                .join(" · "),
             }))}
             onValueChange={onAttempt}
           />
+        )}
+        <ExecutionEnvironment
+          key={`${asKey(task.id)}:${asKey(attempt?.id)}`}
+          site={site}
+          deviceName={deviceName}
+          offline={offline}
+        />
+        {environmentWarnings.length > 0 && (
+          <p className="site-verification-notice" role="status">
+            <AlertCircle size={13} aria-hidden="true" />
+            <span>{environmentWarnings.join(" · ")}</span>
+          </p>
         )}
         <div className="detail-actions">
           {!historical && task.canSupplement && (
@@ -724,7 +863,15 @@ function TaskDetails({
             </ActionButton>
           )}
           {canOpenSource && (
-            <ActionButton {...actionProps} action="source-session" target={target} />
+            <ActionButton
+              {...actionProps}
+              action="source-session"
+              target={target}
+              className="detail-source-action"
+            >
+              <span>{actionTitles["source-session"]}</span>
+              <ArrowRight size={13} aria-hidden="true" />
+            </ActionButton>
           )}
           {model.roleGroups.some(
             (role) => asKey(role.id) === asKey(task.roleId) && role.manageable,
@@ -739,10 +886,11 @@ function TaskDetails({
         onChange={onTab}
       />
       <div
-        className="detail-scroll"
+        className="detail-panel"
         role="tabpanel"
         id={`detail-tab-panel-${tab}`}
         aria-labelledby={`detail-tab-${tab}`}
+        tabIndex={0}
       >
         {tab === "record" && (
           <>
@@ -923,12 +1071,10 @@ function TaskDetails({
             <section className="detail-section">
               <h3>{uiText("执行位置", "Execution location")}</h3>
               <dl className="detail-facts">
-                <dt>{uiText("电脑", "Computer")}</dt>
-                <dd>{attempt?.deviceName || task.deviceName}</dd>
                 <dt>{uiText("连接", "Connection")}</dt>
                 <dd>
                   {connectionLabels[device?.status] ||
-                    (task.deviceId === "local"
+                    (deviceId === "local"
                       ? uiText("本机", "Local computer")
                       : uiText("尚未核实", "Unverified"))}
                 </dd>
@@ -936,13 +1082,6 @@ function TaskDetails({
                 <dd>
                   {attempt?.workspaceName ||
                     device?.workspaceName ||
-                    uiText("未记录", "Not recorded")}
-                </dd>
-                <dt>{uiText("工作目录", "Working directory")}</dt>
-                <dd>
-                  {attempt?.cwd ||
-                    attempt?.projectPath ||
-                    device?.projectPath ||
                     uiText("未记录", "Not recorded")}
                 </dd>
                 <dt>{uiText("分支", "Branch")}</dt>

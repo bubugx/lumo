@@ -32,7 +32,7 @@ import {
   type TaskTimelinePage,
 } from "@lumo/protocol/task-inbox";
 import { errorText, uid } from "../lib/bridge";
-import { computerReference } from "../lib/computer-identity";
+import { computerObjectId, computerReference } from "../lib/computer-identity";
 import { useComputerConnection } from "../lib/computer-workspace";
 import {
   mergeTaskTimelineEntries,
@@ -177,20 +177,28 @@ function Details({
   );
 }
 
-function SourceSessionButton({ sessionId }: { sessionId: string }) {
+function SourceSessionButton({
+  sessionId,
+  label,
+  messageId,
+}: {
+  sessionId: string;
+  label?: string;
+  messageId?: string;
+}) {
   return (
     <Button
       type="button"
       className="secondary"
       onClick={() => {
         try {
-          openTaskTimelineSession(sessionId);
+          openTaskTimelineSession(sessionId, messageId);
         } catch (reason) {
           message(errorText(reason), "error");
         }
       }}
     >
-      {translate("打开来源会话 ", "Open the source session ")}
+      {label || translate("打开来源会话 ", "Open the source session ")}
       <ArrowUpRight size={12} aria-hidden="true" />
     </Button>
   );
@@ -247,7 +255,12 @@ function TimelineRow({
           </p>
           {(item.source.sessionId || onOpenExecution) && (
             <div className="task-timeline-session-actions">
-              {item.source.sessionId && <SourceSessionButton sessionId={item.source.sessionId} />}
+              {item.source.sessionId && (
+                <SourceSessionButton
+                  sessionId={item.source.sessionId}
+                  messageId={item.source.kind === "agent" ? item.source.eventId : undefined}
+                />
+              )}
               {onOpenExecution && (
                 <Button className="secondary" type="button" onClick={onOpenExecution}>
                   {translate("查看执行会话 ", "View execution session ")}
@@ -338,7 +351,30 @@ function TimelineRow({
         : translate("已恢复归档任务", "Archived task resumed");
       break;
     case "session":
-      title = translate("已关联执行会话", "Associated with Executing Session");
+      title = entry.previousSessionId
+        ? entry.role
+          ? translate("已改派给「{0}」", "Reassigned to {0}", entry.role)
+          : translate("已改派执行角色", "Execution role reassigned")
+        : translate("已关联执行会话", "Execution conversation linked");
+      if (entry.previousSessionId) {
+        const deviceId = computerReference(item.id)?.deviceId;
+        const previous = deviceId
+          ? computerObjectId(deviceId, entry.previousSessionId)
+          : entry.previousSessionId;
+        body = (
+          <>
+            {entry.previousRole && (
+              <p className="task-timeline-secondary">
+                {translate("上一角色：{0}", "Previous role: {0}", entry.previousRole)}
+              </p>
+            )}
+            <SourceSessionButton
+              sessionId={previous}
+              label={translate("查看原执行会话", "View previous run conversation")}
+            />
+          </>
+        );
+      }
       Icon = Link2;
       break;
     case "run":

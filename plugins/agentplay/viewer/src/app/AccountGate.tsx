@@ -78,7 +78,13 @@ export function WelcomeGate({ base, state }: { base: string; state: AccountState
             initialFocus={emailRef}
             className="w-full max-w-md rounded-xl border border-ds-border-subtlest bg-ds-surface-white p-6 shadow-lg"
           >
-            <img src="entelligence-logo.svg" alt="" className="mb-4 size-9" />
+            <img
+              src="entelligence-logo.svg"
+              alt=""
+              width={36}
+              height={36}
+              className="mb-4 size-9"
+            />
             <DialogTitle render={<h1 />} className="ds-text-title-md-semibold text-ds-text-darker">
               {count > 0
                 ? `Your ${count} ${count === 1 ? "session is" : "sessions are"} ready`

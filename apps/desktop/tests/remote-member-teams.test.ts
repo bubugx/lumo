@@ -150,3 +150,38 @@ it("returns the authoritative task revision in mutation receipts without forward
   expect(receipt).not.toHaveProperty("detail.task.contexts");
   expect(receipt).not.toHaveProperty("state");
 });
+
+it("forwards comment replies and group discussion posts with their exact target identifiers", async () => {
+  const reply = {
+    action: "reply-comment",
+    taskId: task.id,
+    replyTo: "comment-2",
+    text: "Reply",
+    commandId: "reply-id",
+  };
+  await manageRemoteMemberTeams("member_teams_command", { request: reply });
+  expect(call).toHaveBeenLastCalledWith("team_collaboration_command", {
+    request: reply,
+    localId: undefined,
+  });
+
+  const topic = {
+    action: "discuss-in-chat",
+    taskId: task.id,
+    title: "Topic",
+    text: "Details",
+    blocking: false,
+    commandId: "topic-id",
+  };
+  call.mockResolvedValueOnce({
+    result: { teamId: "my-team", taskId: task.id, messageId: "topic-id" },
+    state,
+  });
+  await expect(
+    manageRemoteMemberTeams("member_teams_command", { request: topic }),
+  ).resolves.toMatchObject({ messageId: "topic-id", detail: { task: { id: task.id } } });
+  expect(call).toHaveBeenLastCalledWith("team_collaboration_command", {
+    request: topic,
+    localId: undefined,
+  });
+});

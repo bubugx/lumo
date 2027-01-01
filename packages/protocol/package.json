@@ -16,6 +16,7 @@
     "./lumo-links": "./lumo-links.ts",
     "./reasoning-effort": "./reasoning-effort.ts",
     "./task-inbox": "./task-inbox.ts",
+    "./execution-site": "./execution-site.ts",
     "./team-collaboration": "./team-collaboration.ts",
     "./team-chat": "./team-chat.ts",
     "./task-center": "./task-center.ts",

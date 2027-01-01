@@ -266,7 +266,7 @@ export function Graph({
             setClosed(false);
           }}
         />
-        <label className="git-graph-search lumo-composite-field">
+        <label className="git-graph-search lumo-composite-field lumo-search-focus">
           <Search size={14} aria-hidden="true" />
           <UiInput
             className="lumo-composite-input"

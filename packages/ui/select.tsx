@@ -115,7 +115,7 @@ export function Select({
           onCloseAutoFocus={onCloseAutoFocus}
         >
           {searchable && (
-            <label className="lumo-select-search">
+            <label className="lumo-select-search lumo-search-focus">
               <Search size={14} aria-hidden="true" />
               <input
                 ref={search}

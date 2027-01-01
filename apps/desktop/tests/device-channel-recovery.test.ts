@@ -429,6 +429,58 @@ test("a duplicate ready notice preserves authenticated status and an in-flight r
   }
 });
 
+test("task capabilities can arrive before the workspace and are scoped to the current peer", async () => {
+  const h = recoveryHarness();
+  try {
+    const socket = await h.connect(false);
+    h.packet(socket, { type: "consent", allowed: true });
+    expect(h.channel.state.status).toBe("connected");
+    expect(h.channel.state.snapshotReady).toBe(false);
+    expect(h.channel.state.taskCenterBootstrap).toBeUndefined();
+    const taskCenterBootstrap = { teamsEnabled: true, teamVersion: 7 };
+    h.packet(socket, { type: "consent", allowed: true, taskCenterBootstrap });
+    expect(h.channel.state.taskCenterBootstrap).toEqual(taskCenterBootstrap);
+    expect(h.channel.state.snapshot).toBe(emptySnapshot);
+    const read = h.channel.request("task_inbox_list");
+    h.packet(socket, { type: "response", id: h.packets.at(-1)?.id, result: { items: [] } });
+    await expect(read).resolves.toEqual({ items: [] });
+
+    h.deliver(socket, { type: "peer_disconnected" });
+    h.packet(socket, { type: "consent", allowed: true });
+    expect(h.channel.state.taskCenterBootstrap).toBeUndefined();
+    expect(h.channel.state.snapshotReady).toBe(false);
+    h.packet(socket, {
+      type: "snapshot",
+      result: { ...emptySnapshot, updated: 1, capabilities: ["task_center"] },
+    });
+    expect(h.channel.state.snapshotReady).toBe(true);
+    h.deliver(socket, { type: "peer_disconnected" });
+    expect(h.channel.state.snapshotReady).toBe(false);
+    expect(h.channel.state.snapshot.capabilities).toContain("task_center");
+  } finally {
+    await h.channel.forget();
+  }
+});
+
+test("a present peer that missed the first hello receives an early retry", async () => {
+  vi.useFakeTimers();
+  const h = recoveryHarness();
+  try {
+    const socket = await h.connect(false);
+    h.deliver(socket, { type: "peer_connected" });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.packets.filter((packet) => packet.type === "hello")).toHaveLength(2);
+    h.packet(socket, { type: "consent", allowed: true });
+    h.packet(socket, { type: "snapshot", result: emptySnapshot });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.packets.filter((packet) => packet.type === "hello")).toHaveLength(2);
+    expect(socket.close).not.toHaveBeenCalled();
+  } finally {
+    await h.channel.forget();
+    vi.useRealTimers();
+  }
+});
+
 test("a busy channel retains replay protection for the entire authenticated timestamp window", async () => {
   vi.useFakeTimers();
   const h = recoveryHarness();

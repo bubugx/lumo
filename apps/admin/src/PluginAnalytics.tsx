@@ -167,6 +167,7 @@ export function PluginAnalytics({ request, days, platform, revision }) {
         </label>
         <Input
           type="search"
+          className="lumo-search-focus"
           aria-label={t("搜索插件使用数据", "Search plugin usage")}
           placeholder={t("搜索插件名称、标识或包名", "Search by name, ID or package")}
           value={query}

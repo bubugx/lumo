@@ -83,7 +83,7 @@ export function ConversationComposerToolbar({
   onLeaveAgent,
   disabled = false,
   device,
-  team,
+  showAgentSettings,
   children,
 }: {
   session?: Partial<
@@ -109,7 +109,7 @@ export function ConversationComposerToolbar({
   onLeaveAgent?: () => void;
   disabled?: boolean;
   device?: ReactNode;
-  team?: ReactNode;
+  showAgentSettings: boolean;
   children: ReactNode;
 }) {
   return (
@@ -133,7 +133,7 @@ export function ConversationComposerToolbar({
       }
       device={device}
       settings={
-        team ?? (
+        showAgentSettings && (
           <>
             <Select
               label={translate("选择 Agent", "Choose an agent")}

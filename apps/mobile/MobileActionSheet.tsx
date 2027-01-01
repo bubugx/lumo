@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   Animated,
+  KeyboardAvoidingView,
   PanResponder,
   Platform,
   ScrollView,
@@ -14,6 +15,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { NavigationModal } from "./NavigationModal";
 import { Pressable } from "./MobileControls";
+import { webSelectControlProps, webSelectLabelProps } from "./MobileFormControls";
 import Ionicons from "./MobileIcon";
 import { localize } from "./mobile-copy";
 import { createThemedStyles, useMobileTheme } from "./mobile-theme";
@@ -133,21 +135,25 @@ export function MobileActionSheetPanel({
 export function MobileActionSheet({
   title,
   onClose,
+  onShow,
   children,
   error,
   busy,
   selection,
   headerAction,
+  footer,
   cancelLabel = localize("取消", "Cancel"),
   cancelAccessibilityLabel = cancelLabel,
 }: {
   title: string;
   onClose: () => void;
+  onShow?: () => void;
   children: ReactNode;
   error?: string;
   busy?: boolean;
   selection?: boolean;
   headerAction?: ReactNode;
+  footer?: ReactNode;
   cancelLabel?: string;
   cancelAccessibilityLabel?: string;
 }) {
@@ -164,9 +170,14 @@ export function MobileActionSheet({
       navigationBarTranslucent
       animationType="none"
       accessibilityLabel={title}
+      onShow={onShow}
       onRequestClose={close}
+      keepBrowserEntryOnBack={busy}
     >
-      <View style={[styles.overlay, { paddingTop: inset.top }]}>
+      <KeyboardAvoidingView
+        style={[styles.overlay, { paddingTop: inset.top }]}
+        behavior={footer && Platform.OS === "ios" ? "padding" : undefined}
+      >
         <Pressable
           testID="mobile-action-sheet-backdrop"
           accessible={false}
@@ -209,22 +220,24 @@ export function MobileActionSheet({
           </ScrollView>
           <View
             style={[
-              styles.cancelGroup,
+              footer ? styles.footer : styles.cancelGroup,
               { paddingLeft: inset.left, paddingRight: inset.right, paddingBottom: inset.bottom },
             ]}
           >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={cancelAccessibilityLabel}
-              disabled={busy}
-              onPress={close}
-              style={styles.row}
-            >
-              <Text style={styles.label}>{cancelLabel}</Text>
-            </Pressable>
+            {footer ?? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={cancelAccessibilityLabel}
+                disabled={busy}
+                onPress={close}
+                style={styles.row}
+              >
+                <Text style={styles.label}>{cancelLabel}</Text>
+              </Pressable>
+            )}
           </View>
         </MobileActionSheetPanel>
-      </View>
+      </KeyboardAvoidingView>
     </NavigationModal>
   );
 }
@@ -248,8 +261,10 @@ export function MobileActionSheetItem({
 }) {
   const styles = useStyles();
   const { nav } = useMobileTheme();
+  const selectable = selected !== undefined;
   return (
     <Pressable
+      {...(selectable ? webSelectControlProps : {})}
       accessibilityRole={role}
       accessibilityLabel={accessibilityLabel}
       accessibilityState={role === "radio" ? { checked: selected } : { selected }}
@@ -260,10 +275,13 @@ export function MobileActionSheetItem({
         styles.row,
         styles.divided,
         selected && styles.selected,
-        selected !== undefined && styles.selectable,
+        selectable && styles.selectable,
       ]}
     >
-      <Text style={[styles.label, danger && styles.destructive, selected && styles.selectedLabel]}>
+      <Text
+        {...(selectable ? webSelectLabelProps : {})}
+        style={[styles.label, danger && styles.destructive, selected && styles.selectedLabel]}
+      >
         {label}
       </Text>
       {selected && (
@@ -333,4 +351,5 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     justifyContent: "center",
   },
   cancelGroup: { borderTopWidth: 6, borderTopColor: nav.grouped },
+  footer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: nav.separator },
 }));

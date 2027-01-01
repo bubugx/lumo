@@ -39,8 +39,10 @@ import {
   patchSession,
   setSessionMode,
   setSessionPermission,
+  syncHostEvents,
 } from "./store";
 import { discoverModels } from "./agent-models";
+import { boundRoleId } from "./role-mode";
 import {
   allowsCollaboration,
   allowsDesktopControl,
@@ -307,6 +309,7 @@ export function createRemote(
     stopped = false;
     broadcast.cancel();
     peerEpoch++;
+    snapshotCache = undefined;
     shareUpload.reset();
     clearTimeout(reconnectTimer);
     clearTimeout(pairingTimer);
@@ -474,7 +477,21 @@ export function createRemote(
     }
   }
   function sendConsent(allowed: boolean) {
-    return send(consent(allowed), undefined, scopeRevision);
+    const access = allowed && allowsCollaboration(scope()) ? currentRemoteAccess() : null;
+    const team = access ? useTeamCollaboration.getState() : undefined;
+    return send(
+      {
+        ...consent(allowed),
+        ...(team && {
+          taskCenterBootstrap: {
+            teamsEnabled: team.snapshot.enabled,
+            teamVersion: team.version,
+          },
+        }),
+      },
+      access?.id,
+      scopeRevision,
+    );
   }
   function responseForScope(value: RemoteMessage): RemoteMessage {
     if (value.type !== "response" || allowsDesktopControl(scope())) return value;
@@ -1033,8 +1050,10 @@ export function createRemote(
             "task_default_permission_v1",
             "task_defaults_v1",
             "task_default_roles_v1",
+            "task_manual_dispatch_v1",
             "task_global_automation_v1",
             "task_board_placement_v1",
+            "task_execution_actions_v1",
             "task_timeline_v1",
             "task_timeline_rich_v1",
             ...(isMobileRemoteChannel(channel) && allowsDesktopControl(pairedScope())
@@ -1111,7 +1130,7 @@ export function createRemote(
     } finally {
       if (!allow && current === connectionId) await remoteClose();
     }
-    if (allow && epoch === peerEpoch) broadcast.schedule();
+    if (allow && epoch === peerEpoch) broadcast.schedule(true);
   }
   function validateContextIds(
     hub: ReturnType<typeof useHub.getState>,
@@ -2024,21 +2043,12 @@ export function createRemote(
     if (request.method === "select_project") {
       if (typeof args.path !== "string" || !args.path || args.path.length > 4000)
         throw new Error("目录路径无效");
-      const project = await call<{
-        path: string;
-        name: string;
-        filePath?: string;
-      }>("select_remote_project", { path: args.path });
-      let workspace = hub.workspaces.find(
-        (w) => w.path === project.path && w.filePath === project.filePath,
-      );
-      if (!workspace) {
-        workspace = { ...project, id: uid() };
-        hub.update({ workspaces: [...hub.workspaces, workspace] });
-        await useHub.getState().save();
-      }
+      const workspace = await call<{ id: string; name: string }>("select_remote_project", {
+        path: args.path,
+      });
+      if (desktop) await syncHostEvents();
       return {
-        workspace: { id: workspace.id, name: workspace.name },
+        workspace,
         snapshot: await snapshot(),
       };
     }
@@ -2283,10 +2293,14 @@ export function createRemote(
     }
     if (request.method === "set_session_agent") {
       if (session.archivedAt) throw Error("请先恢复归档会话");
+      if (boundRoleId(session, hub.roleRecords))
+        throw Error("单角色会话沿用角色的执行设置，请在角色配置中调整");
       const selection = await remoteAgentSelection(hub, args);
       if (!useRemote.getState().approved) throw Error("电脑授权已失效，请重新连接");
       const latest = useHub.getState().sessions.find((item) => item.id === session.id);
       if (!latest || latest.archivedAt) throw Error("会话已移除或归档，请重新选择");
+      if (boundRoleId(latest, useHub.getState().roleRecords))
+        throw Error("单角色会话沿用角色的执行设置，请在角色配置中调整");
       const modelChanged =
         latest.agentId !== selection.agentId ||
         (latest.providerInstanceId || undefined) !== selection.providerInstanceId ||
@@ -2763,6 +2777,7 @@ export function createRemote(
       if (["disconnected", "peer_disconnected"].includes(message.type)) {
         broadcast.cancel();
         peerEpoch++;
+        snapshotCache = undefined;
         shareUpload.reset();
         useRemote.setState({
           status: message.type === "disconnected" ? "disconnected" : "connected",
@@ -2832,6 +2847,7 @@ export function createRemote(
             Array.isArray(request.capabilities) && request.capabilities.includes("snapshot_ack"),
           );
           const trusted = current.trusted === true;
+          const firstHello = !useRemote.getState().approved;
           const peer = String(request.name || (isMobileRemoteChannel(channel) ? "手机" : "电脑"))
             .trim()
             .slice(0, 80);
@@ -2845,7 +2861,7 @@ export function createRemote(
               void savePeerName(current.room, peer, true).catch(() => {});
             }
             await sendConsent(true);
-            if (requestEpoch === peerEpoch) broadcast.schedule();
+            if (requestEpoch === peerEpoch) broadcast.schedule(firstHello);
           }
           return;
         }

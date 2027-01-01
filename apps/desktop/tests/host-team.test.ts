@@ -124,6 +124,31 @@ describe("host team projections", () => {
     states = projectTeam(states, event());
     expect(states[0].status).toBe("approval");
   });
+  it("keeps the queued execution directory and updates its host receipt for only the finished run", () => {
+    const dispatched: Message = {
+      ...assistant,
+      teamExecutionSite: {
+        runId: "r",
+        directory: "/recorded/project",
+        isolation: "project",
+        locationSource: "queue",
+        additionalDirectories: ["/recorded/extension"],
+        verification: { status: "accepted", at: 20, source: "queue" },
+      },
+    };
+    const historical = { ...dispatched, id: "old", runId: "old" };
+    const updated = projectTeam([{ ...session, messages: [historical, dispatched] }], {
+      kind: "team.finished",
+      sessionId: "s",
+      at: 37,
+      data: { runId: "r", status: "completed" },
+    })[0];
+    expect(updated.messages[0]).toBe(historical);
+    expect(updated.messages[1].teamExecutionSite).toEqual({
+      ...dispatched.teamExecutionSite,
+      verification: { status: "completed", at: 37, source: "run" },
+    });
+  });
   it("projects files through the same message segment and clears a completed goal", () => {
     let states = projectTeam(
       [

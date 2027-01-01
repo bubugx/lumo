@@ -25,12 +25,16 @@ import {
   PinOff,
   Plus,
   ShieldAlert,
+  UserRound,
   Users,
 } from "lucide-react";
 import type { Workspace } from "../lib/types";
 import type { NavigationSession } from "../lib/navigation-sessions";
 import { SessionContext } from "./SessionActions";
+import { Avatar } from "./Avatar";
 import { useHub } from "../lib/store";
+import { useComposerRoleId } from "../lib/composer-draft";
+import { roleForConversation } from "../lib/role-records";
 import { ProjectContext } from "./ProjectContext";
 import { projectGroups } from "@lumo/protocol/project-groups";
 import { computerReference } from "../lib/computer-identity";
@@ -704,6 +708,26 @@ const SessionRow = memo(function SessionRow({
   onViewResult: (session: NavigationSession, active: boolean) => void;
 }) {
   useLocale();
+  const localSingle = t.mode === "single" && !computerReference(t.id);
+  const boundRoleId = useHub((state) =>
+    localSingle
+      ? t.taskRoleId ||
+        t.fixedRoleId ||
+        (!t.kind ? roleForConversation(state.roleRecords, t.id, t.workspaceId) : undefined)
+      : undefined,
+  );
+  const composerRoleId = useComposerRoleId(
+    localSingle && !t.kind && !boundRoleId ? t.id : undefined,
+  );
+  const roleId = boundRoleId || composerRoleId;
+  const role = useHub((state) =>
+    roleId ? state.roles.find((entry) => entry.id === roleId) : undefined,
+  );
+  const roleLabel = roleId
+    ? role
+      ? translate("执行角色 · {0}", "Execution role · {0}", role.name)
+      : translate("角色已移除", "Role removed")
+    : undefined;
   const approval = t.approval;
   const busy = !approval && t.busy;
   const Indicator = approval ? ShieldAlert : busy ? Loader2 : t.mode === "team" ? Users : null;
@@ -719,7 +743,7 @@ const SessionRow = memo(function SessionRow({
         <UiButton
           className="chat-open"
           aria-current={active ? "page" : undefined}
-          aria-description={description}
+          aria-description={[roleLabel, description].filter(Boolean).join(" · ") || undefined}
           title={description}
           onClick={() => {
             onViewResult(t, active);
@@ -748,6 +772,15 @@ const SessionRow = memo(function SessionRow({
                 }
               />
             )
+          )}
+          {roleLabel && (
+            <span className="session-status session-role-avatar" title={roleLabel} aria-hidden>
+              {role ? (
+                <Avatar name={role.name} avatar={role.avatar} size={14} />
+              ) : (
+                <UserRound size={14} />
+              )}
+            </span>
           )}
         </UiButton>
         <div className="session-row-actions">

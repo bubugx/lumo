@@ -875,7 +875,7 @@ export function ArtifactPreview({
         title={translate("无法预览此文件", "Unable to preview this file")}
         description={remotePreview ? error : undefined}
       >
-        {remotePreview && (
+        {(remotePreview || suppliedAsset) && (
           <UiButton className="secondary" onClick={retry}>
             {translate("重新加载", "Reload")}
           </UiButton>

@@ -1,4 +1,6 @@
 /** Cross-person collaboration. Native task execution remains owned by each member's Host. */
+import type { TeamChatFile, TeamChatUpload } from "./team-chat.ts";
+
 export type CollaborationRole = "owner" | "admin" | "member";
 export type CollaborationStage = "offered" | "clarify" | "ready" | "running" | "review" | "done";
 export type CollaborationProfile = { name: string; avatar?: string | null };
@@ -16,7 +18,27 @@ export type CollaborationTeam = {
   types: string[];
 };
 export type CollaborationMessage = { id: string; author: string; text: string; at: number };
+export type TeamTaskComment = CollaborationMessage & {
+  replyTo?: string;
+  threadId?: string;
+  attachments?: TeamChatFile[];
+};
 export const teamTaskCommentLimit = 8000;
+
+export function teamTaskCommentThreads(comments: readonly TeamTaskComment[] = []) {
+  const roots = new Map(
+    comments
+      .filter(({ threadId }) => !threadId)
+      .map((comment) => [comment.id, { comment, replies: [] as TeamTaskComment[] }]),
+  );
+  const threads = [];
+  for (const comment of comments) {
+    const thread = comment.threadId && roots.get(comment.threadId);
+    if (thread) thread.replies.push(comment);
+    else threads.push(roots.get(comment.id) ?? { comment, replies: [] });
+  }
+  return threads;
+}
 export type CollaborationThread = {
   id: string;
   anchor: string;
@@ -24,9 +46,17 @@ export type CollaborationThread = {
   blocking: boolean;
   resolved: boolean;
   chatMessageId?: string;
+  status?: TeamDiscussionStatus;
   messages: CollaborationMessage[];
   conclusion?: string;
 };
+export type TeamDiscussionStatus = "active" | "paused" | "closed";
+
+export function teamDiscussionStatus(
+  thread: Pick<CollaborationThread, "resolved" | "status">,
+): TeamDiscussionStatus {
+  return thread.resolved ? "closed" : (thread.status ?? "active");
+}
 export type CollaborationDelivery = {
   version: number;
   author: string;
@@ -100,11 +130,12 @@ export type CollaborationTask = {
   assignmentRevision?: number;
   updatedAt: number;
   progress?: string;
+  /** The task's instructions, deliveries and private context are restricted. */
   summaryOnly?: boolean;
   canManageAssignment?: boolean;
   contexts?: CollaborationContextGrant[];
   deliveries: CollaborationDelivery[];
-  comments?: CollaborationMessage[];
+  comments?: TeamTaskComment[];
   threads: CollaborationThread[];
   events: CollaborationMessage[];
 };
@@ -174,6 +205,7 @@ export type RemoteCollaborationTask = {
 export type RemoteCollaborationReceipt = {
   teamId: string;
   taskId?: string;
+  messageId?: string;
   detail?: RemoteCollaborationTask;
 };
 export type CollaborationState = CollaborationSnapshot & {
@@ -246,7 +278,10 @@ export type CollaborationCommand = { commandId: string } & (
       blocking: boolean;
     }
   | ({ action: "reply" | "resolve"; threadId: string; text: string } & TaskRevision)
-  | { action: "comment"; taskId: string; text: string }
+  | ({ action: "discussion-status"; threadId: string; status: TeamDiscussionStatus } & TaskRevision)
+  | ({ taskId: string; text: string; images?: TeamChatUpload[] } & (
+      { action: "comment" } | { action: "reply-comment"; replyTo: string }
+    ))
   | ({ action: "classify-task"; group: string; type: string } & TaskRevision)
 );
 export type CollaborationCommandInput<T = CollaborationCommand> = T extends CollaborationCommand

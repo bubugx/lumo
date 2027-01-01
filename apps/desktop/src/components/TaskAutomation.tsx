@@ -23,6 +23,9 @@ import { call, desktop, errorText, uid } from "../lib/bridge";
 import { computerRequest } from "../lib/computer-workspace";
 import { computerObjectId, computerReference } from "../lib/computer-identity";
 import { useHub } from "../lib/store";
+import { useShallow } from "zustand/react/shallow";
+import { canStartLaunch } from "../lib/launch-selection";
+import { inspectRoleAssignment } from "../lib/role-mode";
 import {
   acceptTaskAutomationSettings,
   acceptTaskDefaultsSettings,
@@ -107,17 +110,13 @@ export function TaskRoleFields({
   defaults,
   disabled,
   onChange,
-  onSave,
-  saving,
 }: {
   draft: TaskInboxDraft;
   item?: TaskInboxItem;
   deviceId?: string;
   defaults?: TaskDefaultsSettings;
   disabled: boolean;
-  onChange: <K extends keyof TaskInboxDraft>(key: K, value: TaskInboxDraft[K]) => void;
-  onSave?: () => void;
-  saving?: boolean;
+  onChange: (key: "automation", value: TaskAutomation) => void;
 }) {
   const policy = draft.automation || defaultTaskAutomation(defaults, deviceId);
   const { nextRole, role, rolePolicy } = item?.management || {};
@@ -133,13 +132,6 @@ export function TaskRoleFields({
       }
       disabled={disabled}
       onChange={(value) => onChange("automation", { ...policy, ...value })}
-      action={
-        onSave && (
-          <Button className="secondary" disabled={disabled} loading={saving} onClick={onSave}>
-            {translate("保存角色分配", "Save role allocation")}
-          </Button>
-        )
-      }
     />
   );
   if (item) return fields;
@@ -162,7 +154,6 @@ function TaskRoleControls({
   modeLabel,
   disabled,
   onChange,
-  action,
   global = false,
 }: {
   policy: TaskRoleSelection;
@@ -171,13 +162,32 @@ function TaskRoleControls({
   modeLabel: string;
   disabled: boolean;
   onChange: (value: TaskRoleSelection) => void;
-  action?: ReactNode;
   global?: boolean;
 }) {
-  const roles = useHub((hub) => hub.roles);
+  const local = useHub(
+    useShallow((hub) => ({
+      roles: hub.roles,
+      agents: hub.agents,
+      profiles: hub.profiles,
+      providerInstances: hub.providerInstances,
+      detections: hub.detections,
+    })),
+  );
   const snapshot = useComputerConnection(deviceId || "")?.snapshot;
   const canSpecify = !deviceId || snapshot?.capabilities?.includes("task_default_roles_v1");
-  const roleChoices = deviceId ? snapshot?.roles || [] : roles.filter((role) => !role.archivedAt);
+  const roleChoices = deviceId
+    ? (snapshot?.roles || []).map((role) => ({
+        value: global ? role.id : computerObjectId(deviceId, role.id),
+        label: role.name,
+      }))
+    : local.roles
+        .filter((role) => !role.archivedAt)
+        .map((role) => {
+          const status = inspectRoleAssignment(local, role);
+          return canStartLaunch(status)
+            ? { value: role.id, label: role.name }
+            : { value: role.id, label: `${role.name} · ${status.reason}`, disabled: true };
+        });
   const roleLabel = global
     ? translate("默认负责角色", "Default responsible role")
     : translate("负责角色", "Responsible roles");
@@ -199,7 +209,6 @@ function TaskRoleControls({
                 option.value === "specified" && (!canSpecify || (global && !roleChoices.length)),
             }))}
           />
-          {action}
         </div>
         {!global && policy.roleMode === "auto" && (
           <p className="inbox-muted">
@@ -225,10 +234,7 @@ function TaskRoleControls({
             }
             options={[
               { value: "", label: translate("请选择角色", "Please select a character.") },
-              ...roleChoices.map((role) => ({
-                value: deviceId && !global ? computerObjectId(deviceId, role.id) : role.id,
-                label: role.name,
-              })),
+              ...roleChoices,
             ]}
           />
         </div>

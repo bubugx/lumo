@@ -104,6 +104,12 @@ test("worker replies survive screen permission edits and cannot reach a replacem
     const hello = start({ type: "hello", capabilities: [combinedRemoteScopeCapability] });
     (await encode())();
     await hello;
+    await vi.advanceTimersByTimeAsync(0);
+    const initial = jobs.shift();
+    if (initial?.operation !== "trim") throw Error("Expected immediate snapshot after hello");
+    expect(initial.snapshot.capabilities).not.toContain("remote_screen_v1");
+    deliver({ id: initial.id, value: initial.snapshot });
+    (await encode())();
 
     const request = start({ type: "request", id: "index", method: "session_index" });
     const reply = await encode();

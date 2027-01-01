@@ -108,6 +108,7 @@ pub(super) fn track_followup(
     goal: &str,
     run: &str,
     instruction: &str,
+    role: Option<&Value>,
 ) -> Result<(), String> {
     let id = session["id"].as_str().ok_or("会话标识不可用")?;
     let existing: Option<(String, i64)> = db.query_row(
@@ -130,6 +131,11 @@ pub(super) fn track_followup(
     document["status"] = json!("queued");
     document["stopRequested"] = json!(false);
     document["instruction"] = json!(instruction);
+    if let Some(role) = role {
+        document["roleId"] = role["id"].clone();
+        document["roleName"] = role["name"].clone();
+        document["roleVersion"] = role["version"].clone();
+    }
     db.execute(
         "INSERT INTO lumo_sessions VALUES(?1,?2,?3,?4,?5)
          ON CONFLICT(id) DO UPDATE SET goal_id=excluded.goal_id,run_id=excluded.run_id,document=excluded.document
@@ -185,6 +191,9 @@ pub(super) fn create(
     let message = json!({"id":format!("{id}-user"),"role":"user","name":"Lumo","time":host_store::now(),"mentionIds":draft.mention_ids,"blocks":[{"id":format!("{id}-body"),"type":"text","text":draft.instruction}]});
     let mut logical = session.clone();
     logical["messages"] = json!([message]);
+    if role.is_some() {
+        logical["roleAssignment"] = json!("specified");
+    }
     let plan = crate::host_preparation::prepare(crate::types::SingleTurnPreparation {
         configuration: crate::host_preparation::execution_configuration(snapshot),
         session: logical,
@@ -197,6 +206,8 @@ pub(super) fn create(
         retry: false,
         queued: true,
     })?;
+    let role_name = role.and_then(|_| plan.assistant["name"].as_str().map(str::to_owned));
+    let role_version = plan.assistant["roleExecution"]["configurationVersion"].as_u64();
     let creation = crate::host_sessions::commit_creation(
         &tx,
         &format!("{id}-create"),
@@ -231,7 +242,7 @@ pub(super) fn create(
     if let Some(event) = creation.event {
         events.insert(0, event);
     }
-    let result = json!({"id":id,"kind":"session","revision":1,"title":draft.title,"sessionId":id,"runId":child_run,"workspaceIds":projects::ids(draft),"agentId":draft.agent_id,"roleId":role,"sourceRunId":run,"reason":args["reason"],"status":"queued","instruction":draft.instruction,"waiting":"已进入执行队列，宿主会在子会话完成后自动续接"});
+    let result = json!({"id":id,"kind":"session","revision":1,"title":draft.title,"sessionId":id,"runId":child_run,"workspaceIds":projects::ids(draft),"agentId":draft.agent_id,"roleId":role,"roleName":role_name,"roleVersion":role_version,"sourceRunId":run,"reason":args["reason"],"status":"queued","instruction":draft.instruction,"waiting":"已进入执行队列，宿主会在子会话完成后自动续接"});
     tx.execute(
         "INSERT INTO lumo_sessions VALUES(?1,?2,?3,?4,?5)",
         params![id, registration.goal, parent, child_run, result.to_string()],
@@ -265,10 +276,11 @@ pub(super) async fn dispatch(
         let _save = save.blocking_lock();
         let snapshot = crate::task_inbox::dispatch::load_snapshot(&file, &store)?;
         let source: Source = serde_json::from_value(prepared["source"].clone()).map_err(error)?;
-        let (proposal, _) = super::proposal(
+        let (proposal, _) = super::proposal_for_dispatch(
             &snapshot,
             source.session_id.as_deref().ok_or("缺少来源会话")?,
             &args,
+            prepared["userSelectedRole"] == true,
         )?;
         create(
             &store,

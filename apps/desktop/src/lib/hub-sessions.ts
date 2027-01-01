@@ -7,6 +7,7 @@ import { uid } from "./bridge";
 import { forkSessionSnapshot, sessionBusy, sessionResult } from "./sessions";
 import { withViewedSessionResult } from "./remote-session-version";
 import { defaultLaunchSelection, inspectLaunchSelection, canStartLaunch } from "./launch-selection";
+import { inspectRoleAssignment } from "./role-mode";
 
 type SessionActions = Pick<
   Hub,
@@ -27,11 +28,24 @@ export function sessionActions(
     newSession(mode = "single", workspaceId = "", options = {}) {
       const s = get();
       if (options.id && s.sessions.some((session) => session.id === options.id)) return null;
-      if (options.selection) {
+      const fixedRole = options.fixedRoleId
+        ? s.roles.find((role) => role.id === options.fixedRoleId)
+        : undefined;
+      const project = s.workspaces.find((entry) => entry.id === workspaceId);
+      if (options.fixedRoleId) {
+        if (mode !== "single" || options.kind || options.skydive)
+          throw Error("请选择单角色会话以绑定执行角色");
+        if (!fixedRole) throw Error("该角色已移除，请重新选择");
+        if (workspaceId && (!project || project.hidden))
+          throw Error("项目已移除或不可用，请重新选择");
+        const status = inspectRoleAssignment(s, fixedRole);
+        if (!canStartLaunch(status)) throw Error(status.reason);
+      } else if (options.selection) {
         const status = inspectLaunchSelection(s, options.selection);
         if (!canStartLaunch(status)) throw Error(status.reason);
       }
       const recommended =
+        fixedRole ||
         options.selection ||
         (mode === "single" && !options.kind
           ? defaultLaunchSelection(
@@ -51,11 +65,11 @@ export function sessionActions(
                   s.agents.find((a) => a.id === d.id)?.protocol !== "a2a"),
             )?.id || "codex");
       const remembered = recommended || agentSelection(agentId);
-      const project = s.workspaces.find((entry) => entry.id === workspaceId);
       const session: Session = {
         id: options.id || uid(),
         kind: options.kind,
         skydive: options.skydive,
+        fixedRoleId: fixedRole?.id,
         workspaceId: s.workspaces.some((w) => w.id === workspaceId) ? workspaceId : "",
         ...(project?.roots
           ? {
@@ -68,12 +82,14 @@ export function sessionActions(
         renamed: options.kind === "lumo" ? true : undefined,
         titleStatus: "pending",
         agentId,
-        ...remembered,
+        nativeModel: remembered.nativeModel,
+        reasoningEffort: remembered.reasoningEffort,
+        providerInstanceId: remembered.providerInstanceId,
         profileId: s.profiles.some((p) => p.id === remembered.profileId)
           ? remembered.profileId
           : "",
         mode,
-        roleIds: [],
+        roleIds: fixedRole ? [fixedRole.id] : [],
         permissionMode: options.skydive ? "full" : s.defaultPermissionMode || "auto",
         contextIds: [],
         status: "idle",

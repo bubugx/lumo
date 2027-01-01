@@ -12,7 +12,7 @@ import { composerReferenceSources } from "../lib/composer-references";
 import { lumoMention } from "../lib/lumo-guide";
 import { resourceCandidates, type MentionCandidate } from "../lib/mention-suggestions";
 import { workspaceResourceFilter } from "../lib/resource-scope";
-import { callableRoles } from "../lib/role-mode";
+import { boundRoleId, callableRoles } from "../lib/role-mode";
 import { sessionMentionName, sessionMentionSource } from "../lib/session-mentions";
 import { useConversationSource } from "../lib/conversation-source";
 import { useComposerDropZone } from "../lib/use-composer-drop-zone";
@@ -46,9 +46,10 @@ export function MessageEditor({
   const surface = useRef<HTMLDivElement>(null);
   const project = hub.workspaces.find((item) => item.id === session.workspaceId);
   const cwd = !source && desktop && (session.directory || project?.path);
+  const bound = !source && !!boundRoleId(session, hub.roleRecords);
   const members = useMemo(
-    () => (source ? [] : callableRoles(hub.roles, hub.detections)),
-    [!!source, hub.roles, hub.detections],
+    () => (source || bound ? [] : callableRoles(hub.roles, hub.detections)),
+    [!!source, bound, hub.roles, hub.detections],
   );
   const resources = useMemo(
     () =>
@@ -56,7 +57,7 @@ export function MessageEditor({
       (source
         ? []
         : [
-            lumoMention,
+            ...(!bound ? [lumoMention] : []),
             ...resourceCandidates(
               hub.resources.filter(
                 workspaceResourceFilter(
@@ -70,6 +71,7 @@ export function MessageEditor({
           ]),
     [
       draft.candidates,
+      bound,
       !!source,
       hub.resources,
       hub.workspaces,

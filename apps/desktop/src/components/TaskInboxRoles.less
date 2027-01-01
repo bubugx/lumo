@@ -1,0 +1,124 @@
+.inbox-role-records-dialog {
+  width: min(600px, calc(100vw - 32px));
+}
+
+.inbox-role-records-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+
+  > strong {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+.inbox-role-work-group {
+  margin-bottom: 16px;
+  h3 {
+    font-size: 12px;
+    margin: 0 0 7px;
+    small {
+      color: var(--muted);
+      margin-inline-start: 4px;
+    }
+  }
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border: 1px solid var(--border);
+    border-radius: var(--ui-radius, 8px);
+  }
+  li + li {
+    border-top: 1px solid var(--border);
+  }
+  button.inbox-role-work-row {
+    display: flex;
+    text-align: left;
+    align-items: center;
+    justify-content: flex-start;
+    width: 100%;
+    white-space: normal;
+    min-height: 48px;
+    padding: 7px 9px;
+    gap: 7px;
+    > svg {
+      flex: none;
+      color: var(--muted);
+    }
+    > time {
+      flex: none;
+      color: var(--muted);
+      font-size: 10px;
+    }
+  }
+}
+
+.inbox-role-history {
+  > summary {
+    display: flex;
+    align-items: center;
+    min-height: 48px;
+    padding: 7px 9px;
+    gap: 7px;
+    cursor: pointer;
+    list-style: none;
+
+    &::-webkit-details-marker {
+      display: none;
+    }
+    > svg {
+      flex: none;
+      color: var(--muted);
+    }
+  }
+
+  &[open] > summary > svg {
+    transform: rotate(90deg);
+  }
+
+  > ul {
+    margin: 0 8px 8px 24px;
+  }
+}
+
+.inbox-role-work-label {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 3px;
+  strong,
+  small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  strong {
+    font-size: 12px;
+  }
+  small {
+    color: var(--text-secondary);
+    font-size: 11px;
+  }
+}
+
+.inbox-role-work-state {
+  color: var(--text-secondary);
+  font-size: 11px;
+  max-width: 40%;
+  overflow-wrap: anywhere;
+  &.attention {
+    color: var(--text);
+    font-weight: 600;
+  }
+}
+
+@media (max-width: 480px) {
+  .inbox-role-work-group button.inbox-role-work-row > time {
+    display: none;
+  }
+}

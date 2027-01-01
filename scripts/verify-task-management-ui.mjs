@@ -46,6 +46,7 @@ else {
     checks = [],
     errors = [];
   page.setDefaultTimeout(12000);
+  page.setDefaultNavigationTimeout(45000);
   page.on("pageerror", (error) => errors.push(error.message));
   const capture = (name, options = {}) =>
     page.screenshot({ path: join(output, name + ".png"), ...options });
@@ -87,8 +88,518 @@ else {
     await page.getByRole("menuitem", { name: "自动调度设置", exact: true }).click();
     await page.getByRole("dialog", { name: "自动调度设置", exact: true }).waitFor();
   };
+  const verifyTeamFilter = async () => {
+    await page.goto(new URL("?team-filter", address).href);
+    const sidebar = page.getByRole("complementary", { name: "任务管理导航", exact: true });
+    const header = page.locator(".inbox-workbench-header");
+    const disclosure = sidebar.getByRole("button", { name: "团队任务", exact: true });
+    const teamOptions = sidebar.getByRole("group", { name: "团队筛选" });
+    const team = (name, pressed) => teamOptions.getByRole("button", { name, exact: true, pressed });
+    const clearTeam = header.getByRole("button", { name: "清除团队筛选", exact: true });
+    const board = page.locator(".inbox-board");
+    const cards = board.locator("[data-task-id]");
+    const detail = page.getByRole("region", { name: "任务详情", exact: true });
+    const assertCards = (ids) =>
+      page.waitForFunction(
+        (expected) =>
+          JSON.stringify(
+            [...document.querySelectorAll(".inbox-board [data-task-id]")]
+              .map((element) => element.dataset.taskId)
+              .sort(),
+          ) === JSON.stringify(expected),
+        ids.sort(),
+      );
+    await card.waitFor();
+    assert.equal(await disclosure.getAttribute("aria-expanded"), "false");
+    assert.equal(await teamOptions.isVisible(), false);
+    const initialCount = await cards.count();
+    await disclosure.press("Enter");
+    await team("发布团队", false).waitFor();
+    assert.equal(await teamOptions.getByRole("button").count(), 3);
+    assert.equal(await cards.count(), initialCount);
+    assert.equal(await clearTeam.count(), 0);
+    await team("发布团队", false).press("Space");
+    await assertCards(["shared:team-review", "shared:team-offer", "shared:team-unassigned"]);
+    assert.equal(await disclosure.getAttribute("aria-expanded"), "true");
+    assert.equal(
+      await team("发布团队", true).evaluate((element) => document.activeElement === element),
+      true,
+    );
+    assert.equal(await page.locator(".inbox-workbench-content.has-detail").count(), 0);
+    await team("发布团队", true).blur();
+    await page.mouse.move(0, 0);
+    await capture("team-task-sidebar-filter", { animations: "disabled" });
+    await team("支持团队", false).click();
+    await assertCards(["shared:support-task"]);
+    await board.getByRole("button", { name: "查看任务：排查支持请求", exact: true }).click();
+    await detail.getByRole("heading", { name: "排查支持请求", exact: true }).waitFor();
+    await detail.getByRole("button", { name: "关闭任务详情", exact: true }).click();
+    await detail.waitFor({ state: "hidden" });
+    await disclosure.click();
+    await teamOptions.waitFor({ state: "hidden" });
+    await assertCards(["shared:support-task"]);
+
+    await sidebar.getByRole("button", { name: "收起任务导航", exact: true }).click();
+    await header.getByRole("button", { name: "团队任务", exact: true }).click();
+    await team("支持团队", true).waitFor();
+    await team("设计团队", false).click();
+    await team("设计团队", true).waitFor();
+    await board.waitFor();
+    await assertCards([]);
+    await clearTeam.click();
+    await card.waitFor();
+    await team("设计团队", false).waitFor();
+
+    await page.goto(new URL("?team-roles", address).href);
+    await team("发布团队", true).waitFor();
+    await assertCards(["shared:team-review", "shared:team-offer", "shared:team-unassigned"]);
+    await page.goto(address);
+    await card.waitFor();
+    assert.equal(await disclosure.count(), 0);
+    checks.push(
+      "Team choices open in the sidebar, keep keyboard focus on selection, and filter the existing board across accessible teams, including teams with no tasks.",
+      "Collapsing the team list preserves the selection. The compact toolbar reopens the sidebar, the header clears the scope, and a direct team link marks the selected team.",
+    );
+  };
+  const verifyRoles = async () => {
+    await page.goto(new URL("?roles", address).href);
+    const header = page.locator(".inbox-workbench-header");
+    const sidebar = page.getByRole("complementary", { name: "任务管理导航", exact: true });
+    const roleDisclosure = sidebar.getByRole("button", { name: "按角色筛选", exact: true });
+    const roleNavigation = sidebar.getByRole("navigation", { name: "角色筛选", exact: true });
+    const viewNavigation = sidebar.getByRole("navigation", { name: "任务视图", exact: true });
+    const role = (name, pressed) => roleNavigation.getByRole("button", { name, pressed });
+    const qaRole = /^测试工程师/;
+    const allRoles = /^全部角色/;
+    const acceptRole = /^验收工程师/;
+    const releaseRole = /^发布工程师/;
+    const board = page.locator(".inbox-board");
+    const columns = board.locator("[data-board-column]");
+    const taskCard = (id) => board.locator(`[data-task-id="${id}"]`);
+    const taskButton = (title) =>
+      board.getByRole("button", { name: `查看任务：${title}`, exact: true });
+    const taskCount = async (count) => {
+      await page.waitForFunction(
+        (expected) => document.querySelectorAll(".inbox-board [data-task-id]").length === expected,
+        count,
+      );
+      assert.equal(await columns.count(), 5);
+    };
+    const roleAction = async (name) => {
+      await sidebar.getByRole("button", { name: "角色操作", exact: true }).click();
+      await page.getByRole("menuitem", { name, exact: true }).click();
+    };
+    const filters = header.getByRole("button", { name: "任务筛选", exact: true });
+    const sourcePicker = page.getByRole("combobox", { name: "筛选来源", exact: true });
+    const pick = async (picker, name) => {
+      await picker.click();
+      await page.getByRole("option", { name, exact: typeof name === "string" }).click();
+    };
+    const displayButton = header.getByRole("button", { name: "显示设置", exact: true });
+    const display = page.getByRole("dialog", { name: "显示设置", exact: true });
+    const verifyHeader = async () => {
+      const rowCount = await header.evaluate((element) => {
+        const boxes = [...element.children]
+          .map((control) => control.getBoundingClientRect())
+          .filter(({ width, height }) => width > 0 && height > 0);
+        const center = (rect) => rect.top + rect.height / 2;
+        return boxes.length === 0
+          ? 0
+          : Math.max(...boxes.map(center)) - Math.min(...boxes.map(center));
+      });
+      assert(rowCount <= 4, "task toolbar controls must stay aligned on one line");
+    };
+    await roleDisclosure.waitFor();
+    assert.equal(await roleDisclosure.getAttribute("aria-expanded"), "false");
+    assert.equal(await roleNavigation.isVisible(), false);
+    assert.equal(
+      await sidebar.getByRole("group", { name: "任务显示方式", exact: true }).count(),
+      0,
+    );
+    await taskCount(5);
+    await verifyHeader();
+    await roleDisclosure.press("Enter");
+    await role(allRoles, true).waitFor();
+    assert.equal(await role(acceptRole).count(), 0);
+    assert.equal(await roleNavigation.getByRole("searchbox").count(), 0);
+    assert.equal(await roleNavigation.getByRole("textbox").count(), 0);
+    const allTasks = viewNavigation.getByRole("button", { name: /^全部任务/ });
+    for (const entry of [role(allRoles), role(qaRole), role(releaseRole)]) {
+      for (const part of [
+        ":scope > svg, :scope > span[aria-hidden]",
+        ":scope > span:not([aria-hidden])",
+      ]) {
+        const [expected, actual] = await Promise.all([
+          allTasks.locator(part).boundingBox(),
+          entry.locator(part).boundingBox(),
+        ]);
+        assert(expected && actual && Math.abs(expected.x - actual.x) < 1);
+      }
+    }
+    await role(qaRole).click();
+    await taskCount(2);
+    await board.locator('[data-board-column="ready"] [data-task-id="delete-task"]').waitFor();
+    await board.locator('[data-board-column="review"] [data-task-id="review-task"]').waitFor();
+    await role(qaRole, true).waitFor();
+    await roleDisclosure.click();
+    await roleNavigation.waitFor({ state: "hidden" });
+    await taskCount(2);
+    await roleDisclosure.click();
+    await role(releaseRole).click();
+    await taskCount(1);
+    await board.locator('[data-board-column="running"] [data-task-id="running-task"]').waitFor();
+    await role(allRoles).click();
+    await taskCount(5);
+
+    await page.evaluate(() => window.taskManagementQA.openRoleTasks("qa-role"));
+    await role(qaRole, true).waitFor();
+    await taskCount(2);
+    await viewNavigation.getByRole("button", { name: /^待审核/ }).click();
+    await taskCount(1);
+    await taskCard("review-task").waitFor();
+    await viewNavigation.getByRole("button", { name: /^全部任务/ }).click();
+    await sidebar.getByRole("button", { name: "查看队列：发布验收", exact: true }).click();
+    await taskCount(1);
+    await taskCard("delete-task").waitFor();
+    await filters.click();
+    await pick(sourcePicker, "定时检查");
+    await taskCount(0);
+    await role(qaRole, true).waitFor();
+    await role(releaseRole).waitFor();
+    await pick(sourcePicker, "手动添加");
+    await taskCount(1);
+    await pick(sourcePicker, "全部来源");
+    await filters.click();
+    await viewNavigation.getByRole("button", { name: /^全部任务/ }).click();
+    await taskCount(2);
+    await page.mouse.move(0, 0);
+    await capture("role-filtered-board", { animations: "disabled" });
+
+    const work = page.getByRole("dialog", { name: "角色会话记录", exact: true });
+    await roleAction("角色会话记录");
+    const history = work.locator("details").filter({ hasText: "2 次点名" });
+    const historySource = work.getByRole("combobox", { name: "筛选来源", exact: true });
+    await pick(historySource, "角色协作");
+    await work.getByText("当前范围暂无会话记录", { exact: true }).waitFor();
+    await pick(historySource, "聊天点名");
+    await history.locator("summary").getByText("发布方案 · 对齐记录", { exact: true }).waitFor();
+    await history.locator("summary").click();
+    await history.getByRole("button", { name: /确认历史验收项/ }).click();
+    await page.waitForFunction(
+      () => window.taskManagementQA.roleFocus().messageId === "earlier-review-result",
+    );
+    await work.waitFor({ state: "hidden" });
+    await roleAction("角色会话记录");
+    const pendingChat = work.getByRole("button", { name: /复核发布清单/ });
+    await pendingChat.getByText("等待执行", { exact: true }).waitFor();
+    await pendingChat.click();
+    await page.waitForFunction(() => window.taskManagementQA.activeSession() === "other-session");
+    await page.waitForFunction(() => {
+      const focus = window.taskManagementQA.roleFocus();
+      return focus.messageId === "next-role-message" && focus.target === "queue";
+    });
+    await work.waitFor({ state: "hidden" });
+    await roleAction("新建角色会话");
+    await page.waitForFunction(() => window.taskManagementQA.activeRole() === "qa-role");
+    const fixedChat = await page.evaluate(() => window.taskManagementQA.activeSession());
+    await roleAction("新建角色会话");
+    await page.waitForFunction(
+      (first) =>
+        window.taskManagementQA.activeSession() !== first &&
+        window.taskManagementQA.activeRole() === "qa-role",
+      fixedChat,
+    );
+    const latestChat = await page.evaluate(() => window.taskManagementQA.activeSession());
+    await roleAction("角色会话记录");
+    await pendingChat.click();
+    await page.waitForFunction(() => window.taskManagementQA.activeSession() === "other-session");
+    await work.waitFor({ state: "hidden" });
+    await roleAction("继续最近会话");
+    await page.waitForFunction(
+      (latest) => window.taskManagementQA.activeSession() === latest,
+      latestChat,
+    );
+    await taskButton("核对任务状态与操作").click();
+    const detail = page.getByRole("region", { name: "任务详情" });
+    await detail.waitFor();
+    await page.getByRole("button", { name: "关闭任务详情", exact: true }).click();
+    await roleAction("给此角色派活");
+    const creation = page.getByRole("dialog", { name: "给角色派活" });
+    await creation.getByText("测试工程师", { exact: true }).waitFor();
+    await creation.getByRole("textbox", { name: "任务名称" }).fill("待派发角色事项");
+    await creation.getByRole("textbox", { name: "任务说明" }).fill("先存为待办");
+    await creation.getByRole("button", { name: "存为待办", exact: true }).click();
+    await detail.waitFor();
+    const held = await page.evaluate(() =>
+      window.taskManagementQA.items().find((entry) => entry.title === "待派发角色事项"),
+    );
+    assert.equal(held.manualDispatch, true);
+    assert.equal(held.automation.roleId, "qa-role");
+    assert.equal(held.runId, undefined);
+    await page.getByRole("button", { name: "关闭任务详情", exact: true }).click();
+    await taskCard(held.id).waitFor();
+    await page.evaluate(() =>
+      window.taskManagementQA.openRoleTaskDraft({
+        roleId: "qa-role",
+        workspaceId: "project",
+        sourceSessionId: "existing-session",
+      }),
+    );
+    await creation.getByText("Lumo", { exact: true }).waitFor();
+    assert.equal(await creation.getByRole("region", { name: "执行现场", exact: true }).count(), 0);
+    await creation.getByRole("textbox", { name: "任务名称" }).fill("从聊天派活");
+    await creation.getByRole("textbox", { name: "任务说明" }).fill("生成新执行");
+    await creation.getByRole("button", { name: "确认派发", exact: true }).click();
+    await page.waitForFunction(() =>
+      window.taskManagementQA.writes.some((entry) => entry.action === "start"),
+    );
+    const states = await page.evaluate(() => window.taskManagementQA.writes);
+    assert.equal(states[1].sessionId, "existing-session");
+    assert.equal(states[1].linked, false);
+    assert.equal(states[1].proposal.draft.workspaceId, "project");
+    assert.equal(states[1].proposal.draft.automation.roleId, "qa-role");
+    assert.equal(states[2].id, states[1].proposal.idempotencyKey);
+    await detail.getByRole("button", { name: "执行会话", exact: true }).click();
+    assert.equal(await detail.getByRole("region", { name: "执行现场", exact: true }).count(), 0);
+    assert.equal(await detail.getByRole("region", { name: "执行操作", exact: true }).count(), 0);
+    await detail.getByRole("button", { name: "任务", exact: true }).click();
+    const liveActions = detail.getByRole("region", { name: "执行操作" });
+    await liveActions.waitFor();
+    await detail
+      .locator(".inbox-editor-footer")
+      .getByRole("region", { name: "执行操作" })
+      .waitFor();
+    assert.equal(await liveActions.locator("p").count(), 0);
+    assert.equal(await liveActions.getByRole("button", { name: "改派角色" }).isDisabled(), true);
+    assert.equal(await detail.getByRole("region", { name: "执行现场", exact: true }).count(), 0);
+    await liveActions.getByRole("button", { name: "停止执行", exact: true }).click();
+    const stop = page.getByRole("dialog", { name: "停止执行", exact: true });
+    assert.equal(await stop.getByRole("region", { name: "执行现场", exact: true }).count(), 0);
+    await stop.getByRole("button", { name: "确认停止", exact: true }).click();
+    await stop.waitFor({ state: "hidden" });
+    await liveActions.getByRole("button", { name: "停止执行", exact: true }).waitFor({
+      state: "hidden",
+    });
+    assert.equal(
+      await liveActions.getByRole("button", { name: "继续原执行", exact: true }).isEnabled(),
+      true,
+    );
+    await page.waitForFunction(() =>
+      window.taskManagementQA.writes.some(
+        ({ action, runId }) => action === "stop" && runId === "queued-role-turn",
+      ),
+    );
+    await page.getByRole("button", { name: "关闭任务详情", exact: true }).click();
+    await taskButton("移动端任务详情调整").click();
+    await detail.getByRole("button", { name: "任务", exact: true }).click();
+    await liveActions.getByRole("button", { name: "继续原执行", exact: true }).click();
+    const continuation = page.getByRole("dialog", { name: "继续原执行", exact: true });
+    await continuation.getByRole("textbox", { name: "本轮要求" }).waitFor();
+    assert.equal(
+      await continuation.getByRole("region", { name: "执行现场", exact: true }).count(),
+      0,
+    );
+    await continuation.getByRole("button", { name: "取消", exact: true }).click();
+    await liveActions.getByRole("button", { name: "改派角色", exact: true }).click();
+    const reassignment = page.getByRole("dialog", { name: "改派角色", exact: true });
+    await reassignment.getByRole("combobox", { name: "接手角色" }).waitFor();
+    assert.equal(
+      await reassignment.getByRole("region", { name: "执行现场", exact: true }).count(),
+      0,
+    );
+    await reassignment.getByRole("button", { name: "取消", exact: true }).click();
+    await liveActions.getByRole("button", { name: "另起任务", exact: true }).click();
+    const separate = page.getByRole("dialog", { name: "新建独立任务", exact: true });
+    await separate.getByRole("textbox", { name: "任务名称" }).waitFor();
+    assert.match(
+      await separate.getByRole("textbox", { name: "任务名称" }).inputValue(),
+      /后续任务/,
+    );
+    assert.equal(await separate.getByText("原会话私有补充", { exact: true }).count(), 0);
+    await separate.getByRole("button", { name: "取消", exact: true }).click();
+    await taskButton("移动端任务详情调整").click();
+    await detail.getByRole("button", { name: "任务", exact: true }).click();
+    const more = detail.getByRole("button", { name: "任务更多操作", exact: true });
+    const configuration = page.getByRole("dialog", { name: "任务配置", exact: true });
+    const openConfiguration = async () => {
+      await more.click();
+      await page.getByRole("menuitem", { name: "任务配置", exact: true }).click();
+    };
+    await openConfiguration();
+    await configuration.getByRole("combobox", { name: "角色选择方式" }).click();
+    await page.getByRole("option", { name: "使用所选执行器", exact: true }).click();
+    await configuration.getByRole("button", { name: "保存角色分配", exact: true }).click();
+    await configuration.waitFor({ state: "hidden" });
+    await page.waitForFunction(() =>
+      window.taskManagementQA.writes.some(
+        ({ action, id }) => action === "policy" && id === "review-task",
+      ),
+    );
+    await openConfiguration();
+    await configuration
+      .getByRole("combobox", { name: "角色选择方式" })
+      .getByText("使用所选执行器")
+      .waitFor();
+    await configuration.getByRole("button", { name: "取消", exact: true }).click();
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+      true,
+    );
+    await capture("role-assignment");
+    await page.reload();
+    await role(qaRole, true).waitFor();
+    await taskCount(2);
+    await sidebar.getByRole("button", { name: "收起任务导航", exact: true }).press("Enter");
+    await sidebar.waitFor({ state: "hidden" });
+    const rolePicker = page.getByRole("combobox", { name: "筛选角色", exact: true });
+    for (const width of [540, 480, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(() => {
+        document.documentElement.dataset.theme = "dark";
+      });
+      await taskCount(2);
+      await verifyHeader();
+      await displayButton.press("Enter");
+      await display.waitFor();
+      assert.equal(await display.getByRole("checkbox").count(), 5);
+      const bounds = await display.boundingBox();
+      assert(bounds.x >= 0 && bounds.x + bounds.width <= width + 1);
+      await page.keyboard.press("Escape");
+      await display.waitFor({ state: "hidden" });
+      assert(await displayButton.evaluate((button) => button === document.activeElement));
+      if (width === 540) {
+        await filters.press("Enter");
+        await rolePicker.getByText("测试工程师", { exact: true }).waitFor();
+        await rolePicker.click();
+        assert.equal(await page.getByRole("option", { name: acceptRole }).count(), 0);
+        await page.getByRole("option", { name: releaseRole }).click();
+        await taskCount(1);
+        await pick(rolePicker, allRoles);
+        await taskCount(5);
+        await pick(rolePicker, qaRole);
+        await taskCount(2);
+        await filters.click();
+      }
+      assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        true,
+      );
+      await capture(`roles-${width}-dark`);
+    }
+    await page.goto(new URL("?role-queue-focus", address).href);
+    const tray = page.getByRole("button", { name: /待执行任务/, expanded: true });
+    await tray.press("Enter");
+    await page.getByRole("button", { name: /待执行任务/, expanded: false }).waitFor();
+    await page.evaluate(() => window.taskManagementQA.focusQueuedRole("next-role-message"));
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute("data-queued-message-id") === "next-role-message",
+    );
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(new URL("?team-roles", address).href);
+    await header.getByRole("button", { name: "清除团队筛选", exact: true }).waitFor();
+    await header.getByRole("button", { name: "展开任务导航", exact: true }).click();
+    assert.equal(await roleDisclosure.getAttribute("aria-expanded"), "false");
+    await taskCount(3);
+    await taskCard("shared:team-offer").getByText("待接收", { exact: true }).waitFor();
+    await taskCard("shared:team-unassigned").getByText("未分派", { exact: true }).waitFor();
+    await roleDisclosure.click();
+    await role(allRoles, true).waitFor();
+    assert.equal(await role(acceptRole).count(), 0);
+    assert.equal(await role(releaseRole).count(), 0);
+    await role(qaRole).click();
+    await taskCount(1);
+    await board
+      .locator('[data-board-column="review"] [data-task-id="shared:team-review"]')
+      .waitFor();
+    await capture("team-role-filtered-board", { animations: "disabled" });
+    await role(allRoles).click();
+    await taskCount(3);
+    await taskCard("shared:team-offer").waitFor();
+    await taskCard("shared:team-unassigned").waitFor();
+
+    await page.goto(new URL("?unassigned-roles", address).href);
+    await taskCount(5);
+    if ((await roleDisclosure.getAttribute("aria-expanded")) === "true")
+      await roleDisclosure.click();
+    const roleSection = sidebar.locator(".inbox-role-filter");
+    const sectionHeight = () => roleSection.evaluate((element) => element.offsetHeight);
+    const closedHeight = await sectionHeight();
+    await roleDisclosure.click();
+    assert.equal(await roleDisclosure.getAttribute("aria-expanded"), "true");
+    assert.equal(await roleNavigation.isVisible(), false);
+    assert.equal(await sectionHeight(), closedHeight);
+    await sidebar.getByRole("button", { name: "收起任务导航", exact: true }).click();
+    await filters.click();
+    assert.equal(await rolePicker.count(), 0);
+    checks.push(
+      "Only used roles appear, aligned with task navigation without a search field. If no task uses a role, expanding the sidebar filter adds no content and the compact filter has no role option.",
+      "The collapsed sidebar role filter narrows the existing five-column board and composes with view, source and queue scope. All roles clears the filter and includes unassigned tasks.",
+      "An explicit team scope uses the same columns and local execution role for the team's bound task. Offers awaiting acceptance and unassigned team tasks reappear when the role filter clears.",
+      "Saving holds the task; dispatch starts it once and keeps the originating chat unlinked.",
+      "A queued chat assignment appears before the first assistant reply, and message navigation opens the collapsed queue and focuses the exact item.",
+      "The role's conversation records fold completed mentions by source conversation and locate the selected reply. The role menu can create independent conversations bound to the same role.",
+      "Continue, reassign and create independent task are distinct actions, and a queued run cannot be reassigned.",
+      "Task details and action dialogs omit workspace diagnostics, and stopping the correct run re-enables continuation.",
+      "Execution controls stay in the task details footer and role policy saves from the configuration dialog.",
+      "The toolbar remains on one line at 540px, 480px and 390px. With the sidebar collapsed, the role moves into task filters and Display retains all five column toggles.",
+    );
+  };
+  const verifyAdmission = async () => {
+    await page.goto(new URL("?admission", address).href);
+    await card.getByRole("button", { name: "查看任务：核对任务状态与操作", exact: true }).click();
+    const detail = page.getByRole("region", { name: "任务详情" });
+    const start = detail.getByRole("button", { name: "开始执行", exact: true });
+    const title = "释放槽位后重试同一任务";
+    await detail.getByRole("textbox", { name: "任务名称" }).fill(title);
+    await start.click();
+    await page.getByText("执行槽位已满，等待当前任务结束后继续", { exact: true }).waitFor();
+    const snapshot = () =>
+      page.evaluate(() => {
+        const qa = window.taskManagementQA;
+        return { items: qa.items(), sessions: qa.sessionIds(), writes: qa.writes };
+      });
+    const refused = await snapshot();
+    assert.equal(refused.items.length, 1);
+    const [saved] = refused.items;
+    assert.equal(saved.title, title);
+    assert.equal(saved.id, "delete-task");
+    assert.equal(saved.stage, "ready");
+    assert.equal(saved.state, "pending");
+    assert.ok(!saved.sessionId && !saved.runId);
+    assert.deepEqual(refused.sessions, []);
+    assert.deepEqual(
+      refused.writes.map((write) => write.action),
+      ["edit", "start"],
+    );
+    assert.equal(refused.writes[1].revision, saved.revision);
+    await page.evaluate(() => (window.taskManagementQA.slotsFull = false));
+    await start.click();
+    await page.locator('[data-board-column="running"] [data-task-id="delete-task"]').waitFor();
+    const retried = await snapshot();
+    assert.deepEqual(
+      retried.writes.map((write) => write.action),
+      ["edit", "start", "start"],
+    );
+    assert.equal(retried.writes[2].revision, saved.revision);
+    assert.equal(retried.items.length, 1);
+    assert.equal(retried.items[0].id, saved.id);
+    assert.equal(retried.items[0].title, title);
+    assert.ok(retried.items[0].runId);
+    assert.deepEqual(retried.sessions, [retried.items[0].sessionId]);
+    checks.push(
+      "Full execution slots preserve edits without creating a chat. Retrying starts the same task without another edit.",
+    );
+  };
   let passed = false;
-  try {
+  async function verify() {
+    if (process.argv.includes("--team-filter")) return verifyTeamFilter();
+    if (process.argv.includes("--roles")) {
+      await verifyRoles();
+      return;
+    }
+    if (process.argv.includes("--admission-only")) return verifyAdmission();
+    await verifyTeamFilter();
     await page.addInitScript(() => {
       const key = "lumo.task-board.preferences.v1";
       if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ compact: true }));
@@ -404,6 +915,7 @@ else {
     checks.push(
       "Dropping a completed execution into Done accepts its current run and saves its position",
     );
+    await verifyAdmission();
     await page.goto(new URL("?start-failure", address).href);
     await page.getByRole("button", { name: "在执行中新建任务", exact: true }).click();
     const creation = page.getByRole("dialog", { name: "新建任务", exact: true });
@@ -447,26 +959,34 @@ else {
     checks.push(
       "A manually marked review shows its evidence and accepts while retaining the old run",
     );
-    await page.goto(new URL("?session-recovery", address).href);
-    await reviewCard
-      .getByRole("button", { name: "查看任务：移动端任务详情调整", exact: true })
-      .click();
-    await detail.getByText("原执行会话已删除", { exact: true }).waitFor();
-    const recover = detail.getByRole("button", { name: "重新创建会话并执行", exact: true });
-    assert.ok(await recover.isEnabled());
-    await capture("deleted-execution-session");
-    await recover.click();
-    await page.locator('[data-board-column="running"] [data-task-id="review-task"]').waitFor();
-    const [recovery] = await page.evaluate(() => window.taskManagementQA.writes);
-    assert.equal(recovery.action, "start");
-    assert.equal(recovery.id, "review-task");
-    const [replacement] = await page.evaluate(() => window.taskManagementQA.items());
-    assert.equal(replacement.sessionId, "replacement-session");
-    assert.equal(replacement.executionSessionMissing, false);
-    await detail.getByText("原执行会话已删除", { exact: true }).waitFor({ state: "detached" });
-    checks.push(
-      "A deleted execution chat exposes recovery and starts a replacement on the same task.",
-    );
+    for (const stopped of [false, true]) {
+      await page.goto(new URL("?session-recovery" + (stopped ? "&stopped" : ""), address).href);
+      await page
+        .locator('[data-task-id="review-task"]')
+        .getByRole("button", { name: "查看任务：移动端任务详情调整", exact: true })
+        .click();
+      await detail.getByText("原执行会话已删除", { exact: true }).waitFor();
+      const recover = detail.getByRole("button", { name: "重新创建会话并执行", exact: true });
+      assert.ok(await recover.isEnabled());
+      await capture(stopped ? "deleted-stopped-session" : "deleted-execution-session");
+      await recover.click();
+      await page.locator('[data-board-column="running"] [data-task-id="review-task"]').waitFor();
+      const [recovery] = await page.evaluate(() => window.taskManagementQA.writes);
+      assert.equal(recovery.action, "start");
+      assert.equal(recovery.id, "review-task");
+      const [replacement] = await page.evaluate(() => window.taskManagementQA.items());
+      assert.equal(replacement.sessionId, "replacement-session");
+      assert.equal(replacement.executionSessionMissing, false);
+      await detail.getByText("原执行会话已删除", { exact: true }).waitFor({ state: "detached" });
+      checks.push(
+        stopped
+          ? "A stopped task with a deleted chat can be executed again on the same task."
+          : "A deleted execution chat exposes recovery and starts a replacement on the same task.",
+      );
+    }
+  }
+  try {
+    await verify();
     assert.deepEqual(errors, []);
     passed = true;
   } catch (error) {

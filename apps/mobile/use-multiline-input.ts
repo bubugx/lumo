@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
   Platform,
   type LayoutChangeEvent,
@@ -12,8 +12,10 @@ export function useMultilineInput(
   multiline: boolean,
   minHeight: number,
   maxHeight: number,
+  inputRef?: RefObject<TextInput | null>,
 ) {
-  const ref = useRef<TextInput>(null);
+  const internalRef = useRef<TextInput>(null);
+  const ref = inputRef ?? internalRef;
   const [width, setWidth] = useState(0);
   const [contentHeight, setContentHeight] = useState(0);
   const web = Platform.OS === "web";

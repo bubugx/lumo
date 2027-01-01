@@ -2,6 +2,7 @@ import type { ProjectDefinition } from "@lumo/protocol/projects";
 import type * as NativeWire from "@lumo/protocol/native-wire";
 import type { ToolBlock as ProtocolToolBlock } from "@lumo/protocol/activity";
 import type { LumoPluginSource } from "@lumo/protocol/lumo";
+import type { ExecutionSite } from "@lumo/protocol/execution-site";
 export type Page =
   | "workbench"
   | "team"
@@ -278,9 +279,14 @@ export interface Message {
   };
   roleExecution?: {
     configurationVersion: number;
+    userMessageId?: string;
+    workspaceIds?: string[];
+    assignment?: "specified";
     allowedDeviceIds?: string[];
     preferredDeviceId?: string;
   };
+  /** Directory chosen by the host when preparing this ordinary role run. */
+  roleExecutionSite?: Omit<ExecutionSite, "verification">;
   workflowArtifact?: { id: string; name: string; updated: boolean };
   workflowAuthoring?: {
     request: string;
@@ -335,6 +341,7 @@ export interface Message {
   executionId?: string;
   executionKind?: "goal" | "loop";
   teamRunId?: string;
+  teamExecutionSite?: import("@lumo/protocol/execution-site").ExecutionSite;
   teamTaskId?: string;
   teamTaskTitle?: string;
   mentionNames?: string[];
@@ -367,6 +374,7 @@ export interface Session {
   kind?: "lumo";
   skydive?: true;
   remoteCreationId?: string;
+  hostCreationCommandId?: string;
   historyImport?: {
     key: string;
     revision: string;
@@ -377,6 +385,7 @@ export interface Session {
     importedAt: number;
   };
   roleContext?: { signature: string; fromMessage: number };
+  fixedRoleId?: string;
   collaborationView?: "full" | "summary";
   inboxId?: string;
   workflowInProgress?: string;

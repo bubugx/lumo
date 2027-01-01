@@ -93,13 +93,25 @@ export async function verifyMobileSearchNavigation(page) {
   await page.evaluate(() => {
     window.__retainedSearch = document.querySelector('[data-testid="mobile-search-page"]');
   });
-  const searchBorder = () =>
-    search.evaluate((node) => getComputedStyle(node.parentElement).borderColor);
+  const searchAppearance = () =>
+    search.evaluate((node) => {
+      const field = getComputedStyle(node.parentElement);
+      return {
+        background: field.backgroundColor,
+        border: field.borderColor,
+        outline: getComputedStyle(node).outlineStyle,
+      };
+    });
   await search.blur();
-  const restingBorder = await searchBorder();
+  const dark = await page.evaluate(() => document.documentElement.style.colorScheme === "dark");
+  const restingSearch = await searchAppearance();
+  assert.equal(restingSearch.border, dark ? "rgb(60, 60, 60)" : "rgb(240, 240, 240)");
   await search.tap();
   assert(await search.evaluate((node) => document.activeElement === node));
-  assert.equal(await searchBorder(), restingBorder);
+  const focusedSearch = await searchAppearance();
+  assert.notEqual(focusedSearch.background, restingSearch.background);
+  assert.equal(focusedSearch.border, restingSearch.border);
+  assert.equal(focusedSearch.outline, "none");
   const before = await page.evaluate(() => ({
     height: document.documentElement.clientHeight,
     x: scrollX,

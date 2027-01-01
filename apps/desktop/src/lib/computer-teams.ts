@@ -1,10 +1,15 @@
 import { createContext, useContext, useEffect, useSyncExternalStore } from "react";
 import { create } from "zustand";
-import { emptyCollaboration, type CollaborationState } from "@lumo/protocol/team-collaboration";
+import {
+  emptyCollaboration,
+  type CollaborationCommand,
+  type CollaborationState,
+} from "@lumo/protocol/team-collaboration";
 import {
   requestTeamWorkspace,
   sendRemoteTeamChat,
   teamWorkspaceCapability,
+  withRemoteTeamUploads,
   type TeamChatDraft,
 } from "@lumo/protocol/team-chat";
 import { call, errorText, uid } from "./bridge";
@@ -40,6 +45,27 @@ export function teamCall<T>(
     operation,
     args,
   );
+}
+
+export function sendComputerTeamCommand<T>(
+  deviceId: string,
+  command: CollaborationCommand,
+  localId?: string,
+) {
+  if (
+    (command.action === "comment" || command.action === "reply-comment") &&
+    command.images?.length
+  ) {
+    const { images, ...request } = command;
+    return withRemoteTeamUploads(
+      (method, args) => computerRequest(deviceId, method, args),
+      images,
+      uid,
+      (uploads) =>
+        teamCall<T>(deviceId, "team_collaboration_command", { request, localId, uploads }),
+    );
+  }
+  return teamCall<T>(deviceId, "team_collaboration_command", { request: command, localId });
 }
 
 export async function sendTeamChat(

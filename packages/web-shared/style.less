@@ -1,4 +1,6 @@
 @import "./theme.less";
+@import "../ui/select-states.less";
+@import "../ui/search-states.less";
 *,
 :before,
 :after {
@@ -212,13 +214,9 @@ textarea {
   outline: none;
   line-height: 1.4;
 }
-.lumo-select-option[data-highlighted],
 .web-dropdown-item[data-highlighted] {
   background: var(--soft);
   color: var(--text);
-}
-.lumo-select-option[data-state="checked"] {
-  font-weight: 550;
 }
 .lumo-select-option-description {
   display: block;

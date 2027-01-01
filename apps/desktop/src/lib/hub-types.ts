@@ -49,6 +49,7 @@ export interface Hub extends Snapshot {
       id?: string;
       kind?: "lumo";
       skydive?: true;
+      fixedRoleId?: string;
       selection?: import("./launch-selection").LaunchSelection;
     },
   ) => Session | null;

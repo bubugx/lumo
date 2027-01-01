@@ -41,6 +41,7 @@ pub fn propose(
         idempotency_key: input.request_id.clone(),
         draft: Draft {
             automation: None,
+            manual_dispatch: false,
             title: input.title,
             instruction: input.instruction,
             note: "".into(),

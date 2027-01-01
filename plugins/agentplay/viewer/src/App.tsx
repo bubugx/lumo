@@ -254,7 +254,7 @@ function AppBar({
   return (
     <header className="flex shrink-0 flex-wrap items-center gap-3">
       <div className="flex items-center gap-2">
-        <img src="entelligence-logo.svg" alt="" className="size-7" />
+        <img src="entelligence-logo.svg" alt="" width={28} height={28} className="size-7" />
         <span className="ds-text-body-sm-semibold text-ds-text-darker">Execution Analytics</span>
       </div>
       {mode !== "probing" ? (

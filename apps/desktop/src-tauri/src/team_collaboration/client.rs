@@ -518,7 +518,7 @@ fn apply_pull(
         }
         return Err(ServiceError::rejected("团队成员授权已撤销"));
     }
-    if let Some(error) = response["error"].as_str() {
+    if let Some(error) = peer_rejection(command, &response) {
         return Err(ServiceError::rejected(error));
     }
     if response["unchanged"] != true || known.is_none() {
@@ -531,6 +531,65 @@ fn apply_pull(
         result: response["result"].clone(),
         chat_changed,
     })
+}
+
+fn peer_rejection<'a>(command: Option<&Value>, response: &'a Value) -> Option<&'a str> {
+    let error = response["error"].as_str()?;
+    if error == "缺少字段 taskId"
+        && command.is_some_and(|command| command["action"] == super::chat_reply::CREATE_TASKS_ACTION)
+    {
+        return Some("团队所在电脑的 Lumo 版本较旧，请更新后再自动创建团队任务。");
+    }
+    if error == domain::TASK_ACTION_DENIED
+        && command.is_some_and(|command| command["action"] == "discussion-status")
+    {
+        return Some("团队所在电脑的 Lumo 版本较旧，请更新后再管理讨论状态。");
+    }
+    // Older owners send the same rejection for non-participants and for unrelated task actions.
+    if error == domain::TASK_ACTION_DENIED
+        && response["taskConversationForAllMembers"] != true
+        && command.is_some_and(|command| {
+            matches!(
+                command["action"].as_str(),
+                Some("comment" | "reply-comment" | "discuss-in-chat" | "discuss" | "reply")
+            )
+        })
+    {
+        return Some("团队所在电脑的 Lumo 版本较旧，请更新该电脑的 Lumo 后再试评论或发起讨论。");
+    }
+    Some(error)
+}
+
+#[cfg(test)]
+mod rejection_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_conversation_rejection_points_to_the_team_owner() {
+        let legacy = json!({"error":domain::TASK_ACTION_DENIED});
+        let current =
+            json!({"error":domain::TASK_ACTION_DENIED,"taskConversationForAllMembers":true});
+        for action in ["comment", "reply-comment", "discuss-in-chat"] {
+            let command = json!({"action":action});
+            assert!(peer_rejection(Some(&command), &legacy)
+                .is_some_and(|message| message.contains("请更新该电脑的 Lumo")));
+            assert_eq!(
+                peer_rejection(Some(&command), &current),
+                Some(domain::TASK_ACTION_DENIED)
+            );
+        }
+        let classify = json!({"action":"classify-task"});
+        assert_eq!(
+            peer_rejection(Some(&classify), &legacy),
+            Some(domain::TASK_ACTION_DENIED)
+        );
+        let discuss = json!({"action":"discuss-in-chat"});
+        let blocking = json!({"error":"仅任务分派人、执行人或验收人可以设置阻塞讨论"});
+        assert_eq!(
+            peer_rejection(Some(&discuss), &blocking),
+            blocking["error"].as_str()
+        );
+    }
 }
 
 pub(super) async fn join(

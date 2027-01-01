@@ -22,6 +22,10 @@ fn cleanup_request_waits_for_receipts_and_live_processes_then_restores_exact_fil
     let waiting_for_cleanup = get_on(&db, &item.id).unwrap();
     assert_eq!(waiting_for_cleanup.stage.as_deref(), Some("review"));
     assert!(!automation::automatic_dispatch_allowed_on(&db, &waiting_for_cleanup).unwrap());
+    let mut followup = action(&waiting_for_cleanup, "continue-cleaning", "continue-session");
+    followup.note = Some("补充验证".into());
+    assert!(dispatch::followup(&store, &file, &followup)
+        .is_err_and(|reason| reason.contains("清理")));
     // A process or terminal may outlive its database receipt.
     assert!(!workspace_tools::drain_on(&store, &file, &[format!("{}/nested", work.path)]).unwrap());
     assert!(workspace_tools::drain_on(&store, &file, &[]).unwrap());

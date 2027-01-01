@@ -13,6 +13,7 @@ import { readComposerFile } from "@lumo/ui/composer-files";
 import { readLocalComposerFile } from "./composer-local-files";
 import { uploadComputerFile } from "./computer-conversation";
 import { useHub } from "./store";
+import { revealHistoryMessage } from "./message-focus";
 import type { Attachment } from "./types";
 import type { MentionCandidate, MentionSource } from "./mention-suggestions";
 import {
@@ -43,7 +44,7 @@ export function saveTaskTimelineNote(taskId: string, note: TaskTimelineNoteInput
   });
 }
 
-export function openTaskTimelineSession(sessionId: string) {
+export function openTaskTimelineSession(sessionId: string, messageId?: string) {
   const remote = computerReference(sessionId);
   if (remote) {
     openComputerSession(remote.deviceId, remote.id);
@@ -58,6 +59,8 @@ export function openTaskTimelineSession(sessionId: string) {
     activeSession: source.id,
     activeWorkspace: source.workspaceId,
   });
+  if (messageId && source.messages.some((message) => message.id === messageId))
+    revealHistoryMessage(source.id, messageId);
 }
 
 export async function readTaskTimelineReferenceCatalog(item: TaskInboxItem) {

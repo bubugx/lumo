@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 const MAX_TEAM_BYTES: usize = 600_000;
+pub(super) const TASK_ACTION_DENIED: &str = "当前阶段或成员角色不允许此操作";
 
 pub(super) fn id() -> String {
     Uuid::new_v4().to_string()
@@ -229,13 +230,9 @@ pub(super) fn scoped_document(document: &Value, actor: &str, authoritative: bool
         if !participant(task, actor) {
             task["summaryOnly"] = json!(true);
             task["instruction"] = json!("");
-            for field in ["threads", "deliveries", "events"] {
-                task[field] = json!([]);
-            }
+            task["deliveries"] = json!([]);
             if let Some(task) = task.as_object_mut() {
-                task.remove("progress");
                 task.remove("contexts");
-                task.remove("comments");
             }
         } else if let Some(grants) = task.get_mut("contexts").and_then(Value::as_array_mut) {
             grants.retain(|grant| grant["source"] == actor || grant["reader"] == actor);
@@ -273,14 +270,14 @@ mod assignment_tests {
             {"id":"parent","teamId":team_id,"parentId":"root","assigner":"child-sender","assignee":"worker","stage":"ready","revision":1},
             {"id":"leaf","teamId":team_id,"parentId":"parent","assigner":"worker","reviewer":"worker",
              "createdBy":"worker","assignee":"child-sender","stage":"offered","revision":1,
-             "instruction":"Private details","comments":[{"text":"Private comment"}],"events":[]},
+             "instruction":"Private details","comments":[{"text":"Team comment"}],"events":[]},
         ]);
         let projected = scoped_document(&doc, "parent-sender", true);
         let leaf = &projected["tasks"][2];
         assert_eq!(leaf["canManageAssignment"], true);
         assert_eq!(leaf["summaryOnly"], true);
         assert_eq!(leaf["instruction"], "");
-        assert!(leaf.get("comments").is_none());
+        assert_eq!(leaf["comments"][0]["text"], "Team comment");
         assert!(scoped_document(&doc, "owner", true)["tasks"][2]
             .get("canManageAssignment")
             .is_none());
@@ -294,13 +291,6 @@ mod assignment_tests {
 
         let withdraw = json!({"action":"withdraw","taskId":"leaf","revision":1});
         assert!(apply(&mut doc, "owner", &withdraw, 2).is_err());
-        assert!(apply(
-            &mut doc,
-            "parent-sender",
-            &json!({"action":"comment","taskId":"leaf","text":"No private access"}),
-            2,
-        )
-        .is_err());
         assert!(apply(
             &mut doc,
             "parent-sender",
@@ -334,6 +324,54 @@ fn blocked(task: &Value) -> bool {
     values(task, "threads")
         .iter()
         .any(|t| t["blocking"] == true && t["resolved"] != true)
+}
+
+#[cfg(test)]
+mod comment_tests {
+    use super::*;
+
+    #[test]
+    fn replies_keep_the_original_thread_and_cannot_target_another_task() {
+        let mut doc = new_team(&json!({"name":"Team","memberName":"Owner"}), "owner", 1).unwrap();
+        add_member(&mut doc, "member", &json!("Member"), "member", 1).unwrap();
+        add_member(&mut doc, "observer", &json!("Other member"), "member", 1).unwrap();
+        let team = doc["team"]["id"].clone();
+        let create = json!({
+            "action":"create-task","teamId":team,"title":"Task","instruction":"Verify comments",
+            "assignee":"member"
+        });
+        let task = apply(&mut doc, "owner", &create, 2).unwrap()["taskId"].clone();
+        let other = apply(&mut doc, "owner", &create, 2).unwrap()["taskId"].clone();
+        apply(
+            &mut doc,
+            "owner",
+            &json!({"action":"comment","taskId":task,"text":"Existing comment"}),
+            3,
+        )
+        .unwrap();
+        let top = doc["tasks"][0]["comments"][0]["id"].clone();
+        let reply = |task: &Value, target: &Value| json!({"action":"reply-comment","taskId":task,"replyTo":target,"text":"Reply"});
+        assert!(apply(&mut doc, "member", &reply(&other, &top), 4).is_err());
+        assert!(apply(&mut doc, "outsider", &reply(&task, &top), 4).is_err());
+        apply(&mut doc, "observer", &reply(&task, &top), 4).unwrap();
+        let second = doc["tasks"][0]["comments"][1]["id"].clone();
+        apply(&mut doc, "owner", &reply(&task, &second), 5).unwrap();
+        let comments = &doc["tasks"][0]["comments"];
+        assert!(comments[0].get("threadId").is_none());
+        assert_eq!(comments[1]["threadId"], top);
+        assert_eq!(comments[1]["replyTo"], top);
+        assert_eq!(comments[2]["threadId"], top);
+        assert_eq!(comments[2]["replyTo"], second);
+        let visible = scoped_document(&doc, "observer", true);
+        assert_eq!(visible["tasks"][0]["comments"], *comments);
+        assert_eq!(visible["tasks"][0]["instruction"], "");
+        assert_eq!(visible["tasks"][0]["summaryOnly"], true);
+        let replica = scoped_document(&visible, "observer", false);
+        assert_eq!(replica["tasks"][0]["comments"], *comments);
+        doc["team"]["members"][2]["accessDisabled"] = json!(true);
+        assert!(apply(&mut doc, "observer", &reply(&task, &top), 6).is_err());
+        assert_eq!(scoped_document(&doc, "observer", true)["tasks"], json!([]));
+    }
 }
 
 pub(super) fn apply(doc: &mut Value, actor: &str, input: &Value, at: u64) -> Result<Value, String> {
@@ -499,7 +537,7 @@ fn update_task(
     let index = task_index(doc, id).ok_or("团队任务不存在")?;
     let mut task = doc["tasks"][index].clone();
     // Posts append to the current task without replacing any existing work.
-    if !matches!(action, "comment" | "discuss-in-chat")
+    if !matches!(action, "comment" | "reply-comment" | "discuss-in-chat")
         && input["revision"].as_u64() != task["revision"].as_u64()
     {
         return Err("任务版本已更新，请刷新后重试".into());
@@ -508,6 +546,7 @@ fn update_task(
     let assigner = task["assigner"] == actor;
     let reviewer = task["reviewer"] == actor;
     let stage = field(&task, "stage")?;
+    let can_block_discussion = stage != "done" && (assignee || assigner || reviewer);
     let working = matches!(stage, "clarify" | "ready" | "running");
     let can_manage = matches!(action, "assign" | "withdraw" | "delete-task")
         && manages_assignment(&task, actor, |parent| {
@@ -632,16 +671,55 @@ fn update_task(
                 "请调整交付"
             }
         }
-        "comment" if participant(&task, actor) => {
-            let content = text(&input["text"], 8000, "评论内容", true)?;
+        "comment" | "reply-comment" => {
+            let attachments = input["attachments"]
+                .as_array()
+                .filter(|files| !files.is_empty());
+            let content = text(&input["text"], 8000, "评论内容", attachments.is_none())?;
+            let mut comment = message(actor, content, at);
+            if let Some(attachments) = attachments {
+                comment["attachments"] = json!(attachments);
+            }
+            if action == "reply-comment" {
+                let reply_to = field(input, "replyTo")?;
+                let target = values(&task, "comments")
+                    .iter()
+                    .find(|entry| entry["id"] == reply_to)
+                    .ok_or("要回复的评论不在此任务中")?;
+                comment["replyTo"] = json!(reply_to);
+                comment["threadId"] = json!(target["threadId"].as_str().unwrap_or(reply_to));
+            }
             if !task["comments"].is_array() {
                 task["comments"] = json!([]);
             }
-            array(&mut task, "comments").push(message(actor, content, at));
-            "发表任务评论"
+            array(&mut task, "comments").push(comment);
+            if action == "reply-comment" {
+                "回复任务评论"
+            } else {
+                "发表任务评论"
+            }
         }
-        "discuss" | "discuss-in-chat" | "reply" | "resolve"
-            if stage != "done" && participant(&task, actor) =>
+        "discussion-status" => set_topic_status(
+            &mut task,
+            actor,
+            input,
+            matches!(role(doc, actor), Some("owner" | "admin")),
+        )?,
+        "discuss-in-chat" => discuss(
+            &mut task,
+            actor,
+            input,
+            action,
+            can_block_discussion,
+            false,
+            at,
+        )?,
+        "discuss" | "reply" | "resolve"
+            if stage != "done"
+                || action == "resolve"
+                    && values(&task, "threads").iter().any(|thread| {
+                        thread["id"] == input["threadId"] && thread["chatMessageId"].is_string()
+                    }) =>
         {
             discuss(
                 &mut task,
@@ -649,6 +727,7 @@ fn update_task(
                 input,
                 action,
                 assignee || assigner || reviewer,
+                matches!(role(doc, actor), Some("owner" | "admin")),
                 at,
             )?
         }
@@ -700,13 +779,13 @@ fn update_task(
             }
             "更新任务上下文权限"
         }
-        "classify-task" if (assignee || assigner) && stage != "done" => {
+        "classify-task" if assignee || assigner => {
             let (group, kind) = classification(doc, input)?;
             task["group"] = json!(group);
             task["type"] = json!(kind);
             "调整任务分类"
         }
-        _ => return Err("当前阶段或成员角色不允许此操作".into()),
+        _ => return Err(TASK_ACTION_DENIED.into()),
     };
     event(&mut task, actor, activity, at);
     doc["tasks"][index] = task;
@@ -782,12 +861,66 @@ fn attach_delivery_grants(
     Ok(())
 }
 
+pub(super) fn chat_topic<'a>(doc: &'a Value, message_id: &str) -> Option<&'a Value> {
+    values(doc, "tasks")
+        .iter()
+        .flat_map(|task| values(task, "threads"))
+        .find(|thread| thread["chatMessageId"] == message_id)
+}
+
+fn topic_manager(thread: &Value, actor: &str, admin: bool) -> bool {
+    admin || thread["messages"][0]["author"] == actor
+}
+
+pub(super) fn topic_status(thread: &Value) -> &'static str {
+    if thread["resolved"] == true || thread["status"] == "closed" {
+        "closed"
+    } else if thread["status"] == "paused" {
+        "paused"
+    } else {
+        "active"
+    }
+}
+
+fn set_topic_status(
+    task: &mut Value,
+    actor: &str,
+    input: &Value,
+    admin: bool,
+) -> Result<&'static str, String> {
+    let id = field(input, "threadId")?;
+    let status = field(input, "status")?;
+    let thread = array(task, "threads")
+        .iter_mut()
+        .find(|thread| thread["id"] == id && thread["chatMessageId"].is_string())
+        .ok_or("群聊讨论不存在")?;
+    if !topic_manager(thread, actor, admin) {
+        return Err("仅话题发起人或团队管理员可以管理讨论状态".into());
+    }
+    if topic_status(thread) == "closed" {
+        return Err("讨论已结束".into());
+    }
+    let activity = match status {
+        "active" => "恢复讨论",
+        "paused" => "暂停讨论",
+        "closed" => "结束讨论",
+        _ => return Err("讨论状态无效".into()),
+    };
+    if topic_status(thread) == status {
+        return Err("讨论已处于该状态".into());
+    }
+    thread["status"] = json!(status);
+    thread["resolved"] = json!(status == "closed");
+    Ok(activity)
+}
+
 fn discuss(
     task: &mut Value,
     actor: &str,
     input: &Value,
     action: &str,
-    can_resolve: bool,
+    can_manage: bool,
+    team_admin: bool,
     at: u64,
 ) -> Result<&'static str, String> {
     let group_chat = action == "discuss-in-chat";
@@ -806,10 +939,14 @@ fn discuss(
         }
         let title = text(&input["title"], 200, "讨论主题", true)?;
         let blocking = input["blocking"].as_bool().ok_or("阻塞标记无效")?;
+        if blocking && !can_manage {
+            return Err("仅任务分派人、执行人或验收人可以设置阻塞讨论".into());
+        }
         let mut thread = json!({"id":id(),"title":title,"anchor":anchor,"blocking":blocking,
             "resolved":false,"messages":[message(actor,content,at)]});
         if group_chat {
             thread["chatMessageId"] = json!(field(input, "commandId")?);
+            thread["status"] = json!("active");
         }
         threads.push(thread);
         return Ok("发起讨论");
@@ -819,12 +956,24 @@ fn discuss(
         .find(|t| t["id"] == input["threadId"] && t["resolved"] == false)
         .ok_or("讨论已解决或不存在")?;
     if action == "resolve" {
-        if !can_resolve && thread["messages"][0]["author"] != actor {
+        let group_chat = thread["chatMessageId"].is_string();
+        let can_resolve = if group_chat {
+            topic_manager(thread, actor, team_admin)
+        } else {
+            can_manage || (thread["blocking"] != true && thread["messages"][0]["author"] == actor)
+        };
+        if !can_resolve {
             return Err("没有确认讨论权限".into());
         }
         thread["resolved"] = json!(true);
+        if group_chat {
+            thread["status"] = json!("closed");
+        }
         thread["conclusion"] = json!(content);
         return Ok("确认讨论结论");
+    }
+    if topic_status(thread) == "paused" {
+        return Err("讨论已暂停".into());
     }
     let messages = array(thread, "messages");
     if messages.len() >= 200 {

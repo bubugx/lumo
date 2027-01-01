@@ -22,7 +22,12 @@ import {
   sessionMentionName,
   sessionMentionSource,
 } from "../lib/session-mentions";
-import { callableRoles, MANUAL_ROLE_MENTION_PREFIX } from "../lib/role-mode";
+import {
+  inspectRoleAssignment,
+  MANUAL_ROLE_MENTION_PREFIX,
+  mentionedRoleId,
+  boundRoleId,
+} from "../lib/role-mode";
 import { ComposerSurface, ComposerSendButton } from "./ComposerSurface";
 import {
   listWorkflows,
@@ -36,11 +41,18 @@ import { ComposerAttachments, useComposerAttachments } from "./ComposerAttachmen
 import { ConversationComposerToolbar } from "./ConversationComposerToolbar";
 import { DevicePicker, useConversationDevices } from "./DevicePicker";
 import { agentSelection, lastAgentSelection, rememberAgentSelection } from "../lib/agent-selection";
-import { defaultLaunchSelection, inspectLaunchSelection } from "../lib/launch-selection";
+import {
+  canStartLaunch,
+  defaultLaunchSelection,
+  inspectLaunchSelection,
+} from "../lib/launch-selection";
+import { takeOpeningRoleReference } from "../lib/role-record-actions";
+import { mentionShortcode } from "../lib/message-mentions";
+import { readMentionShortcode } from "@lumo/protocol/message-text";
 import { DesignReferences } from "./DesignReferences";
 import { lazyView } from "./lazy-view";
 import { Button as UiButton } from "@lumo/ui";
-import { X } from "lucide-react";
+import { UserRound, X } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -60,8 +72,11 @@ import type { Attachment, Role } from "../lib/types";
 import { useConversationScroll } from "../lib/use-conversation-scroll";
 import { useConversationTaskReview } from "../lib/conversation-task-review";
 import { useComposerDraft } from "../lib/composer-draft";
+import { sessionModeBlockReason } from "../lib/sessions";
 import { ChangesSummary } from "./ActivityFloat";
-import { ComposerContexts, RoleDirectory, type ContextKind } from "./ComposerControls";
+import { Avatar } from "./Avatar";
+import { ComposerContexts, type ContextKind } from "./ComposerControls";
+import { ConversationExecutionMode, type ExecutionModeChoice } from "./ConversationExecutionMode";
 import { ExecutionForm } from "./ExecutionBar";
 import { MessageHistory } from "./MessageHistory";
 import {
@@ -130,6 +145,7 @@ function ConversationDraftEditor({
         value={text}
         onChange={(value, ids) => {
           draft.updateDraft((previous) => ({
+            ...previous,
             text: value,
             mentionIds: [
               ...new Set([
@@ -233,7 +249,9 @@ export const Conversation = memo(function Conversation({
   useEffect(() => {
     if (!hidden && projectConcierge && session?.id) return watchLumoWork(session.id);
   }, [hidden, projectConcierge, session?.id]);
-  const workspaceId = session?.workspaceId || (sessionId ? "" : s.activeWorkspace);
+  const workspaceId = session?.workspaceId ?? (sessionId ? "" : s.activeWorkspace);
+  const assignedRoleId = useHub((state) => session && boundRoleId(session, state.roleRecords));
+  const fixedRole = assignedRoleId ? s.roles.find((role) => role.id === assignedRoleId) : undefined;
   const collaborationTarget = useCollaborationNavigation((state) =>
     session ? state.targets[session.id] : undefined,
   );
@@ -282,7 +300,28 @@ export const Conversation = memo(function Conversation({
       (session.teamRun?.status === "active" ||
         (session.teamRun?.hostManaged === true && session.teamRun.status === "waiting")));
   const draftStore = useComposerDraft(workspaceId, session?.id);
-  const { getDraft, updateDraft } = draftStore;
+  const { getDraft, updateDraft, moveDraft } = draftStore;
+  const roleSelection = useSyncExternalStore(draftStore.subscribe, () => getDraft().roleSelection);
+  const legacyAssignments = useSyncExternalStore(draftStore.subscribe, () =>
+    getDraft()
+      .mentionIds.filter((id) => id.startsWith(MANUAL_ROLE_MENTION_PREFIX))
+      .join("\n"),
+  );
+  const useExecutionMode = !embedded && !session?.skydive && !session?.kind && !assignedRoleId;
+  const executionMode: ExecutionModeChoice =
+    session?.mode === "team" || (!session && roleSelection?.mode === "team")
+      ? "team"
+      : useExecutionMode && (roleSelection?.mode === "role" || legacyAssignments)
+        ? "role"
+        : "single";
+  const useRoleSelection = useExecutionMode && roleSelection?.mode === executionMode;
+  const selectedRoleIds = legacyAssignments
+    ? legacyAssignments.split("\n").map(mentionedRoleId)
+    : useRoleSelection
+      ? roleSelection.roleIds
+      : [];
+  const roleExecutor =
+    executionMode === "role" ? s.roles.find((role) => role.id === selectedRoleIds[0]) : undefined;
   const setText = useCallback(
     (value: SetStateAction<string>) => {
       updateDraft((draft) => ({
@@ -376,14 +415,24 @@ export const Conversation = memo(function Conversation({
   }, [referenceFrom]);
   const [referenceDrafts, setReferenceDrafts] = useState<Record<string, DraftReference[]>>({});
   const referenceSession = session?.id || "";
+  useEffect(() => {
+    if (!referenceSession || hidden || embedded) return;
+    const reference = takeOpeningRoleReference(referenceSession);
+    if (reference)
+      setReferenceDrafts((drafts) => ({
+        ...drafts,
+        [referenceSession]: [...(drafts[referenceSession] || []), reference],
+      }));
+  }, [referenceSession, hidden, embedded]);
   const references = [...textReferences, ...(referenceDrafts[referenceSession] || [])];
   const hasAttachments =
     attachments.length > 0 || references.some((reference) => reference.attachment);
   const addReference = useCallback((reference: DraftReference) => {
-    setReferenceDrafts((drafts) => ({
-      ...drafts,
-      [reference.sessionId]: [...(drafts[reference.sessionId] || []), reference],
-    }));
+    setReferenceDrafts((drafts) => {
+      const existing = drafts[reference.sessionId] || [];
+      if (existing.some(({ id }) => id === reference.id)) return drafts;
+      return { ...drafts, [reference.sessionId]: [...existing, reference] };
+    });
     requestAnimationFrame(() => editorRef.current?.focus());
   }, []);
   const removeReferences = (sessionId: string, ids: string[]) => {
@@ -451,13 +500,27 @@ export const Conversation = memo(function Conversation({
         lastAgentSelection(),
       )
     : undefined;
-  const agent = s.agents.find((item) => item.id === (session ? session.agentId : launch?.agentId));
+  const agent = s.agents.find(
+    (item) => item.id === (fixedRole?.agentId || (session ? session.agentId : launch?.agentId)),
+  );
   const launchChoice = session || launch;
-  const launchStatus =
-    launchChoice && !session?.messages.length && !session?.kind && session?.mode !== "team"
+  const activeRole = fixedRole || roleExecutor;
+  const launchStatus = activeRole
+    ? inspectRoleAssignment(s, activeRole)
+    : launchChoice && !session?.messages.length && !session?.kind && executionMode === "single"
       ? inspectLaunchSelection(s, launchChoice)
       : undefined;
-  const a2aSuggestions = embedded || session?.mode === "team" ? [] : a2aMentions(s.agents);
+  const roleUnavailable =
+    (assignedRoleId || executionMode === "role") &&
+    (!activeRole
+      ? translate(
+          "该角色已移除，仍可查看会话记录。",
+          "This role was removed. The chat history is still available.",
+        )
+      : launchStatus && !canStartLaunch(launchStatus)
+        ? launchStatus.reason
+        : undefined);
+  const a2aSuggestions = embedded || executionMode !== "single" ? [] : a2aMentions(s.agents);
   const project = s.workspaces.find((w) => w.id === workspaceId);
   const resourceSuggestions = useMemo(
     () =>
@@ -469,8 +532,19 @@ export const Conversation = memo(function Conversation({
     [s.resources, s.workspaces, workspaceId, session?.directory, s.libraryRoot],
   );
   const memberSuggestions = useMemo(
-    () => callableRoles(s.roles, s.detections),
-    [s.roles, s.detections],
+    () =>
+      session?.skydive || assignedRoleId
+        ? []
+        : s.roles.filter((role) => canStartLaunch(inspectRoleAssignment(s, role))),
+    [
+      assignedRoleId,
+      session?.skydive,
+      s.roles,
+      s.agents,
+      s.detections,
+      s.profiles,
+      s.providerInstances,
+    ],
   );
   const searchDirectory = project && desktop ? session?.directory || project.path : undefined;
   const mentionSources = useMemo(
@@ -520,14 +594,39 @@ export const Conversation = memo(function Conversation({
   }, [agent?.id, project?.id, session?.directory]);
   useEffect(() => {
     const compose = (e: Event) => {
-      const draft = (e as CustomEvent<string | import("../lib/plugin-composer").PluginDraft>)
-        .detail;
+      const draft = (
+        e as CustomEvent<
+          string | (import("../lib/plugin-composer").PluginDraft & { roleReplyId?: string })
+        >
+      ).detail;
       if (typeof draft === "string") {
         if (embedded) return;
         setText(draft);
         return;
       }
       if (!draft || draft.sessionId !== (sessionId ?? useHub.getState().activeSession)) return;
+      if (draft.roleReplyId) {
+        if (hidden) return;
+        const { roles } = useHub.getState();
+        const role = roles.find((item) => item.id === draft.roleReplyId && !item.archivedAt);
+        if (!role) return;
+        const id = MANUAL_ROLE_MENTION_PREFIX + role.id;
+        const isRole = (value: string) =>
+          value.startsWith(MANUAL_ROLE_MENTION_PREFIX) || roles.some(({ id }) => id === value);
+        updateDraft((previous) => {
+          const text = previous.text
+            .replace(/\[@ [^\]]+\]/g, (token) => {
+              const { id } = readMentionShortcode(token);
+              return id && isRole(id) ? "" : token;
+            })
+            .trimStart();
+          return {
+            ...previous,
+            text: `${mentionShortcode(id, role.name)} ${text}`,
+            mentionIds: [id, ...previous.mentionIds.filter((value) => !isRole(value))],
+          };
+        });
+      }
       if (draft.mode === "replace" || draft.text) {
         setText((previous) =>
           draft.mode === "append" && previous.trim() ? `${previous}\n\n${draft.text}` : draft.text,
@@ -568,7 +667,16 @@ export const Conversation = memo(function Conversation({
       window.removeEventListener("lumo:compose", compose);
       window.removeEventListener("lumo:design-reference-ready", ready);
     };
-  }, [addReference, setText, setMentionIds, setAttachments, sessionId, embedded]);
+  }, [
+    addReference,
+    setText,
+    setMentionIds,
+    setAttachments,
+    updateDraft,
+    sessionId,
+    embedded,
+    hidden,
+  ]);
   const patch = (data: Partial<NonNullable<typeof session>>) => {
     if (
       busy &&
@@ -589,12 +697,12 @@ export const Conversation = memo(function Conversation({
     if (!t) {
       if (sessionId) return;
       const projectId = workspaceId;
-      t = s.newSession(data.mode || "single") || undefined;
+      t =
+        s.newSession(data.mode || (executionMode === "team" ? "team" : "single"), projectId) ||
+        undefined;
       if (t) {
         moveDraftAttachments(`chat:${t.id}`);
-        patchSession(t.id, (x) => ({ ...x, workspaceId: projectId }));
-        s.update({ activeWorkspace: projectId });
-        t = useHub.getState().sessions.find((x) => x.id === t!.id);
+        moveDraft(t.id);
       }
     }
     if (t)
@@ -609,12 +717,37 @@ export const Conversation = memo(function Conversation({
         return next;
       });
   };
+  const changeMode = (mode: ExecutionModeChoice, roles: Role[]) => {
+    if (busy || canSteer || submitting || sessionModeBlockReason(session)) return false;
+    const sessionMode = mode === "team" ? "team" : "single";
+    try {
+      if (session) setSessionMode(session.id, sessionMode);
+      updateDraft((draft) => ({
+        text: draft.text.replace(manualRoleTokens, ""),
+        mentionIds: draft.mentionIds.filter((id) => !id.startsWith(MANUAL_ROLE_MENTION_PREFIX)),
+        roleSelection: mode === "single" ? undefined : { mode, roleIds: roles.map(({ id }) => id) },
+      }));
+      return true;
+    } catch (error) {
+      s.notify(errorText(error));
+      return false;
+    }
+  };
   const submitDraft = async (override?: string, voiceSubmission = false) => {
     if (sendingDrafts.current.has(draftOwner)) return;
     const submittedAt = performance.now();
     const draft = getDraft();
     const input = override ?? draft.text;
-    const { mentionIds } = draft;
+    const pickerRoles =
+      useRoleSelection && !legacyAssignments && !collaborationTarget && !canSteer
+        ? (draft.roleSelection?.roleIds ?? [])
+        : [];
+    const mentionIds = pickerRoles.length
+      ? [
+          ...draft.mentionIds.filter((id) => !s.roles.some((role) => role.id === id)),
+          ...pickerRoles.map((id) => MANUAL_ROLE_MENTION_PREFIX + id),
+        ]
+      : draft.mentionIds;
     if (
       (!hasTaskText(input) && !hasAttachments && !references.length) ||
       importing ||
@@ -638,7 +771,7 @@ export const Conversation = memo(function Conversation({
       }
       setText("");
       setMentionIds([]);
-      s.newSession(session?.mode);
+      s.newSession(executionMode === "team" ? "team" : "single");
       return;
     }
     if (command === "/status") {
@@ -648,7 +781,23 @@ export const Conversation = memo(function Conversation({
       setText("");
       return;
     }
-    if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE)) {
+    const namedRoles = new Set(mentionIds.map(mentionedRoleId));
+    const selectedRole = s.roles.find(
+      (role) => namedRoles.has(role.id) || role.id === assignedRoleId,
+    );
+    if (roleUnavailable) {
+      if (voiceSubmission) throw Error(roleUnavailable);
+      return;
+    }
+    if (
+      !agent &&
+      executionMode !== "team" &&
+      !a2aAgentId(mentionIds) &&
+      !mentionIds.includes(WORKFLOW_CAPTURE) &&
+      !selectedRole
+    ) {
+      if (voiceSubmission)
+        throw Error(translate("{0}。文字已保留。", "{0} Your text was kept.", noAgentMessage));
       s.notify(noAgentMessage);
       return;
     }
@@ -705,15 +854,35 @@ export const Conversation = memo(function Conversation({
             "The linked session is unavailable. Reload the task.",
           ),
         );
-      const target = session || s.newSession("single", workspaceId);
+      const target =
+        session ||
+        s.newSession(executionMode === "team" ? "team" : "single", workspaceId, {
+          selection: agent ? undefined : selectedRole,
+        });
       if (!target) return;
+      const clearSubmittedDraft = () =>
+        updateDraft((current) => {
+          const consumedTeamSelection =
+            current.roleSelection === draft.roleSelection &&
+            current.roleSelection?.mode === "team" &&
+            !canSteer;
+          const roleSelection = consumedTeamSelection ? undefined : current.roleSelection;
+          if (current === draft) return { text: "", mentionIds: [], roleSelection };
+          return consumedTeamSelection ? { ...current, roleSelection } : current;
+        }, target.id);
       const targetDraft = `chat:${target.id}`;
       if (!session) {
         receivingDraft = targetDraft;
         sendingDrafts.current.add(targetDraft);
         moveDraftAttachments(targetDraft);
+        moveDraft(target.id);
       }
-      if (agent && !mentionIds.includes(WORKFLOW_CAPTURE) && target.agentId !== agent.id)
+      if (
+        agent &&
+        !assignedRoleId &&
+        !mentionIds.includes(WORKFLOW_CAPTURE) &&
+        target.agentId !== agent.id
+      )
         patchSession(target.id, (current) => ({ ...current, agentId: agent.id, profileId: "" }));
       const sentAttachmentIds = new Set(attachments.map((attachment) => attachment.id));
       const selectedTarget = collaborationTarget
@@ -741,7 +910,7 @@ export const Conversation = memo(function Conversation({
           text: input,
           clientMessageId: supplementReceipt.current.id,
         });
-        updateDraft((current) => (current === draft ? { text: "", mentionIds: [] } : current));
+        clearSubmittedDraft();
         clearCollaborationTarget(target.id);
         supplementReceipt.current = undefined;
         return true;
@@ -784,7 +953,7 @@ export const Conversation = memo(function Conversation({
           }),
         });
         await useHub.getState().save();
-        updateDraft((value) => (value === draft ? { text: "", mentionIds: [] } : value));
+        clearSubmittedDraft();
         setAttachments(
           (value) => value.filter((attachment) => !sentAttachmentIds.has(attachment.id)),
           targetDraft,
@@ -846,9 +1015,7 @@ export const Conversation = memo(function Conversation({
                   });
               }
               if (collaborationTarget) clearCollaborationTarget(target.id);
-              updateDraft((current) =>
-                current === draft ? { text: "", mentionIds: [] } : current,
-              );
+              clearSubmittedDraft();
               if (sentAttachmentIds.size)
                 setAttachments(
                   (current) =>
@@ -885,9 +1052,6 @@ export const Conversation = memo(function Conversation({
             "Your input is still being processed. Try again shortly.",
           ),
         );
-      const { mentionIds } = getDraft();
-      if (!agent && !a2aAgentId(mentionIds) && !mentionIds.includes(WORKFLOW_CAPTURE))
-        throw new Error(translate("{0}。文字已保留。", "{0} Your text was kept.", noAgentMessage));
       if (/^\/(?:new|status|goal|loop)(?:\s|$)/.test(value.trim()))
         throw new Error(
           translate(
@@ -944,7 +1108,7 @@ export const Conversation = memo(function Conversation({
         ) : (
           <ConversationWelcome
             lumo={session?.kind === "lumo"}
-            mode={session?.mode}
+            mode={executionMode === "team" ? "team" : "single"}
             onChoose={(prompt) => {
               setText((draft) => (draft.trim() ? `${draft}\n\n${prompt}` : prompt));
               requestAnimationFrame(() => editorRef.current?.focus());
@@ -961,14 +1125,20 @@ export const Conversation = memo(function Conversation({
         wrapRef={composerRef}
       >
         <ChangesSummary sessionId={session?.id} />
-        {launchStatus?.state === "login" && (
+        {roleUnavailable ? (
           <p className="form-hint" role="status">
-            {launchStatus.reason}
-            {translate(
-              " 请先登录，或手动选择其他账号或模型配置。",
-              " Sign in first, or choose a different account or model configuration.",
-            )}
+            {roleUnavailable}
           </p>
+        ) : (
+          launchStatus?.state === "login" && (
+            <p className="form-hint" role="status">
+              {launchStatus.reason}
+              {translate(
+                " 请先登录，或手动选择其他账号或模型配置。",
+                " Sign in first, or choose a different account or model configuration.",
+              )}
+            </p>
+          )
         )}
         <TaskTray session={session} embedded={embedded} />
         <TeamProgress session={session} />
@@ -1023,22 +1193,62 @@ export const Conversation = memo(function Conversation({
             <>
               {(session?.kind !== "lumo" || project) && (
                 <div className="context-bar">
-                  {session?.kind !== "lumo" && (
-                    <ConversationModePicker
-                      mode={session?.mode}
-                      disabled={busy}
-                      onChange={(mode) => {
-                        if (!session) {
-                          patch({ mode });
-                          return;
-                        }
-                        try {
-                          setSessionMode(session.id, mode);
-                        } catch (error) {
-                          s.notify(errorText(error));
-                        }
-                      }}
+                  {assignedRoleId ? (
+                    <span className="fixed-role-label" role="status">
+                      {fixedRole ? (
+                        <Avatar avatar={fixedRole.avatar} name={fixedRole.name} size={16} />
+                      ) : (
+                        <UserRound size={14} aria-hidden="true" />
+                      )}
+                      <span title={fixedRole?.name}>
+                        {fixedRole?.name || translate("角色已移除", "Role removed")}
+                      </span>
+                    </span>
+                  ) : useExecutionMode ? (
+                    <ConversationExecutionMode
+                      key={draftOwner}
+                      mode={executionMode}
+                      roleIds={selectedRoleIds}
+                      roles={s.roles}
+                      session={session}
+                      workspaceId={workspaceId}
+                      projectName={project?.name}
+                      locked={busy || canSteer || submitting || !!sessionModeBlockReason(session)}
+                      onChoose={changeMode}
+                      onEdit={(role) =>
+                        setEditing(
+                          role || {
+                            id: uid(),
+                            name: "",
+                            agentId:
+                              installed.find((item) => item.id === agent?.id)?.id ||
+                              installed[0]?.id ||
+                              "",
+                            profileId: "",
+                            identity: "",
+                            color: "#7b7b7b",
+                          },
+                        )
+                      }
                     />
+                  ) : (
+                    session?.kind !== "lumo" && (
+                      <ConversationModePicker
+                        mode={session?.mode}
+                        disabled={busy}
+                        onChange={(mode) => {
+                          if (!session) {
+                            patch({ mode });
+                            return;
+                          }
+                          try {
+                            setSessionMode(session.id, mode);
+                          } catch (error) {
+                            s.notify(errorText(error));
+                          }
+                        }}
+                      />
+                    )
                   )}
 
                   {session?.kind === "lumo" ? null : project ? (
@@ -1049,15 +1259,17 @@ export const Conversation = memo(function Conversation({
                       onChange={() =>
                         void s.addWorkspace(project.filePath ? "file" : "directory", true)
                       }
-                      disabled={busy || embedded}
+                      disabled={busy || embedded || !!assignedRoleId}
                     />
                   ) : (
                     <UiButton
                       className="project-button"
-                      disabled={busy || embedded}
+                      disabled={busy || embedded || !!assignedRoleId}
                       onClick={() => void s.addWorkspace("file", true)}
                     >
-                      {translate("选择或创建项目", "Select or create a project")}
+                      {assignedRoleId
+                        ? translate("会话独立目录", "Conversation directory")
+                        : translate("选择或创建项目", "Select or create a project")}
                     </UiButton>
                   )}
                   {project && projectRoots(project).length > 0 && (
@@ -1073,7 +1285,7 @@ export const Conversation = memo(function Conversation({
                       busy={busy}
                     />
                   )}
-                  {project && (
+                  {project && !assignedRoleId && (
                     <ToolIconButton
                       className="icon-button"
                       disabled={busy || embedded}
@@ -1129,67 +1341,72 @@ export const Conversation = memo(function Conversation({
                   onRemoveDesignReference={(id) =>
                     setMentionIds((ids) => ids.filter((value) => value !== id))
                   }
-                  resources={[
-                    lumoMention,
-                    ...a2aSuggestions.map((item) =>
-                      session?.kind === "lumo"
-                        ? {
-                            ...item,
-                            description: translate(
-                              "由 Lumo 管家派发",
-                              "Conversation by Lumo Assistant",
-                            ),
-                          }
-                        : item,
-                    ),
-                    ...(desktop && session && workflowAssistantEnabled(s)
-                      ? [
+                  resources={
+                    assignedRoleId
+                      ? resourceSuggestions
+                      : [
+                          lumoMention,
+                          ...a2aSuggestions.map((item) =>
+                            session?.kind === "lumo"
+                              ? {
+                                  ...item,
+                                  description: translate(
+                                    "由 Lumo 管家派发",
+                                    "Conversation by Lumo Assistant",
+                                  ),
+                                }
+                              : item,
+                          ),
+                          ...(desktop && session && workflowAssistantEnabled(s)
+                            ? [
+                                {
+                                  id: WORKFLOW_CAPTURE,
+                                  name: translate("需求整理", "Requirement Organization"),
+                                  kind: "workflow",
+                                  description: translate(
+                                    "把当前会话中已完成的任务整理成可复用的工作流",
+                                    "Organize completed tasks into reusable workflows in the current session",
+                                  ),
+                                },
+                              ]
+                            : []),
+                          ...(workflowsEnabled
+                            ? workflows.map((workflow) => ({
+                                id: WORKFLOW_MENTION + workflow.id,
+                                name: workflow.name,
+                                kind: "workflow",
+                                description:
+                                  workflow.description ||
+                                  translate("按已配置的步骤执行", "Execute on configured steps"),
+                              }))
+                            : []),
                           {
-                            id: WORKFLOW_CAPTURE,
-                            name: translate("需求整理", "Requirement Organization"),
-                            kind: "workflow",
+                            id: "team:auto",
+                            name: "team",
+                            kind: "team",
                             description: translate(
-                              "把当前会话中已完成的任务整理成可复用的工作流",
-                              "Organize completed tasks into reusable workflows in the current session",
+                              "启动团队协作，自动分配已有角色",
+                              "Start team collaboration and automatically assign existing roles",
                             ),
                           },
+                          ...computers
+                            .filter((t) => !session?.deviceTask && t.online && t.supported)
+                            .map((t) => ({
+                              id: "device:" + t.deviceId,
+                              name: t.deviceName,
+                              kind: "device",
+                              description:
+                                translate("派发到电脑 · ", "Send it to the computer. ") +
+                                (t.state?.snapshot.workspaces.find((w) => w.id === t.workspaceId)
+                                  ?.name ||
+                                  translate(
+                                    "请先配置执行项目",
+                                    "Conversation please configure execution project first",
+                                  )),
+                            })),
+                          ...resourceSuggestions,
                         ]
-                      : []),
-                    ...(workflowsEnabled
-                      ? workflows.map((workflow) => ({
-                          id: WORKFLOW_MENTION + workflow.id,
-                          name: workflow.name,
-                          kind: "workflow",
-                          description:
-                            workflow.description ||
-                            translate("按已配置的步骤执行", "Execute on configured steps"),
-                        }))
-                      : []),
-                    {
-                      id: "team:auto",
-                      name: "team",
-                      kind: "team",
-                      description: translate(
-                        "启动团队协作，自动分配已有角色",
-                        "Start team collaboration and automatically assign existing roles",
-                      ),
-                    },
-                    ...computers
-                      .filter((t) => !session?.deviceTask && t.online && t.supported)
-                      .map((t) => ({
-                        id: "device:" + t.deviceId,
-                        name: t.deviceName,
-                        kind: "device",
-                        description:
-                          translate("派发到电脑 · ", "Send it to the computer. ") +
-                          (t.state?.snapshot.workspaces.find((w) => w.id === t.workspaceId)?.name ||
-                            translate(
-                              "请先配置执行项目",
-                              "Conversation please configure execution project first",
-                            )),
-                      })),
-                    ...resourceSuggestions,
-                  ]}
+                  }
                   mentionSources={mentionSources}
                   onAdd={(kind) => (kind === "file" ? void pickFiles() : setContextKind(kind))}
                   commands={[
@@ -1202,26 +1419,31 @@ export const Conversation = memo(function Conversation({
                   onSubmit={submit}
                   onFiles={addAttachments}
                   placeholder={
-                    session?.kind === "lumo"
-                      ? translate("告诉 Lumo 你的目标…", "Your goal is being told to Lumo.")
-                      : session?.mode === "team"
-                        ? canSteer
-                          ? translate(
-                              "补充要求，团队会自动调整下一步…",
-                              "Add requirements to adjust the next step automatically.",
-                            )
+                    activeRole
+                      ? translate("交给 {0}…", "Ask {0}…", activeRole.name)
+                      : session?.kind === "lumo"
+                        ? translate("告诉 Lumo 你的目标…", "Your goal is being told to Lumo.")
+                        : executionMode === "team"
+                          ? canSteer
+                            ? translate(
+                                "补充要求，团队会自动调整下一步…",
+                                "Add requirements to adjust the next step automatically.",
+                              )
+                            : translate(
+                                "描述任务，Agent 会自动分工协作…",
+                                "Description of task, Agent automatically divides collaboration...",
+                              )
                           : translate(
-                              "描述任务，Agent 会自动分工协作…",
-                              "Description of task, Agent automatically divides collaboration...",
+                              "随心输入，开始一个任务…",
+                              "Start a task by freely inputting your requirements.",
                             )
-                        : translate(
-                            "随心输入，开始一个任务…",
-                            "Start a task by freely inputting your requirements.",
-                          )
                   }
                 />
                 <ConversationComposerToolbar
                   session={session}
+                  showAgentSettings={
+                    !assignedRoleId && (!useExecutionMode || executionMode === "single")
+                  }
                   agent={agent}
                   installed={installed}
                   discovery={s.discovery}
@@ -1239,48 +1461,17 @@ export const Conversation = memo(function Conversation({
                     if (session) rememberAgentSelection(session);
                   }}
                   device={
-                    session && <DevicePicker session={session} patch={patch} disabled={busy} />
-                  }
-                  team={
-                    session?.mode === "team" ? (
-                      <RoleDirectory
-                        key={session.id}
-                        session={session}
-                        draft={draftStore}
-                        disabled={busy || canSteer || submitting}
-                        onAssign={(roles) => {
-                          for (const role of roles) {
-                            editorRef.current?.insertMention(
-                              MANUAL_ROLE_MENTION_PREFIX + role.id,
-                              role.name,
-                              "end",
-                            );
-                          }
-                        }}
-                        onEdit={(r) =>
-                          setEditing(
-                            r || {
-                              id: uid(),
-                              name: "",
-                              agentId:
-                                installed.find((item) => item.id === agent?.id)?.id ||
-                                installed[0]?.id ||
-                                "",
-                              profileId: "",
-                              identity: "",
-                              color: "#7b7b7b",
-                            },
-                          )
-                        }
-                      />
-                    ) : undefined
+                    session &&
+                    !assignedRoleId && (
+                      <DevicePicker session={session} patch={patch} disabled={busy} />
+                    )
                   }
                 >
                   <VoiceButton composerId={dictation.id} disabled={!canDictate} />
                   <ConversationDraftAction
                     draft={draftStore}
                     hasOtherInput={hasAttachments || references.length > 0}
-                    blocked={importing || pendingDesignReferences.length > 0}
+                    blocked={!!roleUnavailable || importing || pendingDesignReferences.length > 0}
                     submitting={submitting}
                     busy={busy}
                     canSteer={canSteer}

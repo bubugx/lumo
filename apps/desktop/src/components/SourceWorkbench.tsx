@@ -1,8 +1,9 @@
 import { t as translate } from "../lib/i18n";
 import { useConversationSource } from "../lib/conversation-source";
-import { ErrorState, Empty } from "@lumo/ui";
-import { useCallback, useEffect, useState } from "react";
+import { Button, ErrorState, Empty } from "@lumo/ui";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Files } from "lucide-react";
+import { teamChatImageTypes } from "@lumo/protocol/team-chat";
 import { useHub } from "../lib/store";
 import { call, desktop, errorText } from "../lib/bridge";
 import type { SourceFile } from "../lib/execution-overview";
@@ -21,19 +22,30 @@ export function SourcePreview({
   sessionId,
   selected,
   visible,
+  attachment,
 }: {
   sessionId?: string;
-  selected?: SourceFile;
+  selected?: Pick<SourceFile, "id" | "name" | "size" | "mime" | "preview">;
   visible: boolean;
+  attachment?: { readAsset: () => Promise<{ data: string }>; actions: ReactNode };
 }) {
   const source = useConversationSource();
   const [text, setText] = useState(""),
     [error, setError] = useState(""),
-    [loading, setLoading] = useState(false);
+    [loading, setLoading] = useState(false),
+    [attempt, setAttempt] = useState(0);
   const [dark, setDark] = useState(document.documentElement.dataset.theme === "dark");
-  const kind = previewKind(selected?.name || "");
+  const name = selected?.name || "";
+  const mime = selected?.mime || "";
+  let path = name;
+  if (attachment && mime === "application/pdf" && previewKind(name) !== "pdf") path = name + ".pdf";
+  if (attachment && teamChatImageTypes.includes(mime) && previewKind(name) !== "image")
+    path = name + "." + mime.slice("image/".length);
+  const kind = previewKind(path);
+  // Attached HTML and Markdown use the read-only source view.
+  const code = kind === "code" || (!!attachment && ["markdown", "html"].includes(kind));
   const attachmentId = selected?.id;
-  const readAsset = useCallback(async () => {
+  const readChatAsset = useCallback(async () => {
     if (!attachmentId || !sessionId) throw Error(translate("来源不存在", "Source does not exist"));
     if (!source) await useHub.getState().save();
     return (source?.call || call)<{ data: string }>("read_chat_attachment", {
@@ -41,12 +53,13 @@ export function SourcePreview({
       attachmentId,
     });
   }, [attachmentId, sessionId, source?.call]);
+  const readAsset = attachment?.readAsset ?? readChatAsset;
   const openImage = useCallback(async () => {
     if (!attachmentId || !sessionId) throw Error(translate("来源不存在", "Source does not exist"));
     return openChatImagePreview(sessionId, attachmentId);
   }, [attachmentId, sessionId]);
   const fileReference =
-    selected && sessionId
+    !attachment && selected && sessionId
       ? { cwd: "", path: selected.name, sessionId, attachmentId: selected.id, readAsset }
       : undefined;
   useEffect(() => {
@@ -75,7 +88,7 @@ export function SourcePreview({
     return () => {
       alive = false;
     };
-  }, [readAsset, kind]);
+  }, [readAsset, kind, attempt]);
   return (
     <div className="source-workbench source-preview">
       <section className="source-viewer" aria-label={translate("来源预览", "Source preview")}>
@@ -89,20 +102,31 @@ export function SourcePreview({
                 </small>
               </div>
               <div className="source-viewer-actions">
-                {!source && <RevealFileButton sessionId={sessionId} attachmentId={selected.id} />}
-                <FileReferenceButton target={fileReference} disabled={loading} />
+                {attachment ? (
+                  attachment.actions
+                ) : (
+                  <>
+                    {!source && (
+                      <RevealFileButton sessionId={sessionId} attachmentId={selected.id} />
+                    )}
+                    <FileReferenceButton target={fileReference} disabled={loading} />
+                  </>
+                )}
               </div>
             </header>
             {error ? (
-              <ErrorState
-                error={error}
-                title={translate("无法读取来源", "Could not read source")}
-              />
+              <ErrorState error={error} title={translate("无法读取来源", "Could not read source")}>
+                {attachment && (
+                  <Button className="secondary" onClick={() => setAttempt((value) => value + 1)}>
+                    {translate("重试", "Retry")}
+                  </Button>
+                )}
+              </ErrorState>
             ) : loading ? (
               <p className="tool-empty" role="status">
                 {translate("正在读取来源…", "Is reading the source…")}
               </p>
-            ) : kind === "code" ? (
+            ) : code ? (
               <WorkspaceCode
                 path={selected.name}
                 value={text}
@@ -114,11 +138,11 @@ export function SourcePreview({
                 <FileReferenceMenu target={fileReference} key={selected.id}>
                   <ArtifactPreview
                     cwd=""
-                    path={selected.name}
+                    path={path}
                     content={text}
                     readAsset={readAsset}
                     openImage={
-                      !source && desktop && kind === "image" && !/\.svg$/i.test(selected.name)
+                      !attachment && !source && desktop && kind === "image" && !/\.svg$/i.test(path)
                         ? openImage
                         : undefined
                     }

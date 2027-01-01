@@ -61,6 +61,22 @@ struct Target<'a> {
     item: Option<Item>,
 }
 
+fn original_role<'a>(snapshot: &'a Value, session: &'a Value, item: Option<&'a Item>) -> Result<Option<&'a str>, String> {
+    use crate::host_preparation::role_dispatch;
+    let role = item.and_then(|item| item.management.role.as_ref()).and_then(|choice| choice.id.as_deref())
+        .or_else(|| role_dispatch::bound_role(snapshot, session))
+        .or_else(|| snapshot["roleRecords"]["conversations"].as_array().into_iter().flatten().rev()
+            .find(|link| link["sessionId"] == session["id"] && link["workspaceId"] == session["workspaceId"])
+            .and_then(|link| link["roleId"].as_str()))
+        .or_else(|| session["messages"].as_array().into_iter().flatten().rev()
+            .find(|message| message["role"] == "assistant" && message["segmentClosed"] != true)
+            .and_then(|message| message["roleId"].as_str()));
+    if role.is_some_and(|id| !role_dispatch::allowed_in_concierge(snapshot, id)) {
+        return Err("该角色不在管家可调用范围，请核对管家设置".into());
+    }
+    Ok(role)
+}
+
 fn target<'a>(
     db: &rusqlite::Connection,
     snapshot: &'a Value,
@@ -156,6 +172,7 @@ pub(super) fn confirmation(
         "title": item.as_ref().map(|item| item.draft.title.as_str()).or(session["name"].as_str()),
         "workspaceId": session["workspaceId"],
         "agentId": session["agentId"],
+        "roleId": original_role(snapshot, session, item.as_ref())?,
     }))
 }
 
@@ -213,9 +230,11 @@ pub(super) fn enqueue(
         confirm,
         item,
     } = target(&tx, &snapshot, parent, args)?;
+    let role = original_role(&snapshot, session, item.as_ref())?;
     if authorized["sessionId"] != session["id"]
         || authorized["agentId"] != session["agentId"]
         || authorized["workspaceId"] != session["workspaceId"]
+        || authorized["roleId"].as_str() != role
         || confirm && authorized["confirm"] != true
     {
         return Err("原工作已更新，请重新核对后继续".into());
@@ -243,9 +262,17 @@ pub(super) fn enqueue(
     let run_id = format!("lumo-followup-{stamp}");
     let message_id = format!("lumo-followup-message-{stamp}");
     let time = host_store::now();
-    let message = json!({"id":message_id,"name":"Lumo","role":"user","time":time,
+    let mut message = json!({"id":message_id,"name":"Lumo","role":"user","time":time,
         "blocks":[{"type":"text","id":format!("lumo-followup-text-{stamp}"),"text":instruction}]});
     let mut logical = session.clone();
+    if let Some(role) = role {
+        message["mentionIds"] = json!([role]);
+        message["directRoleIds"] = json!([role]);
+        if let Some(item) = &item {
+            logical["inboxId"] = json!(item.id);
+            logical["roleIds"] = json!([role]);
+        }
+    }
     logical["permissionMode"] = json!(permission(parent_session, session));
     let history = logical["messages"]
         .as_array_mut()
@@ -263,6 +290,11 @@ pub(super) fn enqueue(
         retry: false,
         queued: true,
     })?;
+    let role_receipt = role.map(|role| json!({
+        "id":role,
+        "name":plan.assistant["name"],
+        "version":plan.assistant["roleExecution"]["configurationVersion"]
+    }));
     let (_, events) = host_queue::mutate_on(
         &tx,
         &format!("lumo-followup-command-{stamp}"),
@@ -311,6 +343,7 @@ pub(super) fn enqueue(
             &goal,
             &run_id,
             instruction,
+            role_receipt.as_ref(),
         )?;
     }
     tx.commit().map_err(error)?;

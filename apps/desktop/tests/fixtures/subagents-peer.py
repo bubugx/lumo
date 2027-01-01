@@ -47,6 +47,7 @@ def codex_index_only():
             "turn_attribution": {"parent_turn_id": "turn", "initiating_agent_path": "/root"}}},
         {"type": "response_item", "payload": {"type": "agent_message", "author": "/root",
             "recipient": agent_path, "content": [{"type": "text", "text":
+                f"Message Type: NEW_TASK\nTask name: {agent_path}\nSender: /root\nPayload:\n"
                 "核对 Codex 子线程索引和父会话的归属，检查任务与结果能否从历史记录恢复。"}]}},
         {"type": "response_item", "payload": {"type": "function_call", "name": "read_session_index"}},
         {"type": "response_item", "payload": {"type": "message", "role": "assistant",
@@ -65,7 +66,7 @@ def codex_index_only():
         db.execute("INSERT OR REPLACE INTO thread_spawn_edges VALUES (?, ?, 'open')", (session, child))
         db.execute("INSERT OR REPLACE INTO threads VALUES (?, ?, 'Fixture', 'fixture', 'low', ?)",
                    (child, agent_path, str(path)))
-    time.sleep(4.7)
+    await_running_observation(0, 4.7)
     with path.open("a", encoding="utf8") as out:
         print(json.dumps({"type": "event_msg", "payload": {"type": "task_complete",
             "turn_id": "child-turn", "last_agent_message":
@@ -73,6 +74,20 @@ def codex_index_only():
     notify("item/completed", {"threadId": session, "turnId": "turn",
         "item": {"type": "agentMessage", "id": "index-parent", "text": "INDEX_PARENT_OK"}})
     notify("turn/completed", {"threadId": session, "turn": {"id": "turn", "status": "completed"}})
+
+
+def await_running_observation(index, fallback=0.2):
+    # Hold the first running state until the native UI observes it. WebKit can
+    # batch a short-lived turn into one render when the machine is busy.
+    marker = os.environ.get("LUMO_QA_RUNNING_MARKER")
+    if index or not marker:
+        time.sleep(fallback)
+        return
+    deadline = time.monotonic() + 15
+    while not Path(marker).exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"{protocol} running state was not observed")
+        time.sleep(0.05)
 
 
 def delegated(request):
@@ -86,7 +101,7 @@ def delegated(request):
             child = "native-child-" + str(index)
             base = {"id": tool_id, "type": "collabAgentToolCall", "tool": "spawnAgent", "senderThreadId": session, "receiverThreadIds": [child], "prompt": instruction["prompt"], "agentRole": role, "status": "completed", "agentsStates": {child: {"status": "running", "message": None}}}
             notify("item/completed", {"threadId": session, "turnId": "turn", "item": base})
-            time.sleep(0.2)
+            await_running_observation(index)
             notify("item/completed", {"threadId": session, "turnId": "turn", "item": {**base, "id": "wait-" + tool_id, "tool": "wait", "agentsStates": {child: {"status": "errored" if failed else "completed", "message": result}}}})
         elif protocol == "claude":
             send({"type": "assistant", "message": {"id": "tools-" + tool_id, "content": [{"type": "tool_use", "id": tool_id, "name": "Agent", "input": instruction}]}})
@@ -96,7 +111,7 @@ def delegated(request):
             send({"type": "assistant", "parent_tool_use_id": tool_id, "message": {
                 "id": "child-" + tool_id, "content": [{"type": "text", "text": "CLAUDE_CHILD_STEP"}]
             }})
-            time.sleep(0.2)
+            await_running_observation(index)
             send({"type": "user", "tool_use_result": {"agentId": "claude-child-" + str(index)}, "message": {"content": [{"type": "tool_result", "tool_use_id": tool_id, "is_error": failed, "content": [{"type": "text", "text": result}]}]}})
             send({"type": "system", "subtype": "task_notification", "session_id": session,
                   "task_id": task, "status": "failed" if failed else "completed", "summary": result})
@@ -105,7 +120,7 @@ def delegated(request):
             child = {"sessionUpdate": "subagent_update", "sessionId": "acp-child-" + str(index),
                      "title": instruction["description"], "toolCallId": tool_id}
             notify("session/update", {"sessionId": session, "update": {**child, "state": {"state": "running"}}})
-            time.sleep(0.2)
+            await_running_observation(index)
             notify("session/update", {"sessionId": session, "update": {"sessionUpdate": "tool_call_update", "toolCallId": tool_id, "status": "failed" if failed else "completed", "rawOutput": [{"type": "content", "content": {"type": "text", "text": result}}]}})
             notify("session/update", {"sessionId": session, "update": {
                 "sessionUpdate": "subagent_update", "sessionId": child["sessionId"],
@@ -118,7 +133,7 @@ def delegated(request):
                      "description": instruction["description"]}
             notify("session/event", {"sessionId": session, "eventId": tool_id + "-child-start",
                   "type": "session.updated", "payload": child})
-            time.sleep(0.2)
+            await_running_observation(index)
             notify("session/event", {"sessionId": session, "eventId": tool_id + "-done", "type": "tool.updated", "payload": {"toolCallId": tool_id, "kind": "failed" if failed else "completed", "result": {"content": [{"type": "text", "text": result}]}}})
             notify("session/event", {"sessionId": session, "eventId": tool_id + "-child-done",
                   "type": "session.updated", "payload": {

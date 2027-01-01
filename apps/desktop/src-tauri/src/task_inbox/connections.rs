@@ -107,7 +107,8 @@ pub(crate) fn from_session(
             .join("\n")
     } else {
         format!(
-            "在原会话中跟进：{}",
+            "{}：{}",
+            if !linked && proposal.draft.manual_dispatch { "从原会话创建独立任务" } else { "在原会话中跟进" },
             session["name"].as_str().unwrap_or("会话")
         )
     };

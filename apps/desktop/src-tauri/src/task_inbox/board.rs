@@ -309,6 +309,7 @@ pub(crate) fn deleted_receipt(item: &Item) -> Item {
     clean.resources.clear();
     clean.required_parameters.clear();
     clean.control_pending = None;
+    clean.execution_site = None;
     clean
 }
 fn replay(db: &Connection, request: &Action) -> Result<Option<Item>, String> {
@@ -338,8 +339,15 @@ fn receipt(db: &Connection, request: &Action, item: &Item) -> Result<(), String>
         ],
     )
     .map_err(error)?;
-    db.execute("UPDATE host_commands SET status='succeeded',updated_at=?2 WHERE command_id=?1 AND kind='task-inbox.control'",params![request.command_id,host_store::now() as i64]).map_err(error)?;
+    db.execute("UPDATE host_commands SET status='succeeded',updated_at=?2,result=?3 WHERE command_id=?1 AND kind='task-inbox.control'",params![request.command_id,host_store::now() as i64,control_result(request, item).to_string()]).map_err(error)?;
     Ok(())
+}
+fn control_result(request: &Action, item: &Item) -> Value {
+    if request.action == "stop" {
+        json!({"action":"stop","taskId":item.id,"runId":item.run_id})
+    } else {
+        Value::Null
+    }
 }
 fn validate_action(request: &Action) -> Result<(), String> {
     host_store::valid_id(&request.id)?;
@@ -353,7 +361,7 @@ fn validate_action(request: &Action) -> Result<(), String> {
     if ![
         "clarify", "ready", "record-review", "mark-review", "mark-done", "accept", "rework", "stop", "delete", "reorder",
         "archive", "unarchive", "release", "restore-workspace", "enable-auto", "pause-auto", "queue",
-        "request-cleanup", "cancel-cleanup", "link-session",
+        "request-cleanup", "cancel-cleanup", "link-session", "continue-session", "reassign-role",
     ]
     .contains(&request.action.as_str())
         || (request.draft.is_some() && request.action != "link-session")
@@ -636,7 +644,7 @@ pub(super) fn pause_for_control(
     }
     let mut item = current(&tx, request)?;
     let hash = host_store::fingerprint(&json!(request));
-    tx.execute("INSERT OR IGNORE INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at) VALUES(?1,?2,'task-inbox.control',?3,'accepted',?4,?4)",params![request.command_id,item.session_id.as_deref().unwrap_or(&item.id),hash,host_store::now() as i64]).map_err(error)?;
+    tx.execute("INSERT OR IGNORE INTO host_commands(command_id,session_id,kind,fingerprint,status,created_at,updated_at,result) VALUES(?1,?2,'task-inbox.control',?3,'accepted',?4,?4,?5)",params![request.command_id,item.session_id.as_deref().unwrap_or(&item.id),hash,host_store::now() as i64,control_result(request, &item).to_string()]).map_err(error)?;
     let matches:bool=tx.query_row("SELECT kind='task-inbox.control' AND fingerprint=?2 FROM host_commands WHERE command_id=?1",params![request.command_id,hash],|r|r.get(0)).map_err(error)?;
     if !matches {
         return Err("相同命令标识已用于不同操作".into());
@@ -777,12 +785,12 @@ pub async fn task_inbox_action(app: Host, request: Action) -> Result<Item, Strin
         let (file, store, save) = (app.workspace_file(), app.store(), app.save_mutex());
         let command = request.clone();
         tokio::task::spawn_blocking(move || {
-            if !["rework", "delete", "link-session"].contains(&command.action.as_str()) {
+            if !["rework", "delete", "link-session", "continue-session", "reassign-role"].contains(&command.action.as_str()) {
                 return apply_latest(&store, &command, None);
             }
             let _lock = save.blocking_lock();
-            if command.action == "rework" {
-                return dispatch::rework(&store, &file, &command);
+            if ["rework", "continue-session", "reassign-role"].contains(&command.action.as_str()) {
+                return dispatch::followup(&store, &file, &command);
             }
             let snapshot = crate::host_snapshot::load_compact(&file, &store)?;
             apply_latest(&store, &command, Some(snapshot))
@@ -802,9 +810,10 @@ pub async fn task_inbox_action(app: Host, request: Action) -> Result<Item, Strin
             return Err(failure);
         }
     };
-    let changed_task = request.action != "rework" || !item.1.is_empty();
+    let schedules = ["rework", "continue-session", "reassign-role"].contains(&request.action.as_str());
+    let changed_task = !schedules || !item.1.is_empty();
     crate::host_execution::publish(&app, item.1);
-    if let Some(session) = item.0.session_id.as_ref().filter(|_| request.action == "rework") {
+    if let Some(session) = item.0.session_id.as_ref().filter(|_| schedules) {
         crate::host_queue_runtime::start(app.clone(), session.clone());
     }
     if changed_task {

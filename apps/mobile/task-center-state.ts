@@ -1,5 +1,12 @@
 import { localize } from "./mobile-copy";
 import { taskInboxStage, type TaskInboxItem, type TaskInboxStage } from "@lumo/protocol/task-inbox";
+import type { ConnectionState } from "@lumo/protocol/remote-types";
+
+export function taskCenterSupport(state: ConnectionState): boolean | undefined {
+  if (state.status !== "connected" || state.authorization === "revoked") return;
+  if (state.snapshotReady) return state.snapshot.capabilities?.includes("task_center") === true;
+  if (state.taskCenterBootstrap) return true;
+}
 
 export type TaskFilter = "all" | TaskInboxStage | "archived";
 export const taskFilters: { id: TaskFilter; label: string }[] = [

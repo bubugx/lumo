@@ -17,7 +17,7 @@ pub(crate) fn tools() -> Vec<Value> {
         spec("team_collaboration_list","分页读取团队、成员和任务摘要。未加入任何团队时返回空列表。接收与验收状态以这里的共享阶段为准。",json!({
             "teamId":id,"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}
         }),json!([]),true),
-        spec("team_collaboration_context","根据共享任务 ID 读取同一任务树的要求、分派人、执行进展、讨论结论和最近交付。指定 full 时读取当前任务的完整记录。",json!({
+        spec("team_collaboration_context","根据共享任务 ID 读取同一任务树的要求、分派人、执行进展、讨论结论和最近交付，以及所查询任务的近期评论和回复。指定 full 时读取所查询任务的完整记录和评论。",json!({
             "taskId":id,"full":{"type":"boolean"}
         }),json!(["taskId"]),true),
         spec("team_collaboration_context_read","按需读取此任务里已由来源成员明确授权给当前成员的单条笔记或交付依据。先查询 context full 取得 contextId。没有授权时停止，任务授权不允许读取其他任务、文件路径、目录或会话。",json!({

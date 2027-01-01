@@ -299,27 +299,32 @@ fn command(
                 params![route,listener,key,team,expires as i64]).map_err(db_error)?;
             json!({"teamId":team,"expires":expires,"inviteCode":client::invite_code(&route,&key)})
         } else {
-            let mut result = domain::apply(doc, actor, input, at)?;
+            if action == "discussion-status" {
+                let task_id = domain::field(input, "taskId")?;
+                let task =
+                    &doc["tasks"][domain::task_index(doc, task_id).ok_or("团队任务不存在")?];
+                let root = task["threads"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|thread| thread["id"] == input["threadId"])
+                    .and_then(|thread| thread["chatMessageId"].as_str())
+                    .ok_or("群聊讨论不存在")?;
+                super::chat::message(db, &team, actor, root)?.ok_or("群聊讨论不可访问")?;
+            }
+            let mut result = if action == super::chat_reply::CREATE_TASKS_ACTION {
+                super::chat_reply::create_tasks(db, doc, actor, input, at)?
+            } else {
+                domain::apply(doc, actor, input, at)?
+            };
+            if matches!(action, "comment" | "reply-comment") {
+                super::comment_files::publish(db, doc, actor, input)?;
+            }
+            if action == "delete-task" {
+                super::comment_files::delete_task(db, &team, domain::field(input, "taskId")?)?;
+            }
             if action == "discuss-in-chat" {
-                let title = domain::field(input, "title")?.trim();
-                let content = input["text"].as_str().unwrap_or_default().trim();
-                let text = if content.is_empty() {
-                    title.to_owned()
-                } else {
-                    format!("{title}\n\n{content}")
-                };
-                let posted = super::chat::send(
-                    db,
-                    doc,
-                    actor,
-                    &json!({
-                        "commandId": command_id,
-                        "text": text,
-                        "mentions": [],
-                        "taskRefs": [result["taskId"]],
-                    }),
-                    at,
-                )?;
+                let posted = super::chat::send_topic(db, doc, actor, input, at)?;
                 result["messageId"] = posted["messageId"].clone();
             }
             db.execute(
@@ -495,6 +500,14 @@ pub(super) fn receive(
             .is_none()
         {
             json!({"revoked":true})
+        } else if request["commentFile"].is_object() {
+            let doc = doc.as_ref().ok_or("团队不存在")?;
+            reply(super::comment_files::wire(
+                &tx,
+                doc,
+                actor,
+                &request["commentFile"],
+            ))
         } else if request["chatFile"].is_object() {
             let doc = doc.as_ref().ok_or("团队不存在")?;
             if domain::has_access(&doc["team"], actor) {
@@ -556,6 +569,7 @@ pub(super) fn receive(
     };
     let mut response = outcome;
     response["id"] = json!(request_id);
+    response["taskConversationForAllMembers"] = json!(true);
     let chat_changed = chat_after.is_some_and(|before| {
         response["result"]["seq"]
             .as_i64()

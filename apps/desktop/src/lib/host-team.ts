@@ -84,6 +84,18 @@ export function projectTeam(sessions: Session[], event: Event): Session[] {
                 status,
                 approval: undefined,
                 finishedAt: m.finishedAt || event.at || Date.now(),
+                ...(m.teamExecutionSite && event.at !== undefined
+                  ? {
+                      teamExecutionSite: {
+                        ...m.teamExecutionSite,
+                        verification: {
+                          status: event.data.notStarted ? "not-started" : status,
+                          at: event.at,
+                          source: "run",
+                        },
+                      },
+                    }
+                  : {}),
               }
             : m,
         ),

@@ -125,6 +125,7 @@ pub(super) fn select(
         .unwrap_or_else(|| format!("remote-session-{key}"));
     let mut base;
     let mode;
+    let preserve_run_directory;
     if existing_id.is_some() {
         authorize(db, caller, &session)?;
         base = snapshot["sessions"]
@@ -134,10 +135,17 @@ pub(super) fn select(
             .find(|item| item["id"] == session && is_workbench_session(item))
             .ok_or("会话已移除或归档")?
             .clone();
+        use crate::host_preparation::role_dispatch;
+        let bound_role = role_dispatch::bound_role(snapshot, &base).is_some();
+        preserve_run_directory = bound_role && role_dispatch::fixed_role(snapshot, &base).is_none();
         if active(db, &session)? {
             return Err("请先处理当前任务；活动或暂停的团队可以通过团队控制入口继续".into());
         }
-        let previous = metadata(db, caller, &base)?;
+        let previous = if bound_role {
+            json!({"mode":"single"})
+        } else {
+            metadata(db, caller, &base)?
+        };
         mode = previous["mode"].as_str().unwrap_or("single").to_owned();
         #[cfg(not(feature = "desktop"))]
         if mode == "assistant" && previous.get("previous").is_some() {
@@ -166,6 +174,12 @@ pub(super) fn select(
                 base[field] = value.clone();
             }
         }
+        if bound_role && (args.get("mode").is_some_and(|value| value != "single")
+            || ["agentId", "profileId", "nativeModel", "providerInstanceId", "reasoningEffort"]
+                .iter().any(|field| args.get(field).is_some_and(|value| value != &base[*field])))
+        {
+            return Err("本执行会话已绑定角色，请从任务详情改派或另起任务".into());
+        }
         if args.get("mode").is_some_and(|value| value != &mode) {
             return Err("请新建会话切换执行模式".into());
         }
@@ -176,6 +190,7 @@ pub(super) fn select(
             return Err("原会话的项目已改变，请重新打开".into());
         }
     } else {
+        preserve_run_directory = false;
         mode = args
             .get("mode")
             .map(|value| value.as_str().ok_or("执行模式无效"))
@@ -274,7 +289,20 @@ pub(super) fn select(
         }
     }
     let project = base["workspaceId"].as_str().ok_or("项目不可用")?;
-    let (cwd, project_info) = if project.is_empty() && matches!(&mode[..], "assistant" | "single") {
+    let (cwd, project_info) = if preserve_run_directory {
+        let directory = base["directory"].as_str()
+            .filter(|path| Path::new(path).is_absolute())
+            .and_then(|path| dunce::canonicalize(path).ok())
+            .filter(|path| path.is_dir())
+            .ok_or("原会话目录已不可用，请从任务详情核对工作区")?;
+        let info = if project.is_empty() {
+            Value::Null
+        } else {
+            let workspace = composer::workspace(snapshot, project)?;
+            json!({"id":project,"name":workspace["name"].as_str().unwrap_or_default().chars().take(120).collect::<String>()})
+        };
+        (directory, info)
+    } else if project.is_empty() && matches!(&mode[..], "assistant" | "single") {
         let cwd = crate::data_paths::managed_directory(file, "chats", &session)?;
         base["directory"] = json!(cwd);
         (PathBuf::from(cwd), Value::Null)

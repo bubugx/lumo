@@ -45,15 +45,17 @@ export function RoleExecutionSettings({
         "Role execution position and collaboration preferences",
       )}
     >
-      <strong>
-        {translate("执行位置与协作偏好", "Execution location and collaboration preferences")}
-      </strong>
-      <p className="form-hint">
-        {translate(
-          "以下偏好用于远端子任务，角色本身仍在本机执行。",
-          "The following preferences are for remote subtasks, the role is still executed locally.",
-        )}
-      </p>
+      <div className="role-execution-heading">
+        <h3>
+          {translate("执行位置与协作偏好", "Execution location and collaboration preferences")}
+        </h3>
+        <p className="form-hint">
+          {translate(
+            "以下偏好用于远端子任务，角色本身仍在本机执行。",
+            "The following preferences are for remote subtasks, the role is still executed locally.",
+          )}
+        </p>
+      </div>
       <label>
         {translate("可用协作电脑", "Collaborative computers available")}
         <SelectField

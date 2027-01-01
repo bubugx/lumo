@@ -372,8 +372,14 @@ export type Snapshot = {
   workspaces: { id: string; name: string; pinnedAt?: number }[];
   updated: number;
 };
+export type RemoteTaskCenterBootstrap = {
+  teamsEnabled: boolean;
+  teamVersion: number;
+};
 export type ConnectionState = {
   connectionEpoch?: number;
+  snapshotReady?: boolean;
+  taskCenterBootstrap?: RemoteTaskCenterBootstrap;
   replaced?: true;
   authorization?: "authorized" | "revoked";
   pairingRequest?: {

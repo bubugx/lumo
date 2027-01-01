@@ -122,6 +122,7 @@ export function Select({
               <input
                 ref={search}
                 type="search"
+                className="lumo-search-focus"
                 aria-label={uiText(`搜索${label}`, `Search ${label}`)}
                 placeholder={uiText("搜索…", "Search…")}
                 value={query}

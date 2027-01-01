@@ -84,13 +84,20 @@ export async function verifyMessageContextMenu(page, output) {
     });
     assert(contrast(colors.text, colors.selection) >= 4.5);
     assert(contrast(colors.selection, colors.surface) >= 1.5);
+    await page.mouse.move(0, 0);
+    await page.keyboard.press("Tab");
     for (const link of [web, file]) {
-      const { color, textDecorationLine } = await link.evaluate((element) => {
-        const styles = getComputedStyle(element);
-        return { color: styles.color, textDecorationLine: styles.textDecorationLine };
-      });
+      await link.evaluate((element) => element.blur());
+      const color = await link.evaluate((element) => getComputedStyle(element).color);
       assert(contrast(color, colors.surface) >= 4.5);
-      assert(textDecorationLine.includes("underline"));
+      await link.focus();
+      const focused = await link.evaluate((element) => {
+        const styles = getComputedStyle(element);
+        return { color: styles.color, outlineWidth: parseFloat(styles.outlineWidth) };
+      });
+      assert.notEqual(focused.color, color);
+      assert(contrast(focused.color, colors.surface) >= 4.5);
+      assert(focused.outlineWidth >= 2);
     }
   };
   const selectExcerpt = () =>

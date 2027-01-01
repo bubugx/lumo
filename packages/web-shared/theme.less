@@ -187,7 +187,7 @@ textarea {
   pointer-events: none;
 }
 
-.web-input:focus-visible {
+.web-input:focus-visible:where(:not(.lumo-search-focus)) {
   border-color: var(--ring);
   outline: 2px solid color-mix(in srgb, var(--ring) 55%, transparent);
   outline-offset: 1px;

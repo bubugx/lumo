@@ -14,6 +14,8 @@ mod scheduling_tests;
 mod workspace_tool_tests;
 #[path = "execution_location_tests.rs"]
 mod execution_location_tests;
+#[path = "execution_actions_tests.rs"]
+mod execution_actions_tests;
 
 #[test]
 fn conversation_followup_reuses_original_and_tracks_real_runs_without_dispatch() {
@@ -120,6 +122,7 @@ fn proposal(key: &str) -> Proposal {
         idempotency_key: key.into(),
         draft: Draft {
             automation: None,
+            manual_dispatch: false,
             title: "修复连接反馈".into(),
             instruction: "复现后修复".into(),
             note: "".into(),
@@ -1012,8 +1015,8 @@ fn latest_conversation_turn_invalidates_old_acceptance_and_projects_question() {
     );
 }
 
-#[test]
-fn stop_claim_cancels_pending_dispatch_and_deletion_keeps_tombstone() {
+#[tokio::test]
+async fn stop_claim_cancels_pending_dispatch_and_deletion_keeps_tombstone() {
     let (dir, store) = store();
     let (_file, started) = started_fixture(&dir, &store, "stop-delete");
     assert!(update(&store, &started.id, started.revision, "delete", None).is_err());
@@ -1033,6 +1036,7 @@ fn stop_claim_cancels_pending_dispatch_and_deletion_keeps_tombstone() {
     let replay = board::apply(&store, &request).unwrap();
     assert!(replay.draft.instruction.is_empty());
     assert!(replay.reviews.is_empty());
+    assert!(execution_site::after_command(store, replay).await.execution_site.is_none());
 }
 
 #[test]
@@ -2323,7 +2327,7 @@ fn desktop_only_zcode_is_an_automatic_role_candidate() {
 fn selected_role_reaches_actual_executor_model_and_instructions() {
     let (dir, store) = store(); let file = launch_fixture(&dir);
     let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
-    snapshot["roles"] = json!([{"id":"writer","name":"文档专家","identity":"ROLE_SPECIALIST_INSTRUCTIONS","agentId":"codex","profileId":"","nativeModel":"specialist-model","configurationVersion":4}]);
+    snapshot["roles"] = json!([{"id":"writer","name":"文档专家","identity":"ROLE_SPECIALIST_INSTRUCTIONS","agentId":"codex","profileId":"","nativeModel":"specialist-model","configurationVersion":4,"automaticPaused":true}]);
     crate::storage::save(&file, &snapshot).unwrap();
     let mut item = submit(&store, ready_proposal("role-executor"), source()).unwrap();
     item.management.role = Some(roles::Choice { id: Some("writer".into()), name: "old".into(), version: 1, reason: "指定".into() });
@@ -2347,6 +2351,8 @@ fn selected_role_reaches_actual_executor_model_and_instructions() {
     };
     let job = queued_job(&started);
     assert_eq!(job["request"]["nativeModel"], "specialist-model");
+    assert_eq!(job["assistant"]["roleExecution"]["configurationVersion"], 4);
+    assert_eq!(job["assistant"]["roleExecution"]["assignment"], "specified");
     assert!(job["request"]["instructions"].as_str().unwrap().contains("ROLE_SPECIALIST_INSTRUCTIONS"));
 
     complete_queue(&store, &started);
@@ -2376,7 +2382,7 @@ fn direct_role_policy_clears_previous_role_selection_and_mentions() {
     draft.mention_ids = vec!["writer".into(), "resource:notes".into()];
     let snapshot = json!({"roles":[{"id":"writer"}]});
 
-    roles::apply(&snapshot, &mut item, &mut draft, false).unwrap();
+    roles::apply(&snapshot, &mut item, &mut draft).unwrap();
 
     assert!(item.management.role.is_none());
     assert!(item.management.role_policy.is_empty());

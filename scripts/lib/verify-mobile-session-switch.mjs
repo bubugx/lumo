@@ -205,6 +205,58 @@ export async function verifyMobileSessionSwitch({
       await capture("session-c-live-update");
       pass("后台运行的会话发生变化后自动获取新版本，其他会话内容不串入");
 
+      const inlineBlock = "c-inline-truncation";
+      const lastPreviewLine = "\n\n1. 截取前的最后一项";
+      const preview =
+        "长正文".repeat(6000).slice(0, 16000 - lastPreviewLine.length) + lastPreviewLine;
+      update("switch-c", (session) => ({
+        ...session,
+        messages: session.messages.map((message) =>
+          message.id === "c-reply"
+            ? {
+                ...message,
+                status: "thinking",
+                blocks: [
+                  ...message.blocks,
+                  {
+                    id: inlineBlock,
+                    type: "text",
+                    text: preview + "，展开后仍在同一项。\n\n展开后的完整正文结尾",
+                  },
+                ],
+              }
+            : message,
+        ),
+      }));
+      const inlineRead = button("加载完整消息");
+      const inlineRequests = () =>
+        fixture.requests.filter(
+          (request) => request.method === "get_message" && request.args.blockId === inlineBlock,
+        );
+      fixture.failMessageBlock = inlineBlock;
+      await push();
+      await inlineRead.waitFor();
+      assert(
+        await inlineRead.evaluate((node) =>
+          node.previousSibling.textContent.endsWith("截取前的最后一项"),
+        ),
+      );
+      assert.equal(await page.getByText("查看完整内容", { exact: true }).count(), 0);
+      assert.equal(inlineRequests().length, 0);
+      await inlineRead.tap();
+      const inlineRetry = button("…加载失败，重试");
+      await inlineRetry.waitFor();
+      assert(
+        await inlineRetry.evaluate((node) =>
+          node.previousSibling.textContent.endsWith("截取前的最后一项"),
+        ),
+      );
+      await inlineRetry.press("Enter");
+      await page.getByText("展开后的完整正文结尾", { exact: true }).waitFor();
+      await inlineRead.waitFor({ state: "detached" });
+      assert.equal(inlineRequests().length, 2);
+      pass("直接点按截取标记展开正文，失败后在原位按 Enter 重试");
+
       await open("会话 B 独立内容");
       fixture.failSession = "switch-a";
       await open("会话 A 结构缓存");

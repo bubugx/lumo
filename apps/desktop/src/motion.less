@@ -33,7 +33,8 @@
 .main-shell {
   transition: opacity var(--motion-fast) linear;
 }
-:is(.main-shell > *, .tool-pane, .plugin-page):not([hidden]),
+// Native plugin views use the page bounds for placement. Keep those bounds fixed on entry.
+:is(.main-shell > :not(.plugin-page), .tool-pane):not([hidden]),
 .settings-page-body {
   animation: lumo-page-enter var(--motion-enter) var(--motion-ease-out);
 }

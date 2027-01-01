@@ -27,7 +27,9 @@ const actions = new Set([
   "deliver",
   "review",
   "comment",
+  "reply-comment",
   "discuss",
+  "discuss-in-chat",
   "reply",
   "resolve",
 ]);
@@ -85,7 +87,7 @@ export async function manageRemoteMemberTeams(method: string, args: Record<strin
     )
       throw Error("分派来源任务无效");
     const { result, state } = await call<{
-      result: Pick<RemoteCollaborationReceipt, "teamId" | "taskId">;
+      result: Omit<RemoteCollaborationReceipt, "detail">;
       state: CollaborationState;
     }>("team_collaboration_command", { request, localId: args.localId });
     return result.taskId ? { ...result, detail: taskView(state, result.taskId) } : result;

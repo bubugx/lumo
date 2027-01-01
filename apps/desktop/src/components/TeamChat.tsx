@@ -1,6 +1,7 @@
 import { sendTeamChat, teamCall, useTeamComputer } from "../lib/computer-teams";
 import { Button, Empty } from "@lumo/ui";
 import {
+  ArrowRight,
   AtSign,
   ChevronDown,
   ChevronRight,
@@ -15,20 +16,28 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CollaborationTask, CollaborationTeam } from "@lumo/protocol/team-collaboration";
+import {
+  teamDiscussionStatus,
+  type CollaborationProfile,
+  type CollaborationTask,
+  type CollaborationTeam,
+} from "@lumo/protocol/team-collaboration";
 import { readMentionShortcode } from "@lumo/protocol/message-text";
 import {
   teamChatDates,
   teamChatFileLimit,
   type TeamChatDraft,
+  type TeamChatHistory,
   type TeamChatMessage,
   type TeamChatState,
 } from "@lumo/protocol/team-chat";
 import { errorText, uid } from "../lib/bridge";
 import { lumoMention, LUMO_MENTION } from "../lib/lumo-guide";
 import { t, useLocale } from "../lib/i18n";
+import { collaborationStageName } from "../lib/team-collaboration";
 import { PanelLoading } from "./PanelLoading";
 import { TeamChatDetails, openChatTask } from "./TeamChatDetails";
+import { TeamDiscussionCard, type ChatTopic } from "./TeamChatDiscussions";
 import { TeamChatFile } from "./TeamChatFile";
 import { TeamMemberAvatar } from "./TeamMemberProfile";
 import { ComposerSendButton } from "./ComposerSurface";
@@ -64,6 +73,39 @@ function plainChatText(text: string) {
     const { id, label } = readMentionShortcode(token);
     return id && label ? (id.startsWith("task:") ? "" : "@") + label : token;
   });
+}
+
+function TeamChatTaskCard({
+  task,
+  assignee,
+  open,
+}: {
+  task: CollaborationTask;
+  assignee?: CollaborationProfile;
+  open: () => void;
+}) {
+  return (
+    <Button type="button" className="team-chat-task-card" onClick={open}>
+      <span className="team-chat-task-icon" aria-hidden="true">
+        <ListTodo size={16} />
+      </span>
+      <span className="team-chat-task-content">
+        <strong>{task.title}</strong>
+        <span className="team-chat-task-meta">
+          <span className="team-chat-task-stage" data-stage={task.stage}>
+            {collaborationStageName(task.stage, task.assignee)}
+          </span>
+          {assignee && (
+            <span className="team-chat-task-assignee">
+              <TeamMemberAvatar {...assignee} />
+              <span>{assignee.name}</span>
+            </span>
+          )}
+        </span>
+      </span>
+      <ArrowRight className="team-chat-task-arrow" size={15} aria-hidden="true" />
+    </Button>
+  );
 }
 
 export function TeamChatNavigation({
@@ -151,6 +193,8 @@ export function TeamChat({
   draft,
   onDraft,
   details = false,
+  detailsHidden = false,
+  openDetails,
   closeDetails,
   initialMessageId,
 }: {
@@ -160,6 +204,8 @@ export function TeamChat({
   draft?: Draft;
   onDraft: (draft: Draft) => void;
   details?: boolean;
+  detailsHidden?: boolean;
+  openDetails?: () => void;
   closeDetails?: () => void;
   initialMessageId?: string;
 }) {
@@ -168,26 +214,40 @@ export function TeamChat({
   const [current, setCurrent] = useState<TeamChatState>();
   const [older, setOlder] = useState<TeamChatMessage[]>([]);
   const [hasOlder, setHasOlder] = useState<boolean>();
+  const [historyWindow, setHistoryWindow] = useState<TeamChatHistory>();
+  const historyGeneration = useRef(0);
   const [error, setError] = useState("");
   const [sendError, setSendError] = useState("");
   const [reply, setReply] = useState<TeamChatMessage>();
   const [sending, setSending] = useState(false);
   const [paging, setPaging] = useState(false);
   const [readingFiles, setReadingFiles] = useState(false);
+  const [discussionRequest, setDiscussionRequest] = useState<{ messageId: string }>();
+  const [jumpId, setJumpId] = useState(initialMessageId);
   const fileInput = useRef<HTMLInputElement>(null);
   const attachmentRead = useRef(false);
   const scroll = useRef<HTMLDivElement>(null);
   const editor = useRef<RichEditorHandle>(null);
   const stick = useRef(true);
-  const openedMessage = useRef<string>(undefined);
   const prepend = useRef<number | undefined>(undefined);
   const sendInProgress = useRef(false);
   const lastSend = useRef<{ draft: Draft; id: string }>(undefined);
   const draftValue = draft ?? emptyDraft;
   const latestDraft = useRef(draftValue);
   latestDraft.current = draftValue;
-  const canSend = !!(draftValue.text.trim() || draftValue.files?.length);
   const tasksById = new Map(tasks.map((task) => [task.id, task]));
+  const topics = useMemo(
+    () =>
+      tasks
+        .flatMap((task) =>
+          task.threads.flatMap((thread): ChatTopic[] =>
+            thread.chatMessageId ? [{ task, thread, messageId: thread.chatMessageId }] : [],
+          ),
+        )
+        .sort((a, b) => (b.thread.messages[0]?.at ?? 0) - (a.thread.messages[0]?.at ?? 0)),
+    [tasks],
+  );
+  const topicsByMessage = new Map(topics.map((topic) => [topic.messageId, topic]));
   const names = useMemo(
     () => new Map(team.members.map((person) => [person.id, person])),
     [team.members],
@@ -206,16 +266,25 @@ export function TeamChat({
   const room = current ?? blank;
   const messages = useMemo(
     () =>
+      historyWindow?.messages ??
       Array.from(
         new Map([...older, ...room.messages].map((message) => [message.id, message])).values(),
       ).sort((a, b) => a.seq - b.seq),
-    [room.messages, older],
+    [historyWindow, room.messages, older],
   );
+  const replyTarget =
+    reply?.id === draftValue.replyTo ? reply : messages.find(({ id }) => id === draftValue.replyTo);
+  const replyThread = draftValue.replyTo
+    ? topicsByMessage.get(draftValue.replyTo)?.thread
+    : undefined;
+  const replyTopicTitle = replyThread?.title ?? replyTarget?.discussion?.title;
+  const replyUnavailable = !!replyThread && teamDiscussionStatus(replyThread) !== "active";
+  const canSend = !replyUnavailable && !!(draftValue.text.trim() || draftValue.files?.length);
   const resources = [
     {
       ...lumoMention,
       name: t("Lumo 管家", "Lumo Assistant"),
-      description: t("整理当前群聊", "Summarize this chat"),
+      description: t("整理群聊并创建待办", "Summarize the chat and create tasks"),
     },
     ...tasks.map((task) => ({ id: "task:" + task.id, kind: "team-task", name: task.title })),
     ...[...messages].reverse().flatMap((message) => [
@@ -239,14 +308,17 @@ export function TeamChat({
       description: t("由对方开启代答", "Requires their opt-in"),
     })),
   ];
-  const pending = room.pending.filter((entry) => !messages.some(({ id }) => id === entry.id));
-  const canLoadHistory = hasOlder ?? room.hasOlder;
+  const pending = historyWindow
+    ? []
+    : room.pending.filter((entry) => !messages.some(({ id }) => id === entry.id));
+  const canLoadHistory = historyWindow?.hasOlder ?? hasOlder ?? room.hasOlder;
   const loading = !current && !error;
   const showEmpty = !!current && !error && !canLoadHistory && !messages.length && !pending.length;
   const seen = useRef(0);
   const latest = messages.at(-1)?.seq ?? 0;
   const read = () => {
-    if (!document.hasFocus() || !stick.current || latest <= seen.current) return;
+    if (historyWindow || jumpId || !document.hasFocus() || !stick.current || latest <= seen.current)
+      return;
     seen.current = latest;
     void teamCall(deviceId, "team_chat_read", { teamId: team.id, seq: latest }).catch(() => {
       seen.current = 0;
@@ -271,8 +343,11 @@ export function TeamChat({
         if (live) {
           setError(errorText(reason));
           if (!deviceId) {
+            historyGeneration.current++;
             setCurrent(undefined);
             setOlder([]);
+            setHasOlder(undefined);
+            setHistoryWindow(undefined);
           }
         }
       } finally {
@@ -287,22 +362,61 @@ export function TeamChat({
     };
   }, [team.id, deviceId]);
 
+  const ready = !!current;
+  const jumpLoaded = !!jumpId && messages.some(({ id }) => id === jumpId);
+  useEffect(() => setJumpId(initialMessageId), [initialMessageId]);
+  useEffect(() => {
+    if (!details) setDiscussionRequest(undefined);
+  }, [details]);
+  useEffect(() => {
+    if (!jumpId || jumpLoaded || !ready) return;
+    let live = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const locate = async (attempt: number) => {
+      try {
+        const page = await teamCall<TeamChatHistory>(deviceId, "team_chat_history", {
+          teamId: team.id,
+          around: jumpId,
+        });
+        if (!live) return;
+        if (page.messages.some(({ id }) => id === jumpId)) {
+          historyGeneration.current++;
+          setHistoryWindow(page);
+          setSendError("");
+        } else if (attempt < 3) {
+          // The task receipt can arrive before the topic is visible in chat.
+          retry = setTimeout(() => void locate(attempt + 1), 1100);
+        } else {
+          setSendError(t("群消息不可访问", "Message unavailable"));
+          setJumpId(undefined);
+        }
+      } catch (reason) {
+        if (live) {
+          setSendError(errorText(reason));
+          setJumpId(undefined);
+        }
+      }
+    };
+    void locate(1);
+    return () => {
+      live = false;
+      clearTimeout(retry);
+    };
+  }, [deviceId, team.id, jumpId, jumpLoaded, ready]);
+
   useLayoutEffect(() => {
     const node = scroll.current;
     if (!node) return;
     if (prepend.current !== undefined) {
       node.scrollTop += node.scrollHeight - prepend.current;
       prepend.current = undefined;
-    } else if (stick.current && (messages.length || pending.length)) {
+    } else if (!historyWindow && stick.current && (messages.length || pending.length)) {
       node.scrollTop = node.scrollHeight;
     }
-    if (
-      initialMessageId &&
-      initialMessageId !== openedMessage.current &&
-      messages.some(({ id }) => id === initialMessageId)
-    ) {
-      openedMessage.current = initialMessageId;
-      jumpToMessage(initialMessageId);
+    if (jumpId && jumpLoaded) {
+      stick.current = false;
+      jumpToMessage(jumpId);
+      setJumpId(undefined);
     }
     read();
   });
@@ -311,20 +425,52 @@ export function TeamChat({
     return () => window.removeEventListener("focus", read);
   });
 
-  async function history() {
-    const before = messages[0]?.seq;
-    if (!before || paging) return;
+  function showLatest() {
+    historyGeneration.current++;
+    setJumpId(undefined);
+    setHistoryWindow(undefined);
+    stick.current = true;
+    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+  }
+
+  async function history(direction: "older" | "newer") {
+    const cursor = direction === "older" ? messages[0]?.seq : historyWindow?.messages.at(-1)?.seq;
+    if (!cursor || paging) return;
+    const generation = historyGeneration.current;
     setPaging(true);
     try {
-      const result = await teamCall<TeamChatState>(deviceId, "team_chat_state", {
-        teamId: team.id,
-        before,
-      });
-      prepend.current = scroll.current?.scrollHeight;
-      setOlder((prior) => [...result.messages, ...prior]);
-      setHasOlder(result.hasOlder);
+      setSendError("");
+      if (direction === "newer") {
+        const page = await teamCall<TeamChatHistory>(deviceId, "team_chat_history", {
+          teamId: team.id,
+          after: cursor,
+        });
+        if (generation !== historyGeneration.current || !historyWindow) return;
+        setHistoryWindow({
+          ...historyWindow,
+          messages: [...historyWindow.messages, ...page.messages],
+          hasNewer: page.hasNewer,
+        });
+      } else {
+        const result = await teamCall<TeamChatState>(deviceId, "team_chat_state", {
+          teamId: team.id,
+          before: cursor,
+        });
+        if (generation !== historyGeneration.current) return;
+        prepend.current = scroll.current?.scrollHeight;
+        if (historyWindow) {
+          setHistoryWindow({
+            ...historyWindow,
+            messages: [...result.messages, ...historyWindow.messages],
+            hasOlder: !!result.hasOlder,
+          });
+        } else {
+          setOlder((prior) => [...result.messages, ...prior]);
+          setHasOlder(result.hasOlder);
+        }
+      }
     } catch (reason) {
-      setSendError(errorText(reason));
+      if (generation === historyGeneration.current) setSendError(errorText(reason));
     } finally {
       setPaging(false);
     }
@@ -388,13 +534,21 @@ export function TeamChat({
       lastSend.current = undefined;
       onDraft(emptyDraft);
       setReply(undefined);
-      stick.current = true;
+      showLatest();
     } catch (reason) {
       setSendError(errorText(reason));
     } finally {
       sendInProgress.current = false;
       setSending(false);
     }
+  }
+
+  function replyTo(message: TeamChatMessage) {
+    setReply(message);
+    const next = { ...latestDraft.current, replyTo: message.id };
+    latestDraft.current = next;
+    onDraft(next);
+    editor.current?.focus();
   }
 
   const dates = useMemo(() => teamChatDates(locale), [locale]);
@@ -414,7 +568,7 @@ export function TeamChat({
         >
           <div className={`team-chat-messages${loading || showEmpty ? " is-empty" : ""}`}>
             {canLoadHistory && (
-              <Button className="plain" onClick={() => void history()} disabled={paging}>
+              <Button className="plain" onClick={() => void history("older")} disabled={paging}>
                 {t("加载更早消息", "Load earlier messages")}
               </Button>
             )}
@@ -441,13 +595,30 @@ export function TeamChat({
             )}
             {[...messages, ...pending].map((message) => {
               const person = names.get(message.author);
-              const name = person?.name ?? t("已离队成员", "Former member");
+              const lumo = message.agent === "lumo";
+              const name = lumo
+                ? t("Lumo 管家", "Lumo Assistant")
+                : (person?.name ?? t("已离队成员", "Former member"));
               const sentAt = new Date(message.at);
               const dateFormat =
                 sentAt.getFullYear() === currentYear ? dates.thisYear : dates.otherYear;
               const awaitingConfirmation = !("seq" in message) && !message.error;
               const hasAttachments = !!message.attachments?.length;
               const original = message.replyTo && messages.find(({ id }) => id === message.replyTo);
+              const topic = topicsByMessage.get(message.id);
+              const discussion =
+                message.discussion ??
+                (topic && {
+                  taskId: topic.task.id,
+                  taskTitle: topic.task.title,
+                  title: topic.thread.title,
+                  text: topic.thread.messages[0]?.text ?? "",
+                });
+              const status = topic && teamDiscussionStatus(topic.thread);
+              const replyToDiscussion =
+                discussion && "seq" in message && (!status || status === "active")
+                  ? () => replyTo(message)
+                  : undefined;
               const shownTasks = new Set<string>();
               const body = message.text.split(mentionToken).map((piece, index) => {
                 if (index % 2 === 0) return piece;
@@ -508,14 +679,20 @@ export function TeamChat({
                   "@" + label
                 );
               });
+              const linkedTasks = discussion
+                ? []
+                : Array.from(new Set(message.taskRefs)).flatMap((id) => {
+                    const task = tasksById.get(id);
+                    return task && !shownTasks.has(id) ? [task] : [];
+                  });
               return (
                 <article
                   className="team-chat-message"
-                  data-own={message.author === self}
+                  data-own={message.author === self && !lumo}
                   id={"team-chat-message-" + message.id}
                   key={message.id}
                 >
-                  <TeamMemberAvatar avatar={person?.avatar} name={name} />
+                  <TeamMemberAvatar avatar={lumo ? undefined : person?.avatar} name={name} />
                   <div className="team-chat-message-body">
                     <div className="team-chat-message-meta">
                       <strong>{name}</strong>
@@ -531,7 +708,7 @@ export function TeamChat({
                       )}
                     </div>
                     <div
-                      className={`team-chat-bubble${hasAttachments ? " has-attachments" : ""}${awaitingConfirmation ? " is-pending" : ""}`}
+                      className={`team-chat-bubble${hasAttachments ? " has-attachments" : ""}${awaitingConfirmation ? " is-pending" : ""}${discussion ? " has-discussion" : ""}${linkedTasks.length ? " has-task-cards" : ""}`}
                     >
                       {message.replyTo &&
                         (original ? (
@@ -542,29 +719,49 @@ export function TeamChat({
                             <Reply size={13} />
                             {names.get(original.author)?.name ??
                               t("已离队成员", "Former member")} ·{" "}
-                            {plainChatText(original.text) || t("附件", "Attachment")}
+                            {original.discussion?.title ||
+                              topicsByMessage.get(original.id)?.thread.title ||
+                              plainChatText(original.text) ||
+                              t("附件", "Attachment")}
                           </Button>
                         ) : (
                           <div className="team-chat-quote">{t("引用群消息", "Quoted message")}</div>
                         ))}
-                      {message.text && <div className="team-chat-text">{body}</div>}
-                      {message.taskRefs
-                        ?.filter((id) => !shownTasks.has(id))
-                        .map((id) => {
-                          const task = tasksById.get(id);
-                          return (
-                            task && (
-                              <Button
-                                className="secondary team-chat-task-ref"
-                                key={id}
-                                onClick={() => openChatTask(team.id, id, deviceId)}
-                              >
-                                <ListTodo size={13} />
-                                {task.title}
-                              </Button>
-                            )
-                          );
-                        })}
+                      {discussion ? (
+                        <TeamDiscussionCard
+                          discussion={discussion}
+                          status={status}
+                          reply={replyToDiscussion}
+                          replyDisabled={sending}
+                          openTask={
+                            tasksById.has(discussion.taskId)
+                              ? () => openChatTask(team.id, discussion.taskId, deviceId)
+                              : undefined
+                          }
+                          openTopic={
+                            topic && openDetails
+                              ? () => {
+                                  setDiscussionRequest({ messageId: message.id });
+                                  openDetails();
+                                }
+                              : undefined
+                          }
+                        />
+                      ) : (
+                        message.text && <div className="team-chat-text">{body}</div>
+                      )}
+                      {linkedTasks.length > 0 && (
+                        <div className="team-chat-task-cards">
+                          {linkedTasks.map((task) => (
+                            <TeamChatTaskCard
+                              key={task.id}
+                              task={task}
+                              assignee={names.get(task.assignee)}
+                              open={() => openChatTask(team.id, task.id, deviceId)}
+                            />
+                          ))}
+                        </div>
+                      )}
                       {message.attachments?.map((entry, index) =>
                         "seq" in message ? (
                           <TeamChatFile
@@ -594,29 +791,36 @@ export function TeamChat({
                         </span>
                       )}
                     </div>
-                    {"seq" in message ? (
-                      <Button
-                        className="plain team-chat-reply"
-                        onClick={() => {
-                          setReply(message);
-                          onDraft({ ...draftValue, replyTo: message.id });
-                          editor.current?.focus();
-                        }}
-                      >
-                        <Reply size={13} />
-                        {t("回复", "Reply")}
-                      </Button>
-                    ) : (
-                      message.error && (
-                        <span className="team-chat-send-error" role="alert">
-                          {message.error}
-                        </span>
-                      )
-                    )}
+                    {"seq" in message
+                      ? !discussion && (
+                          <Button
+                            className="plain team-chat-reply"
+                            disabled={sending}
+                            onClick={() => replyTo(message)}
+                          >
+                            <Reply size={13} />
+                            {t("回复", "Reply")}
+                          </Button>
+                        )
+                      : message.error && (
+                          <span className="team-chat-send-error" role="alert">
+                            {message.error}
+                          </span>
+                        )}
                   </div>
                 </article>
               );
             })}
+            {historyWindow?.hasNewer && (
+              <Button className="plain" onClick={() => void history("newer")} disabled={paging}>
+                {t("加载后续消息", "Load later messages")}
+              </Button>
+            )}
+            {historyWindow && (
+              <Button className="plain" onClick={showLatest}>
+                {t("回到最新消息", "Jump to latest")}
+              </Button>
+            )}
           </div>
         </div>
         <div className="composer-area">
@@ -626,11 +830,13 @@ export function TeamChat({
                 <div className="team-chat-quote team-chat-compose-quote">
                   <span>
                     <Reply size={14} />{" "}
-                    {reply
-                      ? t("回复 {0}", "Reply to {0}", names.get(reply.author)?.name ?? "") +
-                        " · " +
-                        (plainChatText(reply.text) || t("附件", "Attachment"))
-                      : t("回复群消息", "Reply to a message")}
+                    {replyTopicTitle
+                      ? t("回复讨论 · {0}", "Reply to discussion · {0}", replyTopicTitle)
+                      : replyTarget
+                        ? t("回复 {0}", "Reply to {0}", names.get(replyTarget.author)?.name ?? "") +
+                          " · " +
+                          (plainChatText(replyTarget.text) || t("附件", "Attachment"))
+                        : t("回复群消息", "Reply to a message")}
                   </span>
                   <Button
                     className="icon-button"
@@ -735,7 +941,13 @@ export function TeamChat({
                 >
                   <Paperclip size={16} />
                 </Button>
-                {sendError && <span role="alert">{sendError}</span>}
+                {replyUnavailable ? (
+                  <span role="status">
+                    {t("此讨论暂不可回复", "This discussion is not accepting replies")}
+                  </span>
+                ) : (
+                  sendError && <span role="alert">{sendError}</span>
+                )}
                 <span className="composer-spacer" />
                 <ComposerSendButton
                   title={t("发送消息", "Send message")}
@@ -748,7 +960,22 @@ export function TeamChat({
           </div>
         </div>
       </section>
-      {details && <TeamChatDetails team={team} tasks={tasks} close={() => closeDetails?.()} />}
+      {details && (
+        <TeamChatDetails
+          team={team}
+          tasks={tasks}
+          self={self}
+          topics={topics}
+          pending={pending}
+          requested={discussionRequest}
+          hidden={detailsHidden}
+          jump={(id) => {
+            closeDetails?.();
+            setJumpId(id);
+          }}
+          close={() => closeDetails?.()}
+        />
+      )}
     </div>
   );
 }

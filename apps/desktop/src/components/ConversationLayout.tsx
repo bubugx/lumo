@@ -65,8 +65,12 @@ export function ConversationModePicker({
       value={mode}
       disabled={disabled}
       options={[
-        { value: "single", label: translate("对话模式", "Single agent") },
-        { value: "team", label: translate("角色模式", "Role mode"), disabled: teamDisabled },
+        { value: "single", label: translate("普通对话", "Standard chat") },
+        {
+          value: "team",
+          label: translate("角色协作", "Role collaboration"),
+          disabled: teamDisabled,
+        },
       ]}
       onValueChange={(value) => onChange(value === "team" ? "team" : "single")}
     />

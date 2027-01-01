@@ -1404,6 +1404,7 @@ export function RoleForm({ role, onClose }: { role: Role; onClose: () => void })
       }}
     >
       <form
+        className="role-editor-form"
         onSubmit={(e) => {
           e.preventDefault();
           if (!form.identity.trim()) {

@@ -17,6 +17,10 @@ const result = new Promise((done) => {
 const server = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
+  if (req.url === "/running") {
+    const protocol = JSON.parse(body);
+    if (agents.some((agent) => agent.id === protocol)) await writeFile(runningMarker(protocol), "");
+  }
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.end("ok");
   if (req.url === "/result") finish(JSON.parse(body));
@@ -25,13 +29,14 @@ const server = createServer(async (req, res) => {
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const endpoint = `http://127.0.0.1:${server.address().port}`;
 const protocols = ["codex", "claude", "acp", "zcode"];
+const runningMarker = (protocol) => join(project, protocol + ".running");
 const agents = protocols.map((protocol) => ({
   id: protocol,
   name: protocol + " 验收",
   protocol,
   command: "python3",
   args: [resolve("apps/desktop/tests/fixtures/subagents-peer.py"), protocol],
-  env: {},
+  env: { LUMO_QA_RUNNING_MARKER: runningMarker(protocol) },
   color: "#777",
   description: "Isolated protocol peer",
 }));
@@ -39,6 +44,7 @@ agents.push({
   ...agents[0],
   id: "codex-index",
   name: "Codex 原生索引验收",
+  env: { LUMO_QA_RUNNING_MARKER: runningMarker("codex-index") },
   args: [...agents[0].args, "index-only"],
 });
 const source = `
@@ -58,6 +64,7 @@ const entry=()=>document.querySelector('.header-tools [aria-label^="查看子智
 const viewer=()=>document.querySelector('#workbench-tools .tool-pane:not([hidden]) .subagents-viewer');
 const panel=()=>document.querySelector('#workbench-tools .tool-pane:not([hidden]) .subagents-panel');
 const detail=()=>viewer()?.querySelector('.subagent-execution');
+const hasTaskCard=()=>[...detail().querySelectorAll('h3')].some(h=>h.textContent==='任务');
 const chat=()=>document.querySelector('.workbench > .conversation');
 const rows=()=>[...panel()?.querySelectorAll('.subagent-row')||[]];
 const tab=()=>useToolDock.getState().tabs.find(t=>t.id===useToolDock.getState().activeId);
@@ -79,6 +86,7 @@ localStorage.setItem('lumo.telemetry','false');
   const task=state().send('运行三个独立子任务，其中两个成功、一个失败。');
   await until(()=>shown(trigger()),protocol+' 实时入口');
   check(trigger().textContent.includes('执行中'),protocol+' 运行中摘要没有更新');
+  await post('/running',protocol);
   const parentChat=chat();
   trigger().click();await until(()=>shown(panel()),protocol+' 右侧工具标签页');
   check(tab()?.kind==='subagents'&&tab()?.sessionId===id,protocol+' 没有打开当前会话的子智能体标签');
@@ -100,7 +108,8 @@ localStorage.setItem('lumo.telemetry','false');
   const frame=viewer().getBoundingClientRect(),chatWidth=chat().getBoundingClientRect().width;
   check(chat().getBoundingClientRect().right<=frame.left+1&&detail().getBoundingClientRect().left>=frame.left-1&&detail().getBoundingClientRect().right<=panel().getBoundingClientRect().left+1&&panel().getBoundingClientRect().right<=frame.right+1,protocol+' 两列越出查看器或覆盖会话');
   check(rows().length===3&&rows()[0].getAttribute('aria-pressed')==='true'&&document.activeElement===rows()[0],protocol+' 右侧选中态或键盘焦点错误');
-  check(detail().querySelector('.subagent-task').textContent.includes('验证恢复状态 1'),protocol+' 任务内容丢失');
+  check(!hasTaskCard(),protocol+' 执行详情仍显示任务卡片');
+  check(rows()[0].textContent.includes('验证恢复状态 1'),protocol+' 列表任务摘要丢失');
   window.dispatchEvent(new CustomEvent('lumo:compose',{detail:'主会话未发送草稿'}));
   await until(()=>chat()?.querySelector('[contenteditable="true"]')?.textContent.includes('主会话未发送草稿'),protocol+' 查看器打开时可以编辑主会话草稿');
   rows()[2].click();await until(()=>detail()?.textContent.includes('CLI_CHILD_ERROR'),protocol+' 不退出详情直接切换');
@@ -122,7 +131,9 @@ localStorage.setItem('lumo.telemetry','false');
  await until(()=>shown(indexEntry()),'隐藏概览时聊天栏可打开子智能体');
  indexEntry().click();await until(()=>rows().length===1,'原生索引恢复一个子线程');
  check(rows()[0].textContent.includes('执行中'),'原生子线程运行状态');
- await until(()=>detail()?.textContent.includes('核对 Codex 子线程索引'),'默认打开原生子线程任务');
+ await until(()=>detail()?.textContent.includes('read_session_index'),'打开原生子线程活动');
+ await post('/running','codex-index');
+ check(!hasTaskCard()&&!detail().textContent.includes('Message Type: NEW_TASK'),'原生子线程详情显示了内部派工消息');
  await indexTask;
  await until(()=>detail()?.textContent.includes('任务与执行结果均可从原生记录恢复')&&detail().textContent.includes('已完成'),'读取原生子线程结果和结束状态');
  check(detail().querySelector('.subagent-profile [data-role]')?.dataset.role==='review','原生索引角色图标');
@@ -136,7 +147,7 @@ localStorage.setItem('lumo.telemetry','false');
  check(unrelated.length===0,'其他会话能够读取索引中的子线程');
  state().update({activityFloatEnabled:true});
  if(state().tool) await click('收起工具面板');
- checks.push('Codex 索引补读、子线程任务/结果/活动与父会话隔离、隐藏概览时入口通过');await post('/progress',{passed:checks.at(-1)});
+ checks.push('Codex 索引补读、隐藏内部派工卡片、子线程结果与活动和父会话隔离、隐藏概览时入口通过');await post('/progress',{passed:checks.at(-1)});
  const original=state().sessions.find(s=>s.id==='qa-codex');
  const plain={...original,id:'qa-plain',name:'没有子智能体',messages:[{id:'plain-reply',role:'assistant',name:'Codex',status:'completed',time:1,blocks:[{id:'ordinary',type:'tool',status:'completed',text:JSON.stringify({name:'Task',input:{prompt:'普通任务管理'}})}]}]};
  state().update({activeSession:plain.id,sessions:[...state().sessions,plain]});await until(()=>shown(document.querySelector('.execution-float')),'普通会话概览');await wait(150);
@@ -151,12 +162,13 @@ localStorage.setItem('lumo.telemetry','false');
  await until(()=>trigger()?.textContent.includes('45 已完成'),'归档后保留全部数量');
  check(trigger().querySelector('.subagent-avatars-more')?.textContent==='+42','大量子智能体堆叠超量提示');
  trigger().click();await until(()=>rows().length===45,'45 个子任务列表');
- await until(()=>detail()?.textContent.includes('FULL_TASK_END')&&detail()?.textContent.includes('FULL_RESULT_END'),'原生按需读取全文');
+ await until(()=>detail()?.textContent.includes('FULL_RESULT_END'),'原生按需读取完整结果');
+ check(!hasTaskCard()&&!detail().textContent.includes('FULL_TASK_END'),'归档子智能体详情显示了任务卡片');
  await state().save();const snapshot=await call('load_state');check(sessionSubagents(snapshot.sessions.find(s=>s.id===original.id)).length===45,'持久化丢失子智能体');
  checks.push('45 个子智能体归档后数量完整，左侧详情读取全文，原生持久化重载通过');
  state().update({activityFloatEnabled:false});await wait(100);check(shown(panel()),'隐藏摘要错误关闭工具详情');state().update({activityFloatEnabled:true});
  state().update({activeSession:'qa-claude'});await until(()=>!panel(),'切换会话隔离内容');await until(()=>shown(entry()),'新会话入口');entry().click();await until(()=>rows().length===3,'当前会话三个子智能体');
- check(!detail()?.textContent.includes('FULL_TASK_END'),'会话间内容泄漏');
+ check(!detail()?.textContent.includes('FULL_RESULT_END'),'会话间内容泄漏');
  await setLanguagePreference('en');
  await until(()=>rows().some(row=>row.querySelector('.subagent-state')?.textContent==='Failed'),'English child state after live language change');
  await setLanguagePreference('zh-CN');

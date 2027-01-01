@@ -886,6 +886,18 @@ try {
   await mkdir(ordinary);
   const selected = await phone.request("select_project", { path: ordinary });
   assert.equal(selected.workspace.name, "Ordinary project");
+  const file = join(ordinary, "notes.md");
+  await writeFile(file, "Project selection fixture\n");
+  const [fromPhone, fromDesktop] = await Promise.all([
+    phone.request("select_project", { path: file }),
+    desktop.request("select_project", { path: file }),
+  ]);
+  assert.deepEqual(fromPhone.workspace, fromDesktop.workspace);
+  assert.notEqual(fromPhone.workspace.id, selected.workspace.id);
+  assert.deepEqual(fromPhone.workspace, { id: fromPhone.workspace.id, name: "notes.md" });
+  checks.push(
+    "File and directory project selections retain distinct IDs and concurrent picks reuse the same file project",
+  );
   const desktopView = await desktop.request("snapshot");
   assert.ok(desktopView.workspaces.some((workspace) => workspace.id === selected.workspace.id));
   assert.ok(desktopView.roles.some((role) => role.id === "qa-role"));
@@ -897,14 +909,33 @@ try {
     agentId: "fixture",
   });
   const normalMessageId = randomUUID();
-  assert.deepEqual(
-    await phone.request("send_message", {
+  const normalMessage = {
+    sessionId: standard.id,
+    clientMessageId: normalMessageId,
+    text: "Ordinary conversation in the background",
+  };
+  const receipt = await phone.request("send_message", normalMessage);
+  if (standalone) {
+    assert.match(receipt.runId, /^remote-run-.+/);
+    assert.deepEqual(receipt, {
+      ok: true,
+      accepted: true,
+      replayed: false,
       sessionId: standard.id,
-      clientMessageId: normalMessageId,
-      text: "Ordinary conversation in the background",
-    }),
-    { ok: true },
-  );
+      runId: receipt.runId,
+      project: { id: selected.workspace.id, name: selected.workspace.name },
+      roleId: null,
+      roleName: null,
+      roleExecution: null,
+      lumoDispatchRoleId: null,
+    });
+    assert.deepEqual(await phone.request("send_message", normalMessage), {
+      ...receipt,
+      replayed: true,
+    });
+  } else {
+    assert.deepEqual(receipt, { ok: true });
+  }
   const view = async (controller) =>
     (await controller.request("snapshot", { sessionId: standard.id })).sessions.find(
       (session) => session.id === standard.id,

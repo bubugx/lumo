@@ -514,6 +514,7 @@ function LocalModelPicker({
                     )}
                     <UiButton
                       type="button"
+                      className="lumo-select-option"
                       role="option"
                       aria-selected={value === option.value}
                       disabled={

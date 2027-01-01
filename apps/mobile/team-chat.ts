@@ -4,13 +4,20 @@ import * as Crypto from "expo-crypto";
 import * as DocumentPicker from "expo-document-picker";
 import { Directory, File, Paths } from "expo-file-system";
 import * as Sharing from "expo-sharing";
-import { teamsWithAccess, type CollaborationState } from "@lumo/protocol/team-collaboration";
+import {
+  teamsWithAccess,
+  type CollaborationCommand,
+  type CollaborationState,
+  type RemoteCollaborationReceipt,
+} from "@lumo/protocol/team-collaboration";
 import {
   requestTeamWorkspace,
   sendRemoteTeamChat,
   teamChatFileLimit,
+  teamChatImageTypes,
   teamChatMentionPattern,
   teamChatMessageReference,
+  withRemoteTeamUploads,
   type TeamChatDraft,
   type TeamChatFile,
   type TeamChatState,
@@ -193,12 +200,31 @@ export function submitTeamChat(deviceId: string, teamId: string, draft: TeamChat
   return sendRemoteTeamChat(teamRequest(deviceId), teamId, draft, Crypto.randomUUID);
 }
 
+export async function submitTeamCommentWithImages(
+  deviceId: string,
+  command: Extract<CollaborationCommand, { action: "comment" | "reply-comment" }>,
+) {
+  const { images, ...request } = command;
+  const { result } = await withRemoteTeamUploads(
+    teamRequest(deviceId),
+    images,
+    Crypto.randomUUID,
+    (uploads) =>
+      teamChatCall<{ result: RemoteCollaborationReceipt }>(deviceId, "team_collaboration_command", {
+        request,
+        uploads,
+      }),
+  );
+  return result;
+}
+
 function fileBytes({ data }: TeamChatUpload) {
   return Math.floor((data.replace(/=+$/, "").length * 3) / 4);
 }
 
-export async function pickTeamChatFiles(current: TeamChatUpload[]) {
+export async function pickTeamChatFiles(current: TeamChatUpload[], imagesOnly = false) {
   const selection = await DocumentPicker.getDocumentAsync({
+    ...(imagesOnly ? { type: teamChatImageTypes } : {}),
     multiple: true,
     copyToCacheDirectory: true,
     base64: false,
@@ -262,8 +288,14 @@ export function readTeamChatFile(
   teamId: string,
   messageId: string,
   file: number,
+  taskId?: string,
 ) {
-  return teamChatCall<string>(deviceId, "team_chat_file", { teamId, messageId, file });
+  return teamChatCall<string>(deviceId, taskId ? "team_task_comment_image" : "team_chat_file", {
+    teamId,
+    messageId,
+    file,
+    ...(taskId ? { taskId } : {}),
+  });
 }
 
 export async function saveTeamChatFile(data: string, info: TeamChatFile) {

@@ -158,6 +158,29 @@ it("rejects missing timestamps and any truncation or replacement of the creation
   ).toBeUndefined();
 });
 
+it("merges an evolved CLI chat only when both copies share its native creation command", () => {
+  const created = { ...chat("cli"), messages: [], hostCreationCommandId: "remote.create.original" };
+  const base = { ...initial, sessions: [], hostSessionRevision: 3 };
+  const disk = { ...base, hostSessionRevision: 4, sessions: [{ ...created, name: "CLI thread" }] };
+  const local = { ...disk, sessions: [{ ...created, pinnedAt: 12 }] };
+  const creations = new Map([[created.id, { session: created, revision: 4, cliReplay: true }]]);
+  expect(mergeWorkspaceSave(base, local, disk, false, creations)).toMatchObject({
+    sessions: [{ ...created, name: "CLI thread", pinnedAt: 12 }],
+  });
+  expect(
+    mergeWorkspaceSave(
+      base,
+      local,
+      {
+        ...disk,
+        sessions: [{ ...disk.sessions[0], hostCreationCommandId: "remote.create.other" }],
+      },
+      false,
+      creations,
+    ),
+  ).toBeUndefined();
+});
+
 it("preserves independent session reordering and never acknowledges a newer result by mistake", () => {
   const first = chat("first"),
     other = chat("other");

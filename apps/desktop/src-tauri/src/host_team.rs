@@ -1038,8 +1038,19 @@ fn dispatch_with_pressure(store: &HostStore, id: &str, memory_pressure: bool) ->
     message["teamTaskId"] = json!(task.id);
     message["teamTaskTitle"] = json!(task.title);
     message["blocks"] = json!([]);
-    message["time"] = json!(now());
+    let accepted_at = now();
+    message["time"] = json!(accepted_at);
     message["status"] = json!("thinking");
+    if value.collaboration.is_none() {
+        let isolation = if message["roleExecution"]["workspaceIds"].as_array()
+            .is_some_and(|ids| !ids.is_empty()) { "project" } else { "unknown" };
+        message["teamExecutionSite"] = json!({
+            "runId":request.run_id,"directory":request.cwd,
+            "additionalDirectories":request.additional_directories,"isolation":isolation,
+            "locationSource":"queue",
+            "verification":{"status":"accepted","at":accepted_at,"source":"queue"}
+        });
+    }
     crate::checkpoints::turns::rebind(&mut request, &message, None)?;
     let attempt = Attempt {
         checkpoint_revision: None,
@@ -1857,6 +1868,31 @@ mod tests {
     }
     fn launch(f: &Fixture) -> Launch {
         dispatch(&f.store, "team").unwrap().expect("launch")
+    }
+
+    #[test]
+    fn shared_attempt_records_the_host_dispatch_directory() {
+        let f = Fixture::new();
+        let mut value = spec();
+        value.team.tasks.push(task("docs", "role0", "read", &[], &[]));
+        for member in &mut value.members {
+            member.request.cwd = f.root.to_string_lossy().into_owned();
+        }
+        value.members[0].request.additional_directories =
+            vec![f.root.join("docs").to_string_lossy().into_owned()];
+        value.members[0].message["roleExecution"] = json!({"workspaceIds":["work"]});
+        submit(&f.store, value).unwrap();
+        let launched = launch(&f);
+        let event = launched.events.iter().find(|event| event.kind == "team.turn").unwrap();
+        let turn = &event.data["message"];
+        assert_eq!(turn["teamExecutionSite"], json!({
+            "runId": launched.attempt.run_id,
+            "directory": launched.request.cwd,
+            "additionalDirectories": launched.request.additional_directories,
+            "isolation": "project",
+            "locationSource": "queue",
+            "verification": { "status": "accepted", "at": turn["time"], "source": "queue" }
+        }));
     }
     fn finish_launch(f: &Fixture, l: &Launch, mut result: TurnResult) {
         if l.request.prompt.contains("当前复核快照：") && result.status == "succeeded" {

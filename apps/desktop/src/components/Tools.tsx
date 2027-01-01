@@ -40,6 +40,7 @@ import {
   toolPanelView,
   toolTabTitle,
   useToolDock,
+  type TeamFileSource,
   type ToolKind,
   type ToolTab,
 } from "../lib/tool-dock";
@@ -104,9 +105,32 @@ function closeToolTab(tab?: ToolTab) {
     )
   )
     return;
-  if (tab) useToolDock.getState().close(tab.id);
   const dock = useToolDock.getState();
-  syncToolTab(tab ? dock.tabs.find((next) => next.id === dock.activeId) : undefined);
+  const active = tab?.id === dock.activeId;
+  if (tab) dock.close(tab.id);
+  const current = useToolDock.getState();
+  syncToolTab(
+    tab && !(active && tab.teamFileOpenedDock)
+      ? current.tabs.find((next) => next.id === current.activeId)
+      : undefined,
+  );
+  if (active && tab?.teamFile) requestAnimationFrame(tab.teamFile.restoreFocus);
+}
+
+export function openTeamFilePreview(sessionId: string, file: TeamFileSource) {
+  const dock = useToolDock.getState();
+  const viewer = dock.tabs.find((tab) => tab.sessionId === sessionId && tab.teamFile);
+  const tool = useHub.getState().tool;
+  const teamFileOpenedDock = !tool || (viewer?.id === dock.activeId && viewer.teamFileOpenedDock);
+  syncToolTab(dock.open("files", { sessionId, teamFile: file, teamFileOpenedDock }, viewer?.id));
+}
+
+export function clearTeamFilePreview(sessionId: string) {
+  const dock = useToolDock.getState();
+  const viewer = dock.tabs.find((tab) => tab.sessionId === sessionId && tab.teamFile);
+  if (!viewer) return;
+  dock.close(viewer.id);
+  if (dock.activeId === viewer.id) syncToolTab(undefined);
 }
 
 export function closeActiveTool(sessionId: string) {
@@ -242,7 +266,8 @@ export function ToolPanel({
     const viewer =
       kind === "files" &&
       dock.tabs.find(
-        (tab) => tab.kind === "files" && tab.cwd === cwd && tab.sessionId === sessionId,
+        (tab) =>
+          tab.kind === "files" && !tab.teamFile && tab.cwd === cwd && tab.sessionId === sessionId,
       );
     if (viewer) {
       dock.close(id);
@@ -282,7 +307,7 @@ export function ToolPanel({
     if (selected && selected.kind !== "plugin" && toolPanelView(selected.kind) === kind) return;
     const prior = dock.tabs
       .filter((t) => t.sessionId === sessionId)
-      .find((t) => t.kind === kind && (kind === "browser" || t.cwd === cwd));
+      .find((t) => !t.teamFile && t.kind === kind && (kind === "browser" || t.cwd === cwd));
     if (!prior && (kind === "files" || kind === "terminal") && !cwd) return;
     if (prior) dock.select(prior.id);
     else dock.open(kind, { cwd, sessionId });
@@ -578,7 +603,7 @@ export function ToolPanel({
                 }
               >
                 {(mirrorViewport) => (
-                  <ToolConversationScope sessionId={tab.sessionId}>
+                  <ToolConversationScope sessionId={tab.teamFile ? undefined : tab.sessionId}>
                     {tab.kind === "browser" ? (
                       <Browser
                         tab={tab}
@@ -645,6 +670,7 @@ export function ToolPanel({
                           cwd={tab.cwd || (tab.sessionId === sessionId ? cwd : "")}
                           tab={tab}
                           visible={visible}
+                          onClose={() => closeToolTab(tab)}
                         />
                       )
                     ) : (

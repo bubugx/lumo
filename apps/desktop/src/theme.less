@@ -11,8 +11,8 @@
   --surface: var(--lumo-surface);
   --soft: #fafafa;
   --rail: #f7f7f7;
-  --hover: #f5f5f5;
-  --border: #e8e8e8;
+  --hover: var(--lumo-canvas);
+  --border: var(--lumo-border);
   --input-border: #d6d6d6;
   --ui-button-focus: #a6a6a6;
   --subtle: #737373;
@@ -23,9 +23,10 @@
   --on-strong: #ffffff;
   --selection: #ebebeb;
   --selection-text: #242424;
+  --control-selection: var(--selection);
   --selection-border: color-mix(in srgb, var(--accent) 18%, var(--border));
   --accent: #555555;
-  --accent-soft: #f1f1f1;
+  --accent-soft: var(--lumo-canvas);
   --on-accent: #ffffff;
   --custom-accent: #7769b2;
   --custom-on-accent: #ffffff;
@@ -49,7 +50,8 @@
 :root:not([data-theme="dark"]):not([data-custom-theme="true"]) {
   --workbench-chrome: var(--workbench-light-chrome);
   --workbench-toolbar: #fcfcfc;
-  --workbench-selection: #f1f1f1;
+  --control-selection: var(--workbench-selection);
+  --selection-border: var(--border);
 }
 
 :root:not([data-theme="dark"]):not([data-custom-theme="true"]) .side-chat {

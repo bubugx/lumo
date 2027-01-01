@@ -1,19 +1,26 @@
+.role-records {
+  --record-filter-width: 184px;
+  container: role-records / inline-size;
+}
 .role-records-back {
   margin-bottom: 12px;
 }
 .role-records-back .lumo-button {
   padding-inline: 0;
 }
-.role-records-heading > div:nth-child(2) {
-  flex: 1;
-  min-width: 0;
+.role-records-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 20px;
 }
 .role-records-heading h1 {
+  margin: 0 0 4px;
   outline: none;
   overflow-wrap: anywhere;
 }
 .role-records-actions,
-.role-records-toolbar,
 .role-memory-editor-actions {
   display: flex;
   align-items: center;
@@ -21,21 +28,42 @@
   flex-wrap: wrap;
 }
 .role-records-toolbar {
-  justify-content: space-between;
+  display: grid;
+  align-items: center;
+  gap: 8px;
+}
+.role-records-navigation {
+  grid-template-columns: minmax(0, 1fr) var(--record-filter-width);
   margin-bottom: 12px;
 }
-.role-records-toolbar > .select-trigger {
-  width: min(100%, 210px);
+.role-records-memory-tools {
+  grid-template-columns: minmax(0, 1fr) var(--record-filter-width) auto;
 }
-.role-records-search {
-  margin-bottom: 8px;
+.role-records-navigation .role-records-segments > .lumo-button {
+  min-height: calc(var(--control-height, 32px) - 8px);
+  padding-block: 1px;
 }
-.role-records-memory-tools > .lumo-input {
-  flex: 1;
-  min-width: 150px;
+.role-records-search,
+.role-records-toolbar > :is(.lumo-search-input, .lumo-select-trigger) {
+  width: 100%;
+  min-width: 0;
 }
-.role-records-memory-tools > .select-trigger {
-  width: 165px;
+.role-records-toolbar > .lumo-button {
+  height: var(--control-height, 32px);
+}
+.role-records-select > .lumo-select-icon {
+  color: var(--muted);
+}
+.role-records > .form-hint {
+  display: block;
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.select-content.lumo-select-menu.role-records-menu {
+  min-width: 0;
+  width: var(--radix-select-trigger-width);
+  overflow-wrap: anywhere;
 }
 .role-records-list {
   margin-top: 12px;
@@ -90,6 +118,12 @@
   font-weight: 550;
   color: var(--text);
 }
+.role-memory-meta strong[data-state="proposed"] {
+  color: var(--warning);
+}
+.role-memory-meta strong[data-state="active"] {
+  color: var(--diff-added-text);
+}
 .role-memory-content {
   margin: 10px 0 12px;
   white-space: pre-wrap;
@@ -111,28 +145,53 @@
   text-align: left;
 }
 .role-memory-editor {
-  margin: 16px 0;
   display: grid;
   gap: 8px;
+  margin: 16px 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius);
+  background: var(--soft);
 }
-.role-memory-editor label {
-  font-weight: 550;
+.role-memory-editor > label,
+.role-memory-editor-scope > span:first-child {
+  font-size: 12px;
+  font-weight: 500;
+}
+.role-memory-editor-footer {
+  display: grid;
+  grid-template-columns: minmax(0, var(--record-filter-width)) 1fr;
+  align-items: end;
+  gap: 8px;
+}
+.role-memory-editor-scope {
+  display: grid;
+  gap: 4px;
 }
 .role-memory-editor-actions {
   justify-content: flex-end;
 }
-.role-memory-editor-actions > .select-trigger {
-  margin-right: auto;
-  width: 180px;
-}
 .role-memory-fixed-scope {
-  margin-right: auto;
+  display: flex;
+  align-items: center;
+  min-height: var(--control-height, 32px);
   color: var(--text-secondary);
   font-size: 12px;
 }
-@media (max-width: 640px) {
+@container role-records (max-width: 700px) {
+  .role-records-heading {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
   .role-records-heading > .role-records-actions {
-    width: 100%;
+    grid-column: 1 / -1;
+  }
+}
+@container role-records (max-width: 480px) {
+  .role-records-memory-tools {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .role-records-memory-tools > .lumo-search-input {
+    grid-column: 1 / -1;
   }
   .role-work-row {
     flex-wrap: wrap;
@@ -140,7 +199,10 @@
   .role-work-row > div {
     min-width: 55%;
   }
-  .role-records-toolbar > .select-trigger {
-    width: 100%;
+}
+@container role-records (max-width: 420px) {
+  .role-records-navigation,
+  .role-memory-editor-footer {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

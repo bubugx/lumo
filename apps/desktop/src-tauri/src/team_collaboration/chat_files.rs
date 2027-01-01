@@ -6,16 +6,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 // Base64 and the draft must fit in the local Host's 4 MiB frame.
-const LIMIT: usize = 2 * 1024 * 1024;
-const CHUNK: usize = 128 * 1024;
-const COUNT: usize = 4;
+pub(super) const LIMIT: usize = 2 * 1024 * 1024;
+pub(super) const CHUNK: usize = 128 * 1024;
+pub(super) const COUNT: usize = 4;
 const RETENTION: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct File {
     name: String,
-    size: usize,
-    mime: String,
+    pub(super) size: usize,
+    pub(super) mime: String,
 }
 
 #[derive(Deserialize)]
@@ -36,7 +36,8 @@ pub(super) fn schema(db: &Connection) -> Result<(), String> {
             team TEXT NOT NULL,message TEXT NOT NULL,author TEXT NOT NULL,
             file INTEGER NOT NULL,part INTEGER NOT NULL,bytes BLOB NOT NULL,at INTEGER NOT NULL,
             PRIMARY KEY(team,message,author,file,part));",
-    ).map_err(err)
+    ).map_err(err)?;
+    super::comment_files::schema(db)
 }
 
 pub(super) fn save_details(
@@ -102,7 +103,7 @@ pub(super) fn prepare(uploads: Vec<Upload>) -> Result<(Vec<File>, Vec<Vec<u8>>),
     Ok((files, bytes))
 }
 
-fn bytes(
+pub(super) fn bytes(
     db: &Connection,
     team: &str,
     message: &str,
@@ -211,7 +212,7 @@ pub(super) fn verify(
     Ok(())
 }
 
-fn integer(input: &Value, field: &str, upper: usize) -> Result<usize, String> {
+pub(super) fn integer(input: &Value, field: &str, upper: usize) -> Result<usize, String> {
     input[field]
         .as_u64()
         .and_then(|v| usize::try_from(v).ok())
@@ -245,29 +246,7 @@ pub(super) fn wire(
             }
             return Ok(json!({"stored":true}));
         }
-        let raw = domain::field(input, "data")?;
-        if raw.len() > CHUNK.div_ceil(3) * 4 {
-            return Err("附件分段过大".into());
-        }
-        let content = STANDARD.decode(raw).map_err(|_| "附件数据无效")?;
-        let size = integer(input, "size", LIMIT + 1)?;
-        let expected = size.saturating_sub(part * CHUNK).min(CHUNK);
-        if expected == 0 || content.len() != expected {
-            return Err("附件分段长度无效".into());
-        }
-        db.execute("DELETE FROM team_chat_files WHERE team=?1 AND author=?2 AND at<?3 AND NOT EXISTS(
-            SELECT 1 FROM team_chat_messages WHERE team=?1 AND id=team_chat_files.message)
-            AND NOT EXISTS(SELECT 1 FROM team_chat_outbox WHERE team=?1 AND id=team_chat_files.message)",
-            params![team,actor,crate::host_store::now() as i64 - RETENTION]).map_err(err)?;
-        let staged: i64 = db.query_row("SELECT coalesce(sum(length(bytes)),0) FROM team_chat_files WHERE team=?1 AND author=?2
-            AND NOT EXISTS(SELECT 1 FROM team_chat_messages WHERE team=?1 AND id=team_chat_files.message)",params![team,actor],|row| row.get(0)).map_err(err)?;
-        if staged as usize + content.len() > 4 * LIMIT
-            && bytes(db, team, message, actor, file, part)?.is_none()
-        {
-            return Err("待上传附件超过团队成员的暂存限额".into());
-        }
-        store(db, team, message, actor, file, part, &content)?;
-        return Ok(json!({"stored":true}));
+        return put(db, team, message, actor, file, part, input);
     }
     if input["action"] != "get" {
         return Err("未知的群文件操作".into());
@@ -279,6 +258,42 @@ pub(super) fn wire(
     }
     let data = bytes(db, team, message, &author, file, part)?.ok_or("附件尚不可用")?;
     Ok(json!({"data":STANDARD.encode(data)}))
+}
+
+pub(super) fn put(
+    db: &Connection,
+    team: &str,
+    message: &str,
+    actor: &str,
+    file: usize,
+    part: usize,
+    input: &Value,
+) -> Result<Value, String> {
+    let raw = domain::field(input, "data")?;
+    if raw.len() > CHUNK.div_ceil(3) * 4 {
+        return Err("附件分段过大".into());
+    }
+    let content = STANDARD.decode(raw).map_err(|_| "附件数据无效")?;
+    let size = integer(input, "size", LIMIT + 1)?;
+    let expected = size.saturating_sub(part * CHUNK).min(CHUNK);
+    if expected == 0 || content.len() != expected {
+        return Err("附件分段长度无效".into());
+    }
+    db.execute("DELETE FROM team_chat_files WHERE team=?1 AND author=?2 AND at<?3 AND NOT EXISTS(
+            SELECT 1 FROM team_chat_messages WHERE team=?1 AND id=team_chat_files.message)
+            AND NOT EXISTS(SELECT 1 FROM team_chat_outbox WHERE team=?1 AND id=team_chat_files.message)
+            AND NOT EXISTS(SELECT 1 FROM team_task_comment_images WHERE team=?1 AND author=?2 AND upload=team_chat_files.message)",
+            params![team,actor,crate::host_store::now() as i64 - RETENTION]).map_err(err)?;
+    let staged: i64 = db.query_row("SELECT coalesce(sum(length(bytes)),0) FROM team_chat_files WHERE team=?1 AND author=?2
+        AND NOT EXISTS(SELECT 1 FROM team_chat_messages WHERE team=?1 AND id=team_chat_files.message)
+        AND NOT EXISTS(SELECT 1 FROM team_task_comment_images WHERE team=?1 AND author=?2 AND upload=team_chat_files.message)",params![team,actor],|row| row.get(0)).map_err(err)?;
+    if staged as usize + content.len() > 4 * LIMIT
+        && bytes(db, team, message, actor, file, part)?.is_none()
+    {
+        return Err("待上传附件超过团队成员的暂存限额".into());
+    }
+    store(db, team, message, actor, file, part, &content)?;
+    Ok(json!({"stored":true}))
 }
 
 fn metadata(
@@ -302,8 +317,9 @@ fn metadata(
     Ok((author, parse(&details["attachments"])?))
 }
 
-async fn remote(
+pub(super) async fn remote(
     peer: &edge::Peer,
+    operation: &str,
     requests: Vec<Value>,
 ) -> Result<Vec<Value>, client::ServiceError> {
     let expected = requests.len();
@@ -312,7 +328,7 @@ async fn remote(
         &peer.key,
         requests
             .into_iter()
-            .map(|request| json!({"chatFile":request}))
+            .map(|request| json!({(operation):request}))
             .collect(),
     )
     .await?;
@@ -328,7 +344,7 @@ async fn remote(
             response
                 .get("result")
                 .cloned()
-                .ok_or_else(|| client::ServiceError::rejected("团队节点不支持群附件"))?,
+                .ok_or_else(|| client::ServiceError::rejected("团队节点不支持此附件操作"))?,
         );
     }
     if results.len() != expected {
@@ -371,7 +387,7 @@ pub(super) async fn upload(
             chunks.push(json!({"action":"put","messageId":message,"file":file,"part":part,"size":spec.size,"data":STANDARD.encode(content)}));
         }
     }
-    if remote(&peer, chunks)
+    if remote(&peer, "chatFile", chunks)
         .await?
         .iter()
         .any(|receipt| receipt["stored"] != true)
@@ -399,7 +415,7 @@ pub(crate) async fn fetch(
     // Fetch all slices on one member channel. The owner rechecks each slice.
     let remote_chunks =
         if let Some(peer) = &peer {
-            Some(remote(peer,(0..parts).map(|part|
+            Some(remote(peer,"chatFile",(0..parts).map(|part|
             json!({"action":"get","messageId":message,"file":file,"part":part})).collect()
         ).await.map_err(|error|error.message)?)
         } else {

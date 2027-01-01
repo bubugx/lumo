@@ -3,6 +3,7 @@ import { computerReference } from "./computer-identity";
 import { create } from "zustand";
 import { getLocale, t } from "./i18n";
 import type { GitDiff } from "./file-workbench-git";
+import type { TeamChatFile } from "@lumo/protocol/team-chat";
 
 export type ToolKind =
   | "browser"
@@ -28,6 +29,12 @@ export interface FileTab {
   reveal?: { line: number; id: string };
 }
 
+export type TeamFileSource = TeamChatFile & {
+  id: string;
+  readAsset: () => Promise<{ data: string }>;
+  restoreFocus: () => void;
+};
+
 function gitDiffKey(diff?: GitDiff) {
   if (diff) return `${diff.repositoryId}:${"section" in diff ? diff.section : diff.target}`;
 }
@@ -42,6 +49,8 @@ export interface ToolTab {
   pluginId?: string;
   files?: FileTab[];
   activeFileId?: string;
+  teamFile?: TeamFileSource;
+  teamFileOpenedDock?: boolean;
   url?: string;
   faviconUrls?: string[];
   browserId?: string;
@@ -206,6 +215,7 @@ export const useToolDock = create<{
     const viewer = state.tabs.find(
       (tab) =>
         tab.sessionId === sessionId &&
+        !tab.teamFile &&
         (tab.kind === "files" || tab.kind === "sources") &&
         (!cwd || !tab.cwd || tab.cwd === cwd),
     );
@@ -235,6 +245,7 @@ export const useToolDock = create<{
       const viewer = state.tabs.find(
         (tab) =>
           (tab.kind === "files" || tab.kind === "sources") &&
+          !tab.teamFile &&
           tab.sessionId === sessionId &&
           (tab.cwd === cwd ||
             (!tab.cwd && (!!tab.sourceRevision || !!computerReference(sessionId)))),

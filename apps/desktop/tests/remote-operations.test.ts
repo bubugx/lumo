@@ -873,11 +873,21 @@ test("mobile file projects stay distinct from folders and other files sharing a 
   useHub.setState({
     workspaces: [{ id: "folder", path: "/projects", name: "projects" }],
   });
-  mock.call.mockImplementation(async (_command, args) => ({
-    path: "/projects",
-    filePath: args.path,
-    name: args.path.split("/").pop(),
-  }));
+  mock.call.mockImplementation(async (command, { path }) => {
+    expect(command).toBe("select_remote_project");
+    const { workspaces } = useHub.getState();
+    let project = workspaces.find(({ filePath }) => filePath === path);
+    if (!project) {
+      project = {
+        id: crypto.randomUUID(),
+        path: "/projects",
+        filePath: path,
+        name: path.split("/").pop(),
+      };
+      useHub.setState({ workspaces: [...workspaces, project] });
+    }
+    return { id: project.id, name: project.name };
+  });
   const first = await request("select_project", { path: "/projects/one.md" });
   const second = await request("select_project", { path: "/projects/two.pdf" });
   const again = await request("select_project", { path: "/projects/one.md" });

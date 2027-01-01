@@ -416,6 +416,7 @@ function Mobile({ locale }: { locale: Locale }) {
     tab,
     setTab,
     sessionId: routeSessionId,
+    teamMessageId,
     setSessionId,
     back,
     navigate,
@@ -472,6 +473,7 @@ function Mobile({ locale }: { locale: Locale }) {
     : undefined;
   useLayoutEffect(() => {
     if (tab !== "team" || activeTeam) return;
+    if (teamMessageId && teamDevice) return;
     const unavailable =
       teamChatIndex ||
       (!teamDevice &&
@@ -486,6 +488,7 @@ function Mobile({ locale }: { locale: Locale }) {
     activeTeam,
     teamChatIndex,
     teamDevice,
+    teamMessageId,
     devicesRestored,
     state.activeDeviceId,
     state.authorization,
@@ -2466,7 +2469,7 @@ function Mobile({ locale }: { locale: Locale }) {
     (!remoteApprovalOnly &&
       ((contentTab === "tasks" && state.authorization !== "revoked") ||
         !!activeShare ||
-        (teamChatPage && !!activeTeam)));
+        teamChatPage));
   const pageHeader = (
     <MobilePageHeader
       title={
@@ -2656,20 +2659,21 @@ function Mobile({ locale }: { locale: Locale }) {
             <TaskCenter
               active={tab === "tasks"}
               foreground={foreground}
-              connectionEpoch={state.connectionEpoch}
+              remote={state}
+              devicesRestored={devicesRestored}
               pageInset={pagePadding}
               indicators={indicators}
               visibleTeamTasks={visibleTeamTasks}
               teams={teamRooms}
               deviceId={deviceId || ""}
-              snapshot={state.snapshot}
-              connected={connected}
               target={
                 taskCenterTarget?.deviceId === deviceId ? taskCenterTarget?.target : undefined
               }
               onTargetOpened={() => setTaskCenterTarget(undefined)}
               onOpenSession={openLumoSession}
               onBack={back}
+              onReconnect={() => void run(() => connection.connect())}
+              onOpenTeamDiscussion={(teamId, messageId) => navigate("team", teamId, messageId)}
             />
           </RetainedTab>
         )}
@@ -2749,6 +2753,7 @@ function Mobile({ locale }: { locale: Locale }) {
               team={activeTeam}
               self={teamChatIndex.snapshot.memberId}
               tasks={teamChatIndex.snapshot.tasks}
+              initialMessageId={teamMessageId}
               initialDraft={teamDrafts.current.get(teamDraftKey)}
               saveDraft={(value) => {
                 if (value.text || value.replyTo || value.files.length)
@@ -2757,13 +2762,16 @@ function Mobile({ locale }: { locale: Locale }) {
               }}
             />
           ) : (
-            <View style={styles.emptyChat}>
-              <Text style={styles.emptyChatBody}>
-                {connected && teamDevice && !teamChatIndex
-                  ? localize("正在读取团队群聊…", "Loading team chats…")
-                  : localize("当前无法访问此群聊", "This team chat is unavailable")}
-              </Text>
-            </View>
+            <>
+              {pageHeader}
+              <View style={styles.emptyChat}>
+                <Text style={styles.emptyChatBody}>
+                  {connected && teamDevice && !teamChatIndex
+                    ? localize("正在读取团队群聊…", "Loading team chats…")
+                    : localize("当前无法访问此群聊", "This team chat is unavailable")}
+                </Text>
+              </View>
+            </>
           )
         ) : contentTab === "device" ||
           (contentTab === "tasks" && state.authorization !== "revoked") ||

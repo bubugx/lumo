@@ -109,12 +109,19 @@ export function lumoWork(
     )
     .map((t) => {
       const child = sessions.find((s) => s.id === t.sessionId);
-      let evidence: { runId?: string; reason?: string } = {};
+      let evidence: {
+        runId?: string;
+        reason?: string;
+        requestedRole?: { id: string; name?: string; version?: number };
+      } = {};
       try {
         evidence = JSON.parse(t.source.evidence || "{}");
       } catch {
         /* Older tasks have a plain-text source. */
       }
+      const specified = t.automation?.roleMode === "specified" ? t.automation.roleId : undefined;
+      const requestedRole =
+        specified && evidence?.requestedRole?.id === specified ? evidence.requestedRole : undefined;
       return {
         id: t.id,
         kind: "task",
@@ -135,12 +142,21 @@ export function lumoWork(
             : t.executionStatus ||
               (t.management?.error ? "failed" : t.state === "pending" ? "queued" : "idle"),
         agentId: child?.agentId || t.agentId,
-        roleId: child?.lumoDelegation?.roleId || t.management?.role?.id,
+        roleId: t.management?.role?.id || child?.lumoDelegation?.roleId || specified,
+        roleName: t.management?.role?.name || requestedRole?.name,
+        roleVersion: t.management?.role?.version ?? requestedRole?.version,
+        workspaceId: t.workspaceId,
+        workspaceIds: t.workspaceIds,
         reason: child?.lumoDelegation?.reason || evidence?.reason,
       };
     });
-  for (const child of children) {
-    if (result.some((item) => item.sessionId === child.id)) continue;
+  const shownSessions = new Set(result.map((item) => item.sessionId));
+  const shownTasks = new Set(result.map((item) => item.id));
+  for (const child of children.toSorted(
+    (a, b) => Number(!!a.archivedAt) - Number(!!b.archivedAt),
+  )) {
+    if (shownSessions.has(child.id) || (child.inboxId && shownTasks.has(child.inboxId))) continue;
+    if (child.inboxId) shownTasks.add(child.inboxId);
     result.push({
       id: child.inboxId || child.id,
       kind: child.lumoDelegation!.kind,
@@ -158,6 +174,8 @@ export function lumoWork(
           : child.status,
       agentId: child.agentId,
       roleId: child.lumoDelegation?.roleId,
+      workspaceId: child.workspaceId,
+      workspaceIds: child.workspaceIds,
       reason: child.lumoDelegation?.reason,
       hasReply: child.messages.some(
         (message) => message.role === "assistant" && message.blocks.length > 0,
@@ -181,10 +199,14 @@ export function lumoWork(
       // The inbox updates from host events. A cached poll at the same revision
       // can predate a new execution receipt, even though no task edit occurred.
       if (current.revision !== undefined && current.revision >= (receipt.revision ?? 0)) continue;
+      const sameRole = receipt.roleId === current.roleId;
       result[index] = {
         ...current,
         ...receipt,
         sourceRunId: receipt.sourceRunId || current.sourceRunId,
+        roleName: receipt.roleName ?? (sameRole ? current.roleName : undefined),
+        roleVersion: receipt.roleVersion ?? (sameRole ? current.roleVersion : undefined),
+        workspaceIds: receipt.workspaceIds ?? current.workspaceIds,
         reason: receipt.reason || current.reason,
         hasReply: receipt.hasReply ?? current.hasReply,
         updatedAt: receipt.updatedAt ?? current.updatedAt,

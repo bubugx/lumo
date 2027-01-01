@@ -271,15 +271,67 @@ export const open = async () => { globalThis.__attachmentQA.picker++; return glo
   await localDraft("project-draft.png").waitFor({ state: "hidden" });
   await activateLocal("");
   await localDraft("project-draft.png").waitFor();
-  await page.getByRole("combobox", { name: "会话模式", exact: true }).click();
-  await page.getByRole("option", { name: "角色模式", exact: true }).click();
+  await page.evaluate(() => {
+    const hub = window.__computerQA.hub;
+    hub.setState({
+      roles: [
+        ...hub.getState().roles,
+        {
+          id: "attachment-qa-role",
+          name: "附件验收角色",
+          agentId: "codex",
+          profileId: "",
+          identity: "核对项目附件",
+          color: "#777",
+        },
+      ],
+    });
+  });
+  const mode = page.locator(".context-bar").getByRole("button", { name: "会话模式", exact: true });
+  await mode.click();
+  await page.getByRole("button", { name: "角色模式", exact: true }).click();
+  await page.getByRole("button", { name: "自动分工", exact: true }).click();
+  assert.equal(await page.evaluate(() => window.__computerQA.hub.getState().activeSession), "");
+  await mode.getByText("角色模式", { exact: true }).waitFor();
+  assert.equal(await mode.getAttribute("data-mode"), "team");
+  await localDraft("project-draft.png").waitFor();
+  await page.evaluate(() => {
+    window.__attachmentQA.pauseSend = true;
+    delete window.__attachmentQA.resumeSend;
+  });
+  await page.getByRole("button", { name: "发送任务", exact: true }).click();
   await page.waitForFunction(() => {
     const state = window.__computerQA.hub.getState();
-    return state.sessions.find((chat) => chat.id === state.activeSession)?.mode === "team";
+    return (
+      state.sessions.find((chat) => chat.id === state.activeSession)?.mode === "team" &&
+      typeof window.__attachmentQA.resumeSend === "function"
+    );
   });
-  await localDraft("project-draft.png").click();
+  await localDraft("project-draft.png").waitFor();
+  await page.evaluate(() => {
+    window.__attachmentQA.pauseSend = false;
+    window.__attachmentQA.resumeSend();
+  });
+  await localDraft("project-draft.png").waitFor({ state: "hidden" });
+  assert.deepEqual(
+    await page.evaluate(() => {
+      const state = window.__computerQA.hub.getState();
+      const attempt = window.__computerQA.calls.findLast((call) => call.command === "qa_send");
+      return {
+        sessionId: attempt.args.sessionId === state.activeSession,
+        files: attempt.args.names,
+      };
+    }),
+    { sessionId: true, files: ["project-draft.png"] },
+  );
+  await page.evaluate(() => {
+    const hub = window.__computerQA.hub;
+    hub.setState({
+      roles: hub.getState().roles.filter((role) => role.id !== "attachment-qa-role"),
+    });
+  });
   checks.push(
-    "Draft attachments stay with their project and follow it when choosing a mode creates a chat",
+    "Draft attachments stay with the selected project and mode, then follow the first send into the new team chat",
   );
 
   await activateLocal("");

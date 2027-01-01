@@ -39,7 +39,15 @@ import {
 import { getLocale, t as translate } from "../lib/i18n";
 import { useComputerWorkspace } from "../lib/computer-workspace";
 import { isComputerSessionExecution } from "../lib/computer-tasks";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from "react";
 import {
   Button,
   Checkbox,
@@ -52,7 +60,6 @@ import {
 } from "@lumo/ui";
 import {
   Activity,
-  ArrowLeft,
   ArrowUpRight,
   Archive,
   Check,
@@ -65,6 +72,7 @@ import {
   MessageSquare,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
   PanelLeft,
   Plus,
   Cable,
@@ -82,6 +90,7 @@ import {
   taskSourceLabel,
   type TaskInboxDraft,
   type TaskInboxAction,
+  type TaskAutomation,
   type TaskAutomationSettings,
   type TaskDefaultsSettings,
   type TaskInboxItem,
@@ -119,7 +128,6 @@ import { Menu, Select } from "./Select";
 import { Popover } from "./Popover";
 import { Modal } from "./Modal";
 import { TaskInboxSources } from "./TaskInboxSources";
-import { TaskInboxTeamTasks } from "./TaskInboxTeamTasks";
 import { RefreshButton } from "./RefreshButton";
 import {
   TaskInboxBoard,
@@ -147,11 +155,45 @@ import { TaskInboxTimeline } from "./TaskInboxTimeline";
 import { Conversation } from "./Conversation";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { ResizeHandle } from "./ResizeHandle";
+import { Avatar } from "./Avatar";
 import "./TaskInbox.less";
 import { taskBoardStageOrder, moveTaskBoardStage } from "../lib/task-board-columns";
+import { TaskRoleConversations } from "./TaskInboxRoles";
+import {
+  roleConversationWork,
+  roleForInboxEntry,
+  type RoleConversationWork,
+} from "../lib/task-role-view";
+import { useRoleTaskNavigation, type RoleTaskDraftTarget } from "../lib/role-task-navigation";
+import { inspectRoleAssignment } from "../lib/role-mode";
+import {
+  openRoleConversation as openFixedRoleChat,
+  recentRoleConversation,
+} from "../lib/role-record-actions";
+import { revealHistoryMessage } from "../lib/message-focus";
+import { canStartLaunch } from "../lib/launch-selection";
+import { devices } from "../lib/devices";
+import { openSearchTarget } from "../lib/search-navigation";
+import { focusCollaborationMessage } from "../lib/collaboration-actions";
+import { followUpTaskDraft, taskExecutionActionsCapability } from "../lib/task-execution-actions";
+import { TaskExecutionActions } from "./TaskExecutionActions";
 
 type View = "all" | "attention" | "running" | "review" | "done" | "archived";
 type DetailTab = "task" | "session" | "source" | "resources" | "collaboration";
+const registrySnapshot = () => devices.state;
+const roleViewPreference = "lumo.task-board.roles.v1";
+function savedRoleFilter(key: string, scope: string, teamId?: string) {
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved !== null) return saved;
+    if (!teamId && localStorage.getItem(`${roleViewPreference}:layout`) === "roles")
+      return localStorage.getItem(`${roleViewPreference}:${scope}`) || "";
+  } catch {
+    // Optional view preference.
+  }
+  return "";
+}
+type TaskPrefill = RoleTaskDraftTarget | { followUp: TaskInboxItem };
 function requiresExecutionConfiguration(current: InboxBoardStage, target: InboxBoardStage) {
   return (
     (current === "clarify" && target === "ready") ||
@@ -234,12 +276,18 @@ type TaskPanel = {
 export function TaskInboxPage() {
   const scope = useComputerWorkspace((state) => state.scopes.tasks);
   const [requestedTeamId, setTeamId] = useState(() => useHub.getState().inboxTeamId);
-  const teamId = requestedTeamId;
+  const [teamFilterOpen, setTeamFilterOpen] = useState(!!requestedTeamId);
+  const focusTeamOption = useRef(false);
+  const roleIntent = useRoleTaskNavigation((state) => state.intent);
+  const teamId = roleIntent ? undefined : requestedTeamId;
   const deviceId = teamComputer(scope);
   useEffect(() => {
     const hub = useHub.getState();
     if (hub.inboxTeamId) hub.update({ inboxTeamId: undefined });
   }, []);
+  useEffect(() => {
+    if (roleIntent && requestedTeamId) setTeamId(undefined);
+  }, [roleIntent, requestedTeamId]);
   return (
     <TeamComputer.Provider value={deviceId}>
       <TaskInboxWorkspace
@@ -247,6 +295,20 @@ export function TaskInboxPage() {
         deviceId={deviceId}
         teamId={teamId}
         onExitTeam={() => setTeamId(undefined)}
+        teamFilter={{
+          open: teamFilterOpen,
+          setOpen: setTeamFilterOpen,
+          select: (id) => {
+            if (id === teamId) return;
+            focusTeamOption.current = true;
+            setTeamId(id);
+          },
+          focusSelected: (button) => {
+            if (!button || !focusTeamOption.current) return;
+            focusTeamOption.current = false;
+            button.focus({ preventScroll: true });
+          },
+        }}
       />
     </TeamComputer.Provider>
   );
@@ -265,20 +327,30 @@ function TaskInboxWorkspace({
   panel,
   teamId,
   onExitTeam,
+  teamFilter,
   deviceId,
 }: {
   panel?: TaskPanel;
   teamId?: string;
   deviceId?: string;
   onExitTeam?: () => void;
+  teamFilter?: {
+    open: boolean;
+    setOpen: (open: boolean) => void;
+    select: (id: string) => void;
+    focusSelected: (button: HTMLButtonElement | null) => void;
+  };
 }) {
   const localHub = useHub();
   const computerPage = useComputerTaskPage(deviceId ?? (panel || teamId ? "local" : undefined));
+  useSyncExternalStore(devices.subscribe, registrySnapshot, registrySnapshot);
   const computerStatus = useComputerPageStatus("tasks", computerPage.pages);
   const authorizedComputers = useComputerWorkspace((state) => state.computers);
   const hub = computerTaskCatalog(localHub, "all");
   const version = computerPage.page;
   const creationComputer = useRef<string | undefined>(undefined);
+  const creationTarget = useRef<RoleTaskDraftTarget | undefined>(undefined);
+  const creationSource = useRef<string | undefined>(undefined);
   const inboxDraft = (item?: TaskInboxItem) => {
     const deviceId =
       computerReference(item?.id)?.deviceId || (!item ? creationComputer.current : undefined);
@@ -301,10 +373,9 @@ function TaskInboxWorkspace({
     action: "deliver" | "review";
   }>();
   const [sharedId, setSharedId] = useState("");
-  const [flowFocusId, setFlowFocusId] = useState("");
-  const [teamTaskListOpen, setTeamTaskListOpen] = useState(false);
-  const teamTaskListTrigger = useRef<HTMLButtonElement>(null);
-  const teamTaskHeaderTrigger = useRef<HTMLButtonElement>(null);
+  const [collaborationFocusId, setCollaborationFocusId] = useState("");
+  const teamFilterId = useId();
+  const teamFilterLabel = translate("团队筛选", "Team filter");
   useEffect(() => {
     if (!deviceId) void initCollaboration().catch(() => {});
   }, [deviceId]);
@@ -313,7 +384,6 @@ function TaskInboxWorkspace({
   const teamTasks = team.tasks.filter((task) => teams.has(task.teamId));
   const accessibleTeams = [...teams.values()].filter((entry) => !teamId || entry.id === teamId);
   const canCreateTeam = accessibleTeams.length > 0;
-  const browsingTeamTasks = !panel && canCreateTeam && teamTaskListOpen;
   const { rows: boardItems, byRow: teamRows } = teamTaskInbox(items, team, true, teamId, deviceId);
   const scopedTeam = teamId ? teams.get(teamId) : undefined;
   const taskBindings = new Map(
@@ -329,7 +399,6 @@ function TaskInboxWorkspace({
     !!currentTeamTask &&
     collaborationOwnsExecution(currentTeamTask, currentBinding, team.memberId);
   const itemUnavailable = currentTeamTaskId !== undefined && !ownsExecution;
-  const teamTaskListVisible = browsingTeamTasks && !item && !sharedTask;
   const mayExecute =
     !currentTeamTaskId ||
     (ownsExecution && ["clarify", "ready", "running"].includes(currentTeamTask.stage));
@@ -363,6 +432,15 @@ function TaskInboxWorkspace({
   const [panelError, setPanelError] = useState("");
   const [panelRetry, setPanelRetry] = useState(0);
   const [draft, setDraft] = useState<TaskInboxDraft>(inboxDraft);
+  const [taskConfiguration, setTaskConfiguration] = useState<{
+    id: string;
+    revision: number;
+    automation: TaskAutomation;
+  }>();
+  const taskMoreButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    setTaskConfiguration(undefined);
+  }, [item?.id, panel?.visible, panel?.openRevision]);
   useEffect(() => {
     const owner = computerReference(item?.id)?.deviceId;
     if (owner && !authorizedComputers.some((computer) => computer.id === owner)) setItem(undefined);
@@ -380,7 +458,16 @@ function TaskInboxWorkspace({
   const [sources, setSources] = useState(false),
     [creating, setCreating] = useState(false);
   const [createStage, setCreateStage] = useState<InboxBoardStage>("ready");
+  const [creationMode, setCreationMode] = useState<"standard" | "role" | "follow-up">("standard");
   const [evidence, setEvidence] = useState("");
+  const roleFilterKey = `${roleViewPreference}:filter:${JSON.stringify([computerPage.scope, teamId])}`;
+  const [roleFilter, setRoleFilter] = useState(() =>
+    savedRoleFilter(roleFilterKey, computerPage.scope, teamId),
+  );
+  const [roleFilterOpen, setRoleFilterOpen] = useState(!!roleFilter);
+  const [roleRecordsOpen, setRoleRecordsOpen] = useState(false);
+  const roleFilterId = useId();
+  const roleIntent = useRoleTaskNavigation((state) => state.intent);
   const [view, setView] = useState<View>("all"),
     [project, setProject] = useState("");
   const [query, setQuery] = useState(""),
@@ -402,7 +489,8 @@ function TaskInboxWorkspace({
     [checked, setChecked] = useState<string[]>([]);
   const [prefs, setPrefs] = useState<Preferences>(preferences);
   const [filtersOpen, setFiltersOpen] = useState(false),
-    [activityOpen, setActivityOpen] = useState(false);
+    [activityOpen, setActivityOpen] = useState(false),
+    [displayOpen, setDisplayOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const [busy, setBusy] = useState("");
   const [moving, setMoving] = useState<TaskBoardMove>();
@@ -490,6 +578,11 @@ function TaskInboxWorkspace({
             summary.stage !== opened.stage ||
             summary.executionStatus !== opened.executionStatus ||
             summary.executionWaiting !== opened.executionWaiting ||
+            summary.executionSite?.verification?.at !== opened.executionSite?.verification?.at ||
+            summary.executionSite?.verification?.status !==
+              opened.executionSite?.verification?.status ||
+            summary.executionSite?.verification?.source !==
+              opened.executionSite?.verification?.source ||
             summary.executionSessionMissing !== opened.executionSessionMissing ||
             summary.notesUpdatedAt !== opened.notesUpdatedAt ||
             summary.management?.nextRole?.id !== opened.management?.nextRole?.id ||
@@ -591,10 +684,11 @@ function TaskInboxWorkspace({
     };
   }, [panel?.taskId, panel?.sessionId, panel?.openRevision, panelRetry]);
   useEffect(() => {
-    if ((!item && !sharedId && !browsingTeamTasks) || (panel && (!panel.visible || busy))) return;
+    if ((!item && !sharedId) || (panel && (!panel.visible || busy))) return;
     const close = (event: KeyboardEvent) => {
       if (
         event.key !== "Escape" ||
+        event.defaultPrevented ||
         document.querySelector(
           '[role="dialog"], [role="menu"], [data-radix-popper-content-wrapper]',
         )
@@ -604,12 +698,12 @@ function TaskInboxWorkspace({
     };
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
-  }, [item?.id, sharedId, panel?.visible, busy, browsingTeamTasks]);
+  }, [item?.id, sharedId, panel?.visible, busy]);
   function clearTaskDetails() {
     active.current++;
     setItem(undefined);
     setSharedId("");
-    setFlowFocusId("");
+    setCollaborationFocusId("");
   }
   function closeTaskDetails() {
     if (panel) {
@@ -618,16 +712,6 @@ function TaskInboxWorkspace({
       return;
     }
     clearTaskDetails();
-    if (browsingTeamTasks) {
-      setTeamTaskListOpen(false);
-      const trigger = prefs.sidebar ? teamTaskListTrigger.current : teamTaskHeaderTrigger.current;
-      trigger?.focus({ preventScroll: true });
-    }
-  }
-  function openTeamTaskList() {
-    if (pending.current) return;
-    clearTaskDetails();
-    setTeamTaskListOpen(true);
   }
   const updatePrefs = (patch: Partial<Preferences>) =>
     setPrefs((previous) => ({ ...previous, ...patch }));
@@ -639,13 +723,13 @@ function TaskInboxWorkspace({
   const agentName = (id: string) =>
     hub.agents.find((agent) => agent.id === id)?.name ||
     translate("未选择执行器", "No executor selected");
-  const showTask = (full: TaskInboxItem, detailTab: DetailTab, focusFlowId = "") => {
+  const showTask = (full: TaskInboxItem, detailTab: DetailTab, focusTaskId = "") => {
     setSharedId("");
     setItem(full);
     setDraft(inboxDraft(full));
     setExpanded(false);
     setTab(detailTab);
-    setFlowFocusId(focusFlowId);
+    setCollaborationFocusId(focusTaskId);
   };
   const open = async (next: TaskInboxItem) => {
     if (pending.current) return;
@@ -674,7 +758,7 @@ function TaskInboxWorkspace({
       if (active.current === token) message(errorText(error), "error");
     }
   };
-  const openShared = async (id: string, focusFlow = false) => {
+  const openShared = async (id: string, focusDetails = false) => {
     if (pending.current) return;
     const token = ++active.current;
     const snapshot = computerTeamSnapshot(deviceId);
@@ -699,13 +783,13 @@ function TaskInboxWorkspace({
         )
           return;
         const collaboration =
-          focusFlow ||
+          focusDetails ||
           (task &&
             (["review", "done"].includes(task.stage) || teamTaskDeliveryPending(task, local)));
         showTask(
           { ...local, collaborationTaskId: id },
           collaboration ? "collaboration" : taskDetailTab(local),
-          focusFlow ? id : "",
+          focusDetails ? id : "",
         );
         return;
       } catch {
@@ -716,11 +800,10 @@ function TaskInboxWorkspace({
     setItem(undefined);
     setSharedId(id);
     setExpanded(false);
-    setFlowFocusId(focusFlow ? id : "");
+    setCollaborationFocusId(focusDetails ? id : "");
   };
   const openBoardItem = (entry: TaskInboxItem) => {
     if (pending.current) return;
-    setTeamTaskListOpen(false);
     if (isSharedTaskKey(entry.id)) void openShared(entry.id.slice("shared:".length));
     else void open(entry);
   };
@@ -770,34 +853,142 @@ function TaskInboxWorkspace({
       previous?.id === updated.id && previous.revision < updated.revision ? updated : previous,
     );
   };
-  const create = (stage: InboxBoardStage = "ready") => {
+  const selectRole = (id: string) => {
+    setRoleFilter(id);
+    setChecked([]);
+    try {
+      localStorage.setItem(roleFilterKey, id);
+    } catch {
+      // Selection is optional state; navigation must work without browser storage.
+    }
+  };
+  const roleTarget = (roleId: string) => {
+    const foreign = computerReference(roleId);
+    const connection = foreign && devices.snapshotFor(foreign.deviceId);
+    const role = foreign
+      ? connection?.snapshot.roles?.find((entry) => entry.id === foreign.id)
+      : localHub.roles.find((entry) => entry.id === roleId);
+    const localRole = !foreign ? localHub.roles.find((entry) => entry.id === roleId) : undefined;
+    const localStatus = localRole && inspectRoleAssignment(localHub, localRole);
+    const unavailable = !role
+      ? translate("角色当前不可派活", "This role is unavailable for dispatch")
+      : foreign
+        ? connection?.status !== "connected"
+          ? translate("执行电脑暂时无法连接", "The host computer is not connected")
+          : !connection.snapshot.capabilities?.includes("task_manual_dispatch_v1")
+            ? translate("请更新执行电脑上的 Lumo", "Update Lumo on the host computer")
+            : !connection.snapshot.agents.some((agent) => agent.id === role.agentId)
+              ? translate("角色的执行器不可用", "The role's agent is unavailable")
+              : undefined
+        : localStatus && !canStartLaunch(localStatus)
+          ? localStatus.reason
+          : undefined;
+    return { foreign, role, localRole, unavailable };
+  };
+  const create = (stage: InboxBoardStage = "ready", prefill?: TaskPrefill) => {
     if (pending.current || (teamId && !scopedTeam)) return;
+    const target = prefill && "roleId" in prefill ? prefill : undefined;
+    const followUp = prefill && "followUp" in prefill ? prefill.followUp : undefined;
+    const binding = target && roleTarget(target.roleId);
+    if (binding?.unavailable || (target && !binding?.role)) {
+      message(
+        binding?.unavailable ||
+          translate("角色当前不可派活", "This role is unavailable for dispatch"),
+        "info",
+      );
+      return;
+    }
+    const targetDevice = binding?.foreign?.deviceId;
+    if (
+      target &&
+      [target.workspaceId, ...(target.workspaceIds || []), target.sourceSessionId].some(
+        (id) => id && computerReference(id)?.deviceId !== targetDevice,
+      )
+    ) {
+      message(
+        translate(
+          "项目或来源会话属于另一台电脑",
+          "The project or source chat belongs to another computer",
+        ),
+        "info",
+      );
+      return;
+    }
+    const owner = computerReference(followUp?.id)?.deviceId;
+    if (
+      followUp &&
+      owner &&
+      !devices.snapshotFor(owner)?.snapshot.capabilities?.includes("task_manual_dispatch_v1")
+    ) {
+      message(translate("请更新执行电脑上的 Lumo", "Update Lumo on the host computer"), "info");
+      return;
+    }
     active.current++;
     setItem(undefined);
     setSharedId("");
-    creationComputer.current =
-      computerPage.scope === "all" || computerPage.scope === "local"
-        ? undefined
-        : computerPage.scope;
-    const next = inboxDraft();
-    if (taskDefaults?.agentId) {
+    creationComputer.current = followUp ? owner : target ? targetDevice : workflowOwner;
+    creationTarget.current = target;
+    creationSource.current =
+      target?.sourceSessionId ||
+      (followUp && !followUp.executionSessionMissing ? followUp.sessionId : undefined);
+    const next = followUp ? followUpTaskDraft(followUp) : inboxDraft();
+    if (!prefill && taskDefaults?.agentId) {
       next.agentId = creationComputer.current
         ? computerObjectId(creationComputer.current, taskDefaults.agentId)
         : taskDefaults.agentId;
     }
-    if (selectedQueue)
+    if (selectedQueue && creationComputer.current === workflowOwner && !followUp)
       next.automation = {
         ...defaultTaskAutomation(taskDefaults, creationComputer.current),
         ...next.automation,
         columnId: selectedQueue.id,
       };
+    if (target && binding?.role) {
+      const workspaceId = target.workspaceId ?? target.workspaceIds?.[0] ?? project;
+      if (workspaceId && computerReference(workspaceId)?.deviceId === creationComputer.current) {
+        next.workspaceId = workspaceId;
+        next.workspaceIds = [...new Set([workspaceId, ...(target.workspaceIds || [])])];
+      }
+      next.agentId = binding.foreign
+        ? computerObjectId(binding.foreign.deviceId, binding.role.agentId)
+        : binding.role.agentId;
+      next.profileId = binding.localRole?.profileId || "";
+      next.nativeModel = binding.localRole?.nativeModel;
+      next.reasoningEffort = binding.localRole?.reasoningEffort;
+      if (target.title) next.title = target.title;
+      if (target.instruction) next.instruction = target.instruction;
+      next.automation = {
+        ...defaultTaskAutomation(),
+        ...next.automation,
+        roleMode: "specified",
+        roleId: target.roleId,
+      };
+      next.manualDispatch = true;
+      setRoleFilterOpen(true);
+      selectRole(target.roleId);
+    }
     setDraft(next);
     setCreateStage(stage);
-    setCreateKind(teamId ? "team" : "personal");
+    setCreateKind(teamId && !prefill ? "team" : "personal");
+    setCreationMode(target ? "role" : followUp ? "follow-up" : "standard");
     setEvidence("");
     creationKey.current = uid();
     setCreating(true);
   };
+  useEffect(() => {
+    if (!roleIntent || panel || teamId || busy) return;
+    if ((computerReference(roleIntent.roleId)?.deviceId || "local") !== computerPage.scope) {
+      useRoleTaskNavigation.setState({ intent: undefined });
+      message(translate("角色的执行电脑当前不可用", "The role's computer is unavailable"), "info");
+      return;
+    }
+    useRoleTaskNavigation.setState({ intent: undefined });
+    chooseView("all");
+    updatePrefs({ sidebar: true });
+    setRoleFilterOpen(true);
+    if (roleIntent.kind === "draft") create("ready", roleIntent);
+    else selectRole(roleIntent.roleId || "");
+  });
   const remove = async (entries: TaskInboxItem[]) => {
     entries = entries.filter((entry) => !isComputerSessionExecution(entry));
     if (!entries.length || pending.current) return;
@@ -1001,7 +1192,6 @@ function TaskInboxWorkspace({
         const unavailable = stage === "running" ? taskInboxExecutionUnavailable(local, hub) : "";
         if (missing || unavailable) {
           active.current++;
-          setTeamTaskListOpen(false);
           showTask(local, "task");
           message(missing || unavailable, "info");
           return;
@@ -1082,18 +1272,23 @@ function TaskInboxWorkspace({
         "success",
       );
     });
+  const editedDraft = (current: TaskInboxItem) =>
+    JSON.stringify(draft) !== JSON.stringify(inboxDraft(current)) ? draft : undefined;
   const start = () =>
     void perform("start", async () => {
       if (!item || !mayExecute) return;
       if (taskInboxMissing({ ...item, ...draft }, translate))
         throw new Error(taskInboxMissing({ ...item, ...draft }, translate));
       let target = item;
-      if (item.state === "pending" && item.clarificationRequired) {
-        target = await taskInbox.update(item, "ready", draft);
+      let executionDraft = draft;
+      // Admission can reject the run before the host writes any changes.
+      if (item.state === "pending" && (item.clarificationRequired || editedDraft(item))) {
+        target = await taskInbox.update(item, item.clarificationRequired ? "ready" : "edit", draft);
         replace(target);
-        setDraft(inboxDraft(target));
+        executionDraft = inboxDraft(target);
+        setDraft(executionDraft);
       }
-      const started = await taskInbox.start(target, draft);
+      const started = await taskInbox.start(target, executionDraft);
       replace(started);
       setTab("session");
     });
@@ -1109,7 +1304,7 @@ function TaskInboxWorkspace({
     setBusy("link-session");
     try {
       let target = item;
-      let edited = JSON.stringify(draft) !== JSON.stringify(inboxDraft(item)) ? draft : undefined;
+      let edited = editedDraft(item);
       if (
         edited &&
         remoteComputer &&
@@ -1145,7 +1340,7 @@ function TaskInboxWorkspace({
       await load(false);
     }
   };
-  const createTask = () =>
+  const createTask = (dispatchRole = false) =>
     void perform("create", async () => {
       if (!draft.title.trim())
         throw new Error(translate("请填写任务名称", "Please fill in the task name"));
@@ -1162,10 +1357,30 @@ function TaskInboxWorkspace({
       }
       if (["review", "done"].includes(createStage) && !evidence.trim())
         throw new Error(translate("请填写交付依据", "Please fill out the basis for delivery."));
+      const target = creationTarget.current;
+      if (target && dispatchRole) {
+        const reason = roleTarget(target.roleId).unavailable;
+        if (reason) throw new Error(reason);
+      }
+      const sourceSessionId = creationSource.current;
+      if (
+        sourceSessionId &&
+        computerReference(sourceSessionId)?.deviceId !== creationComputer.current
+      )
+        throw new Error(
+          translate("来源会话属于另一台电脑", "The source chat belongs to another computer"),
+        );
       const client = computerTaskClient(creationComputer.current);
       // A rejected start leaves a saved task. Retries must edit it, not resubmit the creation key.
-      const created =
-        createStage === "running"
+      const created = sourceSessionId
+        ? await client.fromSession(
+            sourceSessionId,
+            draft,
+            false,
+            creationKey.current,
+            target?.sourceMessageId,
+          )
+        : createStage === "running"
           ? await client.submit(draft, false, creationKey.current)
           : await client.create(draft, createStage, creationKey.current, evidence);
       const saved = inboxDraft(created);
@@ -1174,12 +1389,26 @@ function TaskInboxWorkspace({
       setItem(created);
       setDraft(saved);
       setTab(taskDetailTab(created));
-      if (createStage === "running" && created.state !== "started") {
+      if ((createStage === "running" || dispatchRole) && created.state !== "started") {
         const started = await client.start(created, saved);
         replace(started);
         setTab(taskDetailTab(started));
+        message(
+          translate(
+            "已发起任务 · {0}",
+            "Task dispatched · {0}",
+            taskInboxStatus(started, translate),
+          ),
+          "success",
+        );
+      } else {
+        message(
+          created.manualDispatch
+            ? translate("已存为待办，等待手动派发。", "Saved to do. Waiting for manual dispatch.")
+            : translate("任务已创建。", "Task created."),
+          "success",
+        );
       }
-      message(translate("任务已创建。", "Task created."), "success");
     });
   const projects = [
     ...new Set(
@@ -1202,23 +1431,99 @@ function TaskInboxWorkspace({
       : !entry.management?.archivedAt &&
         (scope === "all" ||
           (scope === "attention" ? needsAttention(entry) : taskInboxStage(entry) === scope));
-  const visible = boardItems
-    .filter((entry) => {
-      const shared = teamRows.get(entry.id)?.task;
-      return (
-        matchesView(entry, view) &&
-        (!queue || queueMatches(entry, queue)) &&
-        (!project || taskInboxWorkspaceIds(entry).includes(project)) &&
-        (!source || entry.source.kind === source) &&
-        (!scopedTeam || !teamGroup || (!!shared && teamTaskGroup(shared) === teamGroup)) &&
-        (!query ||
-          `${entry.title} ${entry.instruction} ${entry.source.name}`
-            .toLowerCase()
-            .includes(query.toLowerCase()))
-      );
-    })
-    .sort(compareTaskInboxOrder);
+  const roleDirectory = new Map<
+    string,
+    { id: string; name: string; avatar?: string; device?: string }
+  >();
+  const assignedRoles = new Map<string, string>();
+  for (const entry of boardItems) {
+    const assignment = roleForInboxEntry(teamRows.get(entry.id)?.execution || entry);
+    if (!assignment) continue;
+    const { roleId: id, roleName } = assignment;
+    assignedRoles.set(entry.id, id);
+    if (roleDirectory.has(id)) continue;
+    const remote = computerReference(id);
+    const remoteRole = remote
+      ? devices.snapshotFor(remote.deviceId)?.snapshot.roles?.find((role) => role.id === remote.id)
+      : undefined;
+    const localRole = !remote ? localHub.roles.find((role) => role.id === id) : undefined;
+    roleDirectory.set(id, {
+      id,
+      name:
+        localRole?.name ||
+        remoteRole?.name ||
+        roleName ||
+        translate("已移除或不可用的角色", "Removed or unavailable role"),
+      avatar: localRole?.avatar,
+      device: remote ? computerName(remote.deviceId) : undefined,
+    });
+  }
+  const roles = [...roleDirectory.values()].sort((a, b) =>
+    a.name.localeCompare(b.name, getLocale()),
+  );
+  const selectedRole = roleDirectory.get(roleFilter);
+  const matchesRole = (entry: TaskInboxItem) =>
+    !selectedRole || assignedRoles.get(entry.id) === selectedRole.id;
+  const navigableTasks = boardItems.filter(matchesRole);
+  const tasksInView = boardItems.filter((entry) => {
+    const shared = teamRows.get(entry.id)?.task;
+    return (
+      matchesView(entry, view) &&
+      (!queue || queueMatches(entry, queue)) &&
+      (!project || taskInboxWorkspaceIds(entry).includes(project)) &&
+      (!source || entry.source.kind === source) &&
+      (!scopedTeam || !teamGroup || (!!shared && teamTaskGroup(shared) === teamGroup)) &&
+      (!query ||
+        `${entry.title} ${entry.instruction} ${entry.source.name}`
+          .toLowerCase()
+          .includes(query.toLowerCase()))
+    );
+  });
+  const roleTaskCounts = new Map<string, number>();
+  for (const task of tasksInView) {
+    const id = assignedRoles.get(task.id);
+    if (id) roleTaskCounts.set(id, (roleTaskCounts.get(id) || 0) + 1);
+  }
+  const visible = tasksInView.filter(matchesRole).sort(compareTaskInboxOrder);
   const visibleStages = prefs.order.filter((stage) => !prefs.hidden.includes(stage));
+  const chatWorkspace =
+    (computerReference(project) ? "" : project) ||
+    localHub.workspaces.find(({ id, hidden }) => id === localHub.activeWorkspace && !hidden)?.id ||
+    "";
+  const chatRole =
+    selectedRole && !teamId && !computerReference(selectedRole.id)
+      ? localHub.roles.find(({ id, archivedAt }) => id === selectedRole.id && !archivedAt)
+      : undefined;
+  const previousRoleChat = chatRole && recentRoleConversation(chatRole.id, chatWorkspace, localHub);
+  const roleConversations = useMemo(
+    () =>
+      roleRecordsOpen && selectedRole
+        ? roleConversationWork(localHub.sessions, items, localHub.roleRecords).filter(
+            (row) => row.roleId === selectedRole.id,
+          )
+        : [],
+    [roleRecordsOpen, selectedRole?.id, localHub.sessions, localHub.roleRecords, items],
+  );
+  const openRoleConversation = (row: RoleConversationWork) => {
+    setRoleRecordsOpen(false);
+    openSearchTarget({ kind: "session", id: row.session.id });
+    if (row.queuedMessageId) {
+      revealHistoryMessage(row.session.id, row.queuedMessageId, "queue");
+      return;
+    }
+    if (row.messageId) {
+      try {
+        focusCollaborationMessage(
+          useHub.getState(),
+          row.session.id,
+          row.messageId,
+          row.status === "question" || row.status === "permission",
+        );
+      } catch (reason) {
+        message(errorText(reason), "info");
+      }
+    }
+  };
   const remoteSession = computerReference(item?.sessionId);
   const session = item?.sessionId
     ? hub.sessions.find((entry) => entry.id === item.sessionId)
@@ -1234,40 +1539,28 @@ function TaskInboxWorkspace({
     !item.recordedStage &&
     !item.management?.archivedAt;
   const canLinkSession = editable && !item.sessionId && !item.runId;
+  const executionActions =
+    !!item?.executionLinked && !!item.sessionId && !item.recordedStage && !itemUnavailable;
+  const scheduleWithExecutionActions =
+    executionActions &&
+    !executionMissing &&
+    (!remoteComputer ||
+      remoteConnection?.snapshot.capabilities?.includes(taskExecutionActionsCapability));
   const creationQueue = queues?.find((column) => column.id === draft.automation?.columnId);
   const taskQueues = remoteComputer === workflowOwner ? queues : undefined;
   const taskQueueId = item?.automation?.columnId;
   const taskQueue = taskQueues?.find((column) => column.id === taskQueueId);
-  const taskSettings = item && !item.management?.archivedAt && (
-    <TaskSettingSection
-      key={`settings:${item.id}`}
-      label={translate("任务配置", "Task configuration")}
-    >
-      <TaskRoleFields
-        draft={draft}
-        item={item}
-        disabled={!!busy}
-        onChange={change}
-        saving={busy === "policy"}
-        onSave={
-          editable
-            ? undefined
-            : () =>
-                void perform("policy", async () => {
-                  const updated = await taskInbox.update(item, "policy", draft);
-                  replace(updated);
-                  setDraft(inboxDraft(updated));
-                })
-        }
-      />
-    </TaskSettingSection>
-  );
+  const canConfigureTask = !!item && !itemUnavailable && !item.management?.archivedAt;
+  const taskConfigurationLabel = translate("任务配置", "Task configuration");
+  const configurationOpen =
+    canConfigureTask && !!taskConfiguration && taskConfiguration.id === item.id;
+  const configurationChanged = configurationOpen && taskConfiguration.revision !== item.revision;
   const itemStage = item && taskInboxStage(item);
   const canContinue =
     item &&
     mayExecute &&
     !editable &&
-    (itemStage === "ready" ||
+    ((itemStage === "ready" && !scheduleWithExecutionActions) ||
       (executionMissing && (itemStage === "review" || itemStage === "done"))) &&
     !item.recordedStage &&
     item.executionLinked &&
@@ -1297,6 +1590,7 @@ function TaskInboxWorkspace({
             { ...draft, projectRequired: false, requiredParameters: [] },
             translate,
           ) || (createStage === "running" ? taskInboxExecutionUnavailable(draft, hub) : "");
+  const creationRole = creationTarget.current && roleTarget(creationTarget.current.roleId);
   const creationStagePicker = (
     <Select
       label={translate("创建阶段", "Starting stage")}
@@ -1313,7 +1607,6 @@ function TaskInboxWorkspace({
     setQueue(queueId);
     setSharedId("");
     setItem(undefined);
-    setTeamTaskListOpen(false);
     setChecked([]);
   };
   const selectableRows = selecting ? visible.filter((entry) => !readOnlyRow(entry)) : [];
@@ -1327,16 +1620,10 @@ function TaskInboxWorkspace({
   ];
   const showingCollaboration = tab === "collaboration" && !!currentTeamTask;
   const prepareTeamDelivery =
-    !showingCollaboration &&
+    tab === "task" &&
     !!currentTeamTask &&
     currentTeamTask.assignee === team.memberId &&
     teamTaskDeliveryPending(currentTeamTask, item);
-  const backToTeamTaskList = browsingTeamTasks && (
-    <Button className="secondary inbox-assign-task" onClick={clearTaskDetails}>
-      <ArrowLeft size={13} aria-hidden="true" />
-      {translate("返回团队任务列表", "Back to team task list")}
-    </Button>
-  );
   const headerTeamTask = sharedTask || currentTeamTask;
   const headerTeamName = headerTeamTask && teams.get(headerTeamTask.teamId)?.name;
   const teamTaskHeading = headerTeamTask && (
@@ -1359,7 +1646,7 @@ function TaskInboxWorkspace({
   );
   const detail = item && (
     <section
-      className={`inbox-task-detail${expanded ? " expanded" : ""}${tab === "session" ? " session-view" : ""}${showingCollaboration && flowFocusId === currentTeamTask?.id ? " flow-navigation" : ""}`}
+      className={`inbox-task-detail${expanded ? " expanded" : ""}${tab === "session" ? " session-view" : ""}${showingCollaboration && collaborationFocusId === currentTeamTask?.id ? " collaboration-navigation" : ""}`}
       aria-label={translate("任务详情", "Task details")}
       style={{ "--inbox-detail-width": `${prefs.detailWidth}px` } as CSSProperties}
     >
@@ -1385,7 +1672,6 @@ function TaskInboxWorkspace({
             </span>
           )}
           <div className="inbox-detail-actions">
-            {currentTeamTask && backToTeamTaskList}
             {canAssignTask(item) && (
               <Button
                 className="secondary inbox-assign-task"
@@ -1418,7 +1704,34 @@ function TaskInboxWorkspace({
             )}
             <Menu
               label={translate("任务更多操作", "More task actions")}
+              trigger={
+                <Button
+                  ref={taskMoreButton}
+                  className="icon-button"
+                  title={translate("任务更多操作", "More task actions")}
+                  aria-label={translate("任务更多操作", "More task actions")}
+                >
+                  <MoreHorizontal size={17} aria-hidden="true" />
+                </Button>
+              }
               items={[
+                ...(canConfigureTask
+                  ? [
+                      {
+                        label: taskConfigurationLabel,
+                        disabled: !!busy,
+                        onSelect: () => {
+                          taskMoreButton.current?.focus({ preventScroll: true });
+                          setTaskConfiguration({
+                            id: item.id,
+                            revision: item.revision,
+                            automation:
+                              (editable ? draft : item).automation ?? defaultTaskAutomation(),
+                          });
+                        },
+                      },
+                    ]
+                  : []),
                 ...(taskQueues && !item.management?.archivedAt && !isComputerSessionExecution(item)
                   ? taskQueueMenuItems(
                       taskQueues,
@@ -1517,7 +1830,7 @@ function TaskInboxWorkspace({
           [
             ["task", translate("任务", "Task")],
             ...(currentTeamTask
-              ? [["collaboration", translate("协作流程", "Collaboration flow")] as const]
+              ? [["collaboration", translate("团队协作", "Team collaboration")] as const]
               : []),
             ["session", translate("执行会话", "Execution session")],
             ["resources", translate("关联资源", "Associated resources")],
@@ -1529,7 +1842,7 @@ function TaskInboxWorkspace({
             className={tab === id ? "active" : ""}
             aria-pressed={tab === id}
             onClick={() => {
-              setFlowFocusId("");
+              setCollaborationFocusId("");
               setTab(id);
             }}
           >
@@ -1547,7 +1860,9 @@ function TaskInboxWorkspace({
           </Button>
         </div>
       )}
-      <div className="inbox-task-detail-body">
+      <div
+        className={`inbox-task-detail-body${showingCollaboration ? " team-collaboration-body" : ""}`}
+      >
         {tab === "collaboration" && currentTeamTask && (
           <TeamTaskDetail
             key={currentTeamTask.id}
@@ -1559,7 +1874,7 @@ function TaskInboxWorkspace({
                 ? {
                     ready: !!(editable || canContinue),
                     open: () => {
-                      setFlowFocusId("");
+                      setCollaborationFocusId("");
                       if (editable || canContinue) setTab("task");
                       else if (executionIsMainSession) panel.onClose();
                       else setTab("session");
@@ -1567,8 +1882,8 @@ function TaskInboxWorkspace({
                   }
                 : undefined
             }
-            onTask={(id, focus) => void openShared(id, focus)}
-            focusFlow={flowFocusId === currentTeamTask.id}
+            onTask={(id) => void openShared(id)}
+            focusDetails={collaborationFocusId === currentTeamTask.id}
           />
         )}
         {tab === "task" && (
@@ -1657,7 +1972,6 @@ function TaskInboxWorkspace({
                     {item.clarificationNote}
                   </p>
                 )}
-                {taskSettings}
               </div>
             ) : (
               <>
@@ -1726,7 +2040,6 @@ function TaskInboxWorkspace({
                 }
               />
             )}
-            {!editable && taskSettings}
           </div>
         )}
         {panel && tab === "session" && executionIsMainSession && (
@@ -1846,58 +2159,169 @@ function TaskInboxWorkspace({
           <TaskInboxResources key={item.id} item={item} disabled={!!busy} onChange={replace} />
         )}
       </div>
-      {tab === "task" && (editable || canContinue) && (
+      {tab === "task" && (executionActions || editable || canContinue) && (
         <footer className="inbox-editor-footer">
-          <div className="inbox-editor-actions">
-            {editable && (
-              <Button
-                className="secondary"
-                disabled={!!busy || importingResources || !draft.title.trim()}
-                loading={busy === "save"}
-                onClick={saveDraft}
-              >
-                {translate("保存任务", "Save task")}
-              </Button>
-            )}
-            {editable && itemStage === "clarify" && (
-              <Button
-                className="secondary"
-                disabled={!!busy || !!editExecutionHint}
-                loading={busy === "ready"}
-                onClick={confirmReady}
-              >
-                {translate("确认待执行", "Confirm pending execution")}
-              </Button>
-            )}
-            <Button
-              className="primary"
-              aria-describedby={executionHint ? "inbox-execution-hint" : undefined}
-              disabled={!!busy || !!executionHint}
-              loading={busy === "start"}
-              onClick={start}
-            >
-              {editable
-                ? itemStage === "clarify"
-                  ? translate("确认并执行", "Confirm and Execute")
-                  : translate("开始执行", "Start")
-                : executionMissing
-                  ? translate("重新创建会话并执行", "Create conversation and resume")
-                  : translate("继续执行", "Continue execution")}
-            </Button>
-          </div>
-          {executionHint && (
-            <p className="inbox-muted" id="inbox-execution-hint" role="status">
-              {executionHint}
-            </p>
+          {executionActions && (
+            <TaskExecutionActions
+              key={item.id}
+              item={item}
+              disabled={!!busy}
+              mayExecute={mayExecute}
+              mayCreate={!panel}
+              onCreate={() => create("ready", { followUp: item })}
+              onStopped={(updated) => {
+                replace(updated);
+                message(translate("已停止执行。", "Execution stopped."), "success");
+              }}
+              onScheduled={(updated) => {
+                replace(updated);
+                setDraft(inboxDraft(updated));
+                setTab("session");
+                message(
+                  translate("新的执行轮次已排队。", "The new execution turn is queued."),
+                  "success",
+                );
+              }}
+            />
+          )}
+          {(editable || canContinue) && (
+            <>
+              <div className="inbox-editor-actions">
+                {editable && (
+                  <Button
+                    className="secondary"
+                    disabled={!!busy || importingResources || !draft.title.trim()}
+                    loading={busy === "save"}
+                    onClick={saveDraft}
+                  >
+                    {translate("保存任务", "Save task")}
+                  </Button>
+                )}
+                {editable && itemStage === "clarify" && (
+                  <Button
+                    className="secondary"
+                    disabled={!!busy || !!editExecutionHint}
+                    loading={busy === "ready"}
+                    onClick={confirmReady}
+                  >
+                    {translate("确认待执行", "Confirm pending execution")}
+                  </Button>
+                )}
+                <Button
+                  className="primary"
+                  aria-describedby={executionHint ? "inbox-execution-hint" : undefined}
+                  disabled={!!busy || !!executionHint}
+                  loading={busy === "start"}
+                  onClick={start}
+                >
+                  {editable
+                    ? itemStage === "clarify"
+                      ? translate("确认并执行", "Confirm and Execute")
+                      : translate("开始执行", "Start")
+                    : executionMissing
+                      ? translate("重新创建会话并执行", "Create conversation and resume")
+                      : translate("继续执行", "Continue execution")}
+                </Button>
+              </div>
+              {executionHint && (
+                <p className="inbox-muted" id="inbox-execution-hint" role="status">
+                  {executionHint}
+                </p>
+              )}
+            </>
           )}
         </footer>
+      )}
+      {configurationOpen && (
+        <Modal
+          title={taskConfigurationLabel}
+          className="task-inbox-configuration-modal"
+          onClose={() => {
+            if (!busy) setTaskConfiguration(undefined);
+          }}
+        >
+          <div className="inbox-fields">
+            <TaskRoleFields
+              draft={{ ...draft, automation: taskConfiguration.automation }}
+              item={item}
+              disabled={!!busy || configurationChanged}
+              onChange={(_, automation) =>
+                setTaskConfiguration({ ...taskConfiguration, automation })
+              }
+            />
+            {configurationChanged ? (
+              <p className="inbox-operation-error" role="alert">
+                {translate(
+                  "任务已更新，请重新打开配置。",
+                  "The task changed. Reopen its configuration.",
+                )}
+              </p>
+            ) : editable ? (
+              <p className="inbox-muted">
+                {translate("修改将随任务一起保存。", "Changes will be saved with the task.")}
+              </p>
+            ) : scheduleWithExecutionActions ? (
+              <p className="inbox-muted">
+                {translate(
+                  "角色分配用于后续调度。要交接当前任务，请使用「改派角色」。",
+                  "Role allocation applies to future scheduling. Use Reassign role to hand off the current task.",
+                )}
+              </p>
+            ) : null}
+          </div>
+          <div className="modal-actions">
+            <Button
+              className="secondary"
+              disabled={!!busy}
+              onClick={() => setTaskConfiguration(undefined)}
+            >
+              {translate("取消", "Cancel")}
+            </Button>
+            <Button
+              className="primary"
+              loading={busy === "policy"}
+              disabled={
+                !!busy ||
+                configurationChanged ||
+                (taskConfiguration.automation.roleMode === "specified" &&
+                  !taskConfiguration.automation.roleId)
+              }
+              onClick={() => {
+                const { automation } = taskConfiguration;
+                if (editable) {
+                  change("automation", automation);
+                  setTaskConfiguration(undefined);
+                  return;
+                }
+                void perform("policy", async () => {
+                  const updated = await taskInbox.update(item, "policy", {
+                    ...inboxDraft(item),
+                    automation,
+                  });
+                  replace(updated);
+                  if (
+                    itemRef.current?.id !== updated.id ||
+                    itemRef.current.revision > updated.revision
+                  )
+                    return;
+                  change("automation", updated.automation);
+                  setTaskConfiguration(undefined);
+                });
+              }}
+            >
+              {editable
+                ? translate("应用", "Apply")
+                : translate("保存角色分配", "Save role allocation")}
+            </Button>
+          </div>
+        </Modal>
       )}
     </section>
   );
 
   const sharedDetail = sharedTask && (
     <section
-      className={`inbox-task-detail team-shared-detail${expanded ? " expanded" : ""}${flowFocusId === sharedTask.id ? " flow-navigation" : ""}`}
+      className={`inbox-task-detail team-shared-detail${expanded ? " expanded" : ""}${collaborationFocusId === sharedTask.id ? " collaboration-navigation" : ""}`}
       aria-label={translate("任务详情", "Task details")}
       style={{ "--inbox-detail-width": `${prefs.detailWidth}px` } as CSSProperties}
     >
@@ -1915,7 +2339,6 @@ function TaskInboxWorkspace({
         <div className="inbox-detail-topline">
           {teamTaskHeading}
           <div className="inbox-detail-actions">
-            {backToTeamTaskList}
             {!panel && (
               <Button
                 className="icon-button"
@@ -1939,13 +2362,13 @@ function TaskInboxWorkspace({
           </div>
         </div>
       </header>
-      <div className="inbox-task-detail-body">
+      <div className="inbox-task-detail-body team-collaboration-body">
         <TeamTaskDetail
           key={sharedTask.id}
           task={sharedTask}
           snapshot={team}
-          onTask={(id, focus) => void openShared(id, focus)}
-          focusFlow={flowFocusId === sharedTask.id}
+          onTask={(id) => void openShared(id)}
+          focusDetails={collaborationFocusId === sharedTask.id}
         />
       </div>
     </section>
@@ -2006,6 +2429,53 @@ function TaskInboxWorkspace({
         </div>
       </ConversationSessionScope>
     );
+  const chooseRoleFilter = (id: string) => {
+    if (pending.current) return;
+    selectRole(id);
+    clearTaskDetails();
+  };
+  const clearFilters = () => {
+    setQuery("");
+    setSource("");
+    setProject("");
+    setQueue("");
+    setTeamGroup("");
+    selectRole("");
+  };
+  const allRolesLabel = translate("全部角色", "All roles");
+  const roleLabel = (role: (typeof roles)[number]) =>
+    computerPage.scope === "all" && role.device ? `${role.name} · ${role.device}` : role.name;
+  const roleActions: Parameters<typeof Menu>[0]["items"] = [];
+  if (selectedRole && !teamId) {
+    if (!computerReference(selectedRole.id)) {
+      roleActions.push({
+        label: translate("角色会话记录", "Role conversation history"),
+        onSelect: () => setRoleRecordsOpen(true),
+      });
+    }
+    if (chatRole) {
+      const openChat = (newTopic: boolean) =>
+        void perform("open-role-chat", async () => {
+          await openFixedRoleChat(chatRole, chatWorkspace, { newTopic });
+        });
+      roleActions.push({
+        label: translate("新建角色会话", "New role conversation"),
+        onSelect: () => openChat(true),
+        disabled: !!roleTarget(chatRole.id).unavailable,
+      });
+      if (previousRoleChat) {
+        roleActions.push({
+          label: translate("继续最近会话", "Continue latest conversation"),
+          onSelect: () => openChat(false),
+        });
+      }
+    }
+    roleActions.push({
+      label: translate("给此角色派活", "Assign to this role"),
+      onSelect: () => create("ready", { roleId: selectedRole.id }),
+      disabled: !!roleTarget(selectedRole.id).unavailable,
+    });
+  }
   return (
     <ConversationSessionScope value={item?.sessionId}>
       {batchResults && (
@@ -2059,30 +2529,136 @@ function TaskInboxWorkspace({
                 {views.map(({ id, icon: Icon }) => (
                   <Button
                     key={id}
-                    className={`inbox-sidebar-view${view === id && !project && !queue && !browsingTeamTasks ? " active" : ""}`}
+                    className={`inbox-sidebar-view${view === id && !project && !queue ? " active" : ""}`}
                     onClick={() => chooseView(id)}
-                    aria-current={
-                      view === id && !project && !queue && !browsingTeamTasks ? "page" : undefined
-                    }
+                    aria-current={view === id && !project && !queue ? "page" : undefined}
                   >
                     <Icon size={15} />
                     <span>{viewNames[id]}</span>
-                    <small>{boardItems.filter((entry) => matchesView(entry, id)).length}</small>
+                    <small>{navigableTasks.filter((entry) => matchesView(entry, id)).length}</small>
                   </Button>
                 ))}
-                {canCreateTeam && (
-                  <Button
-                    ref={teamTaskListTrigger}
-                    className={`inbox-sidebar-view${browsingTeamTasks ? " active" : ""}`}
-                    aria-expanded={browsingTeamTasks}
-                    onClick={openTeamTaskList}
-                  >
-                    <Users size={15} aria-hidden="true" />
-                    <span>{translate("团队任务", "Team tasks")}</span>
-                    <ChevronRight size={14} aria-hidden="true" />
-                  </Button>
+                {teams.size > 0 && teamFilter && (
+                  <>
+                    <Button
+                      className={`inbox-sidebar-view${teamId && !teamFilter.open ? " active" : ""}`}
+                      aria-expanded={teamFilter.open}
+                      aria-controls={teamFilterId}
+                      onClick={() => teamFilter.setOpen(!teamFilter.open)}
+                    >
+                      <Users size={15} aria-hidden="true" />
+                      <span>{translate("团队任务", "Team tasks")}</span>
+                      {teamFilter.open ? (
+                        <ChevronDown
+                          className="inbox-sidebar-chevron"
+                          size={14}
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <ChevronRight
+                          className="inbox-sidebar-chevron"
+                          size={14}
+                          aria-hidden="true"
+                        />
+                      )}
+                    </Button>
+                    <div
+                      id={teamFilterId}
+                      className="inbox-sidebar-team-options"
+                      role="group"
+                      aria-label={teamFilterLabel}
+                      hidden={!teamFilter.open}
+                    >
+                      {[...teams.values()].map(({ id, name }) => (
+                        <Button
+                          key={id}
+                          ref={id === teamId ? teamFilter.focusSelected : undefined}
+                          className={`inbox-sidebar-view${id === teamId ? " active" : ""}`}
+                          aria-pressed={id === teamId}
+                          title={name}
+                          onClick={() => {
+                            if (!pending.current) teamFilter.select(id);
+                          }}
+                        >
+                          <span>{name}</span>
+                        </Button>
+                      ))}
+                    </div>
+                  </>
                 )}
               </nav>
+              <div className="inbox-role-filter">
+                <div className="inbox-role-filter-heading">
+                  <Button
+                    className={`inbox-sidebar-view${selectedRole ? " active" : ""}`}
+                    aria-expanded={roleFilterOpen}
+                    aria-controls={roleFilterId}
+                    title={selectedRole ? roleLabel(selectedRole) : undefined}
+                    onClick={() => setRoleFilterOpen(!roleFilterOpen)}
+                  >
+                    <Users size={15} aria-hidden="true" />
+                    <span>{translate("按角色筛选", "Filter by role")}</span>
+                    {roleFilterOpen ? (
+                      <ChevronDown className="inbox-sidebar-chevron" size={14} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight
+                        className="inbox-sidebar-chevron"
+                        size={14}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </Button>
+                  {roleFilterOpen && !!roleActions.length && (
+                    <Menu
+                      trigger={
+                        <Button
+                          className="icon-button"
+                          aria-label={translate("角色操作", "Role actions")}
+                          disabled={!!busy}
+                        >
+                          <MoreHorizontal size={15} aria-hidden="true" />
+                        </Button>
+                      }
+                      items={roleActions}
+                    />
+                  )}
+                </div>
+                <nav
+                  id={roleFilterId}
+                  className="inbox-role-filter-options"
+                  aria-label={translate("角色筛选", "Role filter")}
+                  hidden={!roleFilterOpen || !roles.length}
+                >
+                  {!!roles.length && (
+                    <Button
+                      className={`inbox-sidebar-view${!selectedRole ? " active" : ""}`}
+                      aria-pressed={!selectedRole}
+                      disabled={!!busy}
+                      onClick={() => chooseRoleFilter("")}
+                    >
+                      <Users size={15} aria-hidden="true" />
+                      <span>{allRolesLabel}</span>
+                      <small>{tasksInView.length}</small>
+                    </Button>
+                  )}
+                  {roles.map((role) => (
+                    <Button
+                      key={role.id}
+                      className={`inbox-sidebar-view${selectedRole?.id === role.id ? " active" : ""}`}
+                      aria-pressed={selectedRole?.id === role.id}
+                      title={roleLabel(role)}
+                      disabled={!!busy}
+                      onClick={() => chooseRoleFilter(role.id)}
+                    >
+                      <span aria-hidden="true">
+                        <Avatar name={role.name} avatar={role.avatar} size={15} />
+                      </span>
+                      <span>{roleLabel(role)}</span>
+                      <small>{roleTaskCounts.get(role.id) || 0}</small>
+                    </Button>
+                  ))}
+                </nav>
+              </div>
               {!teamId && !!automationSettings?.columns.length && (
                 <div className="inbox-queue-groups">
                   <div className="inbox-sidebar-label">
@@ -2104,7 +2680,7 @@ function TaskInboxWorkspace({
                         <span>{column.name}</span>
                         <small>
                           {
-                            items.filter(
+                            navigableTasks.filter(
                               (entry) =>
                                 !entry.management?.archivedAt && queueMatches(entry, column.id),
                             ).length
@@ -2121,7 +2697,7 @@ function TaskInboxWorkspace({
                     {translate("项目任务", "Project tasks")}
                   </div>
                   {projects.map((id) => {
-                    const entries = items.filter(
+                    const entries = navigableTasks.filter(
                       (entry) =>
                         taskInboxWorkspaceIds(entry).includes(id) &&
                         entry.executionLinked &&
@@ -2249,13 +2825,15 @@ function TaskInboxWorkspace({
             {project && <span className="inbox-header-scope">{projectName(project)}</span>}
             {selectedQueue && <span className="inbox-header-scope">{selectedQueue.name}</span>}
             <span className="inbox-header-spacer" />
-            {!prefs.sidebar && canCreateTeam && (
+            {!prefs.sidebar && teams.size > 0 && teamFilter && (
               <Button
-                ref={teamTaskHeaderTrigger}
-                className={`inbox-header-button${browsingTeamTasks ? " active" : ""}`}
-                aria-label={translate("团队任务", "Team tasks")}
-                aria-expanded={browsingTeamTasks}
-                onClick={openTeamTaskList}
+                className="inbox-header-button"
+                aria-controls={teamFilterId}
+                aria-expanded={false}
+                onClick={() => {
+                  updatePrefs({ sidebar: true });
+                  teamFilter.setOpen(true);
+                }}
               >
                 <Users size={15} aria-hidden="true" />
                 <span>{translate("团队任务", "Team tasks")}</span>
@@ -2288,7 +2866,7 @@ function TaskInboxWorkspace({
               align="end"
               trigger={
                 <Button
-                  className={`inbox-header-button${query || source || project || queue || teamGroup ? " active" : ""}`}
+                  className={`inbox-header-button${query || source || selectedRole || project || queue || teamGroup ? " active" : ""}`}
                   aria-label={translate("任务筛选", "Filter tasks")}
                 >
                   <Filter size={15} />
@@ -2303,6 +2881,22 @@ function TaskInboxWorkspace({
                   aria-label={translate("搜索任务", "Search tasks")}
                   placeholder={translate("搜索任务…", "Search Task...")}
                 />
+                {!prefs.sidebar && !!roles.length && (
+                  <Select
+                    label={translate("筛选角色", "Filter roles")}
+                    value={selectedRole?.id || ""}
+                    searchable={false}
+                    disabled={!!busy}
+                    onValueChange={(id) => {
+                      chooseRoleFilter(id);
+                      if (id) setRoleFilterOpen(true);
+                    }}
+                    options={[
+                      { value: "", label: allRolesLabel },
+                      ...roles.map((role) => ({ value: role.id, label: roleLabel(role) })),
+                    ]}
+                  />
+                )}
                 {teamId ? (
                   scopedTeam && (
                     <Select
@@ -2371,16 +2965,7 @@ function TaskInboxWorkspace({
                     )}
                   </>
                 )}
-                <Button
-                  className="secondary"
-                  onClick={() => {
-                    setQuery("");
-                    setSource("");
-                    setProject("");
-                    setQueue("");
-                    setTeamGroup("");
-                  }}
-                >
+                <Button className="secondary" disabled={!!busy} onClick={clearFilters}>
                   {translate("清除筛选", "Clear filter")}
                 </Button>
               </div>
@@ -2452,6 +3037,8 @@ function TaskInboxWorkspace({
             <Popover
               label={translate("显示设置", "Display settings")}
               className="inbox-display-menu"
+              open={displayOpen}
+              onOpenChange={setDisplayOpen}
               side="bottom"
               align="end"
               trigger={
@@ -2500,6 +3087,11 @@ function TaskInboxWorkspace({
             />
             <Button
               className="primary inbox-header-new"
+              aria-label={
+                teamId
+                  ? translate("新建团队任务", "New team task")
+                  : translate("新建任务", "New task")
+              }
               disabled={!!busy || (!!teamId && !scopedTeam)}
               onClick={() => create()}
             >
@@ -2564,9 +3156,7 @@ function TaskInboxWorkspace({
             </div>
           )}
           {!teamId && <ComputerPageStatus status={computerStatus} onRetry={() => void load()} />}
-          <div
-            className={`inbox-workbench-content${item || sharedTask || teamTaskListVisible ? " has-detail" : ""}`}
-          >
+          <div className={`inbox-workbench-content${item || sharedTask ? " has-detail" : ""}`}>
             {teamId && !teamLoaded && !teamError ? (
               <div className="inbox-board-loading" role="status">
                 {translate("正在读取团队任务…", "Reading team tasks…")}
@@ -2654,14 +3244,8 @@ function TaskInboxWorkspace({
                 onReorder={(stage, target) =>
                   updatePrefs({ order: moveTaskBoardStage(prefs.order, stage, target) })
                 }
-                filtered={!!(query || source || project || queue || teamGroup)}
-                onResetFilters={() => {
-                  setQuery("");
-                  setSource("");
-                  setProject("");
-                  setQueue("");
-                  setTeamGroup("");
-                }}
+                filtered={!!(query || source || project || queue || teamGroup || selectedRole)}
+                onResetFilters={clearFilters}
                 agentName={agentName}
                 projectName={projectName}
                 onOpen={openBoardItem}
@@ -2689,18 +3273,16 @@ function TaskInboxWorkspace({
             )}
             {!itemUnavailable && detail}
             {sharedDetail}
-            {browsingTeamTasks && (
-              <TaskInboxTeamTasks
-                teams={accessibleTeams}
-                tasks={team.tasks}
-                width={prefs.detailWidth}
-                visible={teamTaskListVisible}
-                onOpen={(id) => void openShared(id, true)}
-                onClose={closeTaskDetails}
-              />
-            )}
           </div>
         </main>
+        {roleRecordsOpen && selectedRole && (
+          <TaskRoleConversations
+            roleName={selectedRole.name}
+            work={roleConversations}
+            onOpen={openRoleConversation}
+            onClose={() => setRoleRecordsOpen(false)}
+          />
+        )}
         {shareModal}
         {boardAssignment && boardAssignmentTask && (
           <TeamTaskAssignmentDialog
@@ -2747,14 +3329,28 @@ function TaskInboxWorkspace({
         )}
         {creating && (
           <Modal
-            title={translate("新建任务", "New task")}
+            title={
+              creationMode === "role"
+                ? translate("给角色派活", "Assign role work")
+                : creationMode === "follow-up"
+                  ? translate("新建独立任务", "New independent task")
+                  : translate("新建任务", "New task")
+            }
             className="task-inbox-create-modal"
             onClose={() => {
               if (!busy && !creatingTeam) setCreating(false);
             }}
           >
             <div>
-              {canCreateTeam && !teamId && (
+              {creationMode === "follow-up" && (
+                <p className="inbox-muted">
+                  {translate(
+                    "沿用项目创建新的待办，派发时会创建独立会话。可重新选择执行角色。",
+                    "Creates a new to-do in this project and a separate chat on dispatch. You can choose a different role.",
+                  )}
+                </p>
+              )}
+              {canCreateTeam && !teamId && creationMode === "standard" && (
                 <div
                   className="inbox-create-kind"
                   role="group"
@@ -2797,7 +3393,7 @@ function TaskInboxWorkspace({
                 )
               ) : (
                 <>
-                  {!canCreateTeam && (
+                  {!canCreateTeam && creationMode === "standard" && (
                     <div className="inbox-field">
                       <span>{translate("创建阶段", "Starting stage")}</span>
                       {creationStagePicker}
@@ -2816,11 +3412,24 @@ function TaskInboxWorkspace({
                     computerId={creationComputer.current}
                     remoteDefaultPermissionMode={automationSettings?.defaultPermissionMode}
                     taskDefaults={taskDefaults}
+                    assignedRole={
+                      creationMode === "role"
+                        ? {
+                            name:
+                              creationRole?.role?.name ||
+                              translate("角色不可用", "Role unavailable"),
+                            device: creationComputer.current
+                              ? computerName(creationComputer.current)
+                              : translate("本机", "This computer"),
+                            agent: agentName(draft.agentId),
+                          }
+                        : undefined
+                    }
                     disabled={!!busy}
                     onChange={change}
                     onImportingChange={setImportingResources}
                   />
-                  {canCreateTeam && (
+                  {canCreateTeam && creationMode === "standard" && (
                     <TaskSettingSection
                       label={translate("创建选项", "Creation options")}
                       value={inboxStages.find((stage) => stage.id === createStage)?.label}
@@ -2866,13 +3475,30 @@ function TaskInboxWorkspace({
                     {translate("取消", "Cancel")}
                   </Button>
                   <Button
-                    className="primary"
+                    className={creationMode === "role" ? "secondary" : "primary"}
                     disabled={!!busy || importingResources || !!createMissing}
                     loading={busy === "create"}
-                    onClick={createTask}
+                    onClick={() => createTask()}
                   >
-                    {translate("创建任务", "Create task")}
+                    {creationMode === "standard"
+                      ? translate("创建任务", "Create task")
+                      : translate("存为待办", "Save as to-do")}
                   </Button>
+                  {creationMode === "role" && (
+                    <Button
+                      className="primary"
+                      disabled={
+                        !!busy ||
+                        importingResources ||
+                        !!createMissing ||
+                        !!creationRole?.unavailable
+                      }
+                      title={creationRole?.unavailable}
+                      onClick={() => createTask(true)}
+                    >
+                      {translate("确认派发", "Dispatch task")}
+                    </Button>
+                  )}
                 </div>
               )}
             </div>

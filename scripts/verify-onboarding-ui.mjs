@@ -48,6 +48,7 @@ export async function call(command,args={}) {
  if(command==='cli_install_catalog')return {system:'macos',architecture:'aarch64',catalog:{checkedAt:'2026-12-24',agents:[{id:'claude',name:'Claude Code',documentation:'https://code.claude.com/docs',methods:[{id:'official',kind:'vendor',label:'官方安装方式',systems:['macos'],architectures:['aarch64']}]}]}};
  throw Error('浏览器验收没有执行原生操作：'+command);
 }
+export { call as callWithProgress };
 `;
 const entry = `
 import React from 'react';import{createRoot}from'react-dom/client';import{App}from'./App';
@@ -817,6 +818,68 @@ try {
   }
   checks.push(
     "Unknown auth remains explicitly testable; light/dark, 320/768/1024/1440 widths and reduced motion fit",
+  );
+  await context.close();
+  ({ context, page } = await open());
+  const agentList = page.getByRole("group", { name: "可选 Agent", exact: true });
+  await agentList.getByRole("button", { name: /^Claude Code/ }).waitFor();
+  await page.setViewportSize({ width: 1050, height: 700 });
+  const panel = page.getByRole("region", { name: "连接 Agent", exact: true });
+  const listSize = () =>
+    agentList.evaluate((element) => ({
+      height: element.clientHeight,
+      content: element.scrollHeight,
+    }));
+  const shortList = await listSize();
+  assert.equal(shortList.height, shortList.content);
+  const addAgents = (names) =>
+    page.evaluate((names) => {
+      const hub = window.__onboardingQA.state();
+      const template = hub.agents.find(({ id }) => id === "opencode");
+      const agents = names.map((name) => ({ ...template, id: `qa-${name}`, name }));
+      hub.update({
+        agents: [...hub.agents, ...agents],
+        detections: [
+          ...hub.detections,
+          ...agents.map(({ id }) => ({ id, installed: true, readiness: "ready" })),
+        ],
+      });
+    }, names);
+  await addAgents(["Gemini CLI", "OpenCode", "Cursor", "Kimi", "Qwen Code", "Kiro CLI", "Pi"]);
+  const pi = agentList.getByRole("button", { name: "Pi", exact: true });
+  await pi.waitFor();
+  const longList = await listSize();
+  assert(longList.height > shortList.height && longList.content > longList.height);
+  const panelHeight = (await panel.boundingBox()).height;
+  await page.screenshot({
+    path: join(output, "detected-agent-scroll.png"),
+    animations: "disabled",
+  });
+  screenshots.push("detected-agent-scroll.png");
+
+  await addAgents(["QA Agent 1", "QA Agent 2", "QA Agent 3", "QA Agent 4"]);
+  const overflowAgent = agentList.getByRole("button", { name: "QA Agent 4", exact: true });
+  await overflowAgent.waitFor();
+  const longerList = await listSize();
+  assert.equal(longerList.height, longList.height);
+  assert(longerList.content > longList.content);
+  assert.equal((await panel.boundingBox()).height, panelHeight);
+  const setupViewport = page.locator(".setup-guide");
+  const scrollBefore = await setupViewport.evaluate((element) => element.scrollTop);
+  await agentList.hover();
+  await page.mouse.wheel(0, 84);
+  await page.waitForFunction(() => document.querySelector(".setup-detected-list").scrollTop > 0);
+  assert.equal(await setupViewport.evaluate((element) => element.scrollTop), scrollBefore);
+  await overflowAgent.click();
+  assert.equal(await overflowAgent.getAttribute("aria-pressed"), "true");
+  assert.equal(
+    (
+      await panel.getByRole("combobox", { name: "选择接入的 Agent", exact: true }).innerText()
+    ).trim(),
+    "QA Agent 4",
+  );
+  checks.push(
+    "Long agent lists scroll independently, keep the panel height stable and allow selection",
   );
   await context.close();
   ({ context, page } = await open("failure"));

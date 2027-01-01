@@ -4,6 +4,9 @@ import type { LumoWork } from "@lumo/protocol/lumo";
 import { executionMessage } from "../lib/execution";
 import { messageBody, visibleMessageReferences } from "../lib/text-references";
 import { requestSessionTask, useTaskInbox } from "../lib/task-inbox";
+import { openRoleTaskDraft } from "../lib/role-task-navigation";
+import { openRoleConversation } from "../lib/role-record-actions";
+import { roleForConversation } from "../lib/role-records";
 import { TextReferences } from "./TextReferences";
 import { MessageEditor, type MessageEditDraft } from "./MessageEditor";
 import { deviceCoordinator } from "../lib/devices";
@@ -45,7 +48,7 @@ import {
 } from "@lumo/protocol/message-text";
 import { useHub } from "../lib/store";
 import { formatTime, errorText } from "../lib/bridge";
-import type { Message } from "../lib/types";
+import type { Message, Session } from "../lib/types";
 import { AgentMark } from "./AgentMark";
 import { Avatar } from "./Avatar";
 import { activityLabel, isToolActivity } from "../lib/activity";
@@ -73,6 +76,7 @@ import { openWorkflowArtifact } from "../lib/workflow-conversation";
 import { lumoMessageTime, lumoStoppedReplyText, lumoSummary } from "../lib/lumo-discussion";
 import { openLumoMessageTool } from "../lib/tool-resources";
 import { MessageContextMenu } from "./MessageContextMenu";
+import { ChatExecutionSite } from "./ChatExecutionSite";
 import "./LumoConversation.less";
 const RemoteDeviceSession = lazy(() =>
   import("./DevicesSettings").then((module) => ({ default: module.RemoteDeviceSession })),
@@ -223,6 +227,25 @@ const MessageText = memo(function MessageText({
   );
 });
 
+function ordinaryRoleRun(
+  message: Message,
+  session: Pick<Session, "kind" | "mode" | "inboxId" | "lumoDelegation" | "deviceTask">,
+) {
+  return (
+    message.role === "assistant" &&
+    !!message.roleId &&
+    !!message.runId &&
+    !message.teamRunId &&
+    !message.lumoContext &&
+    !message.deviceExecution &&
+    !session.kind &&
+    !session.inboxId &&
+    !session.lumoDelegation &&
+    !session.deviceTask &&
+    (session.mode === "single" || !!message.roleExecutionSite)
+  );
+}
+
 export function LumoExecutionDetails({
   sessionId,
   messageId,
@@ -245,12 +268,29 @@ export function LumoExecutionDetails({
         (message) => message.role === "assistant" && message.runId === selected.runId,
       )
     : [selected];
+  const roleRun = !source && ordinaryRoleRun(selected, session);
+  const active = messages.some(
+    (message) => !message.segmentClosed && ["thinking", "approval"].includes(message.status || ""),
+  );
   return (
     <MessageContextMenu sessionId={session.id}>
       <section
         className="lumo-execution-details"
-        aria-label={translate("管家执行详情", "Executor details")}
+        aria-label={
+          roleRun
+            ? translate("角色执行详情", "Role execution details")
+            : translate("管家执行详情", "Executor details")
+        }
       >
+        {roleRun && selected.runId && (
+          <ChatExecutionSite
+            sessionId={session.id}
+            runId={selected.runId}
+            prepared={selected.roleExecutionSite}
+            active={active}
+            pendingStop={active && session.status === "cancelled"}
+          />
+        )}
         {messages.map((message) => (
           <MessageView
             key={message.id}
@@ -356,6 +396,19 @@ export const MessageView = memo(function MessageView({
     }),
   );
   const s = useHub.getState();
+  const assignment =
+    m.roleId && m.roleExecution?.assignment === "specified" ? m.roleExecution : undefined;
+  const assignmentScope =
+    m.roleId && m.roleExecution?.workspaceIds?.length
+      ? m.roleExecution.workspaceIds
+          .map(
+            (id) =>
+              source?.session.projectDirectories?.find((directory) => directory.id === id)?.name ||
+              (!source && s.workspaces.find((workspace) => workspace.id === id)?.name) ||
+              translate("原项目", "Original project"),
+          )
+          .join("、")
+      : undefined;
   const send = source?.send || s.send;
   const mentionCatalog = useHub(
     useShallow(({ resources, roles, plugins, agents }) =>
@@ -417,20 +470,25 @@ export const MessageView = memo(function MessageView({
           relatedCount,
         )
       : "";
-  const executionLink = concierge && ownerId && m.runId && !m.lumoProgress && (
-    <UiButton
-      className="lumo-execution-link"
-      aria-label={translate("查看执行详情", "View executor details")}
-      title={translate("查看执行详情", "View executor details")}
-      onClick={() => openLumoMessageTool("lumo-execution", ownerId, m.id)}
-    >
-      <SquareTerminal viewBox="1 1 22 22" strokeWidth={1.8} aria-hidden="true" />
-      <span>
-        <span className="lumo-execution-verb">{translate("查看", "View")}</span>
-        {translate("执行详情", "Run details")}
-      </span>
-    </UiButton>
-  );
+  const roleExecutionLink =
+    !source && display === "timeline" && session && !m.segmentClosed && ordinaryRoleRun(m, session);
+  const executionLink = (concierge || roleExecutionLink) &&
+    ownerId &&
+    m.runId &&
+    !m.lumoProgress && (
+      <UiButton
+        className="lumo-execution-link"
+        aria-label={translate("查看执行详情", "View executor details")}
+        title={translate("查看执行详情", "View executor details")}
+        onClick={() => openLumoMessageTool("lumo-execution", ownerId, m.id)}
+      >
+        <SquareTerminal viewBox="1 1 22 22" strokeWidth={1.8} aria-hidden="true" />
+        <span>
+          <span className="lumo-execution-verb">{translate("查看", "View")}</span>
+          {translate("执行详情", "Run details")}
+        </span>
+      </UiButton>
+    );
   const showChanges = !concierge && changesReady && !!m.fileChanges?.length;
   const editMessage = async () => {
     if (disabled) return;
@@ -516,6 +574,51 @@ export const MessageView = memo(function MessageView({
     else timeline.push({ text, blocks: [block] });
   }
   const visibleReply = concierge ? summary : messageText(visibleAssistantText(replyText)).trim();
+  const roleWorkReply =
+    m.role === "assistant" &&
+    !!role &&
+    !role.archivedAt &&
+    !!session &&
+    !source &&
+    display === "timeline" &&
+    !session.archivedAt &&
+    session.mode === "single" &&
+    !session.inboxId &&
+    !session.lumoDelegation &&
+    session.kind !== "lumo" &&
+    !m.lumoContext &&
+    !m.teamRunId &&
+    !!visibleReply;
+  const followRoleReply =
+    roleWorkReply &&
+    session &&
+    role &&
+    !session.fixedRoleId &&
+    !roleForConversation(s.roleRecords, session.id, session.workspaceId);
+  const convertRoleReply = () => {
+    if (!role || !session) return;
+    const request =
+      m.roleExecution?.userMessageId &&
+      session.messages.find(
+        (entry) => entry.id === m.roleExecution?.userMessageId && entry.role === "user",
+      );
+    const topic = request ? messageBody(request).trim() : session.name;
+    const projects = m.roleExecution?.workspaceIds ?? session.workspaceIds;
+    openRoleTaskDraft({
+      roleId: role.id,
+      workspaceId: projects?.[0] ?? (m.roleExecution?.workspaceIds ? "" : session.workspaceId),
+      workspaceIds: projects,
+      sourceSessionId: session.id,
+      sourceMessageId: m.id,
+      title: translate("跟进 · {0}", "Follow-up · {0}", topic.split(/\r?\n/, 1)[0]).slice(0, 160),
+      instruction: [
+        topic && translate("原请求\n{0}", "Original request\n{0}", topic.slice(0, 8000)),
+        translate("角色回复摘录\n{0}", "Role reply excerpt\n{0}", visibleReply.slice(0, 4000)),
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+    });
+  };
   const assistantActions = m.role === "assistant" && (settled || executionLink) && (
     <div
       className="assistant-message-actions"
@@ -581,16 +684,70 @@ export const MessageView = memo(function MessageView({
               <Menu
                 label={translate("消息操作", "Message operations")}
                 items={[
-                  ...(!source && !session?.archivedAt
+                  ...(followRoleReply && role
                     ? [
                         {
-                          label: translate("创建任务…", "Create Task..."),
-                          onSelect: () =>
-                            requestSessionTask(
-                              ownerId,
-                              m.id,
-                              taskMenu.current?.querySelector("button"),
-                            ),
+                          label: translate("继续问 {0}", "Keep asking {0}", role.name),
+                          onSelect: () => {
+                            window.dispatchEvent(
+                              new CustomEvent("lumo:compose", {
+                                detail: {
+                                  mode: "append",
+                                  sessionId: ownerId,
+                                  roleReplyId: role.id,
+                                  text: "",
+                                  attachments: [],
+                                  textReferences: [
+                                    {
+                                      id: `reply:${m.id}`,
+                                      sessionId: ownerId,
+                                      messageId: m.id,
+                                      text: visibleReply.slice(0, 4000),
+                                    },
+                                  ],
+                                },
+                              }),
+                            );
+                          },
+                        },
+                      ]
+                    : []),
+                  ...(roleWorkReply && role && session
+                    ? [
+                        {
+                          label: translate(
+                            "带这条回复另开角色会话",
+                            "Start a role chat with this reply",
+                          ),
+                          onSelect: () => {
+                            void openRoleConversation(role, session.workspaceId, {
+                              newTopic: true,
+                              reference: {
+                                id: `reply:${m.id}`,
+                                sessionId: session.id,
+                                messageId: m.id,
+                                source: session.name,
+                                text: visibleReply.slice(0, 4000),
+                              },
+                            }).catch((error) => s.notify(errorText(error)));
+                          },
+                        },
+                      ]
+                    : []),
+                  ...(!source && !session?.archivedAt && !(roleWorkReply && trackedTask)
+                    ? [
+                        {
+                          label: roleWorkReply
+                            ? translate("转为任务…", "Turn into a task…")
+                            : translate("创建任务…", "Create Task..."),
+                          onSelect: roleWorkReply
+                            ? convertRoleReply
+                            : () =>
+                                requestSessionTask(
+                                  ownerId,
+                                  m.id,
+                                  taskMenu.current?.querySelector("button"),
+                                ),
                         },
                       ]
                     : []),
@@ -726,6 +883,12 @@ export const MessageView = memo(function MessageView({
             </Suspense>
           )}
           {role && <span className="message-agent-label">{agent?.name}</span>}
+          {assignment && (
+            <span className="message-task-title">
+              {translate("按指定角色执行", "Specified role")}
+              {assignmentScope && ` · ${assignmentScope}`}
+            </span>
+          )}
           {m.teamTaskTitle && <span className="message-task-title">{m.teamTaskTitle}</span>}
           {m.role !== "user" && <time>{formatTime(concierge ? lumoMessageTime(m) : m.time)}</time>}
           {ownerId && relatedLabel && (

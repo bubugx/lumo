@@ -1,7 +1,7 @@
 import { getLocale, t as translate } from "../lib/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Button, Empty, Input, Textarea, ErrorState, message } from "@lumo/ui";
+import { Button, Empty, SearchInput, Textarea, ErrorState, message } from "@lumo/ui";
 import {
   ArrowLeft,
   BookOpen,
@@ -19,8 +19,9 @@ import { errorText } from "../lib/bridge";
 import { focusCollaborationMessage } from "../lib/collaboration-actions";
 import { openSearchTarget } from "../lib/search-navigation";
 import { Avatar } from "./Avatar";
-import { SelectField } from "./Select";
+import { Select } from "./Select";
 import { openRoleConversation, updateRoleRecords } from "../lib/role-record-actions";
+import { openRoleTaskDraft, openRoleTasks } from "../lib/role-task-navigation";
 import {
   acceptRoleMemory,
   emptyRoleRecords,
@@ -37,9 +38,13 @@ import type { Role } from "../lib/types";
 import { roleReadiness } from "../lib/role-mode";
 import "../role-records.less";
 
+const recordSelectClasses = {
+  trigger: "role-records-select",
+  menu: "select-content role-records-menu",
+};
 const memoryStates: Record<RoleMemoryRecord["state"], string> = {
   get proposed() {
-    return translate("待采纳", "Adopted");
+    return translate("待采纳", "Pending adoption");
   },
   get active() {
     return translate("已生效", "In force");
@@ -220,6 +225,16 @@ export function RoleRecords({
           </p>
         </div>
         <div className="role-records-actions">
+          <Button className="secondary" onClick={() => openRoleTasks(role.id)}>
+            {translate("查看角色任务", "View role tasks")}
+          </Button>
+          <Button
+            className="secondary"
+            disabled={!!role.archivedAt}
+            onClick={() => openRoleTaskDraft({ roleId: role.id, workspaceId })}
+          >
+            {translate("给此角色派活", "Assign a task to this role")}
+          </Button>
           <Button className="secondary" onClick={onEdit}>
             <Pencil size={14} />
             {translate("编辑角色", "Edit role")}
@@ -227,10 +242,7 @@ export function RoleRecords({
           <Button
             className="primary"
             loading={busy === "chat"}
-            disabled={!!busy || !workspaceId || !available || !!role.archivedAt}
-            title={
-              !workspaceId ? translate("请先选择项目", "Please select the item first.") : undefined
-            }
+            disabled={!!busy || !available || !!role.archivedAt}
             onClick={() => void run("chat", () => openRoleConversation(role, workspaceId))}
           >
             <MessageCircle size={14} />
@@ -238,7 +250,7 @@ export function RoleRecords({
           </Button>
         </div>
       </div>
-      <div className="role-records-toolbar">
+      <div className="role-records-toolbar role-records-navigation">
         <div
           role="group"
           aria-label={translate("记录类别", "Record category")}
@@ -268,21 +280,19 @@ export function RoleRecords({
             {pending > 0 ? translate(" · {0} 待采纳", " {0} to be adopted", pending) : ""}
           </Button>
         </div>
-        <SelectField
-          aria-label={translate("记录所属项目", "Project Affiliated")}
+        <Select
+          label={translate("记录所属项目", "Project")}
           value={workspaceId}
-          onChange={(event) => {
-            setWorkspaceId(event.target.value);
+          classes={recordSelectClasses}
+          onValueChange={(value) => {
+            setWorkspaceId(value);
             setDraft(undefined);
           }}
-        >
-          <option value="">{translate("全部本机项目", "All local projects")}</option>
-          {s.workspaces.map((workspace) => (
-            <option key={workspace.id} value={workspace.id}>
-              {workspace.name}
-            </option>
-          ))}
-        </SelectField>
+          options={[
+            { value: "", label: translate("全部本机项目", "All local projects") },
+            ...s.workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name })),
+          ]}
+        />
       </div>
       {error && (
         <ErrorState
@@ -297,14 +307,13 @@ export function RoleRecords({
       )}
       {tab === "work" ? (
         <>
-          <div className="role-records-search">
-            <Input
-              aria-label={translate("搜索工作记录", "Search Job Records")}
-              placeholder={translate("搜索任务或会话", "Search Tasks or Sessions")}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </div>
+          <SearchInput
+            className="role-records-search"
+            aria-label={translate("搜索工作记录", "Search work records")}
+            placeholder={translate("搜索任务或会话", "Search tasks or sessions")}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
           <p className="form-hint">
             {translate(
               "查看当前已载入的团队任务。任务执行各自保留上下文，工作历史不会全部加入新对话。",
@@ -369,24 +378,24 @@ export function RoleRecords({
       ) : (
         <>
           <div className="role-records-toolbar role-records-memory-tools">
-            <Input
+            <SearchInput
               aria-label={translate("搜索角色资料", "Search Role Documents")}
               placeholder={translate("搜索资料", "Search records")}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
-            <SelectField
-              aria-label={translate("资料状态", "Document status")}
+            <Select
+              label={translate("资料状态", "Record status")}
               value={filter}
-              onChange={(event) => setFilter(event.target.value)}
-            >
-              <option value="current">
-                {translate("提议与生效资料", "Information on proposals and entry into force")}
-              </option>
-              <option value="proposed">{translate("待采纳", "Adopted")}</option>
-              <option value="active">{translate("已生效", "In force")}</option>
-              <option value="all">{translate("全部状态", "All Status")}</option>
-            </SelectField>
+              classes={recordSelectClasses}
+              onValueChange={setFilter}
+              options={[
+                { value: "current", label: translate("提议与生效资料", "Proposed and active") },
+                { value: "proposed", label: memoryStates.proposed },
+                { value: "active", label: memoryStates.active },
+                { value: "all", label: translate("全部状态", "All statuses") },
+              ]}
+            />
             <Button
               className="secondary"
               disabled={!!busy || !!draft}
@@ -398,7 +407,7 @@ export function RoleRecords({
               }
             >
               <Plus size={14} />
-              {translate("添加资料", "Add Information")}
+              {translate("添加资料", "Add record")}
             </Button>
           </div>
           <p className="form-hint">
@@ -453,52 +462,60 @@ export function RoleRecords({
                 rows={4}
                 onChange={(event) => setDraft({ ...draft, content: event.target.value })}
               />
-              <div className="role-memory-editor-actions">
-                {draft.replacesId || draft.proposalId ? (
-                  <span className="role-memory-fixed-scope">
-                    {draft.scope.kind === "global"
-                      ? translate("所有本机项目", "All local projects")
-                      : translate("仅所属项目", "Items to which only")}
-                  </span>
-                ) : (
-                  <SelectField
-                    aria-label={translate("资料适用范围", "Application of the information")}
-                    value={roleMemoryScopeKey(draft.scope)}
-                    onChange={(event) =>
-                      setDraft({
-                        ...draft,
-                        scope:
-                          event.target.value === "global"
-                            ? { kind: "global" }
-                            : { kind: "project", workspaceId: event.target.value.slice(8) },
-                      })
-                    }
+              <div className="role-memory-editor-footer">
+                <div className="role-memory-editor-scope">
+                  <span>{translate("资料适用范围", "Record scope")}</span>
+                  {draft.replacesId || draft.proposalId ? (
+                    <span className="role-memory-fixed-scope">
+                      {draft.scope.kind === "global"
+                        ? translate("所有本机项目", "All local projects")
+                        : translate("仅所属项目", "Original project only")}
+                    </span>
+                  ) : (
+                    <Select
+                      label={translate("资料适用范围", "Record scope")}
+                      value={roleMemoryScopeKey(draft.scope)}
+                      classes={recordSelectClasses}
+                      onValueChange={(value) =>
+                        setDraft({
+                          ...draft,
+                          scope:
+                            value === "global"
+                              ? { kind: "global" }
+                              : { kind: "project", workspaceId: value.slice(8) },
+                        })
+                      }
+                      options={[
+                        ...(workspaceId
+                          ? [
+                              {
+                                value: `project:${workspaceId}`,
+                                label: translate("仅当前项目", "Current project only"),
+                              },
+                            ]
+                          : []),
+                        { value: "global", label: translate("所有本机项目", "All local projects") },
+                      ]}
+                    />
+                  )}
+                </div>
+                <div className="role-memory-editor-actions">
+                  <Button
+                    type="button"
+                    className="secondary"
+                    disabled={!!busy}
+                    onClick={() => setDraft(undefined)}
                   >
-                    {workspaceId && (
-                      <option value={`project:${workspaceId}`}>
-                        {translate("仅当前项目", "Current items only")}
-                      </option>
-                    )}
-                    <option value="global">
-                      {translate("所有本机项目", "All local projects")}
-                    </option>
-                  </SelectField>
-                )}
-                <Button
-                  type="button"
-                  className="secondary"
-                  disabled={!!busy}
-                  onClick={() => setDraft(undefined)}
-                >
-                  {translate("取消", "Cancel")}
-                </Button>
-                <Button
-                  className="primary"
-                  loading={busy === "draft"}
-                  disabled={!draft.content.trim() || !!busy}
-                >
-                  {translate("保存提议", "Save proposal")}
-                </Button>
+                    {translate("取消", "Cancel")}
+                  </Button>
+                  <Button
+                    className="primary"
+                    loading={busy === "draft"}
+                    disabled={!draft.content.trim() || !!busy}
+                  >
+                    {translate("保存提议", "Save proposal")}
+                  </Button>
+                </div>
               </div>
             </form>
           )}
@@ -506,7 +523,7 @@ export function RoleRecords({
             {shown.map((item) => (
               <article className="role-memory-row" key={item.id}>
                 <div className="role-memory-meta">
-                  <strong>{memoryStates[item.state]}</strong>
+                  <strong data-state={item.state}>{memoryStates[item.state]}</strong>
                   <span>
                     {item.scope.kind === "global"
                       ? translate("所有本机项目", "All local projects")

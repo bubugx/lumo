@@ -20,6 +20,71 @@ import { conversationCache } from "./conversation-cache";
 import { messageFailureText, stoppedPendingRecord } from "@lumo/protocol/message-text";
 
 type MessageBlock = NonNullable<MobileSession["messages"][number]["blocks"]>[number];
+const truncatedMessageSuffix = /(?:…|\.\.\.)?\[(?:内容|消息)已截取\]\s*$/;
+
+function ReadFullMessage({
+  busy,
+  error,
+  onPress,
+}: {
+  busy: boolean;
+  error: string;
+  onPress: () => void;
+}) {
+  const { colors } = useMobileTheme();
+  const label = busy
+    ? localize("读取完整内容…", "Loading full content…")
+    : error
+      ? localize("…加载失败，重试", "…Load failed. Retry")
+      : localize("…[内容已截取]", "…[Content truncated]");
+  const actionLabel = busy || error ? label : localize("加载完整消息", "Load full message");
+
+  if (Platform.OS === "web")
+    return (
+      <button
+        type="button"
+        aria-label={actionLabel}
+        aria-busy={busy || undefined}
+        aria-disabled={busy || undefined}
+        aria-description={error || undefined}
+        title={error || undefined}
+        data-share-exclude=""
+        style={{
+          display: "inline",
+          font: "inherit",
+          appearance: "none",
+          border: 0,
+          padding: 0,
+          background: "transparent",
+          color: busy ? colors.muted : colors.messageLink,
+          whiteSpace: "nowrap",
+          textDecoration: busy ? "none" : "underline",
+          cursor: busy ? "progress" : "pointer",
+        }}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (!busy) onPress();
+        }}
+      >
+        {label}
+      </button>
+    );
+  return (
+    <Text
+      accessibilityRole="button"
+      accessibilityLabel={actionLabel}
+      accessibilityHint={error || undefined}
+      accessibilityState={{ busy, disabled: busy }}
+      onPress={busy ? undefined : onPress}
+      style={{
+        color: busy ? colors.muted : colors.messageLink,
+        textDecorationLine: busy ? "none" : "underline",
+      }}
+    >
+      {label}
+    </Text>
+  );
+}
 
 function ProcessItem({
   block,
@@ -53,7 +118,13 @@ function ProcessItem({
     blockId: block.id,
     version: block.contentVersion,
   };
-  const sourceKey = JSON.stringify([scope, block.text, block.status, messageStatus]);
+  const sourceKey = JSON.stringify([
+    scope,
+    block.text,
+    block.truncated,
+    block.status,
+    messageStatus,
+  ]);
   const [loaded, setLoaded] = useState<{ key: string; text: string }>();
   const fullText = loaded?.key === sourceKey ? loaded.text : conversationCache.peek(scope);
   const full = fullText !== undefined;
@@ -69,29 +140,24 @@ function ProcessItem({
       ++generation.current;
     };
   }, [sourceKey]);
-  // Older hosts append this marker to the transmitted content. Only localize its display.
-  const truncationMarker = "…[内容已截取]";
-  const truncated = block.text.endsWith(truncationMarker);
-  const text = full
-    ? fullText
-    : truncated
-      ? block.text.slice(0, -truncationMarker.length) +
-        localize(truncationMarker, "…[Content truncated]")
-      : block.text;
+  // Older hosts indicate truncation only with a suffix in the preview text.
+  const truncated = block.truncated ?? truncatedMessageSuffix.test(block.text);
+  const text =
+    fullText ??
+    (truncated
+      ? block.text.replace(
+          truncatedMessageSuffix,
+          block.type === "text" ? "" : localize("…[内容已截取]", "…[Content truncated]"),
+        )
+      : block.text);
   const current = text === block.text ? block : { ...block, text };
   const activity = activityLabel(current, localize);
   const label = block.summary
     ? { ...activity, ...block.summary, label: activityLabelText(block.summary.label, localize) }
     : activity;
   const sections = open ? activityDetails(current, localize) : [];
-  const expand = async (retry = false) => {
-    if (!retry) {
-      const next = !open;
-      setOpen(next);
-      if (next) view.expanded.add(expansionKey);
-      else view.expanded.delete(expansionKey);
-    }
-    if ((!retry && open && block.type !== "text") || !truncated || full || busy) return;
+  const loadFullContent = async () => {
+    if (!truncated || full || busy) return;
     setBusy(true);
     setError("");
     const stamp = generation.current;
@@ -147,9 +213,12 @@ function ProcessItem({
       block.status !== "thinking" &&
       truncated
     )
-      void expand(true);
-  }, [sessionId, messageId, block.id, block.text, block.status, messageStatus, full, busy, error]);
+      void loadFullContent();
+  }, [sourceKey, full, busy, error, block.type, block.status, messageStatus, truncated]);
   if (block.type === "text") {
+    const tail = truncated && !full && (
+      <ReadFullMessage busy={busy} error={error} onPress={() => void loadFullContent()} />
+    );
     const excerpt =
       compact && !assistant && current.textReference?.messageId
         ? markdownExcerpt(
@@ -174,6 +243,7 @@ function ProcessItem({
             >
               {excerpt}
             </Text>
+            {tail && <Text style={styles.smallMuted}>{tail}</Text>}
           </View>
         ) : (
           <MarkdownMessage
@@ -182,23 +252,8 @@ function ProcessItem({
             mentionNames={mentionNames}
             readingId={JSON.stringify([messageId, block.id])}
             compact={compact}
+            tail={tail}
           />
-        )}
-        {!!error && (
-          <Pressable accessibilityRole="button" onPress={() => void expand(true)}>
-            <Text style={styles.smallMuted}>
-              {error} {localize("· 重试", "· Retry")}
-            </Text>
-          </Pressable>
-        )}
-        {!full && !error && truncated && (
-          <Pressable accessibilityRole="button" onPress={() => void expand()}>
-            <Text style={styles.smallMuted}>
-              {busy
-                ? localize("读取完整内容…", "Loading full content…")
-                : localize("查看完整内容", "View full content")}
-            </Text>
-          </Pressable>
         )}
       </View>
     );
@@ -217,7 +272,14 @@ function ProcessItem({
         accessibilityLabel={`${label.label}${label.detail ? ` · ${label.detail}` : ""}`}
         accessibilityState={{ expanded: open }}
         aria-expanded={open}
-        onPress={() => void expand()}
+        onPress={() => {
+          setOpen(!open);
+          if (open) view.expanded.delete(expansionKey);
+          else {
+            view.expanded.add(expansionKey);
+            void loadFullContent();
+          }
+        }}
         style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8 }}
       >
         {!messageStopped && activityRunning(block) ? (
@@ -260,7 +322,7 @@ function ProcessItem({
             />
           )}
           {!!error && (
-            <Pressable accessibilityRole="button" onPress={() => void expand(true)}>
+            <Pressable accessibilityRole="button" onPress={() => void loadFullContent()}>
               <Text style={styles.smallMuted}>
                 {error} {localize("· 重试", "· Retry")}
               </Text>
@@ -451,7 +513,7 @@ function groupBlocks(blocks: MessageBlock[]) {
   const groups: MessageBlock[][] = [];
   for (const block of blocks) {
     if (block.type === "text") {
-      if (block.text.trim()) groups.push([block]);
+      if (block.truncated || block.text.trim()) groups.push([block]);
     } else if (groups.at(-1)?.[0].type !== "text" && groups.length) groups.at(-1)!.push(block);
     else groups.push([block]);
   }

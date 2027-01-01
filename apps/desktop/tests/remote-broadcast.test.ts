@@ -1,6 +1,23 @@
 import { expect, test, vi } from "vitest";
 import { coalesceBroadcast } from "../src/lib/remote-broadcast";
 
+test("the first workspace snapshot bypasses the update delay and stays coalesced", async () => {
+  vi.useFakeTimers();
+  const send = vi.fn().mockResolvedValue(undefined);
+  const broadcast = coalesceBroadcast(send);
+  try {
+    broadcast.schedule();
+    broadcast.schedule(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(750);
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    broadcast.cancel();
+    vi.useRealTimers();
+  }
+});
+
 test("bursts send the latest snapshot with one in flight and one coalesced successor", async () => {
   vi.useFakeTimers();
   let revision = 0;
