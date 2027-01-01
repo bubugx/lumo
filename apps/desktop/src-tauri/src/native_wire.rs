@@ -91,6 +91,8 @@ pub struct RunRequest {
     pub state_root: Option<String>,
     #[serde(skip)]
     pub plugin_read_scope: bool,
+    #[serde(skip)]
+    pub local_acp_replay: Option<(String, String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logical_turn: Option<LogicalTurn>,
 }

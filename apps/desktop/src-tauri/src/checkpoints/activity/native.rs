@@ -71,12 +71,18 @@ impl NativeContext for Fence {
         self.stamp.clone()
     }
     fn bind(&self, thread: &str) -> Result<(), String> {
+        self.bind_checked(thread, false)
+    }
+    fn bind_fresh(&self, thread: &str) -> Result<(), String> {
+        self.bind_checked(thread, true)
+    }
+}
+
+impl Fence {
+    fn bind_checked(&self, thread: &str, fresh: bool) -> Result<(), String> {
         valid_id(thread)?;
-        if self
-            .resume
-            .as_deref()
-            .is_some_and(|expected| expected != thread)
-        {
+        let changed = self.resume.as_deref().is_some_and(|expected| expected != thread);
+        if fresh != changed {
             return Err("Agent 返回的原生会话与请求的恢复 ID 不一致，已停止任务。".into());
         }
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -98,7 +104,7 @@ impl NativeContext for Fence {
                 self.resume.as_deref(),
             )?;
             if saved_epoch(&tx, &self.namespace, thread)?
-                .is_some_and(|saved| saved != self.stamp.epoch)
+                .is_some_and(|saved| fresh || saved != self.stamp.epoch)
             {
                 return Err(STALE.into());
             }

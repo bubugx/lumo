@@ -2,6 +2,7 @@
 //! arguments select saved configuration; they never supply executable paths.
 pub(crate) mod composer;
 pub(crate) mod conversation;
+pub(crate) mod local_acp;
 mod team;
 pub(crate) mod uploads;
 
@@ -361,7 +362,7 @@ pub(crate) fn submit(
             };
             HostStore::execution_submit_on(&tx, spec)?.1
         } else {
-            let spec = PreparedTurn {
+            let mut spec = PreparedTurn {
                 request: plan.request,
                 assistant: plan.assistant,
                 resume_prompt: plan.resume_prompt,
@@ -372,6 +373,9 @@ pub(crate) fn submit(
                 require_confirmation: false,
                 replay: false,
             };
+            if existing && mode == "single" && matches!(caller, Caller::Local) {
+                local_acp::restore(&tx, &snapshot, &base, &mut spec)?;
+            }
             host_queue::mutate_on(
                 &tx,
                 &format!("remote.submit.{key}"),

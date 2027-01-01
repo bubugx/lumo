@@ -751,6 +751,7 @@ pub(crate) fn prepare_with_history(input: SingleTurnPreparation, root: Option<&P
         goal: None,
         state_root: None,
         plugin_read_scope: false,
+        local_acp_replay: None,
     };
     // The library is a lookup source. Only the resolved data is sent or queued.
     if serde_json::to_vec(&request).map_err(|_| "任务执行数据格式无效")?.len() > 16 * 1024 * 1024 {

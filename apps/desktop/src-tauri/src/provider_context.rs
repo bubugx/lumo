@@ -21,6 +21,7 @@ pub(crate) struct WorkspaceStamp {
 pub(crate) trait NativeContext: Send + Sync {
     fn stamp(&self) -> WorkspaceStamp;
     fn bind(&self, thread: &str) -> Result<(), String>;
+    fn bind_fresh(&self, thread: &str) -> Result<(), String>;
     fn requires_file_refresh(&self) -> bool;
 }
 

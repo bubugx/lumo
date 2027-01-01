@@ -1807,6 +1807,7 @@ async fn configured_peer(
             .then(|| json!({"objective":"fixture objective","origin":"user","tokenBudget":null})),
         state_root: None,
         plugin_read_scope: false,
+        local_acp_replay: None,
         logical_turn: None,
         project_file: None,
         mcp_servers: if mode == "mcp-unavailable" {
