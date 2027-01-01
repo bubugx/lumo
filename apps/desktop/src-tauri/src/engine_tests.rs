@@ -126,6 +126,72 @@ async fn only_windows_openclaude_startup_promotes_git_bash_diagnostics() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_openclaude_batch_reads_instructions_before_handshake_or_fails_closed() {
+    let tmp = crate::data_paths::scratch(&format!("openclaude-{}", uuid::Uuid::new_v4())).unwrap();
+    let root = tmp.path().join("中文 目录");
+    std::fs::create_dir(&root).unwrap();
+    let launcher = root.join("openclaude.cmd");
+    std::fs::write(&launcher, "@echo off\r\nnode \"%~dp0probe.cjs\" %*\r\n").unwrap();
+    let probe = r#"
+        const fs = require('node:fs');
+        const index = process.argv.indexOf('--append-system-prompt-file');
+        if (index < 0 || process.argv.includes('--append-system-prompt')) process.exit(2);
+        if (process.env.PROBE === 'custom' &&
+            (index !== 4 || process.argv[2] !== '--model' || process.argv[3] !== 'custom')) process.exit(4);
+        if (process.env.PROBE === 'legacy') {
+            console.error("error: unknown option '--append-system-prompt-file'");
+            process.exitCode = 1;
+        } else if (process.env.PROBE === 'cancel' || process.env.PROBE === 'stop') {
+            // Leave the server waiting for a connection until the test cancels.
+            process.stdin.resume();
+        } else {
+            const text = fs.readFileSync(process.argv[index + 1], 'utf8');
+            if (text !== 'first\r\n中文 & %PATH%\nlast') process.exit(3);
+            process.stdin.once('data', () => console.log(JSON.stringify({
+                type:'control_response',response:{request_id:'lumo-init',response:{ok:true}}
+            })));
+        }
+    "#;
+    std::fs::write(root.join("probe.cjs"), probe).unwrap();
+    for mode in ["default", "custom", "legacy", "cancel", "stop"] {
+        let args = if mode == "custom" { vec!["--model", "custom"] } else { vec![] };
+        let mut request: RunRequest = serde_json::from_value(json!({
+            "runId":mode, "sessionId":mode, "cwd":root, "prompt":"unused",
+            "agent":{"id":"openclaude","name":"OpenClaude","protocol":"claude",
+                "command":launcher,"args":args,"env":{"PROBE":mode}}
+        })).unwrap();
+        request.instructions = "first\r\n中文 & %PATH%\nlast".into();
+        let p = launch_with_sink(request, None, std::env::var("PATH").unwrap(),
+            Arc::new(|_| {})).await.unwrap();
+        let interrupt = async {
+            if matches!(mode, "cancel" | "stop") {
+                while p.connection.openclaude_prompt.lock().await.is_some() {
+                    tokio::task::yield_now().await;
+                }
+                if mode == "cancel" { p.cancel.send_replace(true); } else { p.connection.close(); }
+            }
+        };
+        let (result, ()) = timeout(Duration::from_secs(10), async {
+            tokio::join!(p.initialize_claude(), interrupt)
+        }).await.unwrap();
+        match mode {
+            "legacy" => assert_eq!(result.unwrap_err(), openclaude_prompt::UNSUPPORTED),
+            "cancel" => assert_eq!(result.unwrap_err(), "任务已停止，未发送任务内容"),
+            "stop" => assert_eq!(result.unwrap_err(), openclaude_prompt::DISCONNECTED),
+            _ => {
+                assert_eq!(result.unwrap()["ok"], true);
+                // Pooled connections must not reopen the one-shot pipe.
+                assert_eq!(p.initialize_claude().await.unwrap()["ok"], true);
+            }
+        }
+        p.stop_probe().await;
+        p.connection.wait_closed().await.unwrap();
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[tokio::test]
 async fn initialization_timeout_explains_host_recovery_without_dispatching_a_task() {
     let root =
