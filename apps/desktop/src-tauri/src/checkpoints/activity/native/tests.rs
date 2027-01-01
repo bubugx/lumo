@@ -46,6 +46,9 @@ fn legacy_contexts_are_admitted_only_before_restore_and_current_fresh_bindings_a
     assert_eq!(old.stamp().epoch, 0);
     old.bind("legacy-thread").unwrap();
     assert!(old.bind("different").is_err());
+    assert!(old.bind_fresh("legacy-thread").is_err());
+    old.bind_fresh("fresh-replay").unwrap();
+    assert!(old.bind_fresh("fresh-replay").is_err());
     first.complete().unwrap();
     let branch = request(&r, "branch", Some("verified-fork"));
     let lock = locked(&r, &r.store, "restore");
@@ -62,6 +65,7 @@ fn legacy_contexts_are_admitted_only_before_restore_and_current_fresh_bindings_a
         .advance_native(&r.store, "restore", &branch, "branch", "other-fork")
         .is_err());
     assert!(old.bind("legacy-thread").is_err());
+    assert!(old.bind_fresh("after-restore").is_err());
     lock.restore_state(&r.store, "restore", "compensated", true)
         .unwrap();
     drop(lock);
@@ -81,6 +85,7 @@ fn legacy_contexts_are_admitted_only_before_restore_and_current_fresh_bindings_a
     let fresh = request(&r, "old", None);
     let active = lease(&r, &r.store, &fresh);
     let guard = admit(Some(&active), &r.store, &fresh).unwrap().unwrap();
+    assert!(guard.bind_fresh("unexpected").is_err());
     assert!(
         guard.bind("legacy-thread").is_err(),
         "fresh start cannot relabel a stale native ID"

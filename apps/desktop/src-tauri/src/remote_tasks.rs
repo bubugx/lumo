@@ -2,6 +2,7 @@
 //! arguments select saved configuration; they never supply executable paths.
 pub(crate) mod composer;
 pub(crate) mod conversation;
+pub(crate) mod local_acp;
 mod team;
 pub(crate) mod uploads;
 
@@ -371,7 +372,7 @@ pub(crate) fn submit(
             };
             HostStore::execution_submit_on(&tx, spec)?.1
         } else {
-            let spec = PreparedTurn {
+            let mut spec = PreparedTurn {
                 request: plan.request,
                 assistant: plan.assistant,
                 resume_prompt: plan.resume_prompt,
@@ -382,6 +383,9 @@ pub(crate) fn submit(
                 require_confirmation: false,
                 replay: false,
             };
+            if existing && mode == "single" && matches!(caller, Caller::Local) {
+                local_acp::restore(&tx, &snapshot, &base, &mut spec)?;
+            }
             host_queue::mutate_on(
                 &tx,
                 &format!("remote.submit.{key}"),
@@ -547,11 +551,12 @@ fn wire_text(text: &str, limit: usize, remaining: &mut usize) -> (String, bool) 
     (value, end < text.len())
 }
 pub(crate) fn approval_data(record: &Value) -> Value {
-    let input = record
+    let mut input = record
         .get("params")
         .or_else(|| record["request"].get("input"))
         .cloned()
         .unwrap_or(Value::Null);
+    crate::engine::display_acp_tool_name(record["method"].as_str().unwrap_or(""), &mut input);
     let oversized = serde_json::to_vec(&input)
         .map(|bytes| bytes.len())
         .unwrap_or(usize::MAX)
