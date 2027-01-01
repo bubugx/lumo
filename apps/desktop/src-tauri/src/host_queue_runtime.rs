@@ -507,6 +507,8 @@ fn claim_next_for_workspace(
                 next.spec.request.prompt
             );
         }
+    } else {
+        crate::remote_tasks::local_acp::prepare_replay(&tx, &mut next.spec)?;
     }
     // A title can commit after preparation but before the renderer saves it.
     if next.spec.request.request_title == Some(true)

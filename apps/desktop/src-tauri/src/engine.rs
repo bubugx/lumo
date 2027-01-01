@@ -227,9 +227,12 @@ impl Process {
         Ok(())
     }
     async fn bind_native_thread(&self, thread: &str) -> Result<(), String> {
+        self.bind_thread(thread, false).await
+    }
+    async fn bind_thread(&self, thread: &str, fresh: bool) -> Result<(), String> {
         if let Some(fence) = self.native_context.clone() {
             let id = thread.to_string();
-            tokio::task::spawn_blocking(move || fence.bind(&id))
+            tokio::task::spawn_blocking(move || if fresh { fence.bind_fresh(&id) } else { fence.bind(&id) })
                 .await
                 .map_err(|_| "原生上下文登记任务中断")??;
         }

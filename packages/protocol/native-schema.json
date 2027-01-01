@@ -194,6 +194,11 @@
         "serde": ["#[serde(skip)]"]
       },
       {
+        "name": "local_acp_replay",
+        "type": "Option<(String, String, String)>",
+        "serde": ["#[serde(skip)]"]
+      },
+      {
         "name": "logical_turn",
         "type": "Option<LogicalTurn>",
         "serde": ["#[serde(default, skip_serializing_if = \"Option::is_none\")]"]

@@ -87,6 +87,127 @@ fn local_acp_restarts_without_a_renderer_keep_the_first_native_thread() {
     }
 }
 
+#[tokio::test]
+async fn local_acp_restart_without_restore_capability_replays_history_once() {
+    use std::fs;
+
+    async fn execute_turn(store: &HostStore, job: Job, thread: &str, can_restore: bool) {
+        let request = job.spec.request;
+        let run = request.run_id.clone();
+        store
+            .claim(&run, &request.session_id, "agent.run", &json!({}))
+            .unwrap();
+        store.transition(&run, "running", &Value::Null).unwrap();
+        // No connection pool: each host lifetime starts its own ACP process.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let process = crate::engine::launch_with_sink(
+            request,
+            None,
+            std::env::var("PATH").unwrap(),
+            Arc::new(move |event| {
+                let _ = tx.send(event);
+            }),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(20), crate::engine::execute(process))
+            .await
+            .expect("ACP fixture timed out")
+            .unwrap();
+        let events: Vec<_> = rx.try_iter().collect();
+        assert!(events.iter().any(|event| event.kind == "session"
+            && event.data["id"] == thread
+            && event.data["acpCanRestore"] == can_restore));
+        store.record_agent_events(&events).unwrap();
+        let result = store.execution_result(&run).unwrap().unwrap();
+        assert_eq!(result.status, "succeeded");
+        assert_eq!(result.thread.as_deref(), Some(thread));
+        finish(store, &job.entry.message_id, result).unwrap();
+    }
+
+    let temp =
+        crate::data_paths::scratch(&format!("acp-restart-{}", uuid::Uuid::new_v4())).unwrap();
+    let root = temp.path();
+    let fixture = root.join("peer.cjs");
+    fs::write(&fixture, r#"
+const fs = require("node:fs");
+const downgraded = fs.existsSync("downgraded");
+const sessionId = downgraded ? "fresh-thread" : "old-thread";
+const send = message => console.log(JSON.stringify({jsonrpc:"2.0", ...message}));
+require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+  const {id, method, params} = JSON.parse(line);
+  if (["session/new", "session/load", "session/resume", "session/prompt"].includes(method)) {
+    fs.appendFileSync("wire.jsonl", JSON.stringify({method, params}) + "\n");
+  }
+  if (method === "initialize") {
+    send({id, result:{protocolVersion:1, agentCapabilities:downgraded ? {} : {loadSession:true}}});
+  } else if (method === "session/new") {
+    send({id, result:{sessionId}});
+  } else if (method === "session/prompt") {
+    const content = {type:"text", text:downgraded ? "SECOND_ANSWER" : "FIRST_ANSWER"};
+    send({method:"session/update", params:{sessionId, update:{sessionUpdate:"agent_message_chunk", content}}});
+    send({id, result:{stopReason:"end_turn"}});
+  } else if (id != null) {
+    send({id, error:{code:-32601, message:"unsupported method"}});
+  }
+});
+"#).unwrap();
+    let store = open(root);
+    let saved = json!({
+        "version":1,"hostEventCursor":0,"hostSessionRevision":0,
+        "agents":[{"id":"acp-fixture","name":"Test","protocol":"acp","command":"node","args":[fixture]}],
+        "profiles":[],"roles":[],"resources":[],"plugins":[],"sessions":[],
+        "workspaces":[{"id":"project","name":"QA","path":root}]
+    });
+    crate::storage::save(&root.join("workspace.json"), &saved).unwrap();
+    let first = start(
+        &store,
+        root,
+        json!({"requestId":"first","workspaceId":"project","agentId":"acp-fixture","text":"FIRST_QUESTION"}),
+    );
+    let session = first.spec.request.session_id.clone();
+    execute_turn(&store, first, "old-thread", true).await;
+    drop(store);
+
+    // Change only what initialize advertises, keeping the execution identity intact.
+    fs::write(root.join("downgraded"), "").unwrap();
+    let store = open(root);
+    let second = start(
+        &store,
+        root,
+        json!({"sessionId":session,"requestId":"second","text":"SECOND_QUESTION"}),
+    );
+    assert_eq!(second.spec.request.resume_id.as_deref(), Some("old-thread"));
+    assert_eq!(second.spec.request.prompt, "SECOND_QUESTION");
+    execute_turn(&store, second, "fresh-thread", false).await;
+
+    let wire = fs::read_to_string(root.join("wire.jsonl")).unwrap();
+    let calls: Vec<Value> = wire
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let methods: Vec<_> = calls
+        .iter()
+        .map(|call| call["method"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "session/new",
+            "session/prompt",
+            "session/new",
+            "session/prompt"
+        ]
+    );
+    assert_eq!(calls[1]["params"]["sessionId"], "old-thread");
+    assert!(calls[2]["params"].get("sessionId").is_none());
+    assert_eq!(calls[3]["params"]["sessionId"], "fresh-thread");
+    let replay = calls[3]["params"]["prompt"].to_string();
+    for marker in ["FIRST_QUESTION", "FIRST_ANSWER", "SECOND_QUESTION"] {
+        assert_eq!(replay.matches(marker).count(), 1, "{replay}");
+    }
+}
+
 #[test]
 fn local_acp_replays_without_bound_capability_or_matching_execution() {
     for case in [

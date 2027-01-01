@@ -2,7 +2,7 @@
 //! arguments select saved configuration; they never supply executable paths.
 pub(crate) mod composer;
 pub(crate) mod conversation;
-mod local_acp;
+pub(crate) mod local_acp;
 mod team;
 pub(crate) mod uploads;
 

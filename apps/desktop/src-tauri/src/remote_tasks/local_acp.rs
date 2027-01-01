@@ -101,8 +101,36 @@ pub(super) fn restore(
                 }
             }
             next.request.resume_id = Some(thread);
-            next.request.prompt = next.resume_prompt.clone();
+            // Keep the original ACP replay in the pending job until claim.
+            // The next process may advertise different capabilities.
+            if openclaude {
+                next.request.prompt = next.resume_prompt.clone();
+            }
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare_replay(tx: &Transaction<'_>, spec: &mut PreparedTurn) -> Result<(), String> {
+    let r = &mut spec.request;
+    let (Some(thread), Some(turn)) = (&r.resume_id, &r.logical_turn) else {
+        return Ok(());
+    };
+    if r.agent.protocol != "acp" || spec.replay || spec.context_runs.is_empty()
+        || spec.assistant["lumoContext"] == true || !spec.assistant["roleId"].is_null()
+        || spec.resume_prompt.is_empty() || r.prompt == spec.resume_prompt
+    {
+        return Ok(());
+    }
+    // Never infer fallback permission from a caller-supplied resume ID.
+    let local: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM remote_tasks WHERE run_id=?1 AND session_id=?2 AND message_id=?3 AND room=?4)",
+        params![r.run_id, r.session_id, turn.user_message_id, Caller::Local.room()],
+        |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+    if local {
+        let full = std::mem::replace(&mut r.prompt, spec.resume_prompt.clone());
+        r.local_acp_replay = Some((thread.clone(), r.prompt.clone(), full));
     }
     Ok(())
 }

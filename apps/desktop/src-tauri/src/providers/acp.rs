@@ -53,11 +53,20 @@ impl ProviderAdapter for Acp {
     fn execute(&self, p: Arc<Process>) -> ProviderFuture {
         Box::pin(async move {
             let r = &p.request;
-            let prompt = format!("{}\n\n{}", r.instructions, r.prompt);
             let init = p.initialize_acp().await?;
             if init["protocolVersion"] != 1 {
                 return Err("ACP 版本不兼容".into());
             }
+            let restore = restore_method(&init["agentCapabilities"]);
+            // Only a new handshake can invalidate the previous capability.
+            // Never retry a failed load, resume or prompt as a new conversation.
+            let fresh = p.reused_thread.is_none() && r.resume_id.is_some() && restore.is_none();
+            let (resume, body) = if fresh {
+                (None, replay_prompt(r).ok_or("该 ACP Agent 不支持恢复，请新建会话")?)
+            } else {
+                (r.resume_id.as_deref(), r.prompt.clone())
+            };
+            let prompt = format!("{}\n\n{}", r.instructions, body);
             let mcp = if crate::desktop_agents::cline_mcp::uses_settings(r)
                 || crate::desktop_agents::pi_mcp::uses_settings(r)
             {
@@ -79,10 +88,9 @@ impl ProviderAdapter for Acp {
             let result = if let Some(id) = &p.reused_thread {
                 json!({"sessionId":id})
             } else {
-                let method = if let Some(id) = &r.resume_id {
+                let method = if let Some(id) = resume {
                     params["sessionId"] = json!(id);
-                    restore_method(&init["agentCapabilities"])
-                        .ok_or("该 ACP Agent 不支持恢复，请新建会话")?
+                    restore.ok_or("该 ACP Agent 不支持恢复，请新建会话")?
                 } else {
                     "session/new"
                 };
@@ -94,21 +102,23 @@ impl ProviderAdapter for Acp {
             let product = crate::agent_products::adapter(&r.agent);
             product.validate_acp_session(&result)?;
             if let (Some(expected), Some(actual)) =
-                (r.resume_id.as_deref(), result["sessionId"].as_str())
+                (resume, result["sessionId"].as_str())
             {
                 if expected != actual {
                     return Err("ACP 返回的原生会话与请求的恢复 ID 不一致，已停止任务。".into());
                 }
             }
-            let id = r
-                .resume_id
-                .clone()
+            let id = resume
+                .map(str::to_owned)
                 .or_else(|| result["sessionId"].as_str().map(str::to_string))
                 .ok_or("ACP 未返回 sessionId")?;
-            p.bind_native_thread(&id).await?;
+            if fresh && (id.trim().is_empty() || Some(id.as_str()) == r.resume_id.as_deref()) {
+                return Err("ACP 未返回新的会话 ID，已停止任务。".into());
+            }
+            p.bind_thread(&id, fresh).await?;
             p.emit("session", json!({
                 "id":id,
-                "acpCanRestore":restore_method(&init["agentCapabilities"]).is_some()
+                "acpCanRestore":restore.is_some()
             }));
             let mut options = if p.reused_thread.is_some() {
                 p.connection.acp_options.lock().await.clone()
@@ -295,6 +305,44 @@ fn emit_message_chunk(p: &Process, update: &Value, text: &str) {
 }
 
 // ACP v1 resume continues a session without replay. History import still requires loadSession.
+fn replay_prompt(r: &RunRequest) -> Option<String> {
+    let (id, short, full) = r.local_acp_replay.as_ref()?;
+    if r.resume_id.as_ref() != Some(id) || short.is_empty() || full.is_empty() {
+        return None;
+    }
+    // Preserve the Host's memory prefix and per-turn instructions verbatim.
+    let mut body = r.prompt.as_str();
+    if !body.starts_with(short.as_str()) {
+        body = body.strip_prefix(crate::memory::RECALL_HEADER)?
+            .split_once("\n</lumo-memory-data>\n\n本次任务：\n")?.1;
+    }
+    let suffix = body.strip_prefix(short.as_str())?;
+    if !suffix.is_empty() && !suffix.starts_with('\n') {
+        return None;
+    }
+    Some(format!("{}{}{}", &r.prompt[..r.prompt.len()-body.len()], full, suffix))
+}
+
+#[test]
+fn acp_replay_prompt_is_private_and_preserves_turn_decorations() {
+    let mut r: RunRequest = serde_json::from_value(json!({
+        "runId":"run","sessionId":"s","cwd":"/","prompt":"ask","resumeId":"old",
+        "agent":{"id":"test","name":"Test","command":"node","args":[],"protocol":"acp","env":{}},
+        "localAcpReplay":["old","ask","untrusted"]
+    })).unwrap();
+    assert!(replay_prompt(&r).is_none());
+    r.local_acp_replay = Some(("old".into(), "ask".into(), "history\nask".into()));
+    assert!(serde_json::to_value(&r).unwrap().get("localAcpReplay").is_none());
+    let prefix = format!("{}{{\"text\":\"ask\"}}\n</lumo-memory-data>\n\n本次任务：\n", crate::memory::RECALL_HEADER);
+    r.prompt = format!("{prefix}ask\n\npolicy");
+    assert_eq!(replay_prompt(&r), Some(format!("{prefix}history\nask\n\npolicy")));
+    r.prompt = "ask changed".into();
+    assert!(replay_prompt(&r).is_none());
+    r.prompt = "ask".into();
+    r.resume_id = Some("other".into());
+    assert!(replay_prompt(&r).is_none());
+}
+
 fn restore_method(capabilities: &Value) -> Option<&'static str> {
     if capabilities["loadSession"] == true {
         Some("session/load")
