@@ -55,9 +55,11 @@ export function Menu({
   label = translate("更多操作", "More actions"),
   trigger,
   items,
+  contentClassName = "",
 }: {
   label?: string;
   trigger?: ReactNode;
+  contentClassName?: string;
   items: {
     label: string;
     onSelect: () => void;
@@ -85,7 +87,7 @@ export function Menu({
       </Dropdown.Trigger>
       <Dropdown.Portal>
         <Dropdown.Content
-          className="menu-content"
+          className={`menu-content ${contentClassName}`}
           align="end"
           sideOffset={5}
           onPointerDownCapture={() => (interaction.current = "pointer")}

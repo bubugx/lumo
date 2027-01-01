@@ -14,6 +14,7 @@ export function TeamChatAttachment({
   teamId,
   messageId,
   index,
+  taskId,
   file,
   confirmed,
   connected,
@@ -24,6 +25,7 @@ export function TeamChatAttachment({
   teamId: string;
   messageId: string;
   index: number;
+  taskId?: string;
   file: TeamChatFile;
   confirmed: boolean;
   connected: boolean;
@@ -45,11 +47,13 @@ export function TeamChatAttachment({
   const downloadPending = useRef(false);
   const requesting = useRef<Promise<string>>(undefined);
   const read = useCallback(() => {
-    requesting.current ??= readTeamChatFile(deviceId, teamId, messageId, index).finally(() => {
-      requesting.current = undefined;
-    });
+    requesting.current ??= readTeamChatFile(deviceId, teamId, messageId, index, taskId).finally(
+      () => {
+        requesting.current = undefined;
+      },
+    );
     return requesting.current;
-  }, [deviceId, teamId, messageId, index]);
+  }, [deviceId, teamId, messageId, index, taskId]);
   const imageUri = (encoded: string) => `data:${file.mime};base64,${encoded}`;
 
   useEffect(() => {

@@ -24,9 +24,11 @@ import { canControlDesktop, canKeepDesktop } from "@lumo/protocol/remote-types";
 import {
   ArrowLeft,
   ArrowRight,
+  ChevronDown,
   ChevronLeft,
   FolderOpen,
   Hash,
+  Info,
   ListTree,
   MessageCircleQuestion,
   PanelLeft,
@@ -36,7 +38,15 @@ import {
   Share2,
   SquarePen,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ActivityFloat, useExecutionFloatVisibility } from "./components/ActivityFloat";
 import { SubagentsButton } from "./components/Subagents";
@@ -46,6 +56,7 @@ import { CheckpointRecovery } from "./components/CheckpointRecovery";
 import { ClientUpdateDialog, ClientUpdateEntry } from "./components/ClientUpdates";
 import { Conversation } from "./components/Conversation";
 import { TeamChat, TeamChatNavigation, useTeamChatUnread } from "./components/TeamChat";
+import { OpenTeamFilePreview } from "./components/TeamFilePreview";
 import type { TeamChatDraft } from "@lumo/protocol/team-chat";
 import { GlobalSearch } from "./components/GlobalSearch";
 import {
@@ -96,9 +107,16 @@ import { SessionDialogs } from "./components/SessionDialogs";
 import type { ConversationShareTarget } from "./lib/conversation-share-mode";
 import ConversationShare from "./components/ConversationShare";
 import { SessionTaskDialog } from "./components/ConversationTask";
+import { RoleConversationPicker } from "./components/RoleConversationPicker";
 import { SessionList } from "./components/SessionList";
 import { Menu } from "./components/Select";
-import { closeActiveTool, ToolPanel } from "./components/Tools";
+import {
+  clearTeamFilePreview,
+  closeActiveTool,
+  openTeamFilePreview,
+  ToolPanel,
+} from "./components/Tools";
+import { restoreToolTab } from "./lib/tool-resources";
 import { UsageViewer } from "./components/UsageViewer";
 import { call, desktop, errorText } from "./lib/bridge";
 import { openWorkspaceBrowser, useTaskBrowser } from "./lib/browser-navigation";
@@ -264,6 +282,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const s = useHub(
     useShallow((state) => ({
       activeSession: state.activeSession,
+      activeWorkspace: state.activeWorkspace,
       addWorkspace: state.addWorkspace,
       archiveSession: state.archiveSession,
       detecting: state.detecting,
@@ -286,6 +305,8 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     })),
   );
   const computers = useComputerWorkspace();
+  const [roleChatProject, setRoleChatProject] = useState<string>();
+  const localChatCreation = ["local", "all"].includes(computers.scopes.sessions);
   const remoteTarget = computers.active;
   const lumoComputer =
     computers.computers.find(({ id }) => id === remoteTarget?.deviceId) ??
@@ -466,10 +487,30 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
     if (!activeShare) setShareTarget(undefined);
   }, [activeShare]);
   const taskBrowserSessionId = useTaskBrowser((state) => state.sessionId);
-  const toolsPage =
-    (chatPage && !selectedTeamChat) || (s.page === "inbox" && taskBrowserSessionId !== undefined);
+  const toolsPage = chatPage || (s.page === "inbox" && taskBrowserSessionId !== undefined);
   const toolSessionId =
     s.page === "inbox" ? (taskBrowserSessionId ?? activeSessionId) : activeSessionId;
+  const visibleTeamChatKey = chatPage && !desktopDevice ? selectedChatKey : undefined;
+  useLayoutEffect(() => {
+    if (visibleTeamChatKey) return () => clearTeamFilePreview(toolSessionId);
+  }, [visibleTeamChatKey, toolSessionId]);
+  const openTeamChatDetails = () => {
+    setTeamChatDetails(true);
+    if (s.tool) s.update({ tool: null });
+  };
+  const showTools = () => {
+    if (visibleTeamChatKey) {
+      const dock = useToolDock.getState();
+      const active = dock.tabs.find(
+        (tab) => tab.id === dock.activeId && tab.sessionId === toolSessionId,
+      );
+      if (active) {
+        restoreToolTab(active);
+        return;
+      }
+    }
+    s.update({ page: "workbench", tool: "browser", pluginId: "", pluginSurface: "" });
+  };
   const subagentsOpen = useToolDock(
     (dock) =>
       chatPage &&
@@ -531,11 +572,11 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   const sidebarVisible = chatPage && !s.sidebarCollapsed;
   const navigationWidth = 52 + (sidebarVisible ? s.sidebarWidth || 260 : 0);
   const maxToolWidth = Math.max(240, viewport.width - navigationWidth);
-  // Keep room for the conversation even when a wider file viewer was used last.
-  const maxDockWidth = subagentsOpen
-    ? maxToolWidth - Math.min(300, Math.floor(maxToolWidth / 2))
-    : maxToolWidth;
   const [toolMaximized, setToolMaximized] = useState(false);
+  const maxDockWidth =
+    subagentsOpen || (visibleTeamChatKey && !toolMaximized)
+      ? maxToolWidth - Math.min(300, Math.floor(maxToolWidth / 2))
+      : maxToolWidth;
   const previousToolWidth = useRef(s.toolWidth || 480);
   const toolWidth =
     toolMaximized && !subagentsOpen ? maxDockWidth : Math.min(s.toolWidth || 480, maxDockWidth);
@@ -890,6 +931,28 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
   if (onboarding && !startupError) return <Onboarding onClose={() => setOnboarding(false)} />;
   if (featureTour) return <FeatureTour onClose={() => setFeatureTour(false)} />;
 
+  const newChatMenu = localChatCreation && (
+    <Menu
+      label={t("新建会话选项", "New chat options")}
+      trigger={<ChevronDown size={14} />}
+      items={[
+        {
+          label: t("单角色", "Single role"),
+          onSelect: () => setRoleChatProject(s.activeWorkspace),
+        },
+        {
+          label: t("角色协作", "Role collaboration"),
+          onSelect: () => {
+            setTeamChatTarget(undefined);
+            setDesktopTarget(undefined);
+            leaveComputerSession();
+            s.newSession("team", s.activeWorkspace);
+          },
+        },
+      ]}
+    />
+  );
+
   return (
     <div
       style={{ "--reserved-navigation-width": `${navigationWidth}px` } as React.CSSProperties}
@@ -961,6 +1024,7 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 <SquarePen size={17} />
               </UiButton>
             )}
+            {chatPage && s.sidebarCollapsed && newChatMenu}
           </div>
           <div
             className="header-title"
@@ -1011,10 +1075,13 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
               <UiButton
                 className="icon-button"
                 aria-label={t("群聊详情", "Chat details")}
-                aria-expanded={teamChatDetails}
-                onClick={() => setTeamChatDetails((open) => !open)}
+                aria-expanded={teamChatDetails && !s.tool}
+                onClick={() => {
+                  if (teamChatDetails && !s.tool) setTeamChatDetails(false);
+                  else openTeamChatDetails();
+                }}
               >
-                <PanelRight size={17} />
+                <Info size={17} />
               </UiButton>
             )}
             {chatPage && !selectedTeamChat && !remoteTarget && s.activeSession && (
@@ -1077,21 +1144,14 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                 <ListTree size={16} />
               </UiButton>
             )}
-            {chatPage && !selectedTeamChat && !s.tool && (
+            {chatPage && !s.tool && (
               <UiButton
                 className="icon-button"
                 title={t("展开工具面板", "Show tools panel")}
                 aria-label={t("展开工具面板", "Show tools panel")}
                 aria-expanded={false}
                 aria-controls="workbench-tools"
-                onClick={() =>
-                  s.update({
-                    page: "workbench",
-                    tool: "browser",
-                    pluginId: "",
-                    pluginSurface: "",
-                  })
-                }
+                onClick={showTools}
               >
                 <PanelRight size={18} />
               </UiButton>
@@ -1179,15 +1239,18 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
                       }}
                     />
                   )}
-                  <UiButton
-                    onClick={() => {
-                      setTeamChatTarget(undefined);
-                      newComputerSession();
-                    }}
-                  >
-                    <SquarePen size={16} />
-                    <span>{t("新聊天", "New chat")}</span>
-                  </UiButton>
+                  <div className="new-chat-actions">
+                    <UiButton
+                      onClick={() => {
+                        setTeamChatTarget(undefined);
+                        newComputerSession();
+                      }}
+                    >
+                      <SquarePen size={16} />
+                      <span>{t("新聊天", "New chat")}</span>
+                    </UiButton>
+                    {newChatMenu}
+                  </div>
                 </div>
                 <ComputerIndexStatus />
                 <SessionList
@@ -1243,21 +1306,30 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
             <div ref={workbench} className="workbench" hidden={!chatPage || !!desktopDevice}>
               {chatPage && !desktopDevice && selectedTeamChat && selectedChatKey && (
                 <TeamComputer.Provider value={chatDevice}>
-                  <TeamChat
-                    key={selectedChatKey}
-                    team={selectedTeamChat}
-                    self={chatTeam.memberId}
-                    details={teamChatDetails}
-                    closeDetails={() => setTeamChatDetails(false)}
-                    initialMessageId={teamChatTarget?.messageId}
-                    tasks={chatTeam.tasks
-                      .filter(({ teamId }) => teamId === selectedTeamChat.id)
-                      .sort((a, b) => b.updatedAt - a.updatedAt)}
-                    draft={teamChatDrafts[selectedChatKey]}
-                    onDraft={(draft) => {
-                      setTeamChatDrafts((previous) => ({ ...previous, [selectedChatKey]: draft }));
-                    }}
-                  />
+                  <OpenTeamFilePreview.Provider
+                    value={(file) => openTeamFilePreview(toolSessionId, file)}
+                  >
+                    <TeamChat
+                      key={selectedChatKey}
+                      team={selectedTeamChat}
+                      self={chatTeam.memberId}
+                      details={teamChatDetails}
+                      detailsHidden={!!s.tool}
+                      openDetails={openTeamChatDetails}
+                      closeDetails={() => setTeamChatDetails(false)}
+                      initialMessageId={teamChatTarget?.messageId}
+                      tasks={chatTeam.tasks
+                        .filter(({ teamId }) => teamId === selectedTeamChat.id)
+                        .sort((a, b) => b.updatedAt - a.updatedAt)}
+                      draft={teamChatDrafts[selectedChatKey]}
+                      onDraft={(draft) => {
+                        setTeamChatDrafts((previous) => ({
+                          ...previous,
+                          [selectedChatKey]: draft,
+                        }));
+                      }}
+                    />
+                  </OpenTeamFilePreview.Provider>
                 </TeamComputer.Provider>
               )}
               <div className="workbench" hidden={!!selectedTeamChat}>
@@ -1325,6 +1397,16 @@ export function App({ initialOnboarding }: { initialOnboarding: boolean }) {
       <MessageNotice content={remoteMessage(locale, s.notice)} onClose={() => s.notify("")} />
       <SessionDialogs />
       <SessionTaskDialog />
+      {roleChatProject !== undefined && (
+        <RoleConversationPicker
+          projectId={roleChatProject}
+          onClose={() => setRoleChatProject(undefined)}
+          onOpened={() => {
+            setTeamChatTarget(undefined);
+            setDesktopTarget(undefined);
+          }}
+        />
+      )}
       {gitDiff && (
         <Modal title={gitDiff.path} className="git-monaco-modal" onClose={() => setGitDiff(null)}>
           <WorkspaceCode

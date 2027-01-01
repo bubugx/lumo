@@ -1941,8 +1941,17 @@ async fn browse_remote_projects(path: String) -> Result<Value, String> {
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn select_remote_project(path: String) -> Result<Value, String> {
-    remote_projects::select(&path)
+async fn select_remote_project(app: AppHandle, path: String) -> Result<Value, String> {
+    let owner = app.clone();
+    let (project, events) = tauri::async_runtime::spawn_blocking(move || {
+        let hub = owner.state::<Hub>();
+        let _lock = hub.save_lock.blocking_lock();
+        remote_projects::select_host(&hub.file, &hub.host, &path)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    host_execution::publish(&app, events);
+    Ok(json!({"id":project["id"],"name":project["name"]}))
 }
 #[tauri::command]
 fn workspace_target(path: String) -> Result<Value, String> {
@@ -3209,10 +3218,13 @@ pub fn run() {
             host_queue::host_queue_list,
             host_queue::host_queue_read,
             team_collaboration::chat::team_chat_state,
+            team_collaboration::chat::team_chat_history,
+            team_collaboration::chat::team_chat_topics,
             team_collaboration::chat::team_chat_send,
             team_collaboration::chat::team_chat_read,
             team_collaboration::chat_reply::team_chat_reply_settings,
             team_collaboration::chat::team_chat_file,
+            team_collaboration::comment_files::team_task_comment_image,
             team_collaboration::team_collaboration_state,
             team_collaboration::team_collaboration_set_enabled,
             team_collaboration::team_collaboration_command,

@@ -170,7 +170,13 @@ await build({
  }if(command==='host_queue_lease'){globalThis.__mobileSmoke.leases.push(args);return {ok:true};}if(command==='host_queue_remove'||command==='host_queue_control'){
  const hub=globalThis.__mobileSmoke.hub;const session=hub.getState().sessions.find(s=>s.id===args.sessionId);const item=session?.queuedMessages?.find(m=>m.id===args.messageId);
  if(!item||item.queueRevision!==args.revision)throw Error('queue revision mismatch');
- hub.getState().update({sessions:hub.getState().sessions.map(s=>s.id!==args.sessionId?s:{...s,status:command==='host_queue_control'?'completed':s.status,queuedMessages:s.queuedMessages.filter(m=>m.id!==item.id),messages:command==='host_queue_control'?[...s.messages,item]:s.messages})});return {ok:true};}if(command==='read_preview_page'){if(globalThis.__mobileSmoke.fileDiff && args.path==='reports/report.md'){const data='文件返回验收正文';return {data,bytes:Buffer.byteLength(data),nextOffset:null};}return {bytes:Buffer.byteLength(globalThis.__mobileSmoke.artifactHTML),data:'',nextOffset:null};}if(command==='read_workspace_asset'){globalThis.__mobileSmoke.artifactReads=(globalThis.__mobileSmoke.artifactReads||0)+1;const data=Buffer.from(globalThis.__mobileSmoke.artifactFiles?.[args.path] || globalThis.__mobileSmoke.artifactHTML).toString('base64');return{data,bytes:Buffer.byteLength(globalThis.__mobileSmoke.artifactHTML)};}if(command==='read_message_image'){globalThis.__mobileSmoke.media.push(args);return {data:globalThis.__mobileSmoke.image,mime:'image/png',width:320,height:200};}if(command==='import_attachment'){const bytes=Buffer.from(args.data,'base64');const path=join(globalThis.__mobileSmoke.root,crypto.randomUUID());await writeFile(path,bytes);return {id:crypto.randomUUID(),name:args.name,size:bytes.length,mime:'text/plain',path};}if(command==='browse_remote_projects')return {path:args.path||'/home/qa',name:args.path?'Project':'qa',parent:args.path?'/home/qa':null,entries:args.path?[]:[{name:'Project',path:'/home/qa/Project',kind:'directory'},{name:'report.pdf',path:'/home/qa/report.pdf',kind:'file'}]};if(command==='select_remote_project')return args.path.endsWith('.pdf')?{path:'/home/qa',filePath:args.path,name:'report.pdf'}:{path:args.path,name:'Project'};return null;}
+ hub.getState().update({sessions:hub.getState().sessions.map(s=>s.id!==args.sessionId?s:{...s,status:command==='host_queue_control'?'completed':s.status,queuedMessages:s.queuedMessages.filter(m=>m.id!==item.id),messages:command==='host_queue_control'?[...s.messages,item]:s.messages})});return {ok:true};}if(command==='read_preview_page'){if(globalThis.__mobileSmoke.fileDiff && args.path==='reports/report.md'){const data='文件返回验收正文';return {data,bytes:Buffer.byteLength(data),nextOffset:null};}return {bytes:Buffer.byteLength(globalThis.__mobileSmoke.artifactHTML),data:'',nextOffset:null};}if(command==='read_workspace_asset'){globalThis.__mobileSmoke.artifactReads=(globalThis.__mobileSmoke.artifactReads||0)+1;const data=Buffer.from(globalThis.__mobileSmoke.artifactFiles?.[args.path] || globalThis.__mobileSmoke.artifactHTML).toString('base64');return{data,bytes:Buffer.byteLength(globalThis.__mobileSmoke.artifactHTML)};}if(command==='read_message_image'){globalThis.__mobileSmoke.media.push(args);return {data:globalThis.__mobileSmoke.image,mime:'image/png',width:320,height:200};}if(command==='import_attachment'){const bytes=Buffer.from(args.data,'base64');const path=join(globalThis.__mobileSmoke.root,crypto.randomUUID());await writeFile(path,bytes);return {id:crypto.randomUUID(),name:args.name,size:bytes.length,mime:'text/plain',path};}if(command==='browse_remote_projects')return {path:args.path||'/home/qa',name:args.path?'Project':'qa',parent:args.path?'/home/qa':null,entries:args.path?[]:[{name:'Project',path:'/home/qa/Project',kind:'directory'},{name:'report.pdf',path:'/home/qa/report.pdf',kind:'file'}]};if(command==='select_remote_project'){
+ const hub=globalThis.__mobileSmoke.hub;const {workspaces}=hub.getState();
+ const target=args.path.endsWith('.pdf')?{path:'/home/qa',filePath:args.path,name:'report.pdf'}:{path:args.path,name:'Project'};
+ let project=workspaces.find(row=>row.path===target.path&&row.filePath===target.filePath);
+ if(!project){project={...target,id:crypto.randomUUID()};hub.setState({workspaces:[...workspaces,project]});}
+ return {id:project.id,name:project.name};
+}return null;}
     `,
           loader: "js",
         }));
@@ -452,6 +458,7 @@ verification: try {
     checkedAt: Date.now(),
   };
   let chain = Promise.resolve();
+  let startingTasks = taskStatesOnly && !process.argv.includes("--preview");
   let delayedSnapshot;
   let notifyScheduleList;
   let sendProjection;
@@ -481,6 +488,18 @@ verification: try {
       .then(async () => {
         if (scheduleRead) await scheduleRead;
         const request = decryptPacket(key, pairing.room, packet.payload);
+        if (startingTasks) {
+          // The inbox may be available before the full snapshot supplies agents and defaults.
+          if (request.type === "hello")
+            send({
+              type: "consent",
+              allowed: true,
+              taskCenterBootstrap: { teamsEnabled: true, teamVersion: 1 },
+            });
+          if (request.type === "request" && request.method === "task_inbox_list")
+            send({ type: "response", id: request.id, result: { items: [], total: 0 } });
+          return;
+        }
         if (request.type === "hello") {
           send({ type: "consent", allowed: true });
           send({
@@ -520,6 +539,14 @@ verification: try {
             await globalThis.__mobileSmoke.modelRequestGate;
         }
         try {
+          if (
+            request.method === "get_message" &&
+            sessionSwitch?.failMessageBlock &&
+            sessionSwitch.failMessageBlock === request.args?.blockId
+          ) {
+            sessionSwitch.failMessageBlock = undefined;
+            throw Error("验收正文暂时无法读取");
+          }
           if (
             request.method === "view_session" &&
             globalThis.__mobileSmoke.messageStatus?.unavailableSession === request.args?.sessionId
@@ -774,6 +801,26 @@ verification: try {
     console.log("PASS: mobile conversation renders the Mermaid flowchart from one runtime chunk");
     console.log("PASS: full-screen Mermaid zoom and browser Back preserve the conversation");
     break verification;
+  }
+  if (startingTasks) {
+    await page.goto(address + "/#/team?chat=before-snapshot");
+    const heading = page.getByRole("heading", { name: "团队群聊", exact: true });
+    await heading.first().waitFor();
+    assert.equal(await heading.count(), 1);
+    await page.evaluate(() => {
+      location.hash = "/tasks";
+    });
+    const create = page.getByRole("button", { name: "新建", exact: true });
+    const emptyCreate = page.getByRole("button", { name: "新建任务", exact: true });
+    await emptyCreate.waitFor();
+    assert(await create.isDisabled());
+    assert(await emptyCreate.isDisabled());
+    await page.screenshot({ path: capture("mobile-tasks-before-snapshot") });
+    startingTasks = false;
+    send({ type: "snapshot", result: await getSnapshot() });
+    await page.getByRole("tab", { name: "全部 40", exact: true }).waitFor();
+    assert(await create.isEnabled());
+    console.log("PASS mobile startup: one chat header and task creation waits for defaults");
   }
   await page.goto(sharesOnly ? address + "/#/chat/share-qa" : address);
   if (fileDiffOnly) {
@@ -2490,7 +2537,7 @@ verification: try {
     border: "1px",
   });
   await page.emulateMedia({ contrast: "no-preference", reducedMotion: "reduce" });
-  await waitForComposerGlass({ filter: "none", background: "rgb(245, 245, 245)" });
+  await waitForComposerGlass({ filter: "none", background: "rgb(248, 248, 248)" });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   if (engine === "chromium") {
     const transparencyPreference = await context.newCDPSession(page);

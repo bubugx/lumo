@@ -1,4 +1,4 @@
-use crate::host_preparation::{project_resource_roots, resources};
+use crate::host_preparation::{project_resource_roots, resources, role_dispatch};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -32,7 +32,7 @@ pub(crate) fn agent<'a>(snapshot: &'a Value, id: &str) -> Result<&'a Value, Stri
 
 pub(crate) fn roles(snapshot: &Value) -> impl Iterator<Item = &Value> {
     items(snapshot, "roles").filter(|role| {
-        role["archivedAt"].is_null()
+        role_dispatch::validate(snapshot, role, false).is_ok()
             && role["agentId"]
                 .as_str()
                 .is_some_and(|id| agent(snapshot, id).is_ok())
@@ -200,16 +200,31 @@ pub(crate) fn prepare_message(
     attachment_root: &Path,
     history: &Value,
 ) -> Result<bool, String> {
-    let mut executing = agent(snapshot, agent_id)?;
+    let bound = role_dispatch::bound_role(snapshot, history);
+    let mut executing = if let Some(id) = bound {
+        let role = role_dispatch::find(snapshot, id)?;
+        role_dispatch::validate(snapshot, role, false)?;
+        agent(snapshot, role["agentId"].as_str().unwrap_or_default())?
+    } else {
+        agent(snapshot, agent_id)?
+    };
     if !args["nativeModel"].is_null() && executing["protocol"] == "a2a" {
         return Err("A2A Agent 使用服务端配置的模型".into());
     }
-    let mut addressed = false;
+    let mut addressed = Vec::new();
     if let Some(raw) = args.get("mentionIds") {
         let ids = raw
             .as_array()
             .filter(|ids| ids.len() <= 30)
             .ok_or("每条任务最多支持 30 项引用")?;
+        let team = args["mode"] == "team";
+        let concierge = args["mode"] == "assistant" || ids.iter().any(|id| id == "lumo:guide");
+        if bound.is_some() && (team || concierge) {
+            return Err("本执行会话已绑定角色，请从任务详情改派或另起任务".into());
+        }
+        if team && concierge {
+            return Err("管家指派请通过普通会话或管家入口发起".into());
+        }
         let mut seen = HashSet::new();
         let mut mentions = Vec::new();
         let mut attachments = Vec::new();
@@ -283,20 +298,28 @@ pub(crate) fn prepare_message(
                 let path = reference_path(cwd, path, true)?;
                 mentions.push(format!("directory:{}", path.to_string_lossy()));
                 continue;
-            } else {
-                if addressed && args["mode"] != "team" {
+            } else if id != "lumo:guide" {
+                if bound.is_some_and(|role| role != id) {
+                    return Err("本执行会话已绑定其他角色，请从任务详情改派或另起任务".into());
+                }
+                if !addressed.is_empty() && !team {
                     return Err("后台单 Agent 任务每次可指定一个角色".into());
                 }
-                let role = roles(snapshot)
-                    .find(|role| role["id"] == id)
-                    .ok_or("后台任务目前支持项目资源与单个已保存角色引用，请重新选择")?;
-                executing = agent(snapshot, role["agentId"].as_str().unwrap_or_default())?;
-                addressed = true;
+                let role = role_dispatch::find(snapshot, id)?;
+                role_dispatch::validate(snapshot, role, false)?;
+                let role_agent = agent(snapshot, role["agentId"].as_str().unwrap_or_default())?;
+                if !concierge {
+                    executing = role_agent;
+                }
+                addressed.push(id);
             }
             mentions.push(id.to_owned());
         }
         user["mentionIds"] = json!(mentions);
         user["attachments"] = json!(attachments);
+        if !team && !addressed.is_empty() {
+            user["directRoleIds"] = json!(addressed);
+        }
     }
     if let Some(command) = text
         .trim_start()
@@ -318,7 +341,7 @@ pub(crate) fn prepare_message(
             ));
         }
     }
-    Ok(addressed)
+    Ok(!addressed.is_empty())
 }
 
 pub(super) fn message_body(message: &Value) -> String {

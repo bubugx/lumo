@@ -1,5 +1,5 @@
 //! Team operations made by a paired controller acting on this Host.
-use super::{chat, chat_files, chat_reply, private_context};
+use super::{chat, chat_files, chat_reply, comment_files, private_context};
 use crate::{remote_tasks, Hub};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
@@ -128,7 +128,17 @@ async fn run(app: &AppHandle, room: &str, operation: &str, args: &Value) -> Resu
     match operation {
         "team_collaboration_command" => {
             let local = args["localId"].as_str().map(str::to_owned);
-            super::command(app, args["request"].clone(), local).await
+            let mut request = args["request"].clone();
+            if let Some(uploads) = args.get("uploads") {
+                if !matches!(
+                    request["action"].as_str(),
+                    Some("comment" | "reply-comment")
+                ) {
+                    return Err("仅任务评论可发送图片".into());
+                }
+                request["images"] = uploaded_files(&hub, room, uploads)?;
+            }
+            super::command(app, request, local).await
         }
         "team_collaboration_set_profile" => super::set_profile(app, &args["profile"]).await,
         "team_collaboration_context_access" => {
@@ -140,27 +150,25 @@ async fn run(app: &AppHandle, room: &str, operation: &str, args: &Value) -> Resu
             args["teamId"].as_str().map(str::to_owned),
             args["before"].as_i64(),
         ),
+        "team_chat_history" => chat::history(
+            app,
+            team_id()?,
+            args["around"].as_str(),
+            args["after"].as_i64(),
+        ),
+        "team_chat_topics" => chat::topics(
+            app,
+            team_id()?,
+            args["discussionId"].as_str(),
+            args["before"].as_i64(),
+        ),
         "team_chat_send" => {
             let team = team_id()?;
             let mut draft = args["draft"].clone();
             let fields = draft.as_object_mut().ok_or("群消息格式无效")?;
             fields.remove("files");
             if let Some(files) = args.get("uploads") {
-                let files = files
-                    .as_array()
-                    .filter(|files| files.len() <= 4)
-                    .ok_or("群附件列表无效")?;
-                let mut remaining = 2 * 1024 * 1024;
-                let mut prepared = Vec::new();
-                for file in files {
-                    let id = super::text(file, "id")?;
-                    let name = super::text(file, "name")?;
-                    let data =
-                        remote_tasks::uploads::read_complete(&hub.file, room, id, remaining)?;
-                    remaining -= data.len();
-                    prepared.push(json!({"name":name,"data":STANDARD.encode(data)}));
-                }
-                fields.insert("files".into(), json!(prepared));
+                fields.insert("files".into(), uploaded_files(&hub, room, files)?);
             }
             chat::enqueue(
                 app,
@@ -176,6 +184,22 @@ async fn run(app: &AppHandle, room: &str, operation: &str, args: &Value) -> Resu
                 .ok_or("群附件无效")?;
             Ok(json!(
                 chat_files::fetch(app, team_id()?, super::text(args, "messageId")?, index).await?
+            ))
+        }
+        "team_task_comment_image" => {
+            let index = args["file"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or("评论图片无效")?;
+            Ok(json!(
+                comment_files::fetch(
+                    app,
+                    team_id()?,
+                    super::text(args, "taskId")?,
+                    super::text(args, "messageId")?,
+                    index,
+                )
+                .await?
             ))
         }
         "team_chat_read" => {
@@ -200,4 +224,21 @@ async fn run(app: &AppHandle, room: &str, operation: &str, args: &Value) -> Resu
         }
         _ => Err("不支持的团队远程操作".into()),
     }
+}
+
+fn uploaded_files(hub: &Hub, room: &str, uploads: &Value) -> Result<Value, String> {
+    let uploads = uploads
+        .as_array()
+        .filter(|files| files.len() <= chat_files::COUNT)
+        .ok_or("附件列表无效")?;
+    let mut remaining = chat_files::LIMIT;
+    let mut prepared = Vec::with_capacity(uploads.len());
+    for upload in uploads {
+        let id = super::text(upload, "id")?;
+        let name = super::text(upload, "name")?;
+        let data = remote_tasks::uploads::read_complete(&hub.file, room, id, remaining)?;
+        remaining -= data.len();
+        prepared.push(json!({"name":name,"data":STANDARD.encode(data)}));
+    }
+    Ok(json!(prepared))
 }

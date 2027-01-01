@@ -43,6 +43,7 @@ export function LumoTasks({
   const snapshot = useComputerConnection(remote?.deviceId || "")?.snapshot;
   const localAgents = useHub((s) => (remote ? undefined : s.agents));
   const localRoles = useHub((s) => (remote ? undefined : s.roles));
+  const localWorkspaces = useHub((s) => (remote ? undefined : s.workspaces));
   const agents = remote ? snapshot?.agents : localAgents;
   const roles = remote ? snapshot?.roles : localRoles;
   return (
@@ -52,6 +53,10 @@ export function LumoTasks({
       variant={variant}
       agentName={(id) => agents?.find((agent) => agent.id === id)?.name}
       roleName={(id) => roles?.find((role) => role.id === id)?.name}
+      projectName={(id) =>
+        (remote ? snapshot?.workspaces : localWorkspaces)?.find((project) => project.id === id)
+          ?.name
+      }
       onOpen={(item) => openLumoWork(sessionId, item)}
       onSettings={() =>
         useHub.getState().update({ page: "settings", settingsTarget: { tab: "lumo" } })
@@ -66,6 +71,7 @@ export function LumoWorkList({
   variant = "compact",
   agentName,
   roleName,
+  projectName,
   onOpen,
   onSettings,
 }: {
@@ -74,6 +80,7 @@ export function LumoWorkList({
   variant?: "compact" | "panel" | "message";
   agentName: (id: string) => string | undefined;
   roleName: (id?: string) => string | undefined;
+  projectName?: (id: string) => string | undefined;
   onOpen: (item: LumoWork) => void;
   onSettings?: () => void;
 }) {
@@ -91,6 +98,11 @@ export function LumoWorkList({
         const state = states[index];
         const status = lumoWorkStatus(state, translate);
         const task = item.kind === "task";
+        const projects = (
+          item.workspaceIds?.length ? item.workspaceIds : item.workspaceId ? [item.workspaceId] : []
+        )
+          .map((id) => projectName?.(id))
+          .filter(Boolean);
         if (state === "deleted") {
           return (
             <div key={item.id} className="lumo-work-row lumo-work-deleted">
@@ -138,7 +150,11 @@ export function LumoWorkList({
                 ) : (
                   <>
                     {task ? translate("任务", "Task") : translate("会话", "Session")} ·{" "}
-                    {roleName(item.roleId) || agentName(item.agentId) || item.agentId}
+                    {item.roleName ||
+                      roleName(item.roleId) ||
+                      agentName(item.agentId) ||
+                      item.agentId}
+                    {projects.length > 0 && ` · ${projects.join("、")}`}
                   </>
                 )}
               </small>

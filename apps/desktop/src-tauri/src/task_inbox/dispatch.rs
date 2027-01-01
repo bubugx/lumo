@@ -175,12 +175,14 @@ fn create_turn(
     directory: impl FnOnce(&str) -> Result<String, String>,
     mode: StartMode,
     snapshot: &Value,
-    review: Option<&super::board::Action>,
+    action: Option<&super::board::Action>,
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
     let id = item.id.clone();
     let id = id.as_str();
     let automatic = mode == StartMode::Automatic;
     let replacing = item.state == "started";
+    let reassignment = action.filter(|request| request.action == "reassign-role");
+    let review = action.filter(|request| request.action == "rework");
     let prior_session = item.session_id.clone();
     let prior_run = item.run_id.clone();
     if replacing && item.management.workspace.is_none() && draft.workspace_path.trim().is_empty() {
@@ -201,7 +203,7 @@ fn create_turn(
     for mention in super::automation::rule_mentions(store, snapshot)? {
         if !draft.mention_ids.contains(&mention) { draft.mention_ids.push(mention); }
     }
-    super::roles::apply(snapshot, &mut item, &mut draft, automatic)?;
+    super::roles::apply(snapshot, &mut item, &mut draft)?;
     if item.clarification_required
         || draft.instruction.trim().is_empty()
         || draft.agent_id.is_empty()
@@ -271,10 +273,16 @@ fn create_turn(
     };
     item.management.attempt += 1;
     item.management.checkpoint_error = None;
+    item.management.resumed_approval = None;
     let time = host_store::now();
     let mut text = draft.instruction.trim().to_owned();
     if replacing {
-        text = format!("原执行会话已删除，现继续同一任务。请核对原工作目录及已有成果，处理尚未完成的工作。\n\n任务目标：\n{text}");
+        let handoff = if reassignment.is_some() {
+            "任务已交给当前角色。请核对已有成果和最近一次执行回执，保留可用工作，并按原任务要求完成交付。"
+        } else {
+            "原执行会话已删除，现继续同一任务。请核对原工作目录及已有成果，处理尚未完成的工作。"
+        };
+        text = format!("{handoff}\n\n任务目标：\n{text}");
         if let Some(run) = &prior_run {
             if let Some(result) = store.execution_result(run)? {
                 let excerpt: String = result.text.chars().take(600).collect();
@@ -320,6 +328,8 @@ fn create_turn(
     }
     let mut logical = session.clone();
     logical["messages"] = json!([message]);
+    logical["roleAssignment"] = json!(item.management.role.as_ref()
+        .filter(|choice| choice.reason == "用户指定").map(|_| "specified"));
     let mut prepared = host_preparation::prepare(SingleTurnPreparation {
         configuration: host_preparation::execution_configuration(snapshot),
         session: logical,
@@ -339,7 +349,8 @@ fn create_turn(
     let tx = write_transaction(db)?;
     crate::team_task_projection::guard_start_on(&tx, id)?;
     let current = get_on(&tx, id)?;
-    if let Some(request) = review {
+    if let Some(request) = action {
+        crate::team_task_projection::guard_user_action_on(&tx, id, &request.action)?;
         if let Some(prior) = super::board::command_replay(&tx, request)? { return Ok((prior, vec![])); }
     }
     if !replacing && current.state == "started" { return Ok((current, vec![])); }
@@ -360,20 +371,20 @@ fn create_turn(
     if replacing {
         super::timeline::preserve_runs(&tx, &current)?;
     }
-    let creation = host_sessions::commit_creation(
-        &tx,
-        &format!("inbox.create.{key}"),
-        &session_id,
-        "inbox.session.create",
-        snapshot,
-        &host_sessions::Mutation {
-            changes: vec![],
-            create: vec![session],
-            invalidate_native: vec![],
-            archive: Default::default(),
-            relocate: Default::default(),
-        },
-    )?;
+    let creation = if reassignment.is_some() {
+        host_sessions::commit_task_reassignment(
+            &tx, &format!("inbox.create.{key}"),
+            prior_session.as_deref().ok_or("原执行会话不可用")?, snapshot, session,
+        )?
+    } else {
+        host_sessions::commit_creation(
+            &tx, &format!("inbox.create.{key}"), &session_id, "inbox.session.create",
+            snapshot, &host_sessions::Mutation {
+                changes: vec![], create: vec![session], invalidate_native: vec![],
+                archive: Default::default(), relocate: Default::default(),
+            },
+        )?
+    };
     let spec = PreparedTurn {
         request: prepared.request,
         assistant: prepared.assistant,
@@ -413,14 +424,23 @@ fn create_turn(
     item.updated_at = time;
     write_on(&tx, &item)?;
     item = get_on(&tx, id)?;
-    if let Some(request) = review {
+    if let Some(request) = action {
         super::board::command_receipt(&tx, request, &item)?;
     }
     tx.commit().map_err(error)?;
     Ok((item, events))
 }
 
+#[cfg(test)]
 pub(super) fn rework(
+    store: &HostStore,
+    file: &Path,
+    request: &super::board::Action,
+) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
+    followup(store, file, request)
+}
+
+pub(super) fn followup(
     store: &HostStore,
     file: &Path,
     request: &super::board::Action,
@@ -430,21 +450,82 @@ pub(super) fn rework(
         return Ok((prior, vec![]));
     }
     let item = super::board::command_current(&db, request)?;
-    if item.stage.as_deref() != Some("review")
-        || !item.execution_linked
-        || item.recorded_stage.is_some()
-    {
-        return Err("只有已关联执行的待审核任务可以退回修改".into());
-    }
     if request.run_id != item.run_id {
-        return Err("执行轮次已更新，请重新查看交付后提出修改".into());
+        return Err("执行轮次已更新，请重新查看后操作".into());
     }
-    if request.note.as_deref().is_none_or(|s| s.trim().is_empty()) {
-        return Err("请填写具体修改意见".into());
+    if !item.execution_linked || item.recorded_stage.is_some() || item.management.archived_at.is_some() {
+        return Err("只能接续已绑定执行会话且未归档的任务".into());
     }
-    let draft = item.draft.clone();
-    drop(db);
+    if item.management.workspace_cleanup_requested.is_some() {
+        return Err("工作区已请求清理，请先取消清理或等待清理完成后恢复工作区".into());
+    }
+    if super::board::is_active_on(&db, &item)? {
+        return Err("原执行尚未结束，请先等待或停止执行并确认回执".into());
+    }
     let defaults = super::defaults::settings(store)?;
+    let mut draft = item.draft.clone();
+    match request.action.as_str() {
+        "rework" => {
+            if item.stage.as_deref() != Some("review") {
+                return Err("只有已关联执行的待审核任务可以退回修改".into());
+            }
+            if request.note.as_deref().is_none_or(|note| note.trim().is_empty()) {
+                return Err("请填写具体修改意见".into());
+            }
+        }
+        "continue-session" => {
+            if item.execution_session_missing {
+                return Err("原会话已删除，请在任务详情选择恢复执行".into());
+            }
+            if matches!(item.execution_status.as_deref(), Some("queued" | "running" | "approval" | "uncertain")) {
+                return Err("原执行状态尚未确认，请核对停止或完成回执后再继续".into());
+            }
+            if item.stage.as_deref() != Some("ready")
+                && request.note.as_deref().is_none_or(|note| note.trim().is_empty())
+            {
+                return Err("请填写本轮要继续处理的要求".into());
+            }
+        }
+        "reassign-role" => {
+            if item.execution_session_missing {
+                return Err("原执行会话已删除，请先恢复执行或另起任务".into());
+            }
+            let session = item.session_id.as_deref().ok_or("原执行会话不可用")?;
+            if item.management.workspace.is_none() {
+                return Err("原会话由用户独立管理，请另起任务交给其他角色".into());
+            }
+            if !matches!(item.execution_status.as_deref(),
+                Some("completed" | "error" | "cancelled" | "interrupted" | "stopped")) {
+                return Err("原执行状态尚未确认，请核对停止或完成回执后再改派".into());
+            }
+            let role_id = request.note.as_deref().ok_or("请选择接手角色")?;
+            host_store::valid_id(role_id)?;
+            if item.management.role.as_ref().and_then(|role| role.id.as_deref()) == Some(role_id) {
+                return Err("该角色已有执行会话，请继续原执行".into());
+            }
+            let snapshot = load_dispatch_snapshot(file, store)?;
+            if !snapshot["sessions"].as_array().into_iter().flatten().any(|entry| entry["id"] == session) {
+                return Err("原执行会话已删除，请先恢复执行或另起任务".into());
+            }
+            let role = crate::host_preparation::role_dispatch::find(&snapshot, role_id)?;
+            crate::host_preparation::role_dispatch::validate(&snapshot, role, false)?;
+            draft.agent_id = role["agentId"].as_str().unwrap_or_default().into();
+            draft.profile_id = role["profileId"].as_str().unwrap_or_default().into();
+            draft.native_model = role["nativeModel"].as_str().map(String::from);
+            draft.reasoning_effort = role["reasoningEffort"].as_str().map(String::from);
+            draft.mention_ids.retain(|mention| {
+                !snapshot["roles"].as_array().into_iter().flatten().any(|role| role["id"] == *mention)
+            });
+            let policy = draft.automation.get_or_insert_with(Default::default);
+            policy.role_mode = "specified".into();
+            policy.role_id = Some(role_id.into());
+            return create_turn(store, file, &db, item, draft, &defaults,
+                |session| crate::data_paths::managed_directory(file, "chats", session),
+                StartMode::Manual, &snapshot, Some(request));
+        }
+        _ => return Err("任务操作无效".into()),
+    }
+    drop(db);
     continue_turn(
         store,
         file,
@@ -453,7 +534,7 @@ pub(super) fn rework(
         draft,
         &defaults,
         Some(request),
-        request.command_id.starts_with("task-continue-"),
+        request.action == "rework" && request.command_id.starts_with("task-continue-"),
     )
 }
 
@@ -464,21 +545,23 @@ fn continue_turn(
     revision: u64,
     mut draft: Draft,
     defaults: &super::defaults::Settings,
-    review: Option<&super::board::Action>,
+    action: Option<&super::board::Action>,
     automatic: bool,
 ) -> Result<(Item, Vec<host_store::StoredEvent>), String> {
+    let review = action.filter(|request| request.action == "rework");
+    let continuation = action.filter(|request| request.action == "continue-session");
     validate(&draft)?;
     let mut saved_draft = draft.clone();
     super::defaults::apply(defaults, &mut draft);
     let db = store.connection()?;
-    if let Some(request) = review {
+    if let Some(request) = action {
         if let Some(prior) = super::board::command_replay(&db, request)? {
             return Ok((prior, vec![]));
         }
     }
     let mut item = get_on(&db, id)?;
     if item.management.archived_at.is_some() { return Err("请先恢复归档任务".into()); }
-    if let Some(request) = review {
+    if let Some(request) = action {
         if request.run_id != item.run_id {
             return Err("执行轮次已更新，请重新查看交付后提出修改".into());
         }
@@ -504,14 +587,23 @@ fn continue_turn(
     let mut snapshot = load_dispatch_snapshot(file, store)?;
     let sessions = snapshot["sessions"].as_array().ok_or("会话列表不可用，请刷新后重试")?;
     if !sessions.iter().any(|session| session["id"] == session_id) {
+        if continuation.is_some() {
+            return Err("原会话已删除，请在任务详情选择恢复执行".into());
+        }
         let mode = if automatic { StartMode::Automatic } else { StartMode::Manual };
         return create_turn(store, file, &db, item, saved_draft, defaults,
             |session| crate::data_paths::managed_directory(file, "chats", session), mode, &snapshot, review);
     }
-    if review.is_none() && item.stage.as_deref() != Some("ready") {
+    if action.is_none() && item.stage.as_deref() != Some("ready") {
         return Ok((item, vec![]));
     }
-    let mut directory_events = super::relocation::reconcile_with_snapshot(store, file, &session_id, Some(&snapshot))?;
+    let mut directory_events = if continuation.is_some() {
+        // This operation promises the original workspace. Recovery or relocation
+        // can be inspected from the task before choosing how to continue.
+        vec![]
+    } else {
+        super::relocation::reconcile_with_snapshot(store, file, &session_id, Some(&snapshot))?
+    };
     if !directory_events.is_empty() {
         item = get_on(&db, id)?;
         saved_draft.workspace_path = item.draft.workspace_path.clone();
@@ -531,6 +623,40 @@ fn continue_turn(
         if let Some(mode) = super::defaults::session_permission_override(&db, &item, session)? {
             saved_draft.permission_mode = mode.as_str().into();
             draft.permission_mode = saved_draft.permission_mode.clone();
+        }
+    }
+    if continuation.is_some() {
+        // Keep the role used by the previous execution instead of adopting a
+        // background role match or a pending task setting.
+        let dispatched_role: Option<String> = db.query_row(
+            "SELECT json_extract(j.document,'$.assistant.roleId') FROM host_queue_jobs j
+             JOIN host_queue q USING(message_id)
+             WHERE q.session_id=?1 AND COALESCE(j.run_id,json_extract(j.document,'$.request.runId'))=?2",
+            params![session_id, item.run_id], |row| row.get(0),
+        ).optional().map_err(error)?.flatten();
+        let role_id = dispatched_role.as_deref()
+            .or_else(|| item.management.role.as_ref().and_then(|role| role.id.as_deref()))
+            .or_else(|| (item.management.attempt == 0).then(||
+                session["roleIds"].as_array().filter(|roles| roles.len() == 1)
+                    .and_then(|roles| roles[0].as_str())).flatten());
+        let selected = draft.automation.get_or_insert_with(Default::default);
+        selected.role_mode = if role_id.is_some() { "specified" } else { "direct" }.into();
+        selected.role_id = role_id.map(str::to_owned);
+        if let Some(agent) = session["agentId"].as_str().filter(|agent| !agent.is_empty()) {
+            draft.agent_id = agent.into();
+            draft.profile_id = session["profileId"].as_str().unwrap_or_default().into();
+            draft.native_model = session["nativeModel"].as_str().map(String::from);
+            draft.reasoning_effort = session["reasoningEffort"].as_str().map(String::from);
+        }
+        if let Some(role_id) = selected.role_id.as_deref() {
+            let role = crate::host_preparation::role_dispatch::find(&snapshot, role_id)?;
+            crate::host_preparation::role_dispatch::validate(&snapshot, role, false)?;
+            if role["agentId"] != draft.agent_id {
+                draft.agent_id = role["agentId"].as_str().unwrap_or_default().into();
+                draft.profile_id = role["profileId"].as_str().unwrap_or_default().into();
+                draft.native_model = role["nativeModel"].as_str().map(String::from);
+                draft.reasoning_effort = role["reasoningEffort"].as_str().map(String::from);
+            }
         }
     }
     let agent = snapshot["agents"]
@@ -553,9 +679,24 @@ fn continue_turn(
     for mention in super::automation::rule_mentions(store, &snapshot)? {
         if !draft.mention_ids.contains(&mention) { draft.mention_ids.push(mention); }
     }
-    super::roles::apply(&snapshot, &mut item, &mut draft, automatic)?;
+    let prior_role = item.management.role.clone();
+    let pending_role = item.management.next_role.clone();
+    super::roles::apply(&snapshot, &mut item, &mut draft)?;
+    if continuation.is_some() {
+        item.management.role_policy = super::automation::role_policy(&saved_draft);
+        item.management.next_role = pending_role;
+        if let (Some(prior), Some(current)) = (prior_role, item.management.role.as_mut()) {
+            if prior.id == current.id { current.reason = prior.reason; }
+        }
+    }
     let cwd = if let Some(workspace) = &item.management.workspace {
         if workspace.status != "ready" { return Err("工作区已释放，请在任务更多操作中恢复工作区后继续".into()); }
+        if continuation.is_some() {
+            super::workspace::verify_ready(file, &item, workspace)?;
+            for (index, additional) in workspace.additional.iter().enumerate() {
+                super::workspace::verify_ready(file, &super::projects::companion(&item, Some(additional), index), additional)?;
+            }
+        }
         workspace.path.clone()
     } else if let Some(path) = session["directory"].as_str().filter(|path| !path.trim().is_empty()) {
         let directory = dunce::canonicalize(path).map_err(|_| "原会话目录已不可用，请在原会话中核对后继续")?;
@@ -592,6 +733,8 @@ fn continue_turn(
     let time = host_store::now();
     let mut text = if let Some(request) = review {
         format!("请在原任务与原会话中继续修改，保留已完成且验证通过的工作。\n\n任务目标：\n{}\n\n本轮审核修改意见：\n{}\n\n完成后报告修改和验证结果，等待用户重新验收。",draft.instruction,request.note.as_deref().unwrap_or_default())
+    } else if let Some(note) = continuation.and_then(|request| request.note.as_deref()).filter(|note| !note.trim().is_empty()) {
+        format!("请继续原任务，保留已验证的成果。\n\n任务目标：\n{}\n\n本轮要求：\n{}", draft.instruction, note.trim())
     } else {
         format!(
             "继续完成原任务；核对已完成工作，处理尚未完成的部分并验证。\n\n{}\n\n补充要求：{}",
@@ -620,6 +763,8 @@ fn continue_turn(
     logical["reasoningEffort"] = json!(draft.reasoning_effort);
     logical["permissionMode"] = json!(draft.permission_mode);
     logical["roleIds"] = json!(item.management.role.as_ref().and_then(|role| role.id.clone()).into_iter().collect::<Vec<_>>());
+    logical["roleAssignment"] = json!(item.management.role.as_ref()
+        .filter(|choice| choice.reason == "用户指定").map(|_| "specified"));
     logical["messages"]
         .as_array_mut()
         .ok_or("关联会话消息无效")?
@@ -653,7 +798,8 @@ fn continue_turn(
         replay: false,
     };
     let tx = write_transaction(&db)?;
-    if let Some(request) = review {
+    if let Some(request) = action {
+        crate::team_task_projection::guard_user_action_on(&tx, id, &request.action)?;
         if let Some(prior) = super::board::command_replay(&tx, request)? { return Ok((prior, vec![])); }
     }
     crate::team_task_projection::guard_start_on(&tx, id)?;
@@ -705,7 +851,7 @@ fn continue_turn(
     item.updated_at = time;
     write_on(&tx, &item)?;
     item = get_on(&tx, id)?;
-    if let Some(request) = review {
+    if let Some(request) = action {
         super::board::command_receipt(&tx, request, &item)?
     }
     tx.commit().map_err(error)?;

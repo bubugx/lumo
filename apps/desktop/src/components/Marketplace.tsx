@@ -1,21 +1,11 @@
 import { officialPluginMetadata } from "@lumo/i18n/official-plugins";
 import { t as translate, useLocale } from "../lib/i18n";
 import { CatalogPluginIcon } from "@lumo/ui/plugin-icon";
-import { Empty, LoadingOverlay } from "@lumo/ui";
-import { Button as UiButton, Input as UiInput, MessageFeedback } from "@lumo/ui";
+import { Button as UiButton, Empty, LoadingOverlay, MessageFeedback, SearchInput } from "@lumo/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { gt, valid } from "semver";
-import {
-  Download,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  Store,
-  Loader2,
-  CheckCircle2,
-  X,
-} from "lucide-react";
+import { Download, RefreshCw, ShieldCheck, Store, Loader2, CheckCircle2, X } from "lucide-react";
 import { call, errorText, uid } from "../lib/bridge";
 import { InstallationProgress } from "./InstallationProgress";
 import { useHub } from "../lib/store";
@@ -190,15 +180,14 @@ export function Marketplace({
           {translate("检查更新", "Check Updates")}
         </UiButton>
       </div>
-      <label className="marketplace-search">
-        <Search size={15} />
-        <UiInput
+      <div className="marketplace-search">
+        <SearchInput
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={translate("搜索插件", "Search Plugins")}
           aria-label={translate("搜索插件", "Search Plugins")}
         />
-      </label>
+      </div>
       <div
         className="marketplace-results"
         aria-busy={busy === "refresh"}

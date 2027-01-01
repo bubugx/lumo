@@ -1,7 +1,7 @@
 import {
   refreshComputerTeam,
+  sendComputerTeamCommand,
   sourceTeamTaskId,
-  teamCall,
   useTeamComputer,
 } from "../lib/computer-teams";
 import { Input, Textarea } from "@lumo/ui";
@@ -31,10 +31,11 @@ export function useTeamAction() {
     if (!last.current || last.current.body !== body) last.current = { body, id: uid() };
     try {
       const receipt = deviceId
-        ? await teamCall<Receipt>(deviceId, "team_collaboration_command", {
-            request: { ...input, commandId: last.current.id },
-            localId: sourceTeamTaskId(localId, deviceId),
-          })
+        ? await sendComputerTeamCommand<Receipt>(
+            deviceId,
+            { ...input, commandId: last.current.id },
+            sourceTeamTaskId(localId, deviceId),
+          )
         : await sendTeamCommand(input, localId, last.current.id);
       if (deviceId) await refreshComputerTeam(deviceId).catch(() => {});
       last.current = undefined;

@@ -185,6 +185,13 @@ pub(crate) fn ensure_dispatch_open(db: &Connection, session: &str) -> Result<(),
     if sealed { return Err("此会话已核对为未派发并封存，请从定时计划创建新一轮执行。".into()); }
     let inbox:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_inbox')",[],|r|r.get(0)).map_err(err)?;
     if inbox {
+        let reassigned: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM host_commands WHERE session_id=?1 AND kind='inbox.session.reassign' AND status='succeeded')",
+            [session], |r| r.get(0),
+        ).map_err(err)?;
+        if reassigned {
+            return Err("任务已从此会话改派。请从任务详情打开当前执行会话。".into());
+        }
         let stopping:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM task_inbox WHERE json_extract(document,'$.sessionId')=?1 AND json_extract(document,'$.controlPending') IS NOT NULL)",[session],|r|r.get(0)).map_err(err)?;
         if stopping {return Err("关联任务正在停止，请等待停止回执后继续执行。".into());}
         let cleaning:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM task_inbox WHERE json_extract(document,'$.sessionId')=?1 AND json_extract(document,'$.management.workspace.status') IN ('releasing','restoring'))",[session],|r|r.get(0)).map_err(err)?;

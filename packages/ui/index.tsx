@@ -46,7 +46,7 @@ export function Input({ className = "", ...props }: ComponentProps<"input">) {
 
 export function SearchInput({ className = "", ...props }: Omit<ComponentProps<"input">, "type">) {
   return (
-    <label className={`lumo-composite-field lumo-search-input ${className}`}>
+    <label className={`lumo-composite-field lumo-search-input lumo-search-focus ${className}`}>
       <Search size={15} aria-hidden="true" />
       <Input {...props} type="search" className="lumo-composite-input" />
     </label>

@@ -388,7 +388,6 @@ function SubagentDetails({
       : agent.state;
   const result =
     detail.result || (state === nativeState || state === "unknown" ? native.child?.result : "");
-  const task = detail.task || native.child?.task;
   const metadata = [
     agentRoleLabel(native.child?.agentRole || detail.agentRole),
     native.child?.model || detail.model,
@@ -408,18 +407,6 @@ function SubagentDetails({
           {translate(...subagentStateLabels[state])}
         </span>
       </div>
-      <section className="subagent-detail-section">
-        <h3>{translate("任务", "Task")}</h3>
-        {task ? (
-          <p className="subagent-task">{task}</p>
-        ) : (
-          <p className="subagents-empty" role={loadingRecord ? "status" : undefined}>
-            {loadingRecord
-              ? translate("正在读取任务…", "Reading task…")
-              : translate("暂无任务内容。", "No task details available.")}
-          </p>
-        )}
-      </section>
       {(error || native.error) && (
         <div className="subagent-detail-section subagent-read-error" role="alert">
           <p>

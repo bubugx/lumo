@@ -89,3 +89,37 @@ it("uses completion time in both navigation and remote indexes, including earlie
   expect(select({ sessions: [{ ...session, status: "error" }] })[0].completedAt).toBeUndefined();
   expect(select({ sessions: [{ ...session, status: "thinking" }] })[0].completedAt).toBeUndefined();
 });
+
+it("projects fixed and task-bound roles without assigning a role to ordinary mentions", () => {
+  const ordinary = {
+    id: "ordinary",
+    created: 1,
+    mode: "single",
+    status: "completed",
+    roleIds: ["qa"],
+    messages: [{ id: "reply", role: "assistant", roleId: "qa", time: 2, blocks: [] }],
+  } as Session;
+  const select = createNavigationSelector();
+  const [chat, fixed, task, delegated] = select({
+    sessions: [
+      ordinary,
+      { ...ordinary, id: "fixed", fixedRoleId: "qa" },
+      { ...ordinary, id: "task", inboxId: "inbox" },
+      {
+        ...ordinary,
+        id: "delegated",
+        lumoDelegation: {
+          kind: "session",
+          parentSessionId: "parent",
+          sourceRunId: "run",
+          roleId: "review",
+        },
+      },
+    ],
+  });
+  expect(chat.fixedRoleId).toBeUndefined();
+  expect(chat.taskRoleId).toBeUndefined();
+  expect(fixed.fixedRoleId).toBe("qa");
+  expect(task.taskRoleId).toBe("qa");
+  expect(delegated.taskRoleId).toBe("review");
+});

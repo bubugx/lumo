@@ -250,6 +250,40 @@ it("merges task and session dispatches once, scopes them to their parent and pre
   expect(work[0].roleId).toBe("reviewer");
   expect(work[1].status).toBe("queued");
 });
+it("shows the specified role before launch and preserves one concierge row after reassignment", () => {
+  const pending = task({
+    state: "pending",
+    sessionId: undefined,
+    automation: { roleMode: "specified", roleId: "reviewer", rules: "", dependencies: [] },
+    source: {
+      id: "lumo:manager",
+      evidence: JSON.stringify({ requestedRole: { id: "reviewer", name: "审阅者", version: 2 } }),
+    } as TaskInboxItem["source"],
+  });
+  expect(lumoWork("manager", [], [pending])[0]).toMatchObject({
+    roleId: "reviewer",
+    roleName: "审阅者",
+    roleVersion: 2,
+  });
+  const receipt = {
+    id: pending.id,
+    kind: "task",
+    status: "running",
+    title: pending.title,
+    agentId: pending.agentId,
+    roleId: "architect",
+    revision: pending.revision + 1,
+  } as const;
+  const replacement = lumoWork("manager", [], [pending], [receipt])[0];
+  expect(replacement.roleId).toBe("architect");
+  expect(replacement.roleName).toBeUndefined();
+  expect(replacement.roleVersion).toBeUndefined();
+  const old = session("previous", { inboxId: "task", archivedAt: 2 });
+  const current = session("child", { inboxId: "task" });
+  expect(lumoWork("manager", [old, current], [task()]).map((item) => item.sessionId)).toEqual([
+    "child",
+  ]);
+});
 it("keeps approvals, paused conversations and failed work visible with accurate labels", () => {
   const pending = { id: "message", queuePending: true } as Session["messages"][number];
   const work = lumoWork(

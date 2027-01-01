@@ -73,6 +73,7 @@ export function ModalForm({
 }
 export function Modal({
   title,
+  headerAction,
   children,
   onClose,
   className = "",
@@ -82,6 +83,7 @@ export function Modal({
   onExitComplete,
 }: {
   title: string;
+  headerAction?: ReactNode;
   className?: string;
   children: React.ReactNode;
   onClose: () => void;
@@ -156,6 +158,7 @@ export function Modal({
         >
           <div className="modal-header floating-drag-handle" {...drag.handle}>
             <Dialog.Title>{title}</Dialog.Title>
+            {headerAction}
             <Dialog.Close asChild>
               <UiButton className="icon-button" title={translate("关闭弹窗", "Close the window")}>
                 <X size={18} />

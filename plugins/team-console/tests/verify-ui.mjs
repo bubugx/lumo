@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import less from "less";
 import { chromium, webkit } from "playwright";
@@ -10,10 +10,10 @@ import { chromium, webkit } from "playwright";
 // The production plugin bundle is rendered against explicit protocol fixtures.
 // These captures verify presentation and navigation, not physical-device runs.
 const root = fileURLToPath(new URL("../../../", import.meta.url));
+const useWebKit = process.env.LUMO_QA_WEBKIT === "1";
 const output = resolve(
   root,
-  process.env.LUMO_QA_OUTPUT ||
-    `work/team-console-collaboration-qa${process.env.LUMO_QA_WEBKIT === "1" ? "-webkit" : ""}`,
+  process.env.LUMO_QA_OUTPUT || `work/team-console-collaboration-qa${useWebKit ? "-webkit" : ""}`,
 );
 await mkdir(output, { recursive: true });
 const now = Date.now();
@@ -91,6 +91,14 @@ const fixture = {
       startedAt: now - 150000,
       endedAt: now - 100000,
       sessionId: "old-session",
+      executionSite: {
+        runId: "cli-1",
+        directory: "/old/Lumo/.worktrees/cli",
+        isolation: "worktree",
+        additionalDirectories: [],
+        locationSource: "workspace",
+        verification: { status: "stopped", at: now - 100000, source: "control" },
+      },
     },
     {
       id: "cli-2",
@@ -108,6 +116,14 @@ const fixture = {
       reasoningEffort: "medium",
       startedAt: now - 60000,
       sessionId: "remote-cli",
+      executionSite: {
+        runId: "cli-2",
+        directory: "/work/Lumo-cli",
+        isolation: "project",
+        additionalDirectories: ["/work/cli-docs"],
+        locationSource: "launch",
+        verification: { status: "accepted", at: now - 60000, source: "run" },
+      },
     },
     {
       id: "docs-1",
@@ -245,9 +261,12 @@ const server = createServer(async (request, response) => {
   );
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
-const browser = await (process.env.LUMO_QA_WEBKIT === "1" ? webkit : chromium).launch({
+const engines = process.env.LUMO_QA_PLAYWRIGHT
+  ? await import(pathToFileURL(resolve(process.env.LUMO_QA_PLAYWRIGHT)).href)
+  : { chromium, webkit };
+const browser = await (useWebKit ? engines.webkit : engines.chromium).launch({
   headless: true,
-  ...(process.env.LUMO_QA_WEBKIT === "1" ? {} : { channel: "chrome" }),
+  ...(useWebKit ? {} : { channel: "chrome" }),
 });
 const page = await browser
   .newPage({ viewport: { width: 540, height: 850 } })
@@ -279,7 +298,13 @@ try {
     attemptId: "cli-2",
   });
   await attention.getByRole("button", { name: "查看执行" }).click();
-  assert.match(await page.getByTestId("console-detail").innerText(), /Linux-Dev-04/);
+  assert.match(
+    await page
+      .getByTestId("console-detail")
+      .getByRole("combobox", { name: "查看执行尝试" })
+      .innerText(),
+    /第 2 次执行/,
+  );
   await page.getByRole("button", { name: "关闭执行现场" }).click();
   for (const width of [320, 540, 1120]) {
     await page.setViewportSize({ width, height: 850 });
@@ -308,6 +333,35 @@ try {
       assert.deepEqual(overflow, { html: false, console: false });
     }
   }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const listAlignment = await page.evaluate(() => {
+    const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
+    const input = bounds('[data-testid="console-attention"]');
+    const recovery = bounds('[data-testid="console-execution-alerts"]');
+    const requestCopy = bounds(".attention-input .attention-copy");
+    const requestActions = bounds(".attention-input .attention-actions");
+    const sameRightEdge = (selector) => {
+      const edges = [...document.querySelectorAll(selector)].map(
+        (element) => element.getBoundingClientRect().right,
+      );
+      return edges.length > 1 && edges.every((edge) => Math.abs(edge - edges[0]) <= 1);
+    };
+    return {
+      sameInset: input.left === bounds(".task-group").left,
+      alertsInOneRow: input.top === recovery.top && input.right < recovery.left,
+      actionsBesideCopy:
+        requestCopy.right < requestActions.left && requestActions.top < requestCopy.bottom,
+      statusChipsRightAligned: sameRightEdge(".task-row-status .task-status"),
+      workspaceActionsRightAligned: sameRightEdge(".task-row-actions .task-workspace-button"),
+    };
+  });
+  assert.deepEqual(listAlignment, {
+    sameInset: true,
+    alertsInOneRow: true,
+    actionsBesideCopy: true,
+    statusChipsRightAligned: true,
+    workspaceActionsRightAligned: true,
+  });
   await page.setViewportSize({ width: 540, height: 850 });
   await page.evaluate(() => {
     document.documentElement.dataset.theme = "light";
@@ -320,7 +374,23 @@ try {
     .getByTestId("console-task-cli")
     .getByRole("button", { name: "查看执行现场：校验 CLI 规则与 Linux 兼容策略" })
     .click();
-  await page.getByTestId("console-detail").waitFor();
+  const detail = page.getByTestId("console-detail");
+  await detail.waitFor();
+  const environment = detail.getByTestId("console-execution-environment");
+  const environmentToggle = environment.locator("summary");
+  const site = environment.locator(".detail-facts");
+  assert.equal(await environment.getAttribute("open"), null);
+  assert.equal(await site.isVisible(), false);
+  await detail.getByRole("status").filter({ hasText: "执行电脑离线" }).waitFor();
+  await environmentToggle.click();
+  assert.match(await site.innerText(), /共享项目目录/);
+  assert.match(await site.innerText(), /上次宿主核验/);
+  assert.match(await site.innerText(), /宿主已受理/);
+  assert.match(await site.innerText(), /\/work\/cli-docs/);
+  assert.equal(
+    await site.locator("time").getAttribute("datetime"),
+    new Date(now - 60000).toISOString(),
+  );
   await page.getByTestId("detail-tab-environment").click();
   assert.match(await page.getByTestId("console-detail").innerText(), /\/work\/Lumo-cli/);
   const switchLanguage = (locale) =>
@@ -358,8 +428,25 @@ try {
         .getAttribute("aria-selected") === "true",
   );
   await page.getByTestId("detail-tab-record").click();
-  await page.getByRole("combobox", { name: "查看执行尝试" }).click();
+  const attempts = page.getByRole("combobox", { name: "查看执行尝试" });
+  await attempts.click();
+  const attemptMenu = page.getByRole("listbox");
+  await attemptMenu.waitFor();
+  const menuBounds = await attemptMenu.boundingBox();
+  assert.ok(menuBounds && menuBounds.x >= 0 && menuBounds.x + menuBounds.width <= 540);
+  await page.keyboard.press("Escape");
+  await attemptMenu.waitFor({ state: "hidden" });
+  assert.ok(await page.getByTestId("console-detail").isVisible());
+  await attempts.click();
   await page.getByRole("option", { name: /第 1 次执行/ }).click();
+  assert.equal(await environment.getAttribute("open"), null);
+  assert.equal(await site.isVisible(), false);
+  await environmentToggle.click();
+  assert.match(await site.innerText(), /\/old\/Lumo\/\.worktrees\/cli/);
+  assert.match(await site.innerText(), /独立 Git 工作副本/);
+  assert.match(await site.innerText(), /宿主已确认停止/);
+  assert.doesNotMatch(await site.innerText(), /\/work\/Lumo-cli/);
+  assert.doesNotMatch(await detail.innerText(), /执行电脑离线/);
   assert.doesNotMatch(await page.getByTestId("console-detail").innerText(), /已核对 38 项/);
   assert.match(await page.getByTestId("console-detail").innerText(), /历史执行/);
   await page.getByTestId("console-detail").getByRole("button", { name: "回到这次执行" }).click();
@@ -464,14 +551,18 @@ try {
     JSON.stringify(
       {
         ok: true,
-        browsers: [process.env.LUMO_QA_WEBKIT === "1" ? "webkit" : "chrome"],
-        widths: [320, 540, 1120],
+        browsers: [useWebKit ? "webkit" : "chrome"],
+        widths: [320, 540, 1120, 1440],
         themes: ["light", "dark", "custom"],
         checks: [
           "default-role-view",
           "needs-my-input-is-separate-and-targets-the-original-request",
+          "wide-role-list-and-attention-share-the-same-inset",
+          "task-status-chips-and-workspace-actions-right-align",
           "device-and-handoff-views",
           "task-attempt-detail",
+          "execution-environment-starts-collapsed-for-each-attempt",
+          "attempt-menu-fits-narrow-detail-and-escape-dismisses-only-the-menu",
           "exact-execution-navigation-uses-host-capability",
           "historical-output-boundary",
           "action-receipt",

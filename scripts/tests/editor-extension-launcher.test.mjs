@@ -91,11 +91,18 @@ test(
       ]);
       for (const pid of pids) {
         let status = "";
-        try {
-          status = execFileSync("ps", ["-p", String(pid), "-o", "stat="], {
-            encoding: "utf8",
-          }).trim();
-        } catch {}
+        const deadline = Date.now() + 2000;
+        do {
+          try {
+            status = execFileSync("ps", ["-p", String(pid), "-o", "stat="], {
+              encoding: "utf8",
+            }).trim();
+          } catch {
+            status = "";
+          }
+          if (!status || status.startsWith("Z")) break;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        } while (Date.now() < deadline);
         assert.ok(
           !status || status.startsWith("Z"),
           "descendant is still running: " + pid + " " + status,

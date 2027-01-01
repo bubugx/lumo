@@ -2,7 +2,7 @@ import { a2aAgentId } from "./a2a";
 import { projectResourcePaths, sessionProjectDirectories } from "./projects";
 import { workspaceResourceFilter } from "./resource-scope";
 import { messageBody } from "./text-references";
-import { availableRoles } from "./role-mode";
+import { availableRoles, fixedConversationRoleId, taskExecutionRoleId } from "./role-mode";
 import { applySessionTitle, sessionTitleInstructions } from "./session-title";
 import { taskGuidance } from "./task-guidance";
 import { teamObjectiveContext, teamTaskContext, teamSharedContext } from "./team-context";
@@ -867,17 +867,28 @@ export function createHubRuntime(get: () => Hub) {
     const last = session.messages.filter((m) => m.role === "user").at(-1)!;
     const turnMentions = last?.mentionIds;
     const directModel = session.skydive && session.agentId === skydiveDirectId;
-    const addressedRole =
-      !directModel && !role && !team && !step && session.mode === "single"
-        ? s.roles.find((r) => r.agentId && turnMentions?.includes(r.id))
-        : undefined;
+    const conciergeTurn = session.kind === "lumo" || turnMentions?.includes(LUMO_MENTION);
+    const singleRoleTurn = !directModel && !role && !team && !step && session.mode === "single";
+    const fixedRoleId = singleRoleTurn
+      ? fixedConversationRoleId(session, s.roleRecords)
+      : undefined;
+    if (fixedRoleId && conciergeTurn) throw Error("此会话已绑定角色，请另开管家对话");
+    const boundRoleId = singleRoleTurn ? taskExecutionRoleId(session) || fixedRoleId : undefined;
+    const explicitRoleId = singleRoleTurn
+      ? last?.directRoleIds?.[0] ||
+        s.roles.find((r) => r.agentId && turnMentions?.includes(r.id))?.id
+      : undefined;
+    if (boundRoleId && explicitRoleId && boundRoleId !== explicitRoleId)
+      throw Error("本会话已绑定执行角色，请在任务详情改派或另起任务");
+    const directRoleId = boundRoleId || explicitRoleId;
+    const requestedRole = directRoleId
+      ? s.roles.find((item) => item.id === directRoleId)
+      : undefined;
+    if (directRoleId && !requestedRole) throw Error("指定角色已移除，请重新选择");
+    if (requestedRole?.archivedAt) throw Error("指定角色已归档，请先恢复或重新选择");
+    const addressedRole = conciergeTurn ? undefined : requestedRole;
     const remoteId =
-      !directModel &&
-      !role &&
-      !team &&
-      !step &&
-      session.mode === "single" &&
-      session.kind !== "lumo"
+      singleRoleTurn && !boundRoleId && session.kind !== "lumo"
         ? a2aAgentId(turnMentions)
         : undefined;
     if (remoteId !== undefined) {
@@ -956,7 +967,7 @@ export function createHubRuntime(get: () => Hub) {
           workspaces: s.workspaces,
           libraryRoot: s.libraryRoot,
         },
-        session,
+        session: fixedRoleId && !session.fixedRoleId ? { ...session, fixedRoleId } : session,
         agentId,
         profileId,
         cwd,
@@ -1216,6 +1227,13 @@ export function createHubRuntime(get: () => Hub) {
       roleExecution: role
         ? {
             configurationVersion: role.configurationVersion || 1,
+            ...(singleRoleTurn ? { userMessageId: last.id } : {}),
+            workspaceIds: session.workspaceIds?.length
+              ? [...session.workspaceIds]
+              : session.workspaceId
+                ? [session.workspaceId]
+                : [],
+            ...(last.directRoleIds?.includes(role.id) ? { assignment: "specified" as const } : {}),
             allowedDeviceIds: role.execution?.allowedDeviceIds
               ? [...role.execution.allowedDeviceIds]
               : undefined,

@@ -263,6 +263,7 @@ export async function initTaskInbox() {
 }
 export const inboxDraft = (item?: TaskInboxItem): TaskInboxDraft => ({
   automation: item?.automation ? structuredClone(item.automation) : undefined,
+  manualDispatch: item?.manualDispatch || undefined,
   title: item?.title || "",
   instruction: item?.instruction || "",
   note: item?.note || "",
@@ -441,7 +442,10 @@ export function createTaskInboxClient(backend: {
       item: TaskInboxItem,
       input: Omit<TaskInboxAction, "id" | "revision" | "commandId"> & { commandId?: string },
     ) {
+      const schedules = ["rework", "continue-session", "reassign-role"].includes(input.action);
       if (input.action === "link-session") await synchronize();
+      if (input.action === "continue-session" || input.action === "reassign-role")
+        await backend.synchronizeConfiguration?.();
       const updated = await invoke<TaskInboxItem>("task_inbox_action", {
         request: {
           ...input,
@@ -455,6 +459,8 @@ export function createTaskInboxClient(backend: {
         [
           "accept",
           "rework",
+          "continue-session",
+          "reassign-role",
           "delete",
           "mark-review",
           "mark-done",
@@ -468,16 +474,15 @@ export function createTaskInboxClient(backend: {
         const deleted = input.action === "delete";
         backend.applyMutation(updated, item, deleted);
         if (
-          (input.action === "rework" ||
-            input.action === "stop" ||
-            (deleted && updated.sessionId)) &&
+          (schedules || input.action === "stop" || (deleted && updated.sessionId)) &&
           backend.synchronizeEvents
         )
           void backend.synchronizeEvents().catch(() => {});
         if (updated.orderRebased) await refresh();
         return updated;
       }
-      if (["rework", "stop", "link-session", "delete"].includes(input.action)) await synchronize();
+      if (schedules || ["stop", "link-session", "delete"].includes(input.action))
+        await synchronize();
       await refresh();
       return updated;
     },

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Glass, Pressable } from "./MobileControls";
-import { SelectTrigger } from "./MobileFormControls";
+import { SelectTrigger, webSelectControlProps, webSelectLabelProps } from "./MobileFormControls";
 import Ionicons from "./MobileIcon";
 import { useMobileStyles } from "./mobile-styles";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
@@ -98,12 +98,18 @@ export function PreferenceSelect<T extends string>({
           />
         ) : (
           <Glass style={styles.settingsCard}>
-            <Pressable {...trigger} accessibilityRole="button" style={styles.settingsRow}>
+            <Pressable
+              {...webSelectControlProps}
+              {...trigger}
+              accessibilityRole="button"
+              style={styles.settingsRow}
+            >
               <Ionicons name={icon} size={18} color={colors.secondary} />
               <Text numberOfLines={1} style={styles.settingsLabel}>
                 {label}
               </Text>
               <Text
+                {...webSelectLabelProps}
                 numberOfLines={1}
                 accessibilityLanguage={selected.language}
                 style={styles.settingsValue}
@@ -179,6 +185,7 @@ export function PreferenceSelect<T extends string>({
                   };
                   return (
                     <Pressable
+                      {...webSelectControlProps}
                       key={value}
                       nativeID={optionId}
                       testID={optionId}
@@ -211,7 +218,9 @@ export function PreferenceSelect<T extends string>({
                       style={[dropdown.option, checked && dropdown.checked]}
                       onPress={choose}
                     >
-                      <Text style={styles.settingsLabel}>{label}</Text>
+                      <Text {...webSelectLabelProps} style={styles.settingsLabel}>
+                        {label}
+                      </Text>
                       {checked && <Ionicons name="checkmark" size={18} color={colors.accent} />}
                     </Pressable>
                   );
@@ -232,7 +241,7 @@ const useStyles = createThemedStyles(({ colors }) => ({
     borderColor: colors.border,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 16,
-    boxShadow: `0 4px 16px ${colors.shadow}29`,
+    boxShadow: `0 6px 24px ${colors.shadow}14`,
   },
   options: { padding: menuPadding },
   option: {
@@ -243,7 +252,6 @@ const useStyles = createThemedStyles(({ colors }) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    ...(web && { outlineColor: colors.accent, outlineOffset: -2 }),
   },
-  checked: { backgroundColor: colors.canvas },
+  checked: { backgroundColor: colors.selection },
 }));

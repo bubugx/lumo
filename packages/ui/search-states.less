@@ -1,0 +1,25 @@
+/* Search fields and select triggers share the same focus surface. */
+.lumo-search-focus:focus-within,
+.lumo-select-trigger:focus-visible {
+  background-color: color-mix(
+    in srgb,
+    var(--text, #272727) 5%,
+    var(--hover, var(--soft, #f5f5f7))
+  ) !important;
+  box-shadow: none;
+  outline: none;
+}
+
+.lumo-search-focus > input:focus {
+  box-shadow: none;
+  outline: none;
+}
+
+@media (forced-colors: active) {
+  .lumo-select-trigger:focus-visible,
+  .lumo-search-focus:focus-visible,
+  .lumo-search-focus:has(> input:focus-visible) {
+    outline: 1px solid Highlight !important;
+    outline-offset: -1px;
+  }
+}

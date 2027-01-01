@@ -293,7 +293,7 @@
 }
 .workspace-view-modes button[aria-pressed="true"],
 .workspace-list-modes button[aria-selected="true"] {
-  background: var(--selection);
+  background: var(--control-selection);
   color: var(--selection-text, var(--text));
 }
 .workspace-file-sidebar {
@@ -495,7 +495,7 @@
   font-size: inherit;
 }
 .workspace-git-status > button:hover {
-  background: var(--selection);
+  background: var(--hover);
   color: var(--text);
 }
 .workspace-git-status > :is(button, span) svg {
@@ -563,8 +563,11 @@
   text-align: left;
   background: transparent;
 }
-.workspace-git-picker-options > button:is(:hover, [aria-selected="true"]) {
-  background: var(--selection);
+.workspace-git-picker-options > button:hover {
+  background: var(--hover);
+}
+.workspace-git-picker-options > button[aria-selected="true"] {
+  background: var(--control-selection);
 }
 .workspace-git-picker-options > button span {
   min-width: 0;
@@ -657,7 +660,7 @@
   background: var(--hover);
 }
 .workspace-git-graph-row[aria-expanded="true"] {
-  background: var(--selection);
+  background: var(--control-selection);
   color: var(--selection-text, var(--text));
 }
 .workspace-git-graph-subject {
@@ -933,8 +936,12 @@
 }
 .workspace-file-row.selected,
 .workspace-file-row.selected:hover {
-  background: var(--selection);
+  background: var(--control-selection);
   color: var(--selection-text, var(--text));
+}
+.workspace-file-row.selected:not(:focus-visible),
+.workspace-artifact-row[aria-pressed="true"]:not(:focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--selection-border);
 }
 .workspace-file-row.selected :is(svg:not(.workspace-file-icon), .file-status) {
   color: inherit;
@@ -1522,7 +1529,7 @@
   background: var(--hover);
 }
 .workspace-artifact-row[aria-pressed="true"] {
-  background: var(--selection);
+  background: var(--control-selection);
   color: var(--selection-text, var(--text));
 }
 .workspace-artifact-row > svg {
@@ -1573,6 +1580,17 @@
 }
 .source-preview > .source-viewer {
   min-width: 0;
+  flex: 1;
+}
+.team-attachment-viewer {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  outline: none;
+}
+.team-attachment-viewer > .source-preview {
   flex: 1;
 }
 .workspace-directory-switch {

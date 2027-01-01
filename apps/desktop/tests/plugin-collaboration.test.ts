@@ -155,6 +155,114 @@ test("a recovered old message cannot become the current native attempt in the co
   expect(snapshot.capabilities.exactExecutionNavigation).toBe(true);
 });
 
+test("isolated attempt paths and confirmed remote verification are scoped to actual recorded attempts", () => {
+  const { session } = roleExecutionFixture();
+  session.teamRun!.collaboration = {
+    policy: "git-task-isolated",
+    sourceRoot: "/source",
+    attempts: [
+      {
+        attemptId: "current-attempt",
+        taskId: "build",
+        roleId: "builder",
+        deviceId: "local",
+        workingDirectory: "/workcopies/current",
+        workcopyId: "workcopy-100",
+        state: "finished",
+        resultStatus: "succeeded",
+        createdAt: 50,
+        finishedAt: 100,
+        inputManifestIds: [],
+        contextSources: [],
+      },
+      {
+        attemptId: "readonly-attempt",
+        taskId: "review",
+        roleId: "builder",
+        deviceId: "local",
+        workingDirectory: "/source",
+        workcopyId: "source-readonly-200",
+        state: "prepared",
+        createdAt: 150,
+        inputManifestIds: [],
+        contextSources: [],
+      },
+    ],
+    remoteExecutions: [
+      {
+        localTaskId: "build",
+        localAttemptId: "current-attempt",
+        deviceTaskId: "remote-task",
+        deviceId: "paired",
+        remoteSessionId: "remote-session",
+        confirmationReceivedAt: 200,
+        confirmation: {
+          taskId: "remote-task",
+          sessionId: "remote-session",
+          terminalState: "cancelled",
+          quiescent: true,
+          receiptId: "remote-attempt",
+        },
+      },
+    ],
+    manifests: [],
+  };
+  const remote = {
+    id: "remote-task",
+    deviceId: "paired",
+    deviceName: "Paired host",
+    workspaceId: "paired-project",
+    agentId: "codex",
+    instruction: "Check the build",
+    status: "error" as const,
+    sessionId: "remote-session",
+    execution: { taskId: "build", workflowId: "team", sourceAttemptId: "current-attempt" },
+  };
+  const runs = [
+    {
+      id: "remote-coordination",
+      created: 1,
+      title: "Build verification",
+      aggregate: false,
+      origin: {
+        sessionId: session.id,
+        userMessageId: "u",
+        sessionName: "Team",
+        deviceName: "Local",
+      },
+      tasks: [remote],
+    },
+  ];
+  const getSites = () =>
+    Object.fromEntries(
+      executionProjection(session, [], {
+        deviceRuns: runs,
+        projectPath: "/new-project",
+      }).attempts.map((attempt) => [attempt.id, attempt.executionSite]),
+    );
+  expect(getSites()).toMatchObject({
+    "current-attempt": {
+      directory: "/workcopies/current",
+      isolation: "worktree",
+      verification: { status: "succeeded", source: "run", at: 100 },
+    },
+    "readonly-attempt": {
+      directory: "/source",
+      isolation: "project",
+      verification: { status: "preparing", source: "queue", at: 150 },
+    },
+    "remote-task": {
+      runId: "remote-attempt",
+      isolation: "unknown",
+      verification: { status: "cancelled", source: "control", at: 200 },
+    },
+  });
+  expect(getSites()["old-attempt"]).toBeUndefined();
+  expect(getSites()["remote-task"]?.directory).toBeUndefined();
+  remote.execution.sourceAttemptId = "older-attempt";
+  expect(getSites()["remote-task"]).toBeUndefined();
+});
+
 test("handoffs use host outcome identities and distinguish provided context from dependencies", () => {
   const source = { id: "draft", title: "草稿", roleId: "author", status: "completed" };
   const session = {

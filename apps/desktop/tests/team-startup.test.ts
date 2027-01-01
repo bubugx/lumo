@@ -358,6 +358,7 @@ it("fixes a copied role execution policy on each prepared attempt", async () => 
   const first = await runtime.prepareMember("s", "cursor", "", role);
   expect(first.message.roleExecution).toEqual({
     configurationVersion: 3,
+    workspaceIds: ["w"],
     allowedDeviceIds: ["remote-a"],
     preferredDeviceId: "remote-a",
   });

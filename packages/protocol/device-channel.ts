@@ -142,6 +142,7 @@ export class DeviceChannel {
   socket?: DeviceSocket;
   private retry?: ReturnType<typeof setTimeout>;
   private setupTimeout?: ReturnType<typeof setTimeout>;
+  private helloRetry?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>;
   private attempt = 0;
   private active = true;
@@ -299,6 +300,8 @@ export class DeviceChannel {
     this.heartbeat = undefined;
     clearTimeout(this.setupTimeout);
     this.setupTimeout = undefined;
+    clearTimeout(this.helloRetry);
+    this.helloRetry = undefined;
   }
   private persist(action: () => Promise<void>) {
     const next = this.storageWrites.catch(() => {}).then(action);
@@ -385,6 +388,13 @@ export class DeviceChannel {
     }
     if (p.snapshot === emptySnapshot || approvalOnly || p.authorization === "revoked")
       this.history.clear();
+    if (
+      (p.status && p.status !== "connected") ||
+      p.snapshot === emptySnapshot ||
+      approvalOnly ||
+      p.authorization === "revoked"
+    )
+      p = { snapshotReady: false, taskCenterBootstrap: undefined, ...p };
     this.state = {
       ...this.state,
       ...p,
@@ -494,8 +504,20 @@ export class DeviceChannel {
           if (this.state.status !== "connected") this.update({ status: "waiting" });
           this.hello(socket);
         }
-        if (data.type === "peer_connected") this.hello(socket);
+        if (data.type === "peer_connected") {
+          this.hello(socket);
+          // The peer's relay can be present before its workspace is ready to
+          // handle hello. Give it another chance before the next heartbeat.
+          if (!this.helloRetry && !this.state.snapshotReady && !this.state.taskCenterBootstrap) {
+            this.helloRetry = setTimeout(() => {
+              this.helloRetry = undefined;
+              if (!this.state.snapshotReady && !this.state.taskCenterBootstrap) this.hello(socket);
+            }, 2000);
+          }
+        }
         if (data.type === "peer_disconnected") {
+          clearTimeout(this.helloRetry);
+          this.helloRetry = undefined;
           this.update({
             status: "waiting",
             error: "桌面暂时离线，等待重新连接。",
@@ -553,8 +575,17 @@ export class DeviceChannel {
             (changed && !keepsCollaboration) ||
             (!collaboration && this.state.snapshot === emptySnapshot);
           const previous = this.state.snapshot;
+          const taskCenter = message.taskCenterBootstrap;
           this.update({
             authorization: message.allowed ? "authorized" : "revoked",
+            ...(message.allowed && collaboration
+              ? taskCenter &&
+                typeof taskCenter.teamsEnabled === "boolean" &&
+                Number.isSafeInteger(taskCenter.teamVersion)
+                ? { taskCenterBootstrap: taskCenter }
+                : {}
+              : { taskCenterBootstrap: undefined }),
+            ...((!message.allowed || reset) && { snapshotReady: false }),
             ...(!message.allowed || reset
               ? {
                   snapshot:
@@ -625,6 +656,12 @@ export class DeviceChannel {
         if (message.type === "snapshot") {
           const snapshot = message.result as Snapshot;
           if (
+            !Array.isArray(snapshot?.sessions) ||
+            !Array.isArray(snapshot.agents) ||
+            !Array.isArray(snapshot.workspaces)
+          )
+            return;
+          if (
             !allowsCollaboration(this.scope) &&
             !snapshot?.capabilities?.includes("approval_only_v1")
           )
@@ -632,6 +669,8 @@ export class DeviceChannel {
           this.update({
             authorization: "authorized",
             snapshot,
+            snapshotReady: true,
+            taskCenterBootstrap: undefined,
             status: "connected",
             error: "",
           });

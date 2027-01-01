@@ -5,8 +5,45 @@ import { expect, it, vi } from "vitest";
 import { RoleRecords } from "../src/components/RoleRecords";
 import { useComputerWorkspace } from "../src/lib/computer-workspace";
 import { useMessageFocus } from "../src/lib/message-focus";
+import { openRoleConversation } from "../src/lib/role-record-actions";
 import { useHub } from "../src/lib/store";
 import type { Role, Session } from "../src/lib/types";
+
+it("refreshes resources for the chosen role project and never activates a chat removed during save", async () => {
+  const previous = useHub.getState();
+  const computer = useComputerWorkspace.getState();
+  const role = previous.roles.find(({ id }) => id === "reviewer")!;
+  const scan = vi.fn().mockResolvedValue(undefined);
+  const save = vi.fn().mockResolvedValue(undefined);
+  useHub.setState({
+    activeSession: "",
+    activeWorkspace: "",
+    sessions: [],
+    workspaces: [{ id: "another", name: "另一项目", path: "/another" }],
+    detections: [{ id: role.agentId, installed: true }],
+    update: (patch) => useHub.setState(patch),
+    scan,
+    save,
+  });
+  try {
+    await openRoleConversation(role, "another", { newTopic: true });
+    const first = useHub.getState().activeSession;
+    expect(first).toBeTruthy();
+    expect(scan).toHaveBeenCalledTimes(1);
+    await openRoleConversation(role, "another", { newTopic: false });
+    expect(useHub.getState().activeSession).toBe(first);
+    expect(scan).toHaveBeenCalledTimes(1);
+    save.mockImplementationOnce(async () => {
+      const hub = useHub.getState();
+      hub.removeSession(hub.sessions[0].id);
+    });
+    await expect(openRoleConversation(role, "another", { newTopic: true })).rejects.toThrow(/移除/);
+    expect(useHub.getState().activeSession).toBe(first);
+  } finally {
+    useHub.setState(previous, true);
+    useComputerWorkspace.setState(computer, true);
+  }
+});
 
 it("opens the original message from a role's historical team execution", async () => {
   const role: Role = {

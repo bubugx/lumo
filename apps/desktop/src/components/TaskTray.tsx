@@ -1,6 +1,6 @@
 import { t as translate } from "../lib/i18n";
 import { Button as UiButton } from "@lumo/ui";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
@@ -19,6 +19,7 @@ import { errorText } from "../lib/bridge";
 import { mentionShortcode, restoreMentionShortcodes } from "../lib/message-mentions";
 import { MANUAL_ROLE_MENTION_PREFIX } from "../lib/role-mode";
 import { messageBody, messageReferences } from "../lib/text-references";
+import { useMessageFocus } from "../lib/message-focus";
 import { isLumoReceiptMessage } from "@lumo/protocol/message-text";
 export function TaskTray({ session, embedded = false }: { session?: Session; embedded?: boolean }) {
   const [busy, setBusy] = useState("");
@@ -92,6 +93,7 @@ export function TaskTray({ session, embedded = false }: { session?: Session; emb
       <ExecutionBar session={session} />
       <QueueTray
         key={session.id}
+        focusSessionId={embedded ? undefined : session.id}
         queued={queued.map((message) => ({
           ...message,
           text:
@@ -128,6 +130,7 @@ type QueueMessage = {
 
 export function QueueTray<T extends QueueMessage>({
   queued,
+  focusSessionId,
   count = queued.length,
   paused,
   detail,
@@ -141,6 +144,7 @@ export function QueueTray<T extends QueueMessage>({
   onReorder,
 }: {
   queued: T[];
+  focusSessionId?: string;
   count?: number;
   paused?: boolean;
   detail?: string;
@@ -155,6 +159,24 @@ export function QueueTray<T extends QueueMessage>({
 }) {
   const [expanded, setExpanded] = useState(true);
   const [dragged, setDragged] = useState("");
+  const list = useRef<HTMLDivElement>(null);
+  const focus = useMessageFocus((state) =>
+    state.sessionId === focusSessionId && state.target === "queue" ? state : undefined,
+  );
+  const focusedId = focus && queued.find((item) => item.id === focus.messageId)?.id;
+  useLayoutEffect(() => {
+    if (!focus || !focusedId) return;
+    const row = list.current?.querySelector<HTMLElement>(
+      `[data-queued-message-id="${CSS.escape(focusedId)}"]`,
+    );
+    if (!row || !row.getClientRects().length) return;
+    row.scrollIntoView({ block: "nearest" });
+    row.focus({ preventScroll: true });
+    setExpanded(true);
+    if (useMessageFocus.getState().revision === focus.revision)
+      useMessageFocus.setState({ sessionId: "", messageId: "", target: undefined });
+  }, [focus, focusedId]);
+  const visible = expanded || !!focusedId;
   if (!count) return null;
   const reorder = (from: string, to: string) => {
     if (disabled || !onReorder || queued.some((item) => item.queuePending)) return;
@@ -201,19 +223,21 @@ export function QueueTray<T extends QueueMessage>({
         className="queue-tray-heading"
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        aria-expanded={expanded}
+        aria-expanded={visible}
       >
         <ListTodo size={15} />
         <strong>{translate("待执行任务", "To be implemented")}</strong>
         <span>{count}</span>
-        {expanded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+        {visible ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
       </UiButton>
-      {expanded && (
-        <div className="queue-tray-list">
+      {visible && (
+        <div className="queue-tray-list" ref={list}>
           {queued.map((m, i) => (
             <article
               className={`queued-message ${dragged === m.id ? "is-dragging" : ""}`}
               key={m.id}
+              data-queued-message-id={m.id}
+              tabIndex={-1}
               aria-label={translate("待执行消息", "Queued messages")}
               draggable={!!onReorder && !disabled && !m.queuePending}
               onDragStart={(e) => {

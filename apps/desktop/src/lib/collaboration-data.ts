@@ -1,5 +1,6 @@
 import type { CoordinationRun, DeviceTask } from "@lumo/protocol/coordination";
-import type { Role, Session } from "./types";
+import type { ExecutionSite } from "@lumo/protocol/execution-site";
+import type { Message, Role, Session } from "./types";
 import { visibleTeamText } from "./team-control";
 import { t } from "./i18n";
 
@@ -11,6 +12,7 @@ export interface CollaborationAttempt {
   deviceName: string;
   workspaceId?: string;
   cwd?: string;
+  executionSite?: ExecutionSite;
   branch?: string;
   baseRevision?: string;
   sessionId?: string;
@@ -62,6 +64,21 @@ export interface NativeCollaboration {
     resultStatus?: string;
     createdAt: number;
     finishedAt?: number;
+  }[];
+  remoteExecutions?: {
+    localAttemptId: string;
+    localTaskId: string;
+    deviceTaskId: string;
+    deviceId: string;
+    remoteSessionId?: string;
+    confirmationReceivedAt?: number;
+    confirmation?: {
+      taskId: string;
+      sessionId: string;
+      terminalState: "failed" | "cancelled" | "completed";
+      quiescent: boolean;
+      receiptId: string;
+    };
   }[];
   manifests: {
     id: string;
@@ -233,6 +250,65 @@ export function collaborationRequests(
   return requests;
 }
 
+function collaborationExecutionSite(
+  attempt: NativeCollaboration["attempts"][number],
+): ExecutionSite {
+  const location = attempt.workcopyId?.startsWith("source-readonly-")
+    ? "project"
+    : attempt.workcopyId?.startsWith("workcopy-")
+      ? "worktree"
+      : "unknown";
+  return {
+    runId: attempt.attemptId,
+    directory: attempt.workingDirectory || undefined,
+    additionalDirectories: [],
+    isolation: location,
+    locationSource: attempt.workingDirectory ? "workspace" : undefined,
+    verification:
+      attempt.finishedAt !== undefined && attempt.resultStatus
+        ? {
+            status: attempt.state === "not-started" ? "not-started" : attempt.resultStatus,
+            at: attempt.finishedAt,
+            source: "run",
+          }
+        : { status: "preparing", at: attempt.createdAt, source: "queue" },
+  };
+}
+
+function confirmedRemoteSite(
+  task: DeviceTask,
+  remote: NonNullable<NativeCollaboration["remoteExecutions"]>[number] | undefined,
+  workflowId?: string,
+): ExecutionSite | undefined {
+  const confirmation = remote?.confirmation;
+  if (
+    !remote ||
+    !confirmation?.quiescent ||
+    !confirmation.receiptId ||
+    remote.confirmationReceivedAt === undefined ||
+    !task.sessionId ||
+    !task.execution?.sourceAttemptId ||
+    task.execution.workflowId !== workflowId ||
+    remote.deviceId !== task.deviceId ||
+    remote.remoteSessionId !== task.sessionId ||
+    remote.localTaskId !== task.execution.taskId ||
+    remote.localAttemptId !== task.execution.sourceAttemptId ||
+    confirmation.taskId !== task.id ||
+    confirmation.sessionId !== task.sessionId
+  )
+    return;
+  return {
+    runId: confirmation.receiptId,
+    additionalDirectories: [],
+    isolation: "unknown",
+    verification: {
+      status: confirmation.terminalState,
+      at: remote.confirmationReceivedAt,
+      source: "control",
+    },
+  };
+}
+
 /** Public, session-scoped projection. Never export role prompts, credentials or
  * unrelated device conversations to a read-only plugin. */
 export function executionProjection(
@@ -241,8 +317,21 @@ export function executionProjection(
   context: CollaborationProjectionContext = {},
 ) {
   const native = session.teamRun?.collaboration;
+  const messagesByRun = new Map<string, { message: Message; startedAt: number }>();
+  for (const message of session.messages) {
+    if (
+      message.role !== "assistant" ||
+      !message.teamTaskId ||
+      !message.runId ||
+      message.teamRunId !== session.teamRun?.id
+    )
+      continue;
+    const original = messagesByRun.get(message.runId);
+    if (!original || !message.segmentClosed)
+      messagesByRun.set(message.runId, { message, startedAt: original?.startedAt ?? message.time });
+  }
   const attempts: CollaborationAttempt[] = (native?.attempts || []).map((attempt) => {
-    const message = session.messages.find((m) => m.runId === attempt.attemptId);
+    const message = messagesByRun.get(attempt.attemptId)?.message;
     return {
       id: attempt.attemptId,
       taskId: attempt.taskId,
@@ -251,6 +340,7 @@ export function executionProjection(
       deviceName: "本机",
       workspaceId: session.workspaceId,
       cwd: attempt.workingDirectory,
+      executionSite: collaborationExecutionSite(attempt),
       baseRevision: attempt.inputCommit,
       sessionId: session.id,
       status: attempt.resultStatus || (attempt.state === "prepared" ? "running" : attempt.state),
@@ -266,22 +356,25 @@ export function executionProjection(
   });
   // Older local runs still have real message/run identities, but no evidence
   // of isolation or a baseline. Keep those fields unknown.
-  for (const message of session.messages) {
-    if (!message.teamTaskId || !message.runId || attempts.some((a) => a.id === message.runId))
-      continue;
-    if (message.teamRunId !== session.teamRun?.id) continue;
+  const nativeAttemptIds = new Set(attempts.map((attempt) => attempt.id));
+  for (const [id, { message, startedAt }] of messagesByRun) {
+    const taskId = message.teamTaskId;
+    if (!taskId || nativeAttemptIds.has(id)) continue;
+    const executionSite =
+      message.teamExecutionSite?.runId === id ? message.teamExecutionSite : undefined;
     attempts.push({
-      id: message.runId,
-      taskId: message.teamTaskId,
+      id,
+      taskId,
       roleId: message.roleId,
       deviceId: "local",
       deviceName: "本机",
       workspaceId: session.workspaceId,
-      cwd: context.projectPath,
+      cwd: executionSite?.directory,
+      executionSite,
       sessionId: session.id,
       status: message.status || "unknown",
       acceptanceStatus: "accepted",
-      startedAt: message.time,
+      startedAt,
       endedAt: message.finishedAt,
       agentId: message.agentId,
       model: message.agentConfiguration?.model,
@@ -303,6 +396,9 @@ export function executionProjection(
     if (attempt?.taskId === task.id) localAttempts.set(task.id, attempt);
   }
   const runs = (context.deviceRuns || []).filter((r) => r.origin?.sessionId === session.id);
+  const remoteExecutions = new Map(
+    (native?.remoteExecutions || []).map((execution) => [execution.deviceTaskId, execution]),
+  );
   const remoteTasks = runs.flatMap((run) =>
     run.tasks.map((task) => {
       const message = session.messages.find((m) => m.deviceExecution?.taskId === task.id);
@@ -314,6 +410,11 @@ export function executionProjection(
         deviceId: task.deviceId,
         deviceName: task.deviceName,
         workspaceId: task.workspaceId,
+        executionSite: confirmedRemoteSite(
+          task,
+          remoteExecutions.get(task.id),
+          session.teamRun?.id,
+        ),
         sessionId: task.sessionId,
         agentId: task.agentId,
         status: task.status,

@@ -1072,6 +1072,9 @@ importers:
       '@lumo/plugin-build':
         specifier: workspace:*
         version: link:../../packages/plugin-build
+      '@lumo/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
       '@lumo/team-view':
         specifier: workspace:*
         version: link:../../packages/team-view

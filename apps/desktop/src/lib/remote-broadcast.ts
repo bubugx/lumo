@@ -19,9 +19,11 @@ export function coalesceBroadcast(
     receipt = undefined;
     finish();
   };
-  const schedule = () => {
+  const schedule = (immediate = false) => {
     dirty = true;
-    if (timer || running) return;
+    if (running || (timer && !immediate)) return;
+    clearTimeout(timer);
+    const wait = immediate ? 0 : delay;
     timer = setTimeout(() => {
       timer = undefined;
       dirty = false;
@@ -54,7 +56,7 @@ export function coalesceBroadcast(
           running = false;
           if (dirty) schedule();
         });
-    }, delay);
+    }, wait);
   };
   const cancel = ({ keepNegotiation = false } = {}) => {
     generation++;

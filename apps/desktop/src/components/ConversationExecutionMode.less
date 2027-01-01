@@ -1,0 +1,65 @@
+.context-bar .conversation-execution-mode {
+  display: inline-flex;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(46%, 200px);
+  border-radius: var(--ui-radius);
+  white-space: nowrap;
+
+  > .conversation-mode-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  > svg {
+    flex: none;
+  }
+
+  &:is(:hover, [data-state="open"]) {
+    background: var(--hover);
+  }
+}
+
+.conversation-mode-avatars {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+
+  > .identity-avatar {
+    box-sizing: content-box;
+    border: 1px solid var(--surface);
+  }
+
+  > .identity-avatar + .identity-avatar {
+    margin-inline-start: -5px;
+  }
+}
+
+.fixed-role-label > .identity-avatar {
+  flex: none;
+}
+
+.popover-content.conversation-mode-popover {
+  width: min(212px, calc(100vw - 28px));
+  padding: 4px;
+}
+
+.conversation-mode-options {
+  display: grid;
+  gap: 2px;
+}
+
+.conversation-mode-options > .conversation-mode-option {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 16px;
+  align-items: center;
+  min-height: 32px;
+  padding: 4px 8px;
+  gap: 8px;
+  text-align: start;
+
+  &[aria-pressed="true"] {
+    background: var(--accent-soft);
+  }
+}

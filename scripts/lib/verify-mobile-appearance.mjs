@@ -10,7 +10,7 @@ export async function verifyMobileAppearance({ page, address, screenshots, engin
   async function expectScheme(scheme) {
     await page.waitForFunction((expected) => {
       const root = document.documentElement;
-      const canvas = expected === "dark" ? "rgb(32, 32, 32)" : "rgb(250, 250, 250)";
+      const canvas = expected === "dark" ? "rgb(32, 32, 32)" : "rgb(252, 252, 252)";
       return (
         root.style.colorScheme === expected && getComputedStyle(root).backgroundColor === canvas
       );
@@ -71,6 +71,25 @@ export async function verifyMobileAppearance({ page, address, screenshots, engin
   await menu.waitFor({ state: "detached" });
   await page.emulateMedia({ colorScheme: "light" });
   await expectScheme("light");
+  await trigger.press("Enter");
+  await menu.waitFor();
+  await page.waitForFunction(() => document.activeElement?.id === "mobile-appearance-system");
+  await page.keyboard.press("ArrowDown");
+  await page.waitForFunction(() => document.activeElement?.id === "mobile-appearance-light");
+  assert.deepEqual(
+    await option("light").evaluate((node) => {
+      const style = getComputedStyle(node);
+      return {
+        background: style.backgroundColor,
+        outline: style.outlineStyle,
+        labelWeight: getComputedStyle(node.querySelector("[data-select-label]")).fontWeight,
+      };
+    }),
+    { background: "rgb(248, 248, 248)", outline: "none", labelWeight: "600" },
+  );
+  await page.screenshot({ path: join(screenshots, `mobile-select-focus-${engine}.png`) });
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "detached" });
   await page.emulateMedia({ colorScheme: "dark" });
   await expectScheme("dark");
 

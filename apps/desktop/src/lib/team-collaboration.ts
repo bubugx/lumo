@@ -92,6 +92,16 @@ export function teamTaskGroup(task: Pick<CollaborationTask, "group" | "type">) {
   return task.group || task.type || "";
 }
 
+export function teamTaskGroupLabel(group: string) {
+  return group || t("无分组", "Ungrouped");
+}
+
+export function canChangeTeamTaskGroup(task: CollaborationTask, memberId: string) {
+  return (
+    !!memberId && !task.summaryOnly && (task.assigner === memberId || task.assignee === memberId)
+  );
+}
+
 export function teamTaskGroups(team: CollaborationTeam, tasks: CollaborationTask[]) {
   const groups = new Set(team.groups);
   for (const task of tasks) {

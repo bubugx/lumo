@@ -1,23 +1,9 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  type CSSProperties,
-  type KeyboardEvent,
-  type ReactNode,
-  type Ref,
-} from "react";
+import type { CSSProperties, KeyboardEvent, ReactNode, Ref } from "react";
 import { Button } from "@lumo/ui";
-import { Check, ChevronDown, GitGraph } from "lucide-react";
-import {
-  collaborationRoot,
-  type CollaborationStage,
-  type CollaborationTask,
-} from "@lumo/protocol/team-collaboration";
+import { Check, ChevronDown } from "lucide-react";
+import { type CollaborationStage, type CollaborationTask } from "@lumo/protocol/team-collaboration";
 import { t } from "../lib/i18n";
 import { collaborationStageName } from "../lib/team-collaboration";
-
-const steps = ["offered", "ready", "running", "review", "done"] as const;
 
 export function TeamTaskStatus({
   stage,
@@ -65,12 +51,12 @@ export function teamTaskForest(
     }
   }
 
-  const visited = new Set<string>();
+  const tasksById = new Map<string, CollaborationTask>();
   const visible = new Set<string>();
   let depth = 0;
   function visit(task: CollaborationTask, level: number, shown = true): FlowNode[] {
-    if (visited.has(task.id)) return [];
-    visited.add(task.id);
+    if (tasksById.has(task.id)) return [];
+    tasksById.set(task.id, task);
     const showChildren = shown && !collapsed?.has(task.id);
     const descendants = (children.get(task.id) ?? []).flatMap((child) =>
       visit(child, level + 1, showChildren),
@@ -85,7 +71,7 @@ export function teamTaskForest(
 
   // Tasks left over after visiting the roots belong to a malformed parent cycle.
   const nodes = (root ? [root] : [...roots, ...tasks]).flatMap((task) => visit(task, 0));
-  return { nodes, depth, visible };
+  return { nodes, depth, visible, tasksById };
 }
 
 function navigateRows(event: KeyboardEvent<HTMLUListElement>) {
@@ -115,6 +101,7 @@ export function TeamTaskTree({
   collapsed,
   onToggle,
   renderActions,
+  compact,
   label = t("父子任务关系", "Parent and child tasks"),
 }: {
   nodes: FlowNode[];
@@ -127,6 +114,7 @@ export function TeamTaskTree({
   collapsed?: ReadonlySet<string>;
   onToggle?: (id: string) => void;
   renderActions?: (task: CollaborationTask) => ReactNode;
+  compact?: boolean;
   label?: string;
 }) {
   function row({ task: entry, children }: FlowNode) {
@@ -146,9 +134,9 @@ export function TeamTaskTree({
             <span className="team-flow-node-dot" aria-hidden="true" />
             <span className="team-flow-node-copy">
               <strong title={entry.title}>{entry.title}</strong>
-              <small>{memberName(entry.assignee)}</small>
+              {!compact && <small>{memberName(entry.assignee)}</small>}
             </span>
-            <TeamTaskStatus stage={entry.stage} assignee={entry.assignee} />
+            {!compact && <TeamTaskStatus stage={entry.stage} assignee={entry.assignee} />}
           </Button>
           {!!children.length && onToggle && (
             <Button
@@ -172,7 +160,7 @@ export function TeamTaskTree({
 
   return (
     <div
-      className="team-flow-graph"
+      className={compact ? "team-flow-graph team-flow-graph-compact" : "team-flow-graph"}
       data-disclosure={onToggle ? "" : undefined}
       data-task-actions={renderActions ? "" : undefined}
     >
@@ -185,72 +173,5 @@ export function TeamTaskTree({
         {nodes.map(row)}
       </ul>
     </div>
-  );
-}
-
-export function TeamTaskFlow({
-  task,
-  tasks,
-  memberName,
-  onSelect,
-  focusSelected,
-  renderActions,
-}: {
-  task: CollaborationTask;
-  tasks: CollaborationTask[];
-  memberName: (id: string) => string;
-  onSelect: (id: string) => void;
-  focusSelected?: boolean;
-  renderActions?: (task: CollaborationTask) => ReactNode;
-}) {
-  const selectedButton = useRef<HTMLButtonElement>(null);
-  const { nodes, depth, visible } = useMemo(
-    () => teamTaskForest(tasks, { root: collaborationRoot(tasks, task) }),
-    [task, tasks],
-  );
-  const phase = task.stage === "clarify" ? "ready" : task.stage;
-  const count = visible.size;
-
-  useEffect(() => {
-    if (focusSelected && document.activeElement === document.body)
-      selectedButton.current?.focus({ preventScroll: true });
-  }, [focusSelected]);
-
-  return (
-    <section className="team-task-flow" aria-label={t("任务流程", "Task flow")}>
-      <div className="team-flow-header">
-        <h3>
-          <GitGraph size={16} aria-hidden="true" /> {t("任务流程", "Task flow")}
-        </h3>
-        <span>{t("{0} 项任务", count === 1 ? "{0} task" : "{0} tasks", count)}</span>
-      </div>
-      <ol className="team-flow-stages" aria-label={t("执行阶段", "Execution stages")}>
-        {steps.map((step) => (
-          <li
-            key={step}
-            aria-current={step === phase ? "step" : undefined}
-            data-stage={step === phase ? task.stage : undefined}
-          >
-            <span>
-              {collaborationStageName(
-                step === phase ? task.stage : step,
-                step === phase ? task.assignee : undefined,
-              )}
-            </span>
-          </li>
-        ))}
-      </ol>
-      <TeamTaskTree
-        nodes={nodes}
-        depth={depth}
-        selectedId={task.id}
-        selectedButton={selectedButton}
-        memberName={memberName}
-        onSelect={(id) => {
-          if (id !== task.id) onSelect(id);
-        }}
-        renderActions={renderActions}
-      />
-    </section>
   );
 }

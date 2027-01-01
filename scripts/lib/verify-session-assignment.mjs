@@ -138,7 +138,10 @@ export async function verifySessionAssignment(page, screenshots) {
   );
 
   await editor.fill("请参考该会话的验收要求。");
-  const row = page.locator(".chat-open").filter({ hasText: target.name });
+  const row = page
+    .getByRole("region", { name: "项目 A 的会话", exact: true })
+    .locator(".chat-open")
+    .filter({ hasText: target.name });
   await row.scrollIntoViewIfNeeded();
   const rowBox = await row.boundingBox();
   const editorBox = await editor.boundingBox();

@@ -156,12 +156,18 @@ function blocks(
   mentionNames?: readonly string[],
   readingId?: string,
   compact = false,
+  tail?: React.ReactNode,
 ): React.ReactNode {
   if (depth > 12) return null;
-  return tokens.map((t, i) => {
+  let last = tail ? tokens.length - 1 : -1;
+  while (last >= 0 && (tokens[last].type === "space" || tokens[last].type === "def")) last--;
+  const lastType = tokens[last]?.type;
+  const tailInBlock = lastType && lastType !== "code" && lastType !== "hr" && lastType !== "table";
+  const content = tokens.map((t, i) => {
     const token = t as any;
     if (t.type === "space" || t.type === "def") return null;
     const nativeID = readingId ? `conversation-reading-${readingId}-${i}` : undefined;
+    const blockTail = i === last && tailInBlock ? tail : undefined;
     if (t.type === "list")
       return (
         <View key={i} nativeID={nativeID} style={[styles.list, compact && styles.compactList]}>
@@ -180,7 +186,15 @@ function blocks(
                     : "•"}
               </Text>
               <View style={[styles.listBody, compact && styles.compactList]}>
-                {blocks(styles, item.tokens, depth + 1, mentionNames, undefined, compact)}
+                {blocks(
+                  styles,
+                  item.tokens,
+                  depth + 1,
+                  mentionNames,
+                  undefined,
+                  compact,
+                  n === token.items.length - 1 ? blockTail : undefined,
+                )}
               </View>
             </View>
           ))}
@@ -199,7 +213,7 @@ function blocks(
     if (t.type === "blockquote")
       return (
         <View key={i} nativeID={nativeID} style={[styles.quote, compact && styles.compactQuote]}>
-          {blocks(styles, token.tokens, depth + 1, mentionNames, undefined, compact)}
+          {blocks(styles, token.tokens, depth + 1, mentionNames, undefined, compact, blockTail)}
         </View>
       );
     if (t.type === "hr") return <View key={i} nativeID={nativeID} style={styles.hr} />;
@@ -235,9 +249,18 @@ function blocks(
         ]}
       >
         {token.tokens ? inline(styles, token.tokens, mentionNames) : token.text || token.raw}
+        {blockTail}
       </Text>
     );
   });
+  return tail && !tailInBlock
+    ? [
+        ...content,
+        <Text key="tail" style={[styles.paragraph, compact && styles.compactText]}>
+          {tail}
+        </Text>,
+      ]
+    : content;
 }
 export function MarkdownMessage({
   text,
@@ -245,12 +268,14 @@ export function MarkdownMessage({
   mentionNames,
   readingId,
   compact = false,
+  tail,
 }: {
   text: string;
   assistant?: boolean;
   mentionNames?: readonly string[];
   readingId?: string;
   compact?: boolean;
+  tail?: React.ReactNode;
 }) {
   const styles = useStyles();
   const tokens = useMemo(
@@ -269,6 +294,7 @@ export function MarkdownMessage({
         mentionNames,
         Platform.OS === "web" ? readingId : undefined,
         compact,
+        tail,
       )}
     </View>
   );

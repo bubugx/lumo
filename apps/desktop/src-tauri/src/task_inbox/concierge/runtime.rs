@@ -429,7 +429,13 @@ pub(super) fn submit(
     }
     proposal.idempotency_key = format!("step-{}", host_store::fingerprint(&json!([goal, key])));
     source.event_id = proposal.idempotency_key.clone();
-    source.evidence=Some(json!({"runId":run,"reason":args["reason"],"sourceMessageId":load(&tx,&goal)?["rootMessageId"]}).to_string());
+    let requested_role = args["roleId"].as_str().and_then(|id| {
+        crate::host_preparation::role_dispatch::find(snapshot, id).ok()
+    }).map(|role|json!({
+        "id":role["id"],"name":role["name"],"version":crate::host_preparation::role_dispatch::version(role)
+    }));
+    source.evidence=Some(json!({"runId":run,"reason":args["reason"],"sourceMessageId":load(&tx,&goal)?["rootMessageId"],
+        "requestedRole":requested_role}).to_string());
     if !dependencies.is_empty() {
         proposal
             .draft

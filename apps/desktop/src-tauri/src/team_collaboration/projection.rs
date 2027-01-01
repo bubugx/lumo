@@ -577,6 +577,51 @@ pub(super) fn root_id<'a>(snapshot: &'a Value, current: &'a Value) -> Option<&'a
     }
     root["id"].as_str()
 }
+
+pub(super) fn context_excerpt(value: &Value, limit: usize) -> Value {
+    let Some(text) = value.as_str() else {
+        return Value::Null;
+    };
+    match text.char_indices().nth(limit) {
+        Some((end, _)) => json!(format!("{}…", &text[..end])),
+        None => json!(text),
+    }
+}
+
+fn recent_comments(task: &Value) -> Option<Value> {
+    const COMMENT_LIMIT: usize = 12;
+    const CONTEXT_BYTES: usize = 12_000;
+
+    let comments = task["comments"]
+        .as_array()
+        .filter(|items| !items.is_empty())?;
+    let mut summary = json!({"omittedComments":comments.len(),"recentComments":[]});
+    let mut bytes = summary.to_string().len();
+    let mut recent = Vec::new();
+    for comment in comments.iter().rev().take(COMMENT_LIMIT) {
+        let files: Vec<_> = comment["attachments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|file| file["name"].as_str())
+            .collect();
+        let entry = json!({
+            "id":comment["id"],"author":comment["author"],"at":comment["at"],
+            "replyTo":comment["replyTo"],"threadId":comment["threadId"],
+            "text":context_excerpt(&comment["text"], 1600),"attachments":files
+        });
+        bytes += entry.to_string().len() + 1;
+        if bytes > CONTEXT_BYTES {
+            break;
+        }
+        recent.push(entry);
+    }
+    recent.reverse();
+    summary["omittedComments"] = json!(comments.len() - recent.len());
+    summary["recentComments"] = json!(recent);
+    Some(summary)
+}
+
 pub(super) fn context(snapshot: &Value, id: &str) -> Option<Value> {
     let current = task(snapshot, id)?;
     let tasks = snapshot["tasks"].as_array()?;
@@ -626,5 +671,50 @@ pub(super) fn context(snapshot: &Value, id: &str) -> Option<Value> {
         bytes += len;
         projected.push(record);
     }
-    Some(json!({"taskId":id,"rootId":root_id,"tasks":projected}))
+    let mut context = json!({"taskId":id,"rootId":root_id,"tasks":projected});
+    if let Some(comments) = recent_comments(current) {
+        context["currentTaskComments"] = comments;
+    }
+    Some(context)
+}
+
+#[test]
+fn context_includes_only_the_requested_tasks_comments() {
+    let snapshot = json!({"tasks":[
+        {"id":"parent","teamId":"team","comments":[{"text":"Parent-only comment"}]},
+        {"id":"task","teamId":"team","parentId":"parent","comments":[
+            {"id":"comment","author":"member","at":1,"text":"Use the latest layout"},
+            {"id":"reply","author":"reviewer","at":2,"replyTo":"comment","threadId":"comment",
+                "text":"","attachments":[{"name":"layout.png","size":50,"mime":"image/png"}]}
+        ]},
+        {"id":"legacy","teamId":"team","parentId":"parent"}
+    ]});
+    let current = context(&snapshot, "task").unwrap();
+    let comments = &current["currentTaskComments"];
+    assert_eq!(comments["omittedComments"], 0);
+    assert_eq!(comments["recentComments"], json!([
+        {"id":"comment","author":"member","at":1,"replyTo":null,"threadId":null,
+            "text":"Use the latest layout","attachments":[]},
+        {"id":"reply","author":"reviewer","at":2,"replyTo":"comment","threadId":"comment",
+            "text":"","attachments":["layout.png"]}
+    ]));
+    assert!(!current.to_string().contains("Parent-only comment"));
+    assert!(context(&snapshot, "legacy")
+        .unwrap()
+        .get("currentTaskComments")
+        .is_none());
+}
+
+#[test]
+fn recent_comments_keep_the_latest_entries_within_the_context_budget() {
+    let comments: Vec<_> = (0..20)
+        .map(|i| json!({"id":i,"text":"🙂\n".repeat(1800)}))
+        .collect();
+    let summary = recent_comments(&json!({"comments":comments})).unwrap();
+    let recent = summary["recentComments"].as_array().unwrap();
+    assert_eq!(summary["omittedComments"], 18);
+    assert_eq!(recent[0]["id"], 18);
+    assert_eq!(recent[1]["id"], 19);
+    assert_eq!(recent[1]["text"], format!("{}…", "🙂\n".repeat(800)));
+    assert!(summary.to_string().len() <= 12_000);
 }

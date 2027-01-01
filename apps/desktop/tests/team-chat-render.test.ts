@@ -3,9 +3,11 @@ import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { CollaborationTask, CollaborationTeam } from "@lumo/protocol/team-collaboration";
-import type { TeamChatDraft, TeamChatState } from "@lumo/protocol/team-chat";
+import type { TeamChatDraft, TeamChatMessage, TeamChatState } from "@lumo/protocol/team-chat";
 import { TeamChat, TeamChatNavigation } from "../src/components/TeamChat";
 import { TeamChatFile } from "../src/components/TeamChatFile";
+import { OpenTeamFilePreview, TeamFilePreview } from "../src/components/TeamFilePreview";
+import type { TeamFileSource } from "../src/lib/tool-dock";
 import { TeamTaskDetail } from "../src/components/TeamCollaboration";
 import { sendTeamChat, TeamComputer } from "../src/lib/computer-teams";
 import { useTeamCollaboration } from "../src/lib/team-collaboration";
@@ -16,18 +18,24 @@ vi.mock("../src/lib/devices", () => ({ devices: {} }));
 vi.mock("../src/lib/computer-workspace", () => ({
   computerRequest,
   setComputerScope: vi.fn(),
-  useComputerWorkspace: { subscribe: vi.fn() },
+  useComputerWorkspace: Object.assign((select: (state: object) => unknown) => select({}), {
+    subscribe: vi.fn(),
+  }),
 }));
 vi.mock("../src/lib/i18n", () => ({
   useLocale: () => "en",
-  t: (_zh: string, en: string) => en,
+  t: (_zh: string, en: string, ...args: unknown[]) =>
+    en.replace(/\{(\d+)\}/g, (match, index) => String(args[index] ?? match)),
 }));
 vi.mock("../src/lib/bridge", () => ({
   call,
   errorText: (error: Error) => error.message,
   uid: () => "local-message",
 }));
-vi.mock("../src/components/Select", () => ({ Select: () => null }));
+vi.mock("../src/components/Select", () => ({ Select: () => null, Menu: () => null }));
+vi.mock("../src/components/WorkspaceCode", () => ({
+  WorkspaceCode: ({ value }: { value: string }) => createElement("pre", null, value),
+}));
 vi.mock("../src/components/RichEditor", () => ({
   RichEditor: ({
     label,
@@ -144,6 +152,130 @@ test("team chat shows the first-message action only after an empty snapshot load
   );
 });
 
+test("jumping to an older discussion can page through the intervening chat messages", async () => {
+  const message = (seq: number): TeamChatMessage => ({
+    id: `message-${seq}`,
+    seq,
+    text: `Message ${seq}`,
+    author: "author",
+    at: seq,
+    replyTo: null,
+    mentions: [],
+  });
+  const oldScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value: vi.fn(),
+  });
+  vi.useFakeTimers();
+  try {
+    let lookups = 0;
+    call.mockImplementation(async (command, { after, around } = {}) => {
+      if (command === "team_chat_state")
+        return { unread: {}, pending: [], messages: [message(4), message(5)], hasOlder: true };
+      if (command === "team_chat_history") {
+        if (around && ++lookups === 1) return { messages: [], hasOlder: false, hasNewer: false };
+        return after === 2
+          ? { messages: [message(3), message(4)], hasOlder: true, hasNewer: true }
+          : { messages: [message(1), message(2)], hasOlder: false, hasNewer: true };
+      }
+    });
+    await act(async () =>
+      root.render(
+        createElement(TeamChat, {
+          team,
+          self: "me",
+          onDraft: vi.fn(),
+          initialMessageId: "message-1",
+        }),
+      ),
+    );
+    const sequences = () =>
+      [...node.querySelectorAll(".team-chat-message")].map((item) => item.id.split("-").at(-1));
+    expect(sequences()).toEqual(["4", "5"]);
+    await act(async () => vi.advanceTimersByTimeAsync(1100));
+    expect(sequences()).toEqual(["1", "2"]);
+    await click("Load later messages");
+    expect(call).toHaveBeenCalledWith("team_chat_history", { teamId: team.id, after: 2 });
+    expect(sequences()).toEqual(["1", "2", "3", "4"]);
+    await click("Jump to latest");
+    expect(sequences()).toEqual(["4", "5"]);
+  } finally {
+    vi.useRealTimers();
+    if (oldScroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", oldScroll);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+});
+
+test("the butler's task references render as ordered cards with current status and assignee", async () => {
+  const running = {
+    ...chatTask,
+    id: "running",
+    title: "Check the narrow window",
+    stage: "running",
+  } as const;
+  call.mockImplementation(async (command) =>
+    command === "team_chat_state"
+      ? {
+          messages: [
+            {
+              id: "summary",
+              seq: 1,
+              agent: "lumo",
+              author: "author",
+              at: 1,
+              replyTo: null,
+              text: "Created two team tasks",
+              mentions: [],
+              taskRefs: [running.id, "missing", chatTask.id, running.id],
+            },
+            {
+              id: "inline",
+              seq: 2,
+              author: "author",
+              at: 2,
+              replyTo: null,
+              text: 'Please check [@ id="task:task-1" label="Review build"]',
+              mentions: [],
+              taskRefs: [chatTask.id],
+            },
+          ],
+          pending: [],
+          unread: {},
+        }
+      : null,
+  );
+  const render = (stage: CollaborationTask["stage"]) =>
+    act(async () =>
+      root.render(
+        createElement(TeamChat, {
+          team,
+          self: "me",
+          tasks: [chatTask, { ...running, stage }],
+          onDraft: vi.fn(),
+        }),
+      ),
+    );
+  await render("running");
+  const cards = Array.from(
+    node.querySelectorAll<HTMLButtonElement>("#team-chat-message-summary .team-chat-task-card"),
+  );
+  expect(cards.map((card) => card.querySelector("strong")?.textContent)).toEqual([
+    running.title,
+    chatTask.title,
+  ]);
+  expect(cards[0].querySelector(".team-chat-task-stage")?.textContent).toBe("In progress");
+  expect(cards[0].querySelector(".team-chat-task-assignee > span:last-child")?.textContent).toBe(
+    "Mia",
+  );
+  expect(node.querySelector("#team-chat-message-inline .team-chat-inline-ref")?.textContent).toBe(
+    chatTask.title,
+  );
+  expect(node.querySelector("#team-chat-message-inline .team-chat-task-card")).toBeNull();
+  await render("done");
+  expect(cards[0].querySelector(".team-chat-task-stage")?.textContent).toBe("Done");
+});
+
 test("reopening a task discussion targets its original group message on the same computer", async () => {
   const task: CollaborationTask = {
     ...chatTask,
@@ -178,6 +310,10 @@ test("reopening a task discussion targets its original group message on the same
       ),
     ),
   );
+  await click("Comments & discussion");
+  expect(node.querySelector('[role="tabpanel"]:not([hidden])')?.textContent).toContain(
+    "Test coverage",
+  );
   await click("Open team chat");
   expect(useTeamCollaboration.getState().chatRequest).toEqual({
     deviceId: "remote",
@@ -186,9 +322,7 @@ test("reopening a task discussion targets its original group message on the same
   });
 });
 
-test("a failed attachment preview can retry and displays text as plain content", async () => {
-  const text = "<strong>Release notes</strong>";
-  vi.stubGlobal("URL", { createObjectURL: () => "blob:preview", revokeObjectURL: vi.fn() });
+test("an unassigned team member can publish a task topic and open its group message", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -196,23 +330,247 @@ test("a failed attachment preview can retry and displays text as plain content",
       disconnect() {}
     },
   );
-  call.mockRejectedValueOnce(Error("File unavailable")).mockResolvedValueOnce(btoa(text));
+  const task = { ...chatTask, assignee: "author", summaryOnly: true };
+  const snapshot = {
+    enabled: true,
+    connected: true,
+    memberId: "me",
+    teams: [team],
+    tasks: [task],
+    bindings: [],
+  };
+  computerRequest.mockImplementation(async (_device, _method, { operation }) => ({
+    value:
+      operation === "team_collaboration_command"
+        ? { result: { teamId: team.id, taskId: task.id, messageId: "new-topic" }, state: snapshot }
+        : { snapshot, version: "1" },
+  }));
   await act(async () =>
     root.render(
-      createElement(TeamChatFile, {
-        teamId: team.id,
-        messageId: "message",
-        file: 0,
-        info: { name: "release.md", mime: "application/octet-stream", size: text.length },
-      }),
+      createElement(
+        TeamComputer.Provider,
+        { value: "remote" },
+        createElement(TeamTaskDetail, { task, snapshot, onTask: vi.fn() }),
+      ),
     ),
   );
-  await act(async () => node.querySelector<HTMLButtonElement>(".team-chat-file-trigger")?.click());
-  const dialog = document.querySelector('[role="dialog"]')!;
-  expect(dialog.querySelector("[role=alert]")?.textContent).toContain("File unavailable");
-  await act(async () => dialog.querySelector<HTMLButtonElement>("[role=alert] button")?.click());
-  expect(dialog.querySelector("pre")?.textContent).toBe(text);
-  expect(dialog.querySelector("pre strong")).toBeNull();
+  await click("Comments & discussion");
+  await click("Start discussion");
+  const dialog = document.querySelector('[role="dialog"]');
+  expect(dialog).not.toBeNull();
+  expect(dialog?.querySelector('[type="checkbox"]')).toBeNull();
+  await act(async () => dialog?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click());
+  expect(computerRequest).toHaveBeenCalledWith("remote", "native_team_workspace", {
+    operation: "team_collaboration_command",
+    args: {
+      request: expect.objectContaining({
+        action: "discuss-in-chat",
+        taskId: task.id,
+        title: task.title,
+        text: "",
+        blocking: false,
+      }),
+    },
+  });
+  expect(useTeamCollaboration.getState().chatRequest).toEqual({
+    deviceId: "remote",
+    teamId: team.id,
+    messageId: "new-topic",
+  });
+});
+
+test("related task replies keep the parent draft and use the selected child on its own computer", async () => {
+  const child = {
+    ...chatTask,
+    id: "child",
+    parentId: chatTask.id,
+    title: "Check tablet",
+    comments: [{ id: "question", author: "author", text: "Ready?", at: 2 }],
+  };
+  const snapshot = {
+    enabled: true,
+    connected: true,
+    memberId: "me",
+    teams: [team],
+    tasks: [
+      chatTask,
+      child,
+      {
+        ...child,
+        id: "summary",
+        title: "Unassigned to me",
+        assignee: "author",
+        summaryOnly: true,
+        comments: [{ id: "public-comment", author: "author", text: "Team feedback", at: 3 }],
+      },
+    ],
+    bindings: [],
+  };
+  computerRequest.mockResolvedValue({ value: { version: "1" } });
+  await act(async () =>
+    root.render(
+      createElement(
+        TeamComputer.Provider,
+        { value: "review-computer" },
+        createElement(TeamTaskDetail, { task: chatTask, snapshot, onTask: vi.fn() }),
+      ),
+    ),
+  );
+  const comment = () => node.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]');
+  const type = (field: HTMLTextAreaElement, text: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        field,
+        text,
+      );
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  await click("Comments & discussion");
+  await type(comment()!, "Parent draft");
+  await click(child.title);
+  expect(comment()?.value).toBe("");
+  await click("Reply");
+  await type(node.querySelector<HTMLTextAreaElement>(".team-task-inline-reply textarea")!, "Ready");
+  await click("Post reply");
+  expect(computerRequest).toHaveBeenCalledWith("review-computer", "native_team_workspace", {
+    operation: "team_collaboration_command",
+    args: {
+      request: expect.objectContaining({
+        action: "reply-comment",
+        taskId: child.id,
+        replyTo: "question",
+        text: "Ready",
+      }),
+    },
+  });
+  await click("Unassigned to me");
+  expect(comment()?.value).toBe("");
+  expect(node.textContent).toContain("Team feedback");
+  expect(node.textContent).not.toContain("Ready?");
+  await click(chatTask.title);
+  expect(comment()?.value).toBe("Parent draft");
+});
+
+test("the file viewer retries a remote group attachment through the originating computer", async () => {
+  const text = "<strong>Release notes</strong>";
+  computerRequest
+    .mockRejectedValueOnce(Error("File unavailable"))
+    .mockResolvedValueOnce({ value: btoa(text) });
+  await import("../src/components/SourceWorkbench");
+  function Group() {
+    const [file, setFile] = useState<TeamFileSource>();
+    return createElement(
+      OpenTeamFilePreview.Provider,
+      { value: setFile },
+      createElement(
+        "main",
+        null,
+        createElement(
+          TeamComputer.Provider,
+          { value: "remote-computer" },
+          createElement(TeamChatFile, {
+            teamId: team.id,
+            messageId: "message",
+            file: 0,
+            info: { name: "release.md", mime: "application/octet-stream", size: text.length },
+          }),
+        ),
+      ),
+      file &&
+        createElement(TeamFilePreview, { file, visible: true, close: () => setFile(undefined) }),
+    );
+  }
+  await act(async () => root.render(createElement(Group)));
+  await click("Preview release.md");
+  const preview = node.querySelector('section[aria-label="File preview"]')!;
+  expect(node.querySelector("main")?.contains(preview)).toBe(false);
+  expect(preview.textContent).toContain("Could not read source");
+  await click("Retry");
+  expect(computerRequest).toHaveBeenCalledTimes(2);
+  expect(computerRequest).toHaveBeenLastCalledWith("remote-computer", "native_team_workspace", {
+    operation: "team_chat_file",
+    args: { teamId: team.id, messageId: "message", file: 0 },
+  });
+  expect(call).not.toHaveBeenCalled();
+  expect(preview.querySelector("pre")?.textContent).toBe(text);
+  expect(preview.querySelector("pre strong")).toBeNull();
+  await act(async () =>
+    preview.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  );
+  expect(preview.isConnected).toBe(false);
+});
+
+test("replying from the discussion card uses the group composer and respects topic status", async () => {
+  const topic = {
+    id: "topic",
+    seq: 1,
+    author: "author",
+    text: "Test coverage",
+    at: 1,
+    replyTo: null,
+    mentions: [],
+    discussion: {
+      taskId: chatTask.id,
+      taskTitle: chatTask.title,
+      title: "Test coverage",
+      text: "",
+    },
+  };
+  call.mockImplementation(async (command) =>
+    command === "team_chat_state" ? { messages: [topic], pending: [], unread: {} } : null,
+  );
+  const openDetails = vi.fn();
+  function Chat({ paused }: { paused: boolean }) {
+    const [draft, setDraft] = useState<Omit<TeamChatDraft, "commandId">>();
+    return createElement(TeamChat, {
+      self: "me",
+      team,
+      draft,
+      onDraft: setDraft,
+      openDetails,
+      tasks: [
+        {
+          ...chatTask,
+          threads: [
+            {
+              id: "thread",
+              chatMessageId: topic.id,
+              title: topic.discussion.title,
+              status: paused ? "paused" : "active",
+              anchor: "",
+              resolved: false,
+              blocking: false,
+              messages: [],
+            },
+          ],
+        },
+      ],
+    });
+  }
+  const render = (paused: boolean) => act(async () => root.render(createElement(Chat, { paused })));
+  await render(false);
+  await click("Reply to discussion");
+  expect(openDetails).not.toHaveBeenCalled();
+  expect(node.querySelector(".team-chat-compose-quote")?.textContent).toContain("Test coverage");
+  await act(async () => {
+    const editor = node.querySelector('textarea[aria-label="Team message"]')!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+      editor,
+      "Covered on two platforms.",
+    );
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const send = node.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!;
+  await render(true);
+  expect(send.disabled).toBe(true);
+  expect(node.textContent).toContain("This discussion is not accepting replies");
+  await render(false);
+  await click("Send message");
+  expect(call).toHaveBeenCalledWith("team_chat_send", {
+    teamId: team.id,
+    draft: expect.objectContaining({ replyTo: "topic", text: "Covered on two platforms." }),
+  });
+  expect(node.querySelector(".team-chat-compose-quote")).toBeNull();
 });
 
 test("team messages use the team profile image or initial and omit the current year", async () => {

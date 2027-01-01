@@ -1,7 +1,17 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, Checkbox, MessageFeedback } from "@lumo/ui";
-import { ChevronRight, ListChecks, ShieldAlert } from "lucide-react";
 import {
+  Activity,
+  ChevronRight,
+  ListChecks,
+  MessageCirclePlus,
+  MessageSquare,
+  MoreHorizontal,
+  ShieldAlert,
+} from "lucide-react";
+import {
+  collaborationRoot,
+  teamDiscussionStatus,
   type CollaborationStage,
   type CollaborationState,
   type CollaborationThread,
@@ -13,9 +23,11 @@ import { taskInboxStage, type TaskInboxItem } from "@lumo/protocol/task-inbox";
 import { useTeamComputer } from "../lib/computer-teams";
 import { t } from "../lib/i18n";
 import {
+  canChangeTeamTaskGroup,
   collaborationStageName,
   teamTaskGroup,
   teamTaskGroupFields,
+  teamTaskGroupLabel,
   teamTaskGroups,
   teamsWithAccess,
   useTeamCollaboration,
@@ -27,8 +39,10 @@ import { Modal } from "./Modal";
 import { Menu } from "./Select";
 import { TeamTaskContext } from "./TeamTaskContext";
 import { TeamTaskComments } from "./TeamTaskComments";
+import { DiscussionBadge } from "./TeamChatDiscussions";
 import { TeamDeliveryCard, TeamTaskDeliveryDialog } from "./TeamDelivery";
-import { TeamTaskFlow, TeamTaskStatus } from "./TeamTaskFlow";
+import { TeamTaskStatus, TeamTaskTree, teamTaskForest } from "./TeamTaskFlow";
+import { TeamMemberAvatar } from "./TeamMemberProfile";
 import {
   teamAssignmentMenu,
   TeamTaskAssignmentDialog,
@@ -39,7 +53,7 @@ import "./TeamCollaboration.less";
 
 type OnTask = (id: string) => void;
 const groupOptions = (values: string[]) => [
-  { value: "", label: t("未分组", "Ungrouped") },
+  { value: "", label: teamTaskGroupLabel("") },
   ...values.map((value) => ({ value, label: value })),
 ];
 const named = (team: CollaborationTeam, id: string) =>
@@ -225,27 +239,45 @@ const stages: CollaborationStage[] = ["offered", "clarify", "ready", "running", 
 const discussionTitleLimit = 200;
 
 type DetailsAction = "decline" | "deliver" | "review" | "discuss" | "progress" | "classify-task";
+type DetailTab = "details" | "comments" | "activity";
 
 export function TeamTaskDetail({
   task,
   snapshot,
   onTask,
   local,
-  focusFlow,
+  focusDetails,
   execution,
 }: {
   task: CollaborationTask;
   snapshot: CollaborationState;
-  onTask: (id: string, focusFlow?: boolean) => void;
+  onTask: (id: string) => void;
   local?: TaskInboxItem;
-  focusFlow?: boolean;
+  focusDetails?: boolean;
   execution?: { open: () => void; ready: boolean };
 }) {
   const [form, setForm] = useState<DetailsAction>();
   const [assignment, setAssignment] = useState<{ taskId: string; action: AssignmentAction }>();
   const [split, setSplit] = useState(false);
+  const [tab, setTab] = useState<DetailTab>("details");
+  const [commentId, setCommentId] = useState(task.id);
+  const [collapsedCommentNodes, setCollapsedCommentNodes] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [discussionId, setDiscussionId] = useState("");
+  const tabsId = useId();
+  const detailsTab = useRef<HTMLButtonElement>(null);
+  const body = useRef<HTMLDivElement>(null);
   const { busy, error, submit } = useTeamAction();
   const deviceId = useTeamComputer();
+  const commentTree = useMemo(() => {
+    const root = collaborationRoot(snapshot.tasks, task);
+    return teamTaskForest(snapshot.tasks, { root, collapsed: collapsedCommentNodes });
+  }, [task, snapshot.tasks, collapsedCommentNodes]);
+  useEffect(() => {
+    if (focusDetails && document.activeElement === document.body)
+      detailsTab.current?.focus({ preventScroll: true });
+  }, [focusDetails]);
   const team = snapshot.teams.find((team) => team.id === task.teamId);
   if (!team) return null;
   const currentTeam = team;
@@ -253,7 +285,12 @@ export function TeamTaskDetail({
   const assignee = task.assignee === snapshot.memberId;
   const assigner = task.assigner === snapshot.memberId;
   const reviewer = task.reviewer === snapshot.memberId;
-  const participants = assignee || assigner || reviewer;
+  const commentTask = commentTree.tasksById.get(commentId) ?? task;
+  const discussionTask = commentTree.tasksById.get(discussionId);
+  const canManageDiscussion = (entry: CollaborationTask) =>
+    entry.stage !== "done" &&
+    [entry.assignee, entry.assigner, entry.reviewer].includes(snapshot.memberId);
+  const canDiscuss = (entry: CollaborationTask) => entry.stage !== "done";
   const working = ["clarify", "ready", "running"].includes(task.stage);
   const delivery = task.deliveries.at(-1);
   const rev = { taskId: task.id, revision: task.revision };
@@ -274,12 +311,13 @@ export function TeamTaskDetail({
         input = { action: "decline", ...rev, note: value("note") };
         break;
       case "discuss":
+        if (!discussionTask) return;
         input = {
           action: "discuss-in-chat",
-          taskId: task.id,
+          taskId: discussionTask.id,
           title: value("title"),
           text: value("text"),
-          blocking: value("blocking") === "on",
+          blocking: canManageDiscussion(discussionTask) && value("blocking") === "on",
         };
         break;
       case "progress": {
@@ -312,9 +350,14 @@ export function TeamTaskDetail({
     useTeamCollaboration.setState({ chatRequest: { teamId: task.teamId, deviceId, messageId } });
   }
 
-  const chatDiscussions = task.threads.filter((thread) => thread.chatMessageId);
+  const chatDiscussions = commentTask.threads.filter((thread) => thread.chatMessageId);
 
   function renderThread(thread: CollaborationThread) {
+    const author = thread.messages[0]?.author === snapshot.memberId;
+    const role = currentTeam.members.find(({ id }) => id === snapshot.memberId)?.role;
+    const canResolve = thread.chatMessageId
+      ? author || role === "owner" || role === "admin"
+      : canManageDiscussion(commentTask) || (!thread.blocking && author);
     return (
       <details
         className="team-task-thread"
@@ -327,25 +370,38 @@ export function TeamTaskDetail({
             <strong>{thread.title}</strong>
             <small>{thread.anchor}</small>
           </span>
-          <TeamTaskStatus
-            stage={thread.resolved ? "done" : thread.blocking ? "clarify" : "ready"}
-            label={
-              thread.resolved
-                ? t("已解决", "Resolved")
-                : thread.blocking
-                  ? t("阻塞交付", "Blocking delivery")
-                  : t("讨论中", "Open")
-            }
-          />
+          {thread.chatMessageId ? (
+            <DiscussionBadge status={teamDiscussionStatus(thread)} />
+          ) : (
+            <TeamTaskStatus
+              stage={thread.resolved ? "done" : thread.blocking ? "clarify" : "ready"}
+              label={
+                thread.resolved
+                  ? t("已解决", "Resolved")
+                  : thread.blocking
+                    ? t("阻塞交付", "Blocking delivery")
+                    : t("讨论中", "Open")
+              }
+            />
+          )}
+          {thread.chatMessageId && thread.blocking && !thread.resolved && (
+            <span className="badge">{t("阻塞交付", "Blocking delivery")}</span>
+          )}
         </summary>
         {thread.messages
           .filter((entry) => entry.text)
           .map((entry) => (
-            <div key={entry.id}>
-              <small>
-                {named(currentTeam, entry.author)} · {new Date(entry.at).toLocaleString()}
-              </small>
-              <p>{entry.text}</p>
+            <div className="team-task-thread-message" key={entry.id}>
+              <TeamMemberAvatar
+                name={named(currentTeam, entry.author)}
+                avatar={currentTeam.members.find(({ id }) => id === entry.author)?.avatar}
+              />
+              <div>
+                <small>
+                  {named(currentTeam, entry.author)} · {new Date(entry.at).toLocaleString()}
+                </small>
+                <p>{entry.text}</p>
+              </div>
             </div>
           ))}
         {thread.conclusion && (
@@ -359,47 +415,51 @@ export function TeamTaskDetail({
             {t("打开团队群聊", "Open team chat")}
           </Button>
         )}
-        {!thread.resolved &&
-          task.stage !== "done" &&
-          (!thread.chatMessageId ||
-            participants ||
-            thread.messages[0]?.author === snapshot.memberId) && (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                const current = event.currentTarget;
-                const button = (event.nativeEvent as SubmitEvent)
-                  .submitter as HTMLButtonElement | null;
-                const action =
-                  thread.chatMessageId || button?.value === "resolve" ? "resolve" : "reply";
-                void submit(
-                  { action, ...rev, threadId: thread.id, text: read(current)("text") },
-                  () => current.reset(),
-                );
-              }}
-            >
-              <Field
-                name="text"
-                label={
-                  thread.chatMessageId
-                    ? t("讨论结论", "Resolution")
-                    : t("回复或记录结论", "Reply or record resolution")
-                }
-                multiline
-                max={8000}
-              />
-              {!thread.chatMessageId && (
-                <Button type="submit" className="secondary" value="reply" disabled={busy}>
-                  {t("回复", "Reply")}
-                </Button>
-              )}
-              {(participants || thread.messages[0]?.author === snapshot.memberId) && (
-                <Button type="submit" className="plain" value="resolve" disabled={busy}>
-                  {t("确认结论", "Resolve")}
-                </Button>
-              )}
-            </form>
-          )}
+        {!thread.resolved && (thread.chatMessageId ? canResolve : canDiscuss(commentTask)) && (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              const current = event.currentTarget;
+              const button = (event.nativeEvent as SubmitEvent)
+                .submitter as HTMLButtonElement | null;
+              const action =
+                thread.chatMessageId || button?.value === "resolve" ? "resolve" : "reply";
+              void submit(
+                {
+                  action,
+                  taskId: commentTask.id,
+                  revision: commentTask.revision,
+                  threadId: thread.id,
+                  text: read(current)("text"),
+                },
+                () => current.reset(),
+              );
+            }}
+          >
+            <Field
+              name="text"
+              label={
+                thread.chatMessageId
+                  ? t("讨论结论", "Resolution")
+                  : canResolve
+                    ? t("回复或记录结论", "Reply or record resolution")
+                    : t("讨论回复", "Discussion reply")
+              }
+              multiline
+              max={8000}
+            />
+            {!thread.chatMessageId && (
+              <Button type="submit" className="secondary" value="reply" disabled={busy}>
+                {t("回复", "Reply")}
+              </Button>
+            )}
+            {canResolve && (
+              <Button type="submit" className="plain" value="resolve" disabled={busy}>
+                {t("确认结论", "Resolve")}
+              </Button>
+            )}
+          </form>
+        )}
       </details>
     );
   }
@@ -414,7 +474,7 @@ export function TeamTaskDetail({
   };
   const configureExecution = working && assignee && execution?.ready;
   const showExecution = working && assignee && localStage === "running" && execution;
-  const canDeliver = assignee && working;
+  const canDeliver = !task.summaryOnly && assignee && working;
   const deliveryDisabled = busy || blocks || localStage === "running";
   const menuItems: Parameters<typeof Menu>[0]["items"] = teamAssignmentMenu(
     task,
@@ -434,125 +494,235 @@ export function TeamTaskDetail({
       label: t("拆分子任务", "Split subtask"),
       onSelect: () => setSplit(true),
     });
-  if (task.stage !== "done")
-    menuItems.push({ label: actionLabel.discuss, onSelect: () => setForm("discuss") });
-  if ((assignee || assigner) && task.stage !== "done")
+  if (canChangeTeamTaskGroup(task, snapshot.memberId))
     menuItems.push({
       label: actionLabel["classify-task"],
       onSelect: () => setForm("classify-task"),
     });
-  const flow = (
-    <TeamTaskFlow
-      task={task}
-      tasks={snapshot.tasks}
-      memberName={(id) => named(team, id)}
-      onSelect={(id) => onTask(id, true)}
-      focusSelected={focusFlow}
-      renderActions={(entry) => (
-        <TeamTaskAssignmentMenu
-          task={entry}
-          snapshot={snapshot}
-          open={(action) => setAssignment({ taskId: entry.id, action })}
-        />
-      )}
-    />
-  );
+  const tabs = [
+    { id: "details", label: t("任务详情", "Task details"), icon: ListChecks },
+    { id: "comments", label: t("评论交流", "Comments & discussion"), icon: MessageSquare },
+    { id: "activity", label: t("任务动态", "Activity"), icon: Activity },
+  ] as const;
+  const canAccept = !task.summaryOnly && assignee && task.stage === "offered";
+  const canReview = !task.summaryOnly && reviewer && task.stage === "review";
+
+  function selectTab(next: DetailTab) {
+    if (tab === next) return;
+    setTab(next);
+    if (body.current) body.current.scrollTop = 0;
+  }
+
   return (
     <div className="team-task-detail">
-      <dl className="team-task-people">
-        <div>
-          <dt>{t("分派人", "Assigned by")}</dt>
-          <dd>{named(team, task.assigner)}</dd>
-        </div>
-        <div>
-          <dt>{t("执行人", "Assignee")}</dt>
-          <dd>{named(team, task.assignee)}</dd>
-        </div>
-        <div>
-          <dt>{t("验收人", "Reviewer")}</dt>
-          <dd>{named(team, task.reviewer)}</dd>
-        </div>
-      </dl>
-      {task.summaryOnly ? (
-        <>
-          <p className="team-collaboration-muted">
-            {t(
-              "当前仅可查看任务摘要。任务详情仅向指定参与人开放。",
-              "This task’s details are available to its named participants.",
-            )}
-          </p>
-          {flow}
-        </>
-      ) : (
-        <>
-          <section className="team-task-section team-task-requirements">
-            <h3>
-              <ListChecks size={15} aria-hidden="true" /> {t("任务要求", "Requirements")}
-            </h3>
-            <p>{task.instruction}</p>
-          </section>
-          {task.progress && (
+      <div
+        className="team-task-detail-tabs"
+        role="tablist"
+        aria-label={t("团队任务内容", "Team task content")}
+      >
+        {tabs.map(({ id, label, icon: Icon }, index) => (
+          <Button
+            key={id}
+            ref={id === "details" ? detailsTab : undefined}
+            id={`${tabsId}-${id}`}
+            type="button"
+            className="plain"
+            role="tab"
+            aria-selected={tab === id}
+            aria-controls={`${tabsId}-${id}-panel`}
+            tabIndex={tab === id ? 0 : -1}
+            onClick={() => selectTab(id)}
+            onKeyDown={(event) => {
+              const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+              if (!keys.includes(event.key)) return;
+              event.preventDefault();
+              const next =
+                tabs[
+                  event.key === "Home"
+                    ? 0
+                    : event.key === "End"
+                      ? tabs.length - 1
+                      : (index + (event.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length
+                ].id;
+              selectTab(next);
+              document.getElementById(`${tabsId}-${next}`)?.focus();
+            }}
+          >
+            <Icon size={15} aria-hidden="true" /> {label}
+          </Button>
+        ))}
+      </div>
+      <MessageFeedback>{error}</MessageFeedback>
+      <div className="team-task-detail-scroll" ref={body}>
+        <div
+          className="team-task-detail-panel"
+          id={`${tabsId}-details-panel`}
+          role="tabpanel"
+          aria-labelledby={`${tabsId}-details`}
+          hidden={tab !== "details"}
+          tabIndex={0}
+        >
+          <dl className="team-task-people">
+            <div>
+              <dt>{t("分派人", "Assigned by")}</dt>
+              <dd>{named(team, task.assigner)}</dd>
+            </div>
+            <div>
+              <dt>{t("执行人", "Assignee")}</dt>
+              <dd>{named(team, task.assignee)}</dd>
+            </div>
+            <div>
+              <dt>{t("验收人", "Reviewer")}</dt>
+              <dd>{named(team, task.reviewer)}</dd>
+            </div>
+          </dl>
+          {task.summaryOnly ? (
             <section className="team-task-section">
-              <h3>{t("最新进展", "Latest progress")}</h3>
-              <p>{task.progress}</p>
+              <div className="team-task-current-status">
+                <h3>{t("当前状态", "Current status")}</h3>
+                <TeamTaskStatus stage={task.stage} assignee={task.assignee} />
+              </div>
+              {task.progress && <p>{task.progress}</p>}
+              <p className="team-collaboration-muted">
+                {t(
+                  "团队成员可查看任务动态并参与评论和讨论。任务说明与设备上下文按参与权限开放。",
+                  "Team members can follow activity, comment and discuss this task. Task instructions and device context require participant access.",
+                )}
+              </p>
+            </section>
+          ) : (
+            <>
+              <section className="team-task-section">
+                <h3>{t("任务说明", "Task description")}</h3>
+                <p>{task.instruction}</p>
+              </section>
+              <TeamTaskContext
+                task={task}
+                team={team}
+                memberId={snapshot.memberId}
+                canShare={!!local && assignee}
+              />
+            </>
+          )}
+        </div>
+        <div
+          className="team-task-detail-panel team-task-comments-panel"
+          id={`${tabsId}-comments-panel`}
+          role="tabpanel"
+          aria-labelledby={`${tabsId}-comments`}
+          hidden={tab !== "comments"}
+          tabIndex={0}
+        >
+          <div className="team-task-comment-workspace">
+            <section className="team-task-comment-tree" aria-labelledby={`${tabsId}-comment-tree`}>
+              <h3 id={`${tabsId}-comment-tree`}>{t("任务关系", "Related tasks")}</h3>
+              <TeamTaskTree
+                nodes={commentTree.nodes}
+                depth={commentTree.depth}
+                selectedId={commentTask.id}
+                memberName={(id) => named(team, id)}
+                onSelect={setCommentId}
+                collapsed={collapsedCommentNodes}
+                onToggle={(id) =>
+                  setCollapsedCommentNodes((previous) => {
+                    const next = new Set(previous);
+                    if (!next.delete(id)) next.add(id);
+                    return next;
+                  })
+                }
+                compact
+                label={t("选择评论任务", "Choose a task to comment on")}
+              />
+            </section>
+            <div className="team-task-comment-content">
+              <header className="team-task-comment-controls">
+                <h3 title={commentTask.title}>{commentTask.title}</h3>
+                <div className="team-task-comment-actions">
+                  {commentTask.id !== task.id && (
+                    <TeamTaskAssignmentMenu
+                      task={commentTask}
+                      snapshot={snapshot}
+                      open={(action) => setAssignment({ taskId: commentTask.id, action })}
+                      inDetail
+                    />
+                  )}
+                  <Button
+                    className="primary team-task-start-discussion"
+                    disabled={busy}
+                    onClick={() => {
+                      setDiscussionId(commentTask.id);
+                      setForm("discuss");
+                    }}
+                  >
+                    <MessageCirclePlus size={16} aria-hidden="true" /> {actionLabel.discuss}
+                  </Button>
+                </div>
+              </header>
+              <TeamTaskComments
+                task={commentTask}
+                memberName={(id) => named(currentTeam, id)}
+                memberAvatar={(id) =>
+                  currentTeam.members.find((member) => member.id === id)?.avatar
+                }
+              >
+                {commentTask.threads.filter((thread) => !thread.chatMessageId).map(renderThread)}
+                {!!chatDiscussions.length && (
+                  <section className="team-task-section">
+                    <h3>{t("群聊讨论", "Group discussions")}</h3>
+                    {chatDiscussions.map(renderThread)}
+                  </section>
+                )}
+              </TeamTaskComments>
+            </div>
+          </div>
+        </div>
+        <div
+          className="team-task-detail-panel"
+          id={`${tabsId}-activity-panel`}
+          role="tabpanel"
+          aria-labelledby={`${tabsId}-activity`}
+          hidden={tab !== "activity"}
+          tabIndex={0}
+        >
+          <section className="team-task-section">
+            <div className="team-task-current-status">
+              <h3>{t("当前状态", "Current status")}</h3>
+              <TeamTaskStatus stage={task.stage} assignee={task.assignee} />
+            </div>
+            {task.progress && <p>{task.progress}</p>}
+          </section>
+          {!task.summaryOnly && !!task.deliveries.length && (
+            <section className="team-task-section">
+              <h3>{t("交付与验收", "Deliveries and reviews")}</h3>
+              {[...task.deliveries].reverse().map((item) => (
+                <TeamDeliveryCard key={item.version} taskId={task.id} delivery={item} />
+              ))}
             </section>
           )}
-          <MessageFeedback>{error}</MessageFeedback>
-          {(task.stage !== "done" || !!menuItems.length) && (
-            <div className="team-collaboration-toolbar">
-              {assignee && task.stage === "offered" && (
-                <Button
-                  className="primary"
-                  loading={busy}
-                  onClick={() => void submit({ action: "accept", ...rev }, () => onTask(task.id))}
-                >
-                  {t("接收任务", "Accept assignment")}
-                </Button>
-              )}
-              {assignee && !assigner && task.stage === "offered" && (
-                <Button className="secondary" disabled={busy} onClick={() => setForm("decline")}>
-                  {actionLabel.decline}
-                </Button>
-              )}
-              {(configureExecution || showExecution) && execution && (
-                <Button className="primary" disabled={busy} onClick={execution.open}>
-                  {configureExecution
-                    ? t("前往执行", "Go to execution")
-                    : t("查看执行会话", "View execution session")}
-                </Button>
-              )}
-              {canDeliver && !configureExecution && !showExecution && (
-                <Button
-                  className="primary"
-                  disabled={deliveryDisabled}
-                  onClick={() => setForm("deliver")}
-                >
-                  {actionLabel.deliver}
-                </Button>
-              )}
-              {reviewer && task.stage === "review" && (
-                <Button
-                  className="primary"
-                  disabled={busy || !delivery}
-                  onClick={() => setForm("review")}
-                >
-                  {actionLabel.review}
-                </Button>
-              )}
-              {!!menuItems.length && (
-                <Menu
-                  label={t("更多协作操作", "More collaboration actions")}
-                  trigger={
-                    <Button className="secondary" disabled={busy}>
-                      {t("更多协作操作", "More collaboration actions")}
-                    </Button>
-                  }
-                  items={menuItems}
-                />
-              )}
-            </div>
-          )}
-          {blocks && working && (
+          <section className="team-task-section">
+            <h3>{t("历史记录", "History")}</h3>
+            {history.length ? (
+              <ol className="team-task-history">
+                {history.map((item) => (
+                  <li key={item.id}>
+                    <span>{item.text}</span>
+                    <small>
+                      {named(team, item.author)} · {new Date(item.at).toLocaleString()}
+                    </small>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className="team-collaboration-muted">
+                {t("暂无任务动态。", "No task activity yet.")}
+              </p>
+            )}
+          </section>
+        </div>
+      </div>
+      {(canAccept || canDeliver || canReview || !!menuItems.length) && (
+        <footer className="team-task-detail-footer" aria-label={t("任务操作", "Task actions")}>
+          {blocks && canDeliver && (
             <p className="team-task-blocked">
               <ShieldAlert size={15} aria-hidden="true" />
               {blockingDiscussion && pendingChildren
@@ -565,44 +735,65 @@ export function TeamTaskDetail({
                   : t("子任务全部验收后可提交交付。", "Complete subtask reviews before delivery.")}
             </p>
           )}
-          {flow}
-          <TeamTaskComments task={task} memberName={(id) => named(currentTeam, id)}>
-            {task.threads.filter((thread) => !thread.chatMessageId).map(renderThread)}
-          </TeamTaskComments>
-          {!!chatDiscussions.length && (
-            <section className="team-task-section">
-              <h3>{t("群聊讨论", "Group discussions")}</h3>
-              {chatDiscussions.map(renderThread)}
-            </section>
-          )}
-          {!!task.deliveries.length && (
-            <section className="team-task-section">
-              <h3>{t("交付与验收", "Deliveries and reviews")}</h3>
-              {[...task.deliveries].reverse().map((item) => (
-                <TeamDeliveryCard key={item.version} taskId={task.id} delivery={item} />
-              ))}
-            </section>
-          )}
-          <TeamTaskContext
-            task={task}
-            team={team}
-            memberId={snapshot.memberId}
-            canShare={!!local && assignee}
-          />
-          <section className="team-task-section">
-            <h3>{t("任务动态", "Task activity")}</h3>
-            <ol className="team-task-history">
-              {history.map((item) => (
-                <li key={item.id}>
-                  <span>{item.text}</span>
-                  <small>
-                    {named(team, item.author)} · {new Date(item.at).toLocaleString()}
-                  </small>
-                </li>
-              ))}
-            </ol>
-          </section>
-        </>
+          <div className="team-task-detail-actions">
+            {!!menuItems.length && (
+              <Menu
+                label={t("更多协作操作", "More collaboration actions")}
+                trigger={
+                  <Button
+                    className="secondary team-task-more-actions"
+                    disabled={busy}
+                    aria-label={t("更多协作操作", "More collaboration actions")}
+                    title={t("更多协作操作", "More collaboration actions")}
+                  >
+                    <MoreHorizontal size={16} aria-hidden="true" />
+                    <span>{t("更多协作操作", "More collaboration actions")}</span>
+                  </Button>
+                }
+                items={menuItems}
+              />
+            )}
+            {canAccept && !assigner && (
+              <Button className="secondary" disabled={busy} onClick={() => setForm("decline")}>
+                {actionLabel.decline}
+              </Button>
+            )}
+            {canAccept && (
+              <Button
+                className="primary"
+                loading={busy}
+                onClick={() => void submit({ action: "accept", ...rev }, () => onTask(task.id))}
+              >
+                {t("接收任务", "Accept assignment")}
+              </Button>
+            )}
+            {(configureExecution || showExecution) && execution && (
+              <Button className="primary" disabled={busy} onClick={execution.open}>
+                {configureExecution
+                  ? t("前往执行", "Go to execution")
+                  : t("查看执行会话", "View execution session")}
+              </Button>
+            )}
+            {canDeliver && !configureExecution && !showExecution && (
+              <Button
+                className="primary"
+                disabled={deliveryDisabled}
+                onClick={() => setForm("deliver")}
+              >
+                {actionLabel.deliver}
+              </Button>
+            )}
+            {canReview && (
+              <Button
+                className="primary"
+                disabled={busy || !delivery}
+                onClick={() => setForm("review")}
+              >
+                {actionLabel.review}
+              </Button>
+            )}
+          </div>
+        </footer>
       )}
       {split && (
         <TeamTaskForm
@@ -628,7 +819,8 @@ export function TeamTaskDetail({
           onClose={() => setForm(undefined)}
         />
       ) : (
-        form && (
+        form &&
+        (form !== "discuss" || (discussionTask && canDiscuss(discussionTask))) && (
           <Modal
             title={actionLabel[form]}
             className="team-collaboration-modal"
@@ -657,7 +849,7 @@ export function TeamTaskDetail({
                   <Field
                     name="title"
                     label={t("讨论主题", "Subject")}
-                    initial={task.title}
+                    initial={discussionTask?.title}
                     max={discussionTitleLimit}
                   />
                   <Field
@@ -667,10 +859,12 @@ export function TeamTaskDetail({
                     required={false}
                     max={teamChatTextLimit - discussionTitleLimit - 2}
                   />
-                  <label className="team-discussion-blocking">
-                    <Checkbox name="blocking" />
-                    <span>{t("阻塞交付", "Blocks delivery")}</span>
-                  </label>
+                  {discussionTask && canManageDiscussion(discussionTask) && (
+                    <label className="team-discussion-blocking">
+                      <Checkbox name="blocking" />
+                      <span>{t("阻塞交付", "Blocks delivery")}</span>
+                    </label>
+                  )}
                 </>
               )}
               {form === "progress" && (

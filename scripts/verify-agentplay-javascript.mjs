@@ -79,6 +79,18 @@ try {
       });
       await page.waitForTimeout(500);
       await frame.getByText("Lumo 项目验收", { exact: true }).first().waitFor({ timeout: 10000 });
+      const header = await frame
+        .locator("header")
+        .first()
+        .evaluate((element) => {
+          const logo = element.querySelector("img").getBoundingClientRect();
+          return {
+            display: getComputedStyle(element).display,
+            width: logo.width,
+            height: logo.height,
+          };
+        });
+      assert.deepEqual(header, { display: "flex", width: 28, height: 28 });
       await frame.getByText("Lumo 项目验收", { exact: true }).first().click();
       await page.waitForTimeout(500);
       assert.equal(errors.length, 0, errors.join("\n"));

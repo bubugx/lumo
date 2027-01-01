@@ -15,7 +15,12 @@ vi.mock("../src/components/TeamProgress", async (importOriginal) => ({
   TeamProgress: renderProgress,
 }));
 
-test("ordinary typing keeps the conversation stable and submits the latest persisted draft", async () => {
+test.each(["single", "team"] as const)(
+  "typing and accepting keeps the latest %s draft",
+  verifyTyping,
+);
+
+async function verifyTyping(mode: Session["mode"]) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal(
     "ResizeObserver",
@@ -34,7 +39,7 @@ test("ordinary typing keeps the conversation stable and submits the latest persi
     roleIds: [],
     nativeIds: {},
     created: 1,
-    mode: "single",
+    mode,
     status: "idle",
     messages: [],
   };
@@ -49,6 +54,9 @@ test("ordinary typing keeps the conversation stable and submits the latest persi
       }),
   );
   const key = composerDraftKey("", session.id);
+  const roleSelection = mode === "team" ? { mode, roleIds: ["composer-review"] } : undefined;
+  if (roleSelection)
+    localStorage.setItem(key, JSON.stringify({ text: "", mentionIds: [], roleSelection }));
   useHub.setState({ activeSession: session.id, sessions: [session], send });
   const container = document.createElement("div");
   document.body.append(container);
@@ -75,10 +83,14 @@ test("ordinary typing keeps the conversation stable and submits the latest persi
     expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
       text: "初稿甲乙丙",
       mentionIds: [],
+      ...(roleSelection && { roleSelection }),
     });
 
     await act(async () => submit.click());
     expect(send.mock.calls.map(([text]) => text)).toEqual(["初稿甲乙丙"]);
+    expect(send.mock.calls[0][2]?.mentionIds).toEqual(
+      roleSelection ? ["role-assignment:composer-review"] : [],
+    );
     await act(async () => {
       view.editor.commands.insertContentAt(view.editor.state.doc.content.size - 1, "继续输入");
       accept?.();
@@ -87,6 +99,7 @@ test("ordinary typing keeps the conversation stable and submits the latest persi
     expect(JSON.parse(localStorage.getItem(key)!).text).toBe("初稿甲乙丙继续输入");
     await act(async () => submit.click());
     expect(send.mock.calls.map(([text]) => text)).toEqual(["初稿甲乙丙", "初稿甲乙丙继续输入"]);
+    expect(send.mock.calls[1][2]?.mentionIds).toEqual([]);
     await act(async () => accept?.());
     expect(localStorage.getItem(key)).toBeNull();
     expect(submit.disabled).toBe(true);
@@ -97,7 +110,7 @@ test("ordinary typing keeps the conversation stable and submits the latest persi
     vi.unstubAllGlobals();
     container.remove();
   }
-});
+}
 
 test.each([
   { composing: false, text: "检查第12项任务" },

@@ -281,7 +281,7 @@ export function GlobalSearch({
       }}
     >
       {computers.computers.length > 0 && <ComputerIndexStatus />}
-      <div className="global-search-field lumo-composite-field">
+      <div className="global-search-field lumo-composite-field lumo-search-focus">
         <Search size={18} aria-hidden="true" />
         <Input
           className="lumo-composite-input"

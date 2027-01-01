@@ -10,17 +10,20 @@ const paths = {
   team: "/team",
 } as const;
 type Tab = "new" | keyof typeof paths;
-type Route = { tab: Tab; sessionId: string };
+type Route = { tab: Tab; sessionId: string; teamMessageId?: string };
 const home: Route = { tab: "new", sessionId: "" };
 function readRoute(): Route {
   if (Platform.OS !== "web") return home;
   const [hash, query = ""] = location.hash.slice(1).split("?");
   const tab = (Object.keys(paths) as (keyof typeof paths)[]).find((page) => paths[page] === hash);
-  if (tab)
+  if (tab) {
+    const params = new URLSearchParams(query);
     return {
       tab,
-      sessionId: new URLSearchParams(query).get("chat") || "",
+      sessionId: params.get("chat") || "",
+      teamMessageId: tab === "team" ? params.get("message") || undefined : undefined,
     };
+  }
   if (hash.startsWith("/chat/")) {
     try {
       return { tab: "new", sessionId: decodeURIComponent(hash.slice(6)) };
@@ -30,12 +33,19 @@ function readRoute(): Route {
   }
   return home;
 }
-const key = (route: Route) =>
-  route.tab !== "new"
-    ? `${paths[route.tab]}${route.sessionId ? `?chat=${encodeURIComponent(route.sessionId)}` : ""}`
-    : route.sessionId
-      ? `/chat/${encodeURIComponent(route.sessionId)}`
-      : "/new";
+const key = (route: Route) => {
+  if (route.tab === "new")
+    return route.sessionId ? `/chat/${encodeURIComponent(route.sessionId)}` : "/new";
+  const query = [
+    route.sessionId && `chat=${encodeURIComponent(route.sessionId)}`,
+    route.tab === "team" &&
+      route.teamMessageId &&
+      `message=${encodeURIComponent(route.teamMessageId)}`,
+  ]
+    .filter(Boolean)
+    .join("&");
+  return paths[route.tab] + (query ? "?" + query : "");
+};
 
 type BrowserEntry = { lumoMobile: true; route: Route; index: number; overlay?: true };
 let browserEntry: BrowserEntry | undefined;
@@ -154,10 +164,12 @@ export function useMobileNavigation() {
   }, [route]);
   return {
     ...route,
-    navigate: (tab: Tab, sessionId: string) => setRoute({ tab, sessionId }),
+    navigate: (tab: Tab, sessionId: string, teamMessageId?: string) =>
+      setRoute({ tab, sessionId, teamMessageId }),
     replace,
-    setTab: (tab: Tab) => setRoute((previous) => ({ ...previous, tab })),
-    setSessionId: (sessionId: string) => setRoute((previous) => ({ ...previous, sessionId })),
+    setTab: (tab: Tab) => setRoute((previous) => ({ ...previous, tab, teamMessageId: undefined })),
+    setSessionId: (sessionId: string) =>
+      setRoute((previous) => ({ ...previous, sessionId, teamMessageId: undefined })),
     back: () => {
       if (Platform.OS === "web") history.back();
       else {

@@ -27,7 +27,7 @@ export function ManagementSearch({
   label: string;
 }) {
   return (
-    <div className="management-search">
+    <div className="management-search lumo-search-focus">
       <Search size={15} aria-hidden="true" />
       <UiInput
         type="search"

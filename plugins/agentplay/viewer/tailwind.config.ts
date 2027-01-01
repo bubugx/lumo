@@ -211,7 +211,10 @@ const dsTypographyPlugin = function ({
 
 const config: Config = {
   darkMode: "class",
-  content: ["./index.html", "./src/**/*.{ts,tsx}"],
+  content: {
+    relative: true,
+    files: ["./index.html", "./src/**/*.{ts,tsx}"],
+  },
   theme: {
     extend: {
       fontFamily: {

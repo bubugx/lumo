@@ -1,7 +1,35 @@
-import type { Detection, Role } from "./types";
+import type { Detection, Role, Session } from "./types";
+import { roleForConversation, type RoleRecordsState } from "./role-records";
 import { t } from "./i18n";
+import { inspectLaunchSelection, type LaunchState, type LaunchStatus } from "./launch-selection";
 
 export const MANUAL_ROLE_MENTION_PREFIX = "role-assignment:";
+
+export const mentionedRoleId = (id: string) =>
+  id.startsWith(MANUAL_ROLE_MENTION_PREFIX) ? id.slice(MANUAL_ROLE_MENTION_PREFIX.length) : id;
+
+export function taskExecutionRoleId(session: Session) {
+  if (session.inboxId) return session.roleIds?.[0];
+  if (session.lumoDelegation?.kind === "session") return session.lumoDelegation.roleId;
+}
+
+export function fixedConversationRoleId(session: Session, records?: RoleRecordsState) {
+  if (session.mode === "single" && !session.kind && !session.inboxId && !session.lumoDelegation)
+    return session.fixedRoleId || roleForConversation(records, session.id, session.workspaceId);
+}
+
+export function boundRoleId(session: Session, records?: RoleRecordsState) {
+  return taskExecutionRoleId(session) || fixedConversationRoleId(session, records);
+}
+
+export function inspectRoleAssignment(state: LaunchState, role: Role): LaunchStatus {
+  if (role.archivedAt)
+    return {
+      state: "unavailable",
+      reason: t("角色已归档，请先恢复", "Restore the archived role first"),
+    };
+  return inspectLaunchSelection(state, role);
+}
 
 /** The role library is the dispatch pool. A conversation roster is only a
  * projection of participation, never an admission requirement. */

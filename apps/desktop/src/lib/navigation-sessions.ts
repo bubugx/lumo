@@ -1,5 +1,6 @@
 import type { Session } from "./types";
 import { executionStarted, sessionActivity, sessionBusy, sessionResult } from "./sessions";
+import { taskExecutionRoleId } from "./role-mode";
 import type { SessionResult } from "@lumo/protocol/remote-types";
 import { shallow } from "zustand/shallow";
 
@@ -10,6 +11,7 @@ export type NavigationSession = Pick<
   | "name"
   | "workspaceId"
   | "mode"
+  | "fixedRoleId"
   | "archivedAt"
   | "scheduleId"
   | "pinnedAt"
@@ -22,6 +24,7 @@ export type NavigationSession = Pick<
   started: boolean;
   computerName?: string;
   result?: SessionResult;
+  taskRoleId?: string;
 };
 
 /** Navigation needs identity, activity and state, never streamed block content.
@@ -46,6 +49,8 @@ export function createNavigationSelector() {
         name: session.name,
         workspaceId: session.workspaceId,
         mode: session.mode,
+        fixedRoleId: session.fixedRoleId,
+        taskRoleId: taskExecutionRoleId(session),
         archivedAt: session.archivedAt,
         scheduleId: session.scheduleId,
         pinnedAt: session.pinnedAt,

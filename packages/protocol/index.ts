@@ -1,4 +1,5 @@
 import { encode64, decode64, normalizeServer, type Pairing } from "./pairing-base.ts";
+import type { RemoteTaskCenterBootstrap } from "./remote-types";
 export { encode64, decode64, normalizeServer } from "./pairing-base.ts";
 export type { Pairing } from "./pairing-base.ts";
 export {
@@ -31,6 +32,7 @@ export interface RemoteMessage {
   result?: unknown;
   error?: string;
   capabilities?: string[];
+  taskCenterBootstrap?: RemoteTaskCenterBootstrap;
   receiptId?: string;
 }
 export type {

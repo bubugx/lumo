@@ -1,8 +1,8 @@
 import { teamCall, useTeamComputer } from "../lib/computer-teams";
 import { setComputerScope } from "../lib/computer-workspace";
 import { Button } from "@lumo/ui";
-import { ListTodo, UsersRound, X } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { ListTodo, MessagesSquare, UsersRound, X } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { CollaborationTask, CollaborationTeam } from "@lumo/protocol/team-collaboration";
 import {
   collaborationStageName,
@@ -14,6 +14,9 @@ import { Select } from "./Select";
 import { t } from "../lib/i18n";
 import { useHub } from "../lib/store";
 import { TeamMemberAvatar } from "./TeamMemberProfile";
+import { ResizeHandle } from "./ResizeHandle";
+import { TeamChatDiscussions, type ChatTopic } from "./TeamChatDiscussions";
+import type { TeamChatPending } from "@lumo/protocol/team-chat";
 
 export function openChatTask(teamId: string, taskId?: string, deviceId?: string) {
   setComputerScope("tasks", deviceId ?? "local");
@@ -27,16 +30,74 @@ export function openChatTask(teamId: string, taskId?: string, deviceId?: string)
 export function TeamChatDetails({
   team,
   tasks,
+  self,
+  topics,
+  requested,
+  hidden,
+  pending,
+  jump,
   close,
 }: {
   team: CollaborationTeam;
   tasks: CollaborationTask[];
+  self: string;
+  topics: ChatTopic[];
+  requested?: { messageId: string };
+  hidden?: boolean;
+  pending: TeamChatPending[];
+  jump: (messageId: string) => void;
   close: () => void;
 }) {
   const deviceId = useTeamComputer();
-  const [view, setView] = useState<"tasks" | "members">("tasks");
+  const [view, setView] = useState<"tasks" | "discussions" | "members">(
+    requested ? "discussions" : "tasks",
+  );
+  const [discussion, setDiscussion] = useState(requested?.messageId);
+  const list = useRef<HTMLDivElement>(null);
+  const widthKey = "lumo.team-chat-details-width";
+  const min = 270;
+  const max = 580;
+  const [width, setWidth] = useState(() => {
+    try {
+      const value = Number(localStorage.getItem(widthKey));
+      if (value >= min && value <= max) return value;
+    } catch {
+      /* Keep the default width when preferences are unavailable. */
+    }
+    return 320;
+  });
+  useEffect(() => {
+    if (requested) {
+      setView("discussions");
+      setDiscussion(requested.messageId);
+    }
+  }, [requested]);
+  useEffect(() => {
+    if (list.current) list.current.scrollTop = 0;
+  }, [view, discussion]);
+  function resize(value: number) {
+    setWidth(value);
+    try {
+      localStorage.setItem(widthKey, String(value));
+    } catch {
+      /* Resize still works for this view. */
+    }
+  }
   return (
-    <aside className="team-chat-details" aria-label={t("群聊详情", "Chat details")}>
+    <aside
+      className="team-chat-details"
+      aria-label={t("群聊详情", "Chat details")}
+      hidden={hidden}
+      style={{ width: `min(${width}px, var(--team-chat-details-limit))` }}
+    >
+      <ResizeHandle
+        label={t("调整群聊详情宽度", "Resize chat details")}
+        value={width}
+        onChange={resize}
+        min={min}
+        max={max}
+        reverse
+      />
       <header>
         <strong>{t("群聊详情", "Chat details")}</strong>
         <Button
@@ -54,6 +115,14 @@ export function TeamChatDetails({
         </Button>
         <Button
           className="plain"
+          aria-pressed={view === "discussions"}
+          onClick={() => setView("discussions")}
+        >
+          <MessagesSquare size={14} aria-hidden="true" />
+          {t("讨论", "Discussions")}
+        </Button>
+        <Button
+          className="plain"
           aria-pressed={view === "members"}
           onClick={() => setView("members")}
         >
@@ -61,7 +130,7 @@ export function TeamChatDetails({
           {t("成员", "Members")}
         </Button>
       </nav>
-      <div className="team-chat-detail-list">
+      <div className="team-chat-detail-list" ref={list}>
         {view === "tasks" ? (
           tasks.length ? (
             tasks.map((task) => (
@@ -77,6 +146,17 @@ export function TeamChatDetails({
           ) : (
             <p className="muted">{t("本团队暂无任务", "No team tasks yet")}</p>
           )
+        ) : view === "discussions" ? (
+          <TeamChatDiscussions
+            team={team}
+            self={self}
+            topics={topics}
+            pending={pending}
+            selected={discussion}
+            select={setDiscussion}
+            openTask={(id) => openChatTask(team.id, id, deviceId)}
+            jump={jump}
+          />
         ) : (
           <>
             <ReplySettings teamId={team.id} />
@@ -100,24 +180,32 @@ export function TeamChatDetails({
           </>
         )}
       </div>
-      <footer>
-        {view === "tasks" ? (
-          <Button className="secondary" onClick={() => openChatTask(team.id, undefined, deviceId)}>
-            {t("打开任务管理", "Open task management")}
-          </Button>
-        ) : (
-          <Button
-            className="secondary"
-            onClick={() => {
-              setComputerScope("teams", deviceId ?? "local");
-              useTeamCollaboration.setState({ selectedTeamId: team.id, requestedView: "members" });
-              useHub.getState().update({ page: "teams" });
-            }}
-          >
-            {t("管理成员", "Manage members")}
-          </Button>
-        )}
-      </footer>
+      {view !== "discussions" && (
+        <footer>
+          {view === "tasks" ? (
+            <Button
+              className="secondary"
+              onClick={() => openChatTask(team.id, undefined, deviceId)}
+            >
+              {t("打开任务管理", "Open task management")}
+            </Button>
+          ) : (
+            <Button
+              className="secondary"
+              onClick={() => {
+                setComputerScope("teams", deviceId ?? "local");
+                useTeamCollaboration.setState({
+                  selectedTeamId: team.id,
+                  requestedView: "members",
+                });
+                useHub.getState().update({ page: "teams" });
+              }}
+            >
+              {t("管理成员", "Manage members")}
+            </Button>
+          )}
+        </footer>
+      )}
     </aside>
   );
 }
@@ -206,6 +294,12 @@ function ReplySettings({ teamId }: { teamId: string }) {
             {t(
               "回复模型会收到与引用任务相关的群聊文本。",
               "The reply model receives chat text linked to referenced tasks.",
+            )}
+          </small>
+          <small className="muted">
+            {t(
+              "@Lumo 管家总结群聊时会创建明确的团队待办。只需要文字时，可以说「只总结」。",
+              "@Lumo Assistant creates team tasks for actionable items when summarizing the chat. Say “summary only” for a text recap.",
             )}
           </small>
         </>

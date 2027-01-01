@@ -16,23 +16,7 @@ pub struct Choice {
     pub reason: String,
 }
 pub(super) fn usable(snapshot: &Value, role: &Value, automatic: bool) -> bool {
-    !role["archivedAt"].is_number()
-        && (!automatic || role["automaticPaused"] != true)
-        && snapshot["agents"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|agent| agent["id"] == role["agentId"] && crate::a2a::configured(agent))
-        && role["profileId"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .is_none_or(|id| {
-                snapshot["profiles"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|p| p["id"] == id)
-            })
+    crate::host_preparation::role_dispatch::validate(snapshot, role, automatic).is_ok()
 }
 
 fn launchable_agent(agent: &Value, path: &str) -> bool {
@@ -114,28 +98,25 @@ pub(super) fn automatic_candidates(snapshot: &Value, path: &str) -> Vec<Value> {
 }
 
 fn selected(snapshot: &Value, id: &str, reason: &str, automatic: bool) -> Result<Choice, String> {
-    let role = snapshot["roles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|role| role["id"] == id)
-        .ok_or("负责角色已移除，请重新选择")?;
-    if !usable(snapshot, role, automatic) {
-        return Err("负责角色已归档、暂停自动调用或配置不可用，请核对角色设置")?;
-    }
+    use crate::host_preparation::role_dispatch;
+    let role = role_dispatch::find(snapshot, id)?;
+    role_dispatch::validate(snapshot, role, automatic)?;
     Ok(Choice {
         id: Some(id.into()),
         name: role["name"].as_str().unwrap_or(id).into(),
-        version: role["configurationVersion"].as_u64().unwrap_or(0),
+        version: role_dispatch::version(role),
         reason: reason.chars().take(1000).collect(),
     })
+}
+
+fn mentions_role(snapshot: &Value, draft: &Draft) -> bool {
+    draft.mention_ids.iter().any(|id| crate::host_preparation::role_dispatch::find(snapshot, id).is_ok())
 }
 
 pub(super) fn choice_for_turn(
     snapshot: &Value,
     item: &Item,
     draft: &Draft,
-    automatic: bool,
 ) -> Result<Option<Choice>, String> {
     if let Some(policy) = draft.automation.as_ref() {
         if policy.role_mode == "direct" {
@@ -146,13 +127,16 @@ pub(super) fn choice_for_turn(
                 snapshot,
                 policy.role_id.as_deref().ok_or("请选择负责角色")?,
                 "用户指定",
-                automatic,
+                false,
             )
             .map(Some);
         }
     }
-    if mentions_role(snapshot, draft) {
-        return Ok(None);
+    if let Some(role) = crate::host_preparation::role_dispatch::addressed(
+        snapshot,
+        &json!({"mentionIds":draft.mention_ids}),
+    )? {
+        return selected(snapshot, role, "用户指定", false).map(Some);
     }
     let used_role = item
         .management
@@ -165,18 +149,6 @@ pub(super) fn choice_for_turn(
         .as_ref()
         .or(used_role)
         .and_then(|role| selected(snapshot, role.id.as_deref()?, &role.reason, true).ok()))
-}
-
-fn mentions_role(snapshot: &Value, draft: &Draft) -> bool {
-    snapshot["roles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|role| {
-            role["id"]
-                .as_str()
-                .is_some_and(|id| draft.mention_ids.iter().any(|mention| mention == id))
-        })
 }
 
 fn matching_task(
@@ -264,7 +236,8 @@ async fn match_for_later_turns(app: &Host, session: &str, run: String) -> Result
             let candidates = automatic_candidates(&snapshot, &role_path.to_string_lossy());
             // A slow matcher only needs the role and executor configuration.
             let configuration = json!({"roles":snapshot["roles"].take(),
-                "agents":snapshot["agents"].take(),"profiles":snapshot["profiles"].take()});
+                "agents":snapshot["agents"].take(),"profiles":snapshot["profiles"].take(),
+                "providerInstances":snapshot["providerInstances"].take()});
             Ok::<_, String>((configuration, candidates))
         })
         .await
@@ -443,10 +416,9 @@ pub(super) fn apply(
     snapshot: &Value,
     item: &mut Item,
     draft: &mut Draft,
-    automatic: bool,
 ) -> Result<(), String> {
     if !clear_if_direct(&mut item.management, draft) {
-        item.management.role = choice_for_turn(snapshot, item, draft, automatic)?;
+        item.management.role = choice_for_turn(snapshot, item, draft)?;
         item.management.next_role = None;
         item.management.role_policy = automation::role_policy(draft);
         if item.management.role.is_none() {
@@ -466,6 +438,17 @@ pub(super) fn apply(
         .as_ref()
         .and_then(|role| role.id.as_ref())
     {
+        let role = crate::host_preparation::role_dispatch::find(snapshot, id)?;
+        let agent_id = role["agentId"].as_str().unwrap_or_default();
+        if draft.agent_id != agent_id
+            || role["profileId"].as_str().is_some_and(|value| !value.is_empty())
+            || role["nativeModel"].as_str().is_some_and(|value| !value.is_empty())
+        {
+            draft.agent_id = agent_id.into();
+            draft.profile_id = role["profileId"].as_str().unwrap_or_default().into();
+            draft.native_model = role["nativeModel"].as_str().map(str::to_owned);
+            draft.reasoning_effort = role["reasoningEffort"].as_str().map(str::to_owned);
+        }
         draft.mention_ids.push(id.clone());
     }
     Ok(())

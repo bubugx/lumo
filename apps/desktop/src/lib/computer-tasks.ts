@@ -123,7 +123,7 @@ function sourceTaskArgs(deviceId: string, method: string, args: Record<string, u
       beforeId: before?.id,
       draft: request.draft ? sourceDraft(deviceId, request.draft) : undefined,
       note:
-        request.action === "link-session" && request.note
+        (request.action === "link-session" || request.action === "reassign-role") && request.note
           ? sourceObjectId(request.note, deviceId)
           : request.note,
     };
@@ -200,6 +200,7 @@ export function computerTaskDraft(deviceId: string, item?: TaskInboxItem): TaskI
   if (item)
     return {
       automation: item.automation ? structuredClone(item.automation) : undefined,
+      manualDispatch: item.manualDispatch || undefined,
       title: item.title,
       instruction: item.instruction,
       note: item.note,

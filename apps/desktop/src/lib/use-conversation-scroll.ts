@@ -15,10 +15,11 @@ export function useConversationScroll(
   const [atBottom, setAtBottom] = useState(true);
   useLayoutEffect(() => {
     if (!scroll.current || !content.current) return;
-    const current = createConversationScroll(scroll.current, content.current, {
+    const viewport = scroll.current;
+    const current = createConversationScroll(viewport, content.current, {
       rowSelector: ".messages > .message",
       readingSelector: "[data-conversation-reading]",
-      onChange: (position) => setAtBottom(position.follow),
+      onChange: ({ follow, height }) => setAtBottom(follow || height <= viewport.clientHeight),
     });
     controller.current = current;
     // The browser may deliver the last scroll event after the pane is hidden.

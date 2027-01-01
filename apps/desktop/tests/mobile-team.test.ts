@@ -14,7 +14,11 @@ type NativeView = {
   onScroll?: (event: { nativeEvent: Record<string, unknown> }) => void;
 };
 
-const request = vi.hoisted(() => vi.fn());
+const { request, pickImages, submitComment } = vi.hoisted(() => ({
+  request: vi.fn(),
+  pickImages: vi.fn(),
+  submitComment: vi.fn(),
+}));
 vi.mock("../../mobile/connection", () => ({ connection: { requestToDevice: request } }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "request" }));
 vi.mock("react-native", () => ({
@@ -55,11 +59,16 @@ vi.mock("../../mobile/MobileControls", () => {
     disabled?: boolean;
     onPress: () => void;
   }) => createElement("button", { disabled, onClick: onPress }, title || children);
-  return { Action: button, Pressable: button };
+  return {
+    Action: ({ variant, ...props }: Parameters<typeof button>[0] & { variant?: string }) =>
+      createElement("div", { "data-variant": variant }, button(props)),
+    Pressable: button,
+  };
 });
 vi.mock("../../mobile/mobile-copy", () => ({
   localize: (zh: string) => zh,
   connectionMessage: (message: string) => message,
+  mobileLanguage: { getLocale: () => "zh-CN" },
 }));
 vi.mock("../../mobile/mobile-language", () => ({ useMobileLocale: () => "zh-CN" }));
 vi.mock("../../mobile/TeamChatComposer", () => ({ TeamChatComposer: () => null }));
@@ -73,17 +82,58 @@ vi.mock("../../mobile/team-chat", () => ({
   plainTeamChatText: (text: string) => text,
   lumoChatMention: "lumo",
   teamChatCall: request,
+  pickTeamChatFiles: pickImages,
+  submitTeamCommentWithImages: submitComment,
 }));
 vi.mock("../../mobile/mobile-theme", () => ({
   useMobileTheme: () => ({ colors: {} }),
   createThemedStyles: () => () => ({}),
 }));
 vi.mock("../../mobile/MobileIcon", () => ({ default: () => null }));
-vi.mock("../../mobile/MobilePageHeader", () => ({ MobilePageHeader: () => null }));
-vi.mock("../../mobile/MobileTaskFooter", () => ({ MobileTaskFooter: () => null }));
-vi.mock("../../mobile/MobileTabs", () => ({ MobileTabs: () => null }));
+vi.mock("../../mobile/MobilePageHeader", () => ({
+  MobilePageHeader: ({ leading }: { leading: { label: string; onPress: () => void } }) =>
+    createElement("button", { onClick: leading.onPress }, leading.label),
+}));
+vi.mock("../../mobile/MobileTaskFooter", () => ({
+  MobileTaskFooter: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("../../mobile/MobileTabs", () => ({
+  MobileTabs: ({
+    tabs,
+    onChange,
+  }: {
+    tabs: { value: string; label: string }[];
+    onChange: (value: string) => void;
+  }) =>
+    tabs.map(({ value, label }) =>
+      createElement("button", { key: value, onClick: () => onChange(value) }, label),
+    ),
+}));
+vi.mock("../../mobile/MobileActionSheet", () => ({
+  MobileActionSheet: ({
+    title,
+    footer,
+    children,
+  }: {
+    title: string;
+    footer: ReactNode;
+    children: ReactNode;
+  }) => createElement("div", { role: "dialog", "aria-label": title }, children, footer),
+}));
 vi.mock("../../mobile/TeamMemberAvatar", () => ({ TeamMemberAvatar: () => null }));
-vi.mock("../../mobile/MobileFormControls", () => ({ FieldInput: "input" }));
+vi.mock("../../mobile/MobileFormControls", () => ({
+  FieldInput: ({
+    value,
+    onChangeText,
+  }: {
+    value?: string;
+    onChangeText?: (text: string) => void;
+  }) =>
+    createElement("input", {
+      value,
+      onChange: (event) => onChangeText?.(event.currentTarget.value),
+    }),
+}));
 vi.mock("../../mobile/PreferenceSelect", () => ({ PreferenceSelect: () => null }));
 vi.mock("../../mobile/FileTypeIcon", () => ({ FileTypeIcon: () => null }));
 
@@ -135,7 +185,10 @@ async function render(version: number, fromChat = true) {
 }
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.useRealTimers();
   request.mockReset();
+  pickImages.mockReset();
+  submitComment.mockReset();
   vi.unstubAllGlobals();
 });
 
@@ -148,6 +201,87 @@ it("clears an initial team list error after retry succeeds", async () => {
   await act(async () => container.querySelector("button")!.click());
   expect(container.textContent).toContain("加入一个团队");
   expect(container.textContent).not.toContain("连接中断");
+});
+
+it("uses different button variants and opens membership forms over the current list", async () => {
+  request.mockResolvedValue({ enabled: true, teams: [], tasks: [], total: 0 });
+  await render(1, false);
+  const buttons = () => Array.from(container.querySelectorAll("button"));
+  const join = buttons().find((node) => node.textContent === "加入团队")!;
+  const create = buttons().find((node) => node.textContent === "创建团队")!;
+  expect(join.parentElement?.dataset.variant).toBe("default");
+  expect(create.parentElement?.dataset.variant).toBe("primary");
+  for (const trigger of [join, create]) {
+    await act(async () => trigger.click());
+    const dialog = container.querySelector('[role="dialog"]');
+    expect(dialog?.getAttribute("aria-label")).toBe(trigger.textContent);
+    expect(container.textContent).toContain("加入一个团队");
+    await act(async () =>
+      buttons()
+        .find((node) => node.textContent === "取消")!
+        .click(),
+    );
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  }
+});
+
+it("opens the discussion composer over the selected task tab", async () => {
+  request.mockResolvedValue(detail);
+  await render(1);
+  const click = (name: string) =>
+    act(async () =>
+      Array.from(container.querySelectorAll("button"))
+        .find((node) => node.textContent === name)!
+        .click(),
+    );
+  await click("讨论");
+  await click("发起讨论");
+  expect(container.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toBe("发起讨论");
+  expect(container.textContent).toContain(task.title);
+  expect(container.textContent).toContain("暂无讨论");
+  await click("取消");
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  expect(container.textContent).toContain("暂无讨论");
+});
+
+it("posts an image-only task comment and shows its attachment after refreshing the details", async () => {
+  const image = { name: "evidence.png", data: "aW1hZ2U=" };
+  request.mockResolvedValueOnce(detail).mockResolvedValue({
+    ...detail,
+    task: {
+      ...task,
+      comments: [
+        {
+          id: "image-comment",
+          author: "self",
+          text: "",
+          at: 1,
+          attachments: [{ name: image.name, size: 5, mime: "image/png" }],
+        },
+      ],
+    },
+  });
+  pickImages.mockResolvedValue([image]);
+  submitComment.mockResolvedValue({ teamId: task.teamId, taskId: task.id });
+  await render(1);
+  const button = (name: string) =>
+    Array.from(container.querySelectorAll("button")).find((item) => item.textContent === name)!;
+  const click = (name: string) => act(async () => button(name).click());
+  await click("评论");
+  expect(button("发送").disabled).toBe(true);
+  await click("添加图片");
+  expect(pickImages).toHaveBeenCalledWith([], true);
+  expect(button("发送").disabled).toBe(false);
+  await click("发送");
+  expect(submitComment).toHaveBeenCalledWith("host", {
+    action: "comment",
+    taskId: task.id,
+    text: "",
+    images: [image],
+    commandId: "request",
+  });
+  expect(container.textContent).toContain("预览图片");
+  expect(button("发送").disabled).toBe(true);
 });
 
 it("drops both loaded and chat details when the host no longer returns the task", async () => {
@@ -196,20 +330,43 @@ it("prevents child navigation until the parent command has settled", async () =>
   expect(button("子任务").disabled).toBe(false);
 });
 
-it("loads a visible attachment even when the start of the message is several screens away", async () => {
-  request.mockResolvedValue({
-    messages: [
-      {
-        id: "long",
-        seq: 1,
-        at: 100,
-        author: "self",
-        text: "line\n".repeat(100),
-        attachments: [{ name: "preview.png", size: 2000, mime: "image/png" }],
-      },
-    ],
-    pending: [],
+it("keeps a mobile comment and its image draft when visiting a child task", async () => {
+  const child = { ...task, id: "child", title: "子任务", stage: "done" };
+  request.mockImplementation(async (_host, _method, { id }) =>
+    id === child.id ? { task: child, children: [] } : detail,
+  );
+  pickImages.mockResolvedValue([{ name: "parent.png", data: "aW1hZ2U=" }]);
+  await render(1);
+  const click = (label: string) =>
+    act(async () =>
+      [...container.querySelectorAll("button")].find((node) => node.textContent === label)!.click(),
+    );
+  const input = () => container.querySelector<HTMLInputElement>("input")!;
+  await click("评论");
+  await act(async () => {
+    const field = input();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      field,
+      "保留这条上级任务评论",
+    );
+    field.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  await click("添加图片");
+  expect(container.textContent).toContain("parent.png");
+  await act(async () =>
+    [...container.querySelectorAll("button")]
+      .find((node) => node.textContent?.startsWith(child.title))!
+      .click(),
+  );
+  await click("评论");
+  expect(input().value).toBe("");
+  expect(container.textContent).not.toContain("parent.png");
+  await click("返回上级任务");
+  expect(input().value).toBe("保留这条上级任务评论");
+  expect(container.textContent).toContain("parent.png");
+});
+
+async function renderChat() {
   await act(async () =>
     root.render(
       createElement(TeamChat, {
@@ -226,5 +383,51 @@ it("loads a visible attachment even when the start of the message is several scr
       }),
     ),
   );
+}
+
+it("ignores a late history page after polling loses access to the chat", async () => {
+  vi.useFakeTimers();
+  const page = Promise.withResolvers<unknown>();
+  const recent = { id: "recent", seq: 2, at: 100, author: "self", text: "最新消息" };
+  request
+    .mockResolvedValueOnce({ messages: [recent], pending: [], hasOlder: true })
+    .mockResolvedValueOnce(undefined) // read receipt
+    .mockReturnValueOnce(page.promise)
+    .mockRejectedValueOnce(Error("无法访问群聊"));
+  await renderChat();
+  const earlier = Array.from(container.querySelectorAll("button")).find(
+    (node) => node.textContent === "加载更早消息",
+  )!;
+  await act(async () => earlier.click());
+  expect(request).toHaveBeenLastCalledWith("host", "team_chat_state", {
+    teamId: "team",
+    before: 2,
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1600);
+  });
+  expect(container.textContent).toContain("无法访问群聊");
+  expect(container.textContent).not.toContain(recent.text);
+  await act(async () =>
+    page.resolve({ messages: [{ ...recent, id: "earlier", seq: 1, text: "历史消息" }] }),
+  );
+  expect(container.textContent).not.toContain("历史消息");
+});
+
+it("loads a visible attachment even when the start of the message is several screens away", async () => {
+  request.mockResolvedValue({
+    messages: [
+      {
+        id: "long",
+        seq: 1,
+        at: 100,
+        author: "self",
+        text: "line\n".repeat(100),
+        attachments: [{ name: "preview.png", size: 2000, mime: "image/png" }],
+      },
+    ],
+    pending: [],
+  });
+  await renderChat();
   expect(container.textContent).toContain("预览图片");
 });

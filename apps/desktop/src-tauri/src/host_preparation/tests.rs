@@ -663,7 +663,9 @@ fn lumo_reference_uses_bounded_concierge_only_for_the_current_turn() {
     let mut mixed = request.clone();
     mixed.configuration["roles"] = json!([{"id":"worker","name":"执行者","agentId":mixed.agent_id}]);
     mixed.session["messages"].as_array_mut().unwrap().last_mut().unwrap()["mentionIds"] = json!(["lumo:guide","worker"]);
-    assert!(prepare(mixed).err().unwrap().contains("身份冲突"));
+    let delegated = prepare(mixed).unwrap();
+    assert_eq!(delegated.assistant["name"], "Lumo");
+    assert_eq!(delegated.assistant["lumoDispatchRoleId"], "worker");
     request.session["messages"].as_array_mut().unwrap().push(json!({
         "id":"next-user","role":"user","name":"用户",
         "blocks":[{"id":"next-text","type":"text","text":"另一个普通问题"}]
@@ -673,6 +675,97 @@ fn lumo_reference_uses_bounded_concierge_only_for_the_current_turn() {
     assert_ne!(ordinary.assistant["lumoContext"], true);
 }
 
+
+#[test]
+fn explicit_role_dispatch_fails_closed_and_receipts_use_the_project_scope() {
+    let mut turn = input();
+    turn.session["messages"][0]["mentionIds"] = json!(["reviewer"]);
+    turn.session["messages"][0]["directRoleIds"] = json!(["reviewer"]);
+    turn.session["workspaceId"] = json!("mine");
+    turn.session["workspaceIds"] = json!(["mine", "companion"]);
+    turn.configuration["roles"] = json!([]);
+    assert!(prepare(turn.clone()).err().unwrap().contains("已移除"));
+    turn.configuration["roles"] = json!([{
+        "id":"reviewer","name":"评审","identity":"仔细复核","configurationVersion":4,
+        "automaticPaused":true,"agentId":"", "profileId":""
+    }]);
+    assert!(prepare(turn.clone()).err().unwrap().contains("执行器未配置"));
+    turn.configuration["roles"][0]["agentId"] = json!(turn.agent_id);
+    turn.configuration["roles"][0]["providerInstanceId"] = json!("missing-account");
+    assert!(prepare(turn.clone()).err().unwrap().contains("账号实例"));
+    turn.configuration["roles"][0].as_object_mut().unwrap().remove("providerInstanceId");
+    assert!(prepare(turn.clone()).err().unwrap().contains("执行项目"));
+    turn.configuration["workspaces"] = json!([{"id":"mine","path":turn.cwd},{"id":"companion"}]);
+    let companion = if cfg!(windows) { "C:/fixture/companion" } else { "/fixture/companion" };
+    turn.session["projectDirectories"] = json!([{"id":"companion","path":companion}]);
+    let plan = prepare(turn.clone()).unwrap();
+    assert_eq!(plan.assistant["roleId"], "reviewer");
+    assert_eq!(plan.assistant["roleExecution"], json!({
+        "configurationVersion":4,"assignment":"specified","workspaceIds":["mine","companion"],
+        "userMessageId":turn.session["messages"][0]["id"]
+    }));
+    assert_eq!(plan.assistant["roleExecutionSite"], json!({
+        "runId":turn.run_id,"directory":turn.cwd,"additionalDirectories":[companion],
+        "isolation":"project","locationSource":"workspace"
+    }));
+
+    turn.session["inboxId"] = json!("task");
+    turn.session["roleIds"] = json!(["another-role"]);
+    assert!(prepare(turn).err().unwrap().contains("绑定其他角色"));
+}
+
+#[test]
+fn fixed_role_uses_the_bound_configuration_without_a_mention_and_rejects_rerouting() {
+    let mut turn = input();
+    turn.configuration["roles"] = json!([
+        {"id":"writer","name":"写作者","agentId":turn.agent_id,"nativeModel":"writing-model"},
+        {"id":"reviewer","name":"审阅者","agentId":turn.agent_id}
+    ]);
+    turn.session["fixedRoleId"] = json!("writer");
+    turn.session["messages"][0]["mentionIds"] = json!([]);
+    let plan = prepare(turn.clone()).unwrap();
+    assert_eq!(plan.request.native_model.as_deref(), Some("writing-model"));
+    assert_eq!(plan.assistant["roleId"], "writer");
+    assert_eq!(plan.assistant["roleExecution"]["userMessageId"], turn.session["messages"][0]["id"]);
+    assert!(plan.assistant["roleExecution"]["assignment"].is_null());
+    let mut detached = turn.clone();
+    let root = Path::new(&turn.cwd).parent().unwrap();
+    detached.session["workspaceId"] = json!("");
+    detached.cwd = root.join("chats").join("thread").to_string_lossy().into();
+    detached.queued = true;
+    let plan = prepare_with_history(detached, Some(root)).unwrap();
+    assert_eq!(plan.assistant["roleExecutionSite"]["isolation"], "directory");
+    assert_eq!(plan.assistant["roleExecutionSite"]["locationSource"], "queue");
+    for different in ["reviewer", "lumo:guide", "team:auto", "device:another"] {
+        let mut changed = turn.clone();
+        changed.session["messages"][0]["mentionIds"] = json!([different]);
+        assert!(prepare(changed).err().unwrap().contains("绑定"));
+    }
+    turn.session.as_object_mut().unwrap().remove("fixedRoleId");
+    turn.configuration["roleRecords"] = json!({"conversations":[{
+        "sessionId":turn.session["id"],"workspaceId":turn.session["workspaceId"],"roleId":"writer"
+    }]});
+    assert_eq!(prepare(turn).unwrap().assistant["roleId"], "writer");
+}
+
+#[test]
+fn concierge_turn_keeps_its_executor_and_carries_the_selected_role() {
+    let mut turn = input();
+    turn.configuration["roles"] = json!([{
+        "id":"reviewer","name":"评审","identity":"不混入管家指令","agentId":turn.agent_id,
+        "profileId":"","nativeModel":"role-only-model"
+    }]);
+    turn.session["messages"][0]["mentionIds"] = json!(["lumo:guide","reviewer"]);
+    turn.session["messages"][0]["directRoleIds"] = json!(["reviewer"]);
+    let plan = prepare(turn.clone()).unwrap();
+    assert_eq!(plan.assistant["name"], "Lumo");
+    assert!(plan.assistant["roleId"].is_null());
+    assert_ne!(plan.request.native_model.as_deref(), Some("role-only-model"));
+    assert_eq!(plan.assistant["lumoDispatchRoleId"], "reviewer");
+    assert!(plan.request.prompt.contains("\"roleId\":\"reviewer\""));
+    turn.configuration["lumoSettings"] = json!({"roleIds":[]});
+    assert!(prepare(turn).err().unwrap().contains("不在管家可调用范围"));
+}
 
 #[test]
 fn managed_task_role_continues_without_inventing_a_user_mention() {

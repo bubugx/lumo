@@ -276,7 +276,7 @@ export function useConversationFind(
           }
         }}
       >
-        <div className="lumo-composite-field lumo-search-input conversation-find-field">
+        <div className="lumo-composite-field lumo-search-input lumo-search-focus conversation-find-field">
           <Search size={14} aria-hidden="true" />
           <Input
             ref={input}

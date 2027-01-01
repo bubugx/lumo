@@ -401,6 +401,7 @@ fn task_owns_execution(item: &Item) -> bool {
 fn scheduler_enabled_for(item: &Item, config: &Settings) -> bool {
     config.enabled
         && task_owns_execution(item)
+        && !(item.state == "pending" && item.draft.manual_dispatch)
         && matches!(item.stage.as_deref(), Some("ready" | "review"))
         && item.management.archived_at.is_none()
         && item.management.error.is_none()
@@ -833,7 +834,12 @@ pub(crate) fn bind_preparation(
                 last["mentionIds"] = json!(selected);
             }
         }
-        let role = super::roles::choice_for_turn(&input.configuration, &item, &item.draft, false)?;
+        let role = super::roles::choice_for_turn(&input.configuration, &item, &item.draft)?;
+        if role.is_some() {
+            input.session["inboxId"] = json!(item.id);
+        }
+        input.session["roleAssignment"] = json!(role.as_ref()
+            .filter(|choice| choice.reason == "用户指定").map(|_| "specified"));
         input.session["roleIds"] = json!(role.and_then(|choice| choice.id).into_iter().collect::<Vec<_>>());
         if item.management.workspace.is_some() {
             input.session["inboxId"] = json!(item.id);
@@ -956,7 +962,7 @@ pub(crate) fn guard_request(
 
 pub async fn rework(app: &Host, request: board::Action) -> Result<Item, String> {
     let runtime = app.task_automation();
-    let automatic = request.command_id.starts_with("task-continue-");
+    let automatic = request.action == "rework" && request.command_id.starts_with("task-continue-");
     let _gate = runtime.gate.lock().await;
     let store = app.store();
     let saving_request = request.clone();

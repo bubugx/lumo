@@ -54,7 +54,17 @@ export type TeamChatMessage = {
   agentTarget?: string | null;
   agent?: "lumo" | "member" | null;
   attachments?: TeamChatFile[] | null;
+  discussion?: TeamChatDiscussion | null;
 };
+
+export type TeamChatDiscussion = {
+  taskId: string;
+  taskTitle: string;
+  title: string;
+  text: string;
+};
+
+export type TeamChatDiscussionReplies = { messages: TeamChatMessage[]; hasOlder: boolean };
 
 export type TeamChatPending = Omit<TeamChatMessage, "seq"> & { error: string | null };
 
@@ -63,6 +73,11 @@ export type TeamChatState = {
   messages: TeamChatMessage[];
   pending: TeamChatPending[];
   hasOlder?: boolean;
+};
+export type TeamChatHistory = {
+  messages: TeamChatMessage[];
+  hasOlder: boolean;
+  hasNewer: boolean;
 };
 
 export const teamWorkspaceCapability = "team_workspace_v1";
@@ -116,6 +131,21 @@ export async function sendRemoteTeamChat(
   newId: () => string,
 ) {
   const { files, ...message } = draft;
+  return withRemoteTeamUploads(request, files, newId, (uploads) =>
+    requestTeamWorkspace<void>(request, "team_chat_send", {
+      teamId,
+      draft: message,
+      ...(uploads.length ? { uploads } : {}),
+    }),
+  );
+}
+
+export async function withRemoteTeamUploads<T>(
+  request: Request,
+  files: TeamChatUpload[] | undefined,
+  newId: () => string,
+  send: (uploads: { id: string; name: string }[]) => Promise<T>,
+) {
   const uploads: { id: string; name: string }[] = [];
   try {
     for (const file of files ?? []) {
@@ -128,7 +158,7 @@ export async function sendRemoteTeamChat(
         size,
       });
       if (!Number.isSafeInteger(chunkSize) || chunkSize < 4 || chunkSize > 262144)
-        throw Error("群附件分块大小无效");
+        throw Error("附件分块大小无效");
       const chunk = chunkSize - (chunkSize % 4);
       for (let at = 0; at < file.data.length; at += chunk)
         await request("native_upload_chunk", {
@@ -137,11 +167,7 @@ export async function sendRemoteTeamChat(
           data: file.data.slice(at, at + chunk),
         });
     }
-    return await requestTeamWorkspace<void>(request, "team_chat_send", {
-      teamId,
-      draft: message,
-      ...(uploads.length ? { uploads } : {}),
-    });
+    return await send(uploads);
   } finally {
     await Promise.allSettled(
       uploads.map(({ id }) => request("native_upload_remove", { uploadId: id })),

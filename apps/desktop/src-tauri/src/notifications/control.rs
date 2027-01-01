@@ -342,6 +342,7 @@ fn propose(
         idempotency_key: incoming.id.clone(),
         draft: crate::task_inbox::Draft {
             automation: None,
+            manual_dispatch: false,
             title: text
                 .split_whitespace()
                 .collect::<Vec<_>>()

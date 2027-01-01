@@ -1,4 +1,5 @@
-import type { ComponentProps, ReactNode } from "react";
+import { useState } from "react";
+import type { ComponentProps, ReactNode, RefObject } from "react";
 import {
   Platform,
   StyleSheet,
@@ -6,6 +7,7 @@ import {
   View,
   type StyleProp,
   type TextStyle,
+  type TextInput,
   type ViewStyle,
 } from "react-native";
 import { Pressable, ThemedTextInput, webFieldOutlineReset } from "./MobileControls";
@@ -19,6 +21,11 @@ const formControlHeight = compactControl.face.minHeight;
 const maximumTextAreaHeight = 144;
 const webFieldStyle: TextStyle | undefined =
   Platform.OS === "web" ? webFieldOutlineReset : undefined;
+
+export const webSelectControlProps =
+  Platform.OS === "web" ? { dataSet: { selectControl: "true" } } : {};
+export const webSelectLabelProps =
+  Platform.OS === "web" ? { dataSet: { selectLabel: "true" } } : {};
 
 export function FormRow({ children }: { children: ReactNode }) {
   const styles = useStyles();
@@ -53,18 +60,24 @@ export function FieldInput({
   multiline,
   editable,
   maxContentHeight = maximumTextAreaHeight,
+  inputRef,
   style,
+  onFocus,
+  onBlur,
   ...inputProps
 }: Omit<InputProps, "variant" | "onContentSizeChange" | "onLayout" | "ref"> & {
   maxContentHeight?: number;
+  inputRef?: RefObject<TextInput | null>;
 }) {
   const styles = useStyles();
+  const [focused, setFocused] = useState(false);
   const minHeight = Number(StyleSheet.flatten(style)?.minHeight) || formControlHeight;
   const sizing = useMultilineInput(
     value,
     !!multiline,
     minHeight,
     Math.max(minHeight, maxContentHeight),
+    inputRef,
   );
 
   return (
@@ -77,6 +90,14 @@ export function FieldInput({
       onLayout={sizing.onLayout}
       onContentSizeChange={sizing.onContentSizeChange}
       scrollEnabled={sizing.scrollEnabled}
+      onFocus={(event) => {
+        setFocused(true);
+        onFocus?.(event);
+      }}
+      onBlur={(event) => {
+        setFocused(false);
+        onBlur?.(event);
+      }}
       style={[
         styles.control,
         styles.input,
@@ -85,6 +106,7 @@ export function FieldInput({
         multiline && sizing.style,
         editable === false && styles.disabled,
         style,
+        focused && editable !== false && styles.focused,
       ]}
     />
   );
@@ -123,6 +145,7 @@ export function SelectTrigger({
   const { colors } = useMobileTheme();
   return (
     <Pressable
+      {...webSelectControlProps}
       accessibilityRole="button"
       accessibilityState={expanded === undefined ? undefined : { expanded }}
       hitSlop={{ top: compactControl.inset, bottom: compactControl.inset }}
@@ -130,7 +153,12 @@ export function SelectTrigger({
       style={[styles.control, styles.select]}
     >
       {icon && <Ionicons name={icon} size={14} color={colors.secondary} />}
-      <Text numberOfLines={1} accessibilityLanguage={language} style={styles.value}>
+      <Text
+        {...webSelectLabelProps}
+        numberOfLines={1}
+        accessibilityLanguage={language}
+        style={styles.value}
+      >
         {value}
       </Text>
       <Ionicons
@@ -172,6 +200,8 @@ export function FormSelect({
 export function SearchInput({
   onClear,
   containerStyle,
+  onFocus,
+  onBlur,
   ...props
 }: Omit<InputProps, "style"> & {
   onClear?: () => void;
@@ -179,13 +209,22 @@ export function SearchInput({
 }) {
   const styles = useStyles();
   const { colors } = useMobileTheme();
+  const [focused, setFocused] = useState(false);
   return (
-    <View style={[styles.control, styles.select, containerStyle]}>
+    <View style={[styles.control, styles.select, containerStyle, focused && styles.searchFocused]}>
       <Ionicons name="search-outline" size={14} color={colors.muted} />
       <ThemedTextInput
         returnKeyType="search"
         {...props}
         underlineColorAndroid="transparent"
+        onFocus={(event) => {
+          setFocused(true);
+          onFocus?.(event);
+        }}
+        onBlur={(event) => {
+          setFocused(false);
+          onBlur?.(event);
+        }}
         style={[styles.searchInput, webFieldStyle]}
       />
       {onClear && (
@@ -203,7 +242,7 @@ export function SearchInput({
   );
 }
 
-const useStyles = createThemedStyles(({ colors, nav }) => ({
+const useStyles = createThemedStyles(({ colors }) => ({
   row: { flexDirection: "row", alignItems: "flex-end", gap: 12 },
   field: { width: "100%", flexShrink: 1, minWidth: 0, gap: 5 },
   label: { fontSize: 12, lineHeight: 17, fontWeight: "500", color: colors.text },
@@ -211,11 +250,12 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   control: {
     minHeight: formControlHeight,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: nav.separator,
-    backgroundColor: nav.grouped,
+    borderColor: colors.fieldBorder,
+    backgroundColor: colors.surface,
     borderRadius: compactControl.face.borderRadius,
     paddingHorizontal: compactControl.face.paddingHorizontal,
   },
+  focused: { borderColor: colors.inputBorder },
   input: {
     ...mobileFormControl,
     minHeight: formControlHeight,
@@ -226,6 +266,7 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   multiline: { textAlignVertical: "top" },
   select: { flexDirection: "row", alignItems: "center", gap: 6 },
   value: { ...mobileFormControl, flex: 1, minWidth: 0, color: colors.text },
+  searchFocused: { backgroundColor: colors.hover },
   searchInput: { ...mobileFormControl, minWidth: 0, flex: 1, padding: 0, color: colors.text },
   clear: { width: 26, alignSelf: "stretch", alignItems: "center", justifyContent: "center" },
   disabled: { opacity: 0.55 },

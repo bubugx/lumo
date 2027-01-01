@@ -226,7 +226,7 @@ fn snapshot_on(
         "device":device(file),
         "capabilities":["workbench_conversations_v1","message_history","attachments","session_management",
             "project_browser","composer_catalog","send_receipt","session_cache","workspace_files_v1","task_checkpoints_v1","lumo","task_inbox_v1","task_center","schedule_external_notifications_v1","task_global_automation_v1","task_default_permission_v1","message_artifacts","artifact_pages",
-            "task_defaults_v1","task_default_roles_v1","task_board_placement_v1","provider_instances","session_agent","session_reasoning","session_permission","session_mode"]});
+            "task_defaults_v1","task_default_roles_v1","task_manual_dispatch_v1","task_board_placement_v1","task_execution_actions_v1","provider_instances","session_agent","session_reasoning","session_permission","session_mode"]});
     if crate::server_workflows::enabled(&snapshot) {
         view["capabilities"].as_array_mut().unwrap().push(json!("server_workflows_v1"));
     }
@@ -598,16 +598,12 @@ pub(super) async fn dispatch(
             .await
         }
         "select_project" => {
-            let path = str_arg(&args, "path")?;
-            let target = crate::remote_projects::select(path)?;
-            let id = host_store::fingerprint(&json!([room, target]));
-            let workspace = remote_tasks::dispatch(
-                app,
-                caller,
-                "native_project_create",
-                json!({"requestId":id,"name":target["name"],"path":target["path"]}),
-            )
-            .await?;
+            let path = str_arg(&args, "path")?.to_owned();
+            let (project, events) = read(app, move |file, store| {
+                crate::remote_projects::select_host(file, store, &path)
+            }).await?;
+            crate::host_execution::publish(app, events);
+            let workspace = json!({"id":project["id"],"name":project["name"]});
             Ok(json!({"workspace":workspace,"snapshot":snapshot(app,None,None).await?}))
         }
         "new_session" => {
@@ -681,8 +677,12 @@ pub(super) async fn dispatch(
                     payload[native] = value.clone();
                 }
             }
-            remote_tasks::dispatch(app, caller, "native_run", payload).await?;
-            Ok(json!({"ok":true}))
+            let receipt = remote_tasks::dispatch(app, caller, "native_run", payload).await?;
+            let binding = &receipt["conversation"];
+            Ok(json!({"ok":true,"sessionId":receipt["sessionId"],"runId":receipt["runId"],
+                "accepted":receipt["accepted"],"replayed":receipt["replayed"],"project":receipt["project"],
+                "roleId":binding["roleId"],"roleName":binding["roleName"],
+                "roleExecution":binding["roleExecution"],"lumoDispatchRoleId":binding["lumoDispatchRoleId"]}))
         }
         "message_receipt" => {
             let id = str_arg(&args, "clientMessageId")?;

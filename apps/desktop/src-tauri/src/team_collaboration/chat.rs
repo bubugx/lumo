@@ -1,5 +1,5 @@
 //! Team chat is stored at the team edge and synchronized over its member channel.
-use super::{chat_files, client, domain, host, notify, require_enabled};
+use super::{chat_files, client, domain, host, notify, projection::context_excerpt, require_enabled};
 use crate::{host_store, host_store::HostStore, task_inbox};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -26,7 +26,8 @@ pub(super) fn schema(store: &HostStore) -> Result<(), String> {
             team TEXT NOT NULL, member TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(team,member));
          CREATE TABLE IF NOT EXISTS team_chat_outbox(
             id TEXT PRIMARY KEY, team TEXT NOT NULL, author TEXT NOT NULL, command TEXT NOT NULL,
-            at INTEGER NOT NULL, error TEXT, accepted INTEGER NOT NULL DEFAULT 0);"
+            at INTEGER NOT NULL, error TEXT, accepted INTEGER NOT NULL DEFAULT 0);
+         CREATE INDEX IF NOT EXISTS team_chat_replies ON team_chat_messages(team,reply_to,seq);"
     ).map_err(db_error)?;
     super::chat_reply::schema(&db)?;
     chat_files::schema(&db)
@@ -106,6 +107,45 @@ pub(super) fn send(
     input: &Value,
     at: u64,
 ) -> Result<Value, String> {
+    send_message(db, doc, actor, input, at, None)
+}
+
+pub(super) fn send_topic(
+    db: &Connection,
+    doc: &Value,
+    actor: &str,
+    input: &Value,
+    at: u64,
+) -> Result<Value, String> {
+    let task_id = domain::field(input, "taskId")?;
+    let task = &doc["tasks"][domain::task_index(doc, task_id).ok_or("团队任务不存在")?];
+    let title = domain::field(input, "title")?.trim();
+    let content = input["text"].as_str().unwrap_or_default().trim();
+    let text = if content.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{title}\n\n{content}")
+    };
+    send_message(
+        db,
+        doc,
+        actor,
+        &json!({
+            "commandId": input["commandId"],"text":text,"mentions":[],"taskRefs":[task_id],
+        }),
+        at,
+        Some(json!({"taskId":task_id,"taskTitle":task["title"],"title":title,"text":content})),
+    )
+}
+
+fn send_message(
+    db: &Connection,
+    doc: &Value,
+    actor: &str,
+    input: &Value,
+    at: u64,
+    discussion: Option<Value>,
+) -> Result<Value, String> {
     let draft: Draft = serde_json::from_value(input.clone()).map_err(|_| "群消息格式无效")?;
     let mut files = chat_files::parse(&input["attachments"])?;
     draft.validate(!files.is_empty())?;
@@ -136,6 +176,9 @@ pub(super) fn send(
         if !exists {
             return Err("引用的群消息不可访问".into());
         }
+    }
+    if let Some(reply) = &draft.reply_to {
+        require_open_topic(db, doc, team_id, actor, reply)?;
     }
     let agent = input["agent"].as_str();
     if let Some(agent) = agent {
@@ -172,16 +215,52 @@ pub(super) fn send(
         || !draft.message_refs.is_empty()
         || draft.agent_target.is_some()
         || agent.is_some()
+        || discussion.is_some()
     {
-        chat_files::save_details(
-            db,
-            team_id,
-            &draft.command_id,
-            &json!({"attachments":files,"taskRefs":draft.task_refs,"messageRefs":draft.message_refs,
-                "agentTarget":draft.agent_target,"agent":agent}),
-        )?;
+        let mut details = json!({"attachments":files,"taskRefs":draft.task_refs,"messageRefs":draft.message_refs,
+            "agentTarget":draft.agent_target,"agent":agent});
+        if let Some(discussion) = discussion {
+            details["discussion"] = discussion;
+        }
+        chat_files::save_details(db, team_id, &draft.command_id, &details)?;
     }
     Ok(json!({"teamId":team_id,"messageId":draft.command_id,"seq":seq}))
+}
+
+fn require_open_topic(
+    db: &Connection,
+    doc: &Value,
+    team: &str,
+    actor: &str,
+    reply: &str,
+) -> Result<(), String> {
+    let root: (String, i64, bool) = db
+        .query_row(
+            "WITH RECURSIVE chain(id,seq,reply_to) AS (
+            SELECT id,seq,reply_to FROM team_chat_messages WHERE team=?1 AND id=?2
+            UNION ALL
+            SELECT m.id,m.seq,m.reply_to FROM chain c JOIN team_chat_messages m
+            ON m.team=?1 AND m.id=c.reply_to AND m.seq<c.seq
+        ) SELECT c.id,c.seq,coalesce(json_type(d.details,'$.discussion')='object',0)
+          FROM chain c LEFT JOIN team_chat_details d ON d.team=?1 AND d.message=c.id
+          ORDER BY c.seq LIMIT 1",
+            params![team, reply],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(db_error)?;
+    if let Some(thread) = domain::chat_topic(doc, &root.0) {
+        if root.1 <= boundary(db, team, actor)? {
+            return Err("群聊讨论不可访问".into());
+        }
+        match domain::topic_status(thread) {
+            "paused" => return Err("讨论已暂停，恢复后可以回复".into()),
+            "closed" => return Err("讨论已结束".into()),
+            _ => {}
+        }
+    } else if root.2 {
+        return Err("讨论关联的任务已删除".into());
+    }
+    Ok(())
 }
 
 fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
@@ -314,14 +393,14 @@ pub(super) fn apply_page(
             || item["messageRefs"].is_array()
             || item["agentTarget"].is_string()
             || item["agent"].is_string()
+            || item["discussion"].is_object()
         {
-            chat_files::save_details(
-                &tx,
-                team,
-                domain::field(item, "id")?,
-                &json!({"attachments":item["attachments"],"taskRefs":item["taskRefs"],
-                    "messageRefs":item["messageRefs"],"agentTarget":item["agentTarget"],"agent":item["agent"]}),
-            )?;
+            let mut details = json!({"attachments":item["attachments"],"taskRefs":item["taskRefs"],
+                "messageRefs":item["messageRefs"],"agentTarget":item["agentTarget"],"agent":item["agent"]});
+            if item["discussion"].is_object() {
+                details["discussion"] = item["discussion"].clone();
+            }
+            chat_files::save_details(&tx, team, domain::field(item, "id")?, &details)?;
         }
         cursor = seq;
     }
@@ -475,6 +554,22 @@ pub async fn team_chat_send(
     enqueue(&app, &team_id, draft)
 }
 
+pub(super) fn queue_on(
+    db: &Connection,
+    team: &str,
+    actor: &str,
+    command: &Value,
+) -> Result<(), String> {
+    let id = domain::field(command, "commandId")?;
+    let change = db.execute("INSERT INTO team_chat_outbox(id,team,author,command,at,error) VALUES (?1,?2,?3,?4,?5,NULL) ON CONFLICT(id) DO UPDATE SET error=NULL
+        WHERE team_chat_outbox.command=excluded.command AND team_chat_outbox.author=excluded.author",
+        params![id,team,actor,command.to_string(),host_store::now() as i64]).map_err(db_error)?;
+    if change == 0 {
+        return Err("消息标识已被其他操作使用".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn enqueue(app: &AppHandle, team_id: &str, draft: Draft) -> Result<(), String> {
     let (store, actor) = identity(app)?;
     require_member(&store, &actor, team_id)?;
@@ -487,12 +582,7 @@ pub(crate) fn enqueue(app: &AppHandle, team_id: &str, draft: Draft) -> Result<()
         "text":draft.text.trim(),"replyTo":draft.reply_to,"mentions":draft.mentions,"taskRefs":draft.task_refs,"attachments":attachments,"messageRefs":draft.message_refs,"agentTarget":draft.agent_target});
     let db = store.connection()?;
     let tx = task_inbox::write_transaction(&db)?;
-    let change = tx.execute("INSERT INTO team_chat_outbox(id,team,author,command,at,error) VALUES (?1,?2,?3,?4,?5,NULL) ON CONFLICT(id) DO UPDATE SET error=NULL
-        WHERE team_chat_outbox.command=excluded.command AND team_chat_outbox.author=excluded.author",
-        params![draft.command_id,team_id,actor,command.to_string(),host_store::now() as i64]).map_err(db_error)?;
-    if change == 0 {
-        return Err("消息标识已被其他操作使用".into());
-    }
+    queue_on(&tx, team_id, &actor, &command)?;
     chat_files::stage(&tx, team_id, &draft.command_id, &actor, &files)?;
     tx.commit().map_err(db_error)?;
     app.state::<super::Runtime>().chat_wake.notify_one();
@@ -563,6 +653,256 @@ pub(crate) fn state(
     Ok(
         json!({"unread":unread,"messages":items,"pending":pending,"hasOlder":items.len()==PAGE as usize}),
     )
+}
+
+pub(super) fn history(
+    app: &AppHandle,
+    team: &str,
+    around: Option<&str>,
+    after: Option<i64>,
+) -> Result<Value, String> {
+    let (store, actor) = identity(app)?;
+    let db = store.connection()?;
+    if !memberships(&db, &actor)?.iter().any(|id| id == team) {
+        return Err("团队群聊不可访问".into());
+    }
+    history_page(&db, team, &actor, around, after)
+}
+
+#[tauri::command]
+pub async fn team_chat_history(
+    window: Webview,
+    app: AppHandle,
+    team_id: String,
+    around: Option<String>,
+    after: Option<i64>,
+) -> Result<Value, String> {
+    main_window(&window)?;
+    history(&app, &team_id, around.as_deref(), after)
+}
+
+fn history_page(
+    db: &Connection,
+    team: &str,
+    actor: &str,
+    around: Option<&str>,
+    after: Option<i64>,
+) -> Result<Value, String> {
+    let base = boundary(db, team, actor)?;
+    let cursor = match (around, after) {
+        (Some(id), None) => {
+            host_store::valid_id(id)?;
+            let Some(target) = message(db, team, actor, id)? else {
+                return Ok(json!({"messages":[],"hasOlder":false,"hasNewer":false}));
+            };
+            target["seq"].as_i64().ok_or("群消息位置无效")? - 1
+        }
+        (None, Some(cursor)) if cursor >= 0 => cursor,
+        _ => return Err("群消息位置无效".into()),
+    };
+    let items = messages(db, team, cursor.max(base), i64::MAX, false)?;
+    let end = items
+        .last()
+        .and_then(|item| item["seq"].as_i64())
+        .unwrap_or(cursor);
+    let has_older: bool = db
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM team_chat_messages WHERE team=?1 AND seq>?2 AND seq<=?3)",
+            params![team, base, cursor],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    let has_newer = latest(db, team)? > end;
+    Ok(json!({"messages":items,"hasOlder":has_older,"hasNewer":has_newer}))
+}
+
+pub(crate) fn topics(
+    app: &AppHandle,
+    team: &str,
+    discussion: Option<&str>,
+    before: Option<i64>,
+) -> Result<Value, String> {
+    let (store, actor) = identity(app)?;
+    require_member(&store, &actor, team)?;
+    let db = store.connection()?;
+    let snapshot = super::edge::reassemble(&store, &actor)?;
+    let ids: Vec<&str> = snapshot["tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|task| task["teamId"] == team)
+        .flat_map(|task| task["threads"].as_array().into_iter().flatten())
+        .filter_map(|thread| thread["chatMessageId"].as_str())
+        .collect();
+    if let Some(discussion) = discussion {
+        let root = message(&db, team, &actor, discussion)?.ok_or("群聊讨论不可访问")?;
+        if !ids.contains(&discussion) && !root["discussion"].is_object() {
+            return Err("群聊讨论不可访问".into());
+        }
+        return discussion_replies(
+            &db,
+            team,
+            discussion,
+            root["seq"].as_i64().ok_or("群消息序号无效")?,
+            before,
+            PAGE,
+        );
+    }
+    let mut query = db
+        .prepare(
+            "SELECT id FROM team_chat_messages WHERE team=?1 AND seq>?2
+        AND id IN (SELECT value FROM json_each(?3))",
+        )
+        .map_err(db_error)?;
+    let visible = query
+        .query_map(
+            params![team, boundary(&db, team, &actor)?, json!(ids).to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(db_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_error)?;
+    Ok(json!({"messageIds":visible}))
+}
+
+fn discussion_replies(
+    db: &Connection,
+    team: &str,
+    discussion: &str,
+    root_seq: i64,
+    before: Option<i64>,
+    limit: i64,
+) -> Result<Value, String> {
+    let mut query = db.prepare(
+        "WITH RECURSIVE replies(id,seq) AS (
+            SELECT id,seq FROM team_chat_messages WHERE team=?1 AND reply_to=?2 AND seq>?3 AND seq<?4
+            UNION ALL
+            SELECT m.id,m.seq FROM replies r JOIN team_chat_messages m
+            ON m.team=?1 AND m.reply_to=r.id AND m.seq>r.seq AND m.seq<?4
+         ) SELECT m.seq,m.id,m.author,m.body,m.at,m.reply_to,m.mentions,d.details
+         FROM replies r JOIN team_chat_messages m ON m.team=?1 AND m.seq=r.seq
+         LEFT JOIN team_chat_details d ON d.team=m.team AND d.message=m.id
+         ORDER BY m.seq DESC LIMIT ?5",
+    ).map_err(db_error)?;
+    let mut items = query
+        .query_map(
+            params![
+                team,
+                discussion,
+                root_seq,
+                before.unwrap_or(i64::MAX),
+                limit + 1
+            ],
+            read_message,
+        )
+        .map_err(db_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_error)?;
+    let older = items.len() > limit as usize;
+    items.truncate(limit as usize);
+    items.reverse();
+    Ok(json!({"messages":items,"hasOlder":older}))
+}
+
+pub(super) fn execution_discussions(
+    db: &Connection,
+    task: &Value,
+    actor: &str,
+) -> Result<Option<Value>, String> {
+    const REPLIES: i64 = 6;
+    const CONTEXT_BYTES: usize = 32_000;
+
+    let Some(threads) = task["threads"]
+        .as_array()
+        .filter(|threads| !threads.is_empty())
+    else {
+        return Ok(None);
+    };
+    let team = domain::field(task, "teamId")?;
+    let mut summaries = Vec::new();
+    let mut bytes = 0;
+    let has_conclusion = |thread: &&Value| thread["conclusion"].is_string();
+    // Reserve room for confirmed decisions before adding any reply history.
+    for thread in threads.iter().rev().filter(has_conclusion).chain(
+        threads
+            .iter()
+            .rev()
+            .filter(|thread| !has_conclusion(thread)),
+    ) {
+        let mut summary = json!({
+            "threadId":thread["id"],"title":thread["title"],"status":domain::topic_status(thread),
+            "opening":context_excerpt(&thread["messages"][0]["text"], 800),
+            "conclusion":thread["conclusion"]
+        });
+        if summary.to_string().len() + 64 > CONTEXT_BYTES {
+            summary["conclusion"] = context_excerpt(&thread["conclusion"], 4000);
+        }
+        let size = summary.to_string().len() + 64;
+        if bytes + size > CONTEXT_BYTES {
+            continue;
+        }
+        bytes += size;
+        summaries.push((thread, summary));
+    }
+    for (thread, summary) in &mut summaries {
+        let replies = if let Some(topic) = thread["chatMessageId"].as_str() {
+            // The task record is shared independently of the group chat's join boundary.
+            let Some(root) = message(db, team, actor, topic)? else {
+                continue;
+            };
+            let seq = root["seq"].as_i64().ok_or("群消息序号无效")?;
+            discussion_replies(db, team, topic, seq, None, REPLIES)?
+        } else {
+            let messages = thread["messages"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let start = messages.len().saturating_sub(REPLIES as usize).max(1);
+            json!({"messages":messages.get(start..).unwrap_or_default(),"hasOlder":start > 1})
+        };
+        let mut included = Vec::new();
+        let mut has_earlier = replies["hasOlder"] == true;
+        for reply in replies["messages"].as_array().into_iter().flatten().rev() {
+            let files: Vec<_> = reply["attachments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|file| file["name"].as_str())
+                .collect();
+            let entry = json!({
+                "author":reply["author"],"at":reply["at"],
+                "text":context_excerpt(&reply["text"], 800),"attachments":files
+            });
+            let size = entry.to_string().len() + 1;
+            if bytes + size > CONTEXT_BYTES {
+                has_earlier = true;
+                break;
+            }
+            bytes += size;
+            included.push(entry);
+        }
+        included.reverse();
+        if !included.is_empty() || has_earlier {
+            summary["recentReplies"] = json!(included);
+            summary["hasEarlierReplies"] = json!(has_earlier);
+        }
+    }
+    Ok(Some(json!({
+        "taskId":task["id"],"omittedThreads":threads.len() - summaries.len(),
+        "threads":summaries.into_iter().map(|(_, summary)| summary).collect::<Vec<_>>()
+    })))
+}
+
+#[tauri::command]
+pub async fn team_chat_topics(
+    window: Webview,
+    app: AppHandle,
+    team_id: String,
+    discussion_id: Option<String>,
+    before: Option<i64>,
+) -> Result<Value, String> {
+    main_window(&window)?;
+    topics(&app, &team_id, discussion_id.as_deref(), before)
 }
 
 #[tauri::command]
@@ -672,6 +1012,134 @@ mod tests {
             .as_array()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn discussion_receipts_locate_old_topics_and_respect_the_join_boundary() {
+        let (_root, store) = store();
+        let created = edge::apply_owned(
+            &store,
+            "",
+            "owner",
+            &json!({"action":"create-team","commandId":"create","name":"Team","memberName":"Owner"}),
+        ).unwrap().unwrap();
+        let team = created.0["teamId"].as_str().unwrap();
+        let task = edge::apply_owned(
+            &store,
+            team,
+            "owner",
+            &json!({"action":"create-task","commandId":"task","teamId":team,
+                "title":"Task","instruction":"Discuss it","assignee":"owner"}),
+        )
+        .unwrap()
+        .unwrap()
+        .0["taskId"]
+            .clone();
+        let command = json!({"action":"discuss-in-chat","commandId":"topic","teamId":team,
+            "taskId":task,"title":"Topic","text":"Details","blocking":false});
+        let receipt = edge::apply_owned(&store, team, "owner", &command)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.0["messageId"], "topic");
+        assert_eq!(
+            edge::reassemble(&store, "owner").unwrap()["tasks"][0]["threads"][0]["chatMessageId"],
+            "topic"
+        );
+        assert!(
+            !edge::apply_owned(&store, team, "owner", &command)
+                .unwrap()
+                .unwrap()
+                .1
+        );
+
+        let db = store.connection().unwrap();
+        begin_membership(&db, team, "new-member").unwrap();
+        for seq in 2..=PAGE + 2 {
+            db.execute(
+                "INSERT INTO team_chat_messages VALUES (?1,?2,?3,'owner','Later',?2,NULL,'[]')",
+                params![team, seq, format!("message-{seq}")],
+            )
+            .unwrap();
+        }
+        let history = history_page(&db, team, "owner", Some("topic"), None).unwrap();
+        assert_eq!(history["messages"][0]["id"], "topic");
+        assert_eq!(history["messages"][0]["text"], "Topic\n\nDetails");
+        assert_eq!(
+            history["messages"][0]["discussion"],
+            json!({"taskId":task,"taskTitle":"Task","title":"Topic","text":"Details"})
+        );
+        assert_eq!(history["messages"].as_array().unwrap().len(), PAGE as usize);
+        assert_eq!(history["hasNewer"], true);
+        let newer = history_page(&db, team, "owner", None, Some(PAGE)).unwrap();
+        assert_eq!(newer["messages"][0]["seq"], PAGE + 1);
+        assert_eq!(newer["hasNewer"], false);
+        let hidden = history_page(&db, team, "new-member", Some("topic"), None).unwrap();
+        assert!(hidden["messages"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn execution_discussions_include_current_task_decisions_and_only_visible_replies() {
+        let (_root, store) = store();
+        let db = store.connection().unwrap();
+        let doc = json!({"team":{"id":"team","members":[{"id":"owner"},{"id":"new-member"}]}});
+        send(&db, &doc, "owner", &draft("team", "topic", "Opening"), 1).unwrap();
+        let mut reply = draft("team", "reply", "Use the tablet layout");
+        reply["replyTo"] = json!("topic");
+        send(&db, &doc, "owner", &reply, 2).unwrap();
+        begin_membership(&db, "team", "new-member").unwrap();
+        let mut nested = draft("team", "nested", "The tablet test passed");
+        nested["replyTo"] = json!("reply");
+        send(&db, &doc, "owner", &nested, 3).unwrap();
+        chat_files::save_details(
+            &db,
+            "team",
+            "nested",
+            &json!({"attachments":[{"name":"verification.png","size":30,"mime":"image/png"}]}),
+        )
+        .unwrap();
+        send(
+            &db,
+            &doc,
+            "owner",
+            &draft("team", "other", "Unrelated chat"),
+            4,
+        )
+        .unwrap();
+        let task = json!({"id":"task","teamId":"team","threads":[
+            {"id":"group","title":"Release plan","chatMessageId":"topic","status":"closed",
+                "messages":[{"text":"Which layout should we use?"}],"conclusion":"Ship the tablet layout"},
+            {"id":"task-thread","title":"Documentation","resolved":true,
+                "messages":[{"text":"What to document?"},{"text":"Add a setup example"}],
+                "conclusion":"Document setup"}
+        ]});
+
+        let context = execution_discussions(&db, &task, "owner").unwrap().unwrap();
+        assert_eq!(context["taskId"], "task");
+        let group = &context["threads"][1];
+        assert_eq!(group["threadId"], "group");
+        assert_eq!(group["status"], "closed");
+        assert_eq!(group["conclusion"], "Ship the tablet layout");
+        assert_eq!(group["recentReplies"][0]["text"], "Use the tablet layout");
+        assert_eq!(group["recentReplies"][1]["text"], "The tablet test passed");
+        assert_eq!(
+            group["recentReplies"][1]["attachments"],
+            json!(["verification.png"])
+        );
+        assert_eq!(group["recentReplies"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            context["threads"][0]["recentReplies"][0]["text"],
+            "Add a setup example"
+        );
+        assert!(!context.to_string().contains("Unrelated chat"));
+
+        let context = execution_discussions(&db, &task, "new-member")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            context["threads"][1]["conclusion"],
+            "Ship the tablet layout"
+        );
+        assert!(context["threads"][1].get("recentReplies").is_none());
     }
 
     #[test]

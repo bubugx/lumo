@@ -333,6 +333,16 @@
     }
   }
 }
+:root:not([data-theme="dark"]):not([data-custom-theme="true"])
+  .lumo-message-work
+  button.lumo-work-row {
+  background: var(--surface);
+
+  &:enabled:is(:hover, :focus-visible) {
+    background: var(--hover);
+    border-color: var(--selection-border);
+  }
+}
 .session-assignment-cards .lumo-work-row {
   padding-inline: 10px;
   > svg {

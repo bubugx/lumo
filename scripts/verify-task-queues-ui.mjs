@@ -131,29 +131,27 @@ try {
   );
 
   const detail = page.getByRole("region", { name: "任务详情", exact: true });
-  const settings = detail.locator(".inbox-task-setting");
-  const settingsSummary = settings.locator("summary").filter({ hasText: /^任务配置$/ });
-  const roleSelect = detail.getByRole("combobox", { name: "角色选择方式" });
-  const queueSelect = detail.getByRole("combobox", { name: "任务队列", exact: true });
-  const panelStyle = (summary) =>
-    summary.evaluate((element) => {
-      const header = getComputedStyle(element);
-      const panel = getComputedStyle(element.parentElement);
-      return [header.minHeight, header.padding, header.fontSize, panel.border, panel.borderRadius];
-    });
-  const checkCollapsedSettings = async () => {
-    await settingsSummary.waitFor();
-    assert.equal(await settings.count(), 1);
-    assert.equal(await settings.getAttribute("open"), null);
-    assert.equal(await roleSelect.isVisible(), false);
-    assert.equal(await queueSelect.count(), 0);
-  };
-  const checkExpandedSettings = async () => {
+  const more = detail.getByRole("button", { name: "任务更多操作", exact: true });
+  const configuration = page.getByRole("dialog", { name: "任务配置", exact: true });
+  const roleSelect = configuration.getByRole("combobox", { name: "角色选择方式" });
+  const openConfiguration = async (keyboard = false) => {
+    assert.equal(await detail.getByRole("combobox", { name: "角色选择方式" }).count(), 0);
+    const action = page.getByRole("menuitem", { name: "任务配置", exact: true });
+    if (keyboard) {
+      await more.press("Enter");
+      await action.press("Enter");
+    } else {
+      await more.click();
+      await action.click();
+    }
     await roleSelect.waitFor();
-    assert.equal(await queueSelect.count(), 0);
+    assert.equal(
+      await configuration.getByRole("combobox", { name: "任务队列", exact: true }).count(),
+      0,
+    );
   };
   const detailQueueAction = async (name, screenshot) => {
-    await detail.getByRole("button", { name: "任务更多操作", exact: true }).click();
+    await more.click();
     const action = page.getByRole("menuitem", { name, exact: true });
     if (screenshot) {
       await action.waitFor();
@@ -167,11 +165,23 @@ try {
   const draft = "仅核对选中的任务，保留这段尚未保存的说明";
   await instruction.fill(draft);
   await detail.locator(".inbox-execution-settings > summary").click();
-  await checkCollapsedSettings();
-  await settingsSummary.click();
-  await checkExpandedSettings();
+  await openConfiguration(true);
+  const initialRole = await roleSelect.innerText();
   await roleSelect.click();
   await page.getByRole("option", { name: "使用所选执行器", exact: true }).click();
+  await page.locator('.select-content[role="listbox"]').waitFor({ state: "detached" });
+  await page.keyboard.press("Escape");
+  await page.locator(".task-inbox-configuration-modal").waitFor({ state: "detached" });
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("aria-label") === "任务更多操作",
+  );
+  assert.equal(await instruction.inputValue(), draft);
+  await openConfiguration();
+  assert.equal(await roleSelect.innerText(), initialRole);
+  await roleSelect.click();
+  await page.getByRole("option", { name: "使用所选执行器", exact: true }).click();
+  await configuration.getByRole("button", { name: "应用", exact: true }).click();
+  await configuration.waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "管理任务：补充发布渠道", exact: true }).click();
   await page.getByRole("menuitem", { name: "移入内容制作", exact: true }).click();
   await page.locator('[data-task-id="clarify-task"]').waitFor({ state: "hidden" });
@@ -205,16 +215,10 @@ try {
 
   await page.getByRole("button", { name: "查看任务：移动端任务详情调整", exact: true }).click();
   await detail.getByRole("button", { name: "任务", exact: true }).click();
-  await checkCollapsedSettings();
-  const taskPanelStyle = await panelStyle(settingsSummary);
-  await capture("queues-collapsed");
-  await settingsSummary.press("Enter");
-  await checkExpandedSettings();
-  await capture("queues-expanded");
-  await settingsSummary.press("Space");
-  await checkCollapsedSettings();
-  await settingsSummary.press("Space");
-  await checkExpandedSettings();
+  await openConfiguration(true);
+  await capture("task-configuration");
+  await configuration.getByRole("button", { name: "取消", exact: true }).click();
+  await configuration.waitFor({ state: "hidden" });
   await detailQueueAction("移出队列");
   await page.locator('[data-task-id="review-task"]').waitFor({ state: "hidden" });
   const moved = (await page.evaluate(() => window.taskManagementQA.items())).find(
@@ -228,7 +232,7 @@ try {
   );
   await page.getByRole("button", { name: "关闭任务详情", exact: true }).click();
   checks.push(
-    "Task settings keep role controls and keyboard disclosure; removing a group from the task menu preserves its stage",
+    "The keyboard-accessible configuration dialog isolates unsaved changes, and removing a group from the task menu preserves its stage",
   );
 
   for (const scenario of [
@@ -242,12 +246,11 @@ try {
     }, scenario);
     await page.getByRole("button", { name: "查看任务：整理需求验收记录", exact: true }).click();
     await detail.getByRole("button", { name: "任务", exact: true }).click();
-    await checkCollapsedSettings();
-    await settingsSummary.click();
-    await checkExpandedSettings();
-    await settings.locator(".inbox-settings-panel-body").scrollIntoViewIfNeeded();
-    assert(await settings.evaluate((panel) => panel.scrollWidth <= panel.clientWidth));
+    await openConfiguration();
+    assert(await configuration.evaluate((panel) => panel.scrollWidth <= panel.clientWidth));
     await capture(`task-settings-${scenario.theme}-${scenario.width}`);
+    await configuration.getByRole("button", { name: "取消", exact: true }).click();
+    await configuration.waitFor({ state: "hidden" });
     await detail.getByRole("button", { name: "关闭任务详情", exact: true }).click();
     const manage = await open("管理任务队列");
     await capture(scenario.name);
@@ -264,13 +267,12 @@ try {
   for (const name of ["测试接口", "调用示例与参数"]) {
     const summary = sources.locator(".inbox-settings-panel > summary").filter({ hasText: name });
     await summary.waitFor();
-    assert.deepEqual(await panelStyle(summary), taskPanelStyle);
   }
   const examples = sources.getByText("调用示例与参数", { exact: true });
   await examples.click();
   await sources.getByText("lumo_propose_task", { exact: true }).waitFor();
   checks.push(
-    "Task settings and the existing integration panels share the same header and border styles",
+    "The existing integration panels still show interface testing and example parameters",
   );
   assert.deepEqual(errors, []);
   passed = true;

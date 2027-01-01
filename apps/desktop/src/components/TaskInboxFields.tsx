@@ -34,6 +34,7 @@ export function TaskInboxFields({
   remoteDefaultPermissionMode,
   taskDefaults: remoteDefaults,
   onImportingChange,
+  assignedRole,
 }: {
   draft: TaskInboxDraft;
   item?: TaskInboxItem;
@@ -43,6 +44,7 @@ export function TaskInboxFields({
   remoteDefaultPermissionMode?: TaskAutomationSettings["defaultPermissionMode"];
   taskDefaults?: TaskDefaultsSettings;
   onImportingChange: (importing: boolean) => void;
+  assignedRole?: { name: string; device: string; agent: string };
 }) {
   const hub = useHub();
   const localDefaultPermissionMode = useTaskAutomation(
@@ -172,65 +174,86 @@ export function TaskInboxFields({
             </small>
           )}
         </div>
-        <div className="inbox-field">
-          <span>{translate("执行器", "Agent")}</span>
-          <Select
-            label={translate("执行器", "Agent")}
-            classes={{ menu: "select-content inbox-agent-menu" }}
-            value={draft.agentId}
-            placeholder={
-              draft.agentId
-                ? translate("原执行器不可用", "Original executor not available")
-                : agentOptions.length
-                  ? translate("请选择执行器", "Please select the executor")
-                  : translate("暂无已安装的执行器", "There are currently no installed executors")
-            }
-            disabled={disabled}
-            onValueChange={(value) => {
-              if (value === draft.agentId) return;
-              onChange("agentId", value);
-              onChange("profileId", "");
-              onChange("nativeModel", undefined);
-              onChange("reasoningEffort", undefined);
-            }}
-            options={agentOptions}
-          />
-        </div>
-        {computerId ? (
-          <ComputerModelPicker
-            key={selectedAgentId}
-            deviceId={computerId}
-            agentId={agentInstalled ? selectedAgentId : ""}
-            workspaceId={computerReference(draft.workspaceId)?.id}
-            profileId={computerReference(draft.profileId)?.id || draft.profileId}
-            nativeModel={draft.nativeModel}
-            reasoningEffort={draft.reasoningEffort}
-            inherited={agentDefaults}
-            allowReasoning={remote?.capabilities?.includes("session_reasoning")}
-            disabled={disabled}
-            onChange={(patch) => {
-              onChange(
-                "profileId",
-                patch.profileId ? computerObjectId(computerId, patch.profileId) : "",
-              );
-              onChange("nativeModel", patch.nativeModel);
-              onChange("reasoningEffort", patch.reasoningEffort);
-            }}
-          />
+        {assignedRole ? (
+          <div className="inbox-field">
+            <span>{translate("指定角色", "Assigned role")}</span>
+            <strong>{assignedRole.name}</strong>
+            <small className="inbox-field-hint">
+              {[assignedRole.device, assignedRole.agent].filter(Boolean).join(" · ")}
+            </small>
+            <small className="inbox-field-hint">
+              {translate(
+                "使用角色配置的执行器和模型。",
+                "Uses the agent and model set on the role.",
+              )}
+            </small>
+          </div>
         ) : (
-          <ModelPicker
-            agent={agent}
-            warmAgents={false}
-            session={draft}
-            inherited={agentDefaults}
-            disabled={disabled || !agent}
-            variant="form"
-            patch={(patch) => {
-              for (const key of ["profileId", "nativeModel", "reasoningEffort"] as const)
-                if (key === "profileId" && key in patch) onChange(key, patch[key] || "");
-                else if (key !== "profileId" && key in patch) onChange(key, patch[key]);
-            }}
-          />
+          <>
+            <div className="inbox-field">
+              <span>{translate("执行器", "Agent")}</span>
+              <Select
+                label={translate("执行器", "Agent")}
+                classes={{ menu: "select-content inbox-agent-menu" }}
+                value={draft.agentId}
+                placeholder={
+                  draft.agentId
+                    ? translate("原执行器不可用", "Original executor not available")
+                    : agentOptions.length
+                      ? translate("请选择执行器", "Please select the executor")
+                      : translate(
+                          "暂无已安装的执行器",
+                          "There are currently no installed executors",
+                        )
+                }
+                disabled={disabled}
+                onValueChange={(value) => {
+                  if (value === draft.agentId) return;
+                  onChange("agentId", value);
+                  onChange("profileId", "");
+                  onChange("nativeModel", undefined);
+                  onChange("reasoningEffort", undefined);
+                }}
+                options={agentOptions}
+              />
+            </div>
+            {computerId ? (
+              <ComputerModelPicker
+                key={selectedAgentId}
+                deviceId={computerId}
+                agentId={agentInstalled ? selectedAgentId : ""}
+                workspaceId={computerReference(draft.workspaceId)?.id}
+                profileId={computerReference(draft.profileId)?.id || draft.profileId}
+                nativeModel={draft.nativeModel}
+                reasoningEffort={draft.reasoningEffort}
+                inherited={agentDefaults}
+                allowReasoning={remote?.capabilities?.includes("session_reasoning")}
+                disabled={disabled}
+                onChange={(patch) => {
+                  onChange(
+                    "profileId",
+                    patch.profileId ? computerObjectId(computerId, patch.profileId) : "",
+                  );
+                  onChange("nativeModel", patch.nativeModel);
+                  onChange("reasoningEffort", patch.reasoningEffort);
+                }}
+              />
+            ) : (
+              <ModelPicker
+                agent={agent}
+                warmAgents={false}
+                session={draft}
+                inherited={agentDefaults}
+                disabled={disabled || !agent}
+                variant="form"
+                patch={(patch) => {
+                  for (const key of ["profileId", "nativeModel", "reasoningEffort"] as const)
+                    if (key === "profileId" && key in patch) onChange(key, patch[key] || "");
+                    else if (key !== "profileId" && key in patch) onChange(key, patch[key]);
+                }}
+              />
+            )}
+          </>
         )}
       </div>
       <TaskInboxComposer
@@ -405,7 +428,7 @@ export function TaskInboxFields({
             </div>
           </div>
         )}
-        {!item && (
+        {!item && !assignedRole && (
           <TaskRoleFields
             draft={draft}
             deviceId={computerId}

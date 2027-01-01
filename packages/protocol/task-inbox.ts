@@ -1,6 +1,7 @@
 import { chineseCopy, type Translate } from "./localization.ts";
 import type { Attachment, PermissionMode } from "./native-wire";
 import { readMentionShortcode } from "./message-text.ts";
+import type { ExecutionSite } from "./execution-site.ts";
 
 export type TaskInboxStage = "clarify" | "ready" | "running" | "review" | "done";
 export type TaskAutomation = {
@@ -134,7 +135,10 @@ export type TaskInboxAction = {
     | "enable-auto"
     | "pause-auto"
     | "queue"
+    | "continue-session"
+    | "reassign-role"
     | "link-session";
+  /** Feedback or instructions, or the selected ID for link-session and reassign-role. */
   note?: string;
   beforeId?: string;
   /** Apply the drop position with the state change, including a drop at the end. */
@@ -154,6 +158,8 @@ export type TaskInboxProposal = {
 
 export type TaskInboxDraft = {
   automation?: TaskAutomation;
+  /** Wait for an explicit first dispatch even when automatic execution is enabled. */
+  manualDispatch?: boolean;
   title: string;
   instruction: string;
   note: string;
@@ -215,6 +221,7 @@ export type TaskInboxItem = TaskInboxDraft & {
   sessionId?: string;
   runId?: string;
   executionStatus?: string;
+  executionSite?: ExecutionSite;
   truncated?: boolean;
   stage?: TaskInboxStage;
   order?: number;
@@ -255,7 +262,13 @@ export type TaskTimelineEntry = TaskTimelineCursor &
     | { kind: "change"; fields: { field: string; before?: string; after?: string }[] }
     | { kind: "stage"; from: TaskInboxStage; to: TaskInboxStage; note?: string | null }
     | { kind: "archive"; archived: boolean }
-    | { kind: "session" }
+    | {
+        kind: "session";
+        sessionId?: string;
+        previousSessionId?: string;
+        previousRole?: string;
+        role?: string;
+      }
     | { kind: "run"; status: string; finishedAt?: number | null; error?: string | null }
     | { kind: "recordedProgress"; text: string }
   );
@@ -327,6 +340,8 @@ export function taskInboxStatus(item: TaskInboxItem, translate: Translate = chin
   if (stage === "done") return translate("已完成", "Completed");
   if (stage === "review") return translate("待审核", "Awaiting review");
   if (stage === "clarify") return translate("待澄清", "Needs clarification");
+  if (item.state === "pending" && item.manualDispatch)
+    return translate("待手动派发", "Waiting for manual dispatch");
   if (item.recordedStage === "running") return translate("外部执行中", "Running externally");
   if (item.controlPending) return translate("正在停止", "Stopping");
   if (item.executionWaiting === "question") return translate("等待回答", "Awaiting response");

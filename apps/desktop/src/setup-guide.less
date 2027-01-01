@@ -161,6 +161,10 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr));
   gap: 8px;
+  max-block-size: min(200px, 24vh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
 }
 .setup-guide .setup-detected-agent.secondary {
   min-width: 0;

@@ -19,7 +19,7 @@ export function ManagementSearch({
   label: string;
 }) {
   return (
-    <div className="management-search lumo-composite-field">
+    <div className="management-search lumo-composite-field lumo-search-input lumo-search-focus">
       <Search size={15} aria-hidden="true" />
       <UiInput
         className="lumo-composite-input"

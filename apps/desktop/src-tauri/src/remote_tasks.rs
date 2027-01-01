@@ -258,27 +258,27 @@ pub(crate) fn submit(
         &logical,
     )?;
     uploads::import(file, room, &args, &mut user, &target)?;
-    if addressed
+    let bound_role = crate::host_preparation::role_dispatch::bound_role(&snapshot, &logical).is_some();
+    if addressed && !bound_role
         && mode != "team"
         && (!args["profileId"].is_null() || !args["nativeModel"].is_null())
     {
         return Err("指定角色时使用该角色的模型配置".into());
     }
     if mode == "assistant" {
-        if addressed {
-            return Err("管家模式使用已保存的角色目录派发任务，请在正文中描述分工".into());
-        }
-        user["mentionIds"]
+        let mentions = user["mentionIds"]
             .as_array_mut()
-            .ok_or("引用格式无效")?
-            .push(json!("lumo:guide"));
+            .ok_or("引用格式无效")?;
+        if !mentions.iter().any(|id| id == "lumo:guide") {
+            mentions.push(json!("lumo:guide"));
+        }
     }
     logical["messages"]
         .as_array_mut()
         .ok_or("会话历史格式无效")?
         .push(user.clone());
     let execution = execution_command(text)?;
-    if execution.is_some() && (mode != "single" || addressed) {
+    if execution.is_some() && (mode != "single" || addressed || bound_role || crate::concierge_prompt::is_lumo_turn(&logical)) {
         return Err("持续任务使用单 Agent 模式，请新建单 Agent 会话".into());
     }
     let mut metadata = json!({"mode":mode,"agentId":agent,"profileId":profile_id,"nativeModel":base["nativeModel"],"providerInstanceId":base["providerInstanceId"],"reasoningEffort":base["reasoningEffort"]});
@@ -295,9 +295,11 @@ pub(crate) fn submit(
         if mode == "team" || mode == "assistant" || execution.is_some() {
             base["messages"] = json!([user.clone()]);
         }
+        let creation_command = format!("remote.create.{key}");
+        base["hostCreationCommandId"] = json!(creation_command);
         host_sessions::commit_creation(
             &tx,
-            &format!("remote.create.{key}"),
+            &creation_command,
             &session,
             "remote.session.create",
             &snapshot,
@@ -331,6 +333,14 @@ pub(crate) fn submit(
             },
             file.parent(),
         )?;
+        if plan.assistant["roleId"].is_string() {
+            metadata["roleId"] = plan.assistant["roleId"].clone();
+            metadata["roleName"] = plan.assistant["name"].clone();
+            metadata["roleExecution"] = plan.assistant["roleExecution"].clone();
+        }
+        if plan.assistant["lumoDispatchRoleId"].is_string() {
+            metadata["lumoDispatchRoleId"] = plan.assistant["lumoDispatchRoleId"].clone();
+        }
         if let Some((kind, objective, interval_ms)) = execution {
             let mut request = plan.request;
             request.logical_turn = None;
@@ -1158,7 +1168,9 @@ mod tests {
             std::env::temp_dir().join(format!("lumo-native-remote-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let store = HostStore::open(&root.join("host")).unwrap();
+        store.execution_schema().unwrap();
         host_queue::schema(&store).unwrap();
+        crate::host_team::schema(&store).unwrap();
         store.connection().unwrap().execute_batch("CREATE TABLE remote_tasks(id TEXT PRIMARY KEY,room TEXT NOT NULL,fingerprint TEXT NOT NULL,session_id TEXT NOT NULL,message_id TEXT NOT NULL,run_id TEXT NOT NULL,text TEXT NOT NULL,created INTEGER NOT NULL,result TEXT); INSERT INTO remote_tasks VALUES('legacy','legacy-room','fingerprint','session','message','run','previous task',0,NULL);").unwrap();
         initialize(&store).unwrap();
         initialize(&store).unwrap();
@@ -1218,6 +1230,92 @@ mod tests {
                 .len(),
             1
         );
+        let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+        snapshot["roles"] = json!([{"id":"reviewer","name":"评审","agentId":agent,"configurationVersion":4}]);
+        crate::storage::save(&file, &snapshot).unwrap();
+        for (request, mentions, expected) in [
+            ("role-direct", json!(["reviewer"]), "roleId"),
+            ("role-delegated", json!(["lumo:guide","reviewer"]), "lumoDispatchRoleId"),
+        ] {
+            let input = json!({"requestId":request,"workspaceId":"project","agentId":agent,"text":"verify","mentionIds":mentions});
+            let (receipt, _) = submit(&store,&file,&Caller::Paired("room".into()),input.clone()).unwrap();
+            assert_eq!(receipt["conversation"][expected], "reviewer");
+            let db = store.connection().unwrap();
+            let (prepared, message): (String,String) = db.query_row(
+                "SELECT j.document,q.message FROM host_queue_jobs j JOIN host_queue q USING(message_id)
+                 WHERE json_extract(j.document,'$.request.runId')=?1",
+                [receipt["runId"].as_str().unwrap()], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            let prepared:Value=serde_json::from_str(&prepared).unwrap();
+            let message:Value=serde_json::from_str(&message).unwrap();
+            assert_eq!(message["directRoleIds"],json!(["reviewer"]));
+            assert_eq!(prepared["assistant"][expected],"reviewer");
+            let (replayed,events)=submit(&store,&file,&Caller::Paired("room".into()),input).unwrap();
+            assert!(events.is_empty());
+            assert_eq!(replayed["conversation"],receipt["conversation"]);
+        }
+
+        let role_directory = root.join("task-worktree");
+        std::fs::create_dir(&role_directory).unwrap();
+        std::fs::write(role_directory.join("task-evidence.txt"), "worktree evidence").unwrap();
+        let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+        snapshot["sessions"].as_array_mut().unwrap().push(json!({
+            "id":"role-task","inboxId":"linked-task","name":"已绑定角色的执行会话","workspaceId":"project",
+            "mode":"single","agentId":agent,"roleIds":["reviewer"],"directory":role_directory,
+            "permissionMode":"ask","messages":[],"nativeIds":{},"created":1,"status":"idle"
+        }));
+        crate::storage::save(&file, &snapshot).unwrap();
+        let original = json!({"requestId":"role-task-followup","sessionId":"role-task","text":"继续核对"});
+        for (field, value) in [
+            ("mode", json!("assistant")),
+            ("mode", json!("team")),
+            ("agentId", json!("other-agent")),
+            ("mentionIds", json!(["lumo:guide"])),
+        ] {
+            let mut input = original.clone();
+            input[field] = value;
+            let err = submit(&store, &file, &Caller::Local, input).unwrap_err();
+            assert!(err.contains("已绑定角色"), "{err}");
+        }
+        let mut input = original;
+        input["mentionIds"] = json!(["file:task-evidence.txt"]);
+        let (receipt, _) = submit(&store, &file, &Caller::Local, input).unwrap();
+        assert_eq!(receipt["sessionId"], "role-task");
+        assert_eq!(receipt["conversation"]["roleId"], "reviewer");
+        let original_directory = store.connection().unwrap().query_row(
+            "SELECT json_extract(document,'$.request.cwd') FROM host_queue_jobs
+             WHERE json_extract(document,'$.request.runId')=?1",
+            [receipt["runId"].as_str().unwrap()],
+            |row| row.get::<_, String>(0),
+        ).unwrap();
+        assert_eq!(std::path::Path::new(&original_directory), dunce::canonicalize(role_directory).unwrap());
+
+        let mut snapshot = crate::host_snapshot::load(&file, &store).unwrap();
+        snapshot["sessions"].as_array_mut().unwrap().push(json!({
+            "id":"role-chat","fixedRoleId":"reviewer","name":"角色会话","workspaceId":"",
+            "mode":"single","agentId":agent,"roleIds":["reviewer"],"permissionMode":"ask",
+            "messages":[],"nativeIds":{},"created":1,"status":"idle"
+        }));
+        snapshot["sessions"].as_array_mut().unwrap().push(json!({
+            "id":"legacy-role-chat","name":"旧版角色会话","workspaceId":"",
+            "mode":"single","agentId":agent,"roleIds":[],"permissionMode":"ask",
+            "messages":[],"nativeIds":{},"created":1,"status":"idle"
+        }));
+        snapshot["roleRecords"] = json!({"conversations":[{
+            "sessionId":"legacy-role-chat","workspaceId":"","roleId":"reviewer"
+        }]});
+        crate::storage::save(&file, &snapshot).unwrap();
+        let (receipt, _) = submit(&store, &file, &Caller::Local, json!({
+            "requestId":"open-role-chat","sessionId":"role-chat","text":"核对文档"
+        })).unwrap();
+        assert_eq!(receipt["conversation"]["roleId"], "reviewer");
+        assert_eq!(receipt["conversation"]["roleExecution"]["userMessageId"],
+            format!("remote.message.{}", receipt["id"].as_str().unwrap()));
+        let (legacy, _) = submit(&store, &file, &Caller::Local, json!({
+            "requestId":"reopen-legacy","sessionId":"legacy-role-chat","text":"继续核对"
+        })).unwrap();
+        assert_eq!(legacy["conversation"]["roleId"], "reviewer");
+        assert!(legacy["conversation"]["roleExecution"]["assignment"].is_null());
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }

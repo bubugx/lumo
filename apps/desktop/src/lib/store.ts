@@ -14,8 +14,18 @@ import { diagnostic } from "./diagnostics";
 import { recordFeatureUsage } from "./usage";
 import { requestsTeam, TEAM_MENTION } from "./team-mention";
 import { createScheduledSave } from "./save-coordinator";
-import { availableRoles, callableRoles, MANUAL_ROLE_MENTION_PREFIX } from "./role-mode";
-import { emptyRoleRecords, proposeAcceptedRoleMemories, roleForConversation } from "./role-records";
+import {
+  availableRoles,
+  boundRoleId,
+  callableRoles,
+  fixedConversationRoleId,
+  inspectRoleAssignment,
+  MANUAL_ROLE_MENTION_PREFIX,
+  mentionedRoleId,
+  taskExecutionRoleId,
+} from "./role-mode";
+import { canStartLaunch } from "./launch-selection";
+import { emptyRoleRecords, proposeAcceptedRoleMemories } from "./role-records";
 import { wantsSessionTitle } from "./session-title";
 import { taskGuidance } from "./task-guidance";
 import { createResourceScanner, mergeScannedResources } from "./resource-scan";
@@ -568,6 +578,7 @@ export function setSessionProviderAccount(id: string, agentId: string, instanceI
     session.agentId !== agentId ||
     session.mode === "team" ||
     session.kind === "lumo" ||
+    boundRoleId(session, state.roleRecords) ||
     session.profileId ||
     !agent ||
     !supportsInstances(agent)
@@ -593,6 +604,12 @@ export function setSessionMode(id: string, mode: Session["mode"], roleIds?: stri
   if (!session) throw Error("会话不存在");
   if (session.kind === "lumo" && mode !== "single")
     throw Error("Lumo 会在独立任务中安排协作，请直接描述目标");
+  const fixedRole = boundRoleId(session, state.roleRecords);
+  if (
+    fixedRole &&
+    (mode !== "single" || (roleIds && (roleIds.length !== 1 || roleIds[0] !== fixedRole)))
+  )
+    throw Error("此会话已绑定角色。请新建会话以切换执行方式");
   if (session.mode === mode && roleIds === undefined) return;
   const reason = sessionModeBlockReason(session);
   if (reason) throw Error(reason);
@@ -1311,19 +1328,13 @@ export const useHub = create<Hub>((set, get) => ({
       options = {
         ...options,
         directRoleAssignment: true,
-        mentionIds: options.mentionIds.map((id) =>
-          id.startsWith(MANUAL_ROLE_MENTION_PREFIX)
-            ? id.slice(MANUAL_ROLE_MENTION_PREFIX.length)
-            : id,
-        ),
+        mentionIds: options.mentionIds.map(mentionedRoleId),
       };
     }
     const selectedMentionNames = new Set<string>();
     text = text.replace(/\[@ [^\]]+\]/g, (token) => {
       const { id, label } = readMentionShortcode(token);
-      const roleId = id?.startsWith(MANUAL_ROLE_MENTION_PREFIX)
-        ? id.slice(MANUAL_ROLE_MENTION_PREFIX.length)
-        : id;
+      const roleId = id && mentionedRoleId(id);
       const name =
         id === TEAM_MENTION ? "team" : s.roles.find((r) => r.id === roleId)?.name || label;
       if (name) selectedMentionNames.add(name);
@@ -1341,12 +1352,35 @@ export const useHub = create<Hub>((set, get) => ({
     const authoringTurn = session?.messages.find(
       (message) => message.id === (options.editMessageId || options.retryMessageId),
     );
+    const fixedRoleId = session && fixedConversationRoleId(session, s.roleRecords);
+    const executionRoleId = session && taskExecutionRoleId(session);
+    const assignedRole = executionRoleId || fixedRoleId;
+    const incomingMentions =
+      (options.editMessageId ? options.mentionIds : undefined) ??
+      authoringTurn?.mentionIds ??
+      options.mentionIds;
     if (
-      options.mentionIds?.includes(WORKFLOW_CAPTURE) ||
-      (
-        (options.editMessageId ? options.mentionIds : undefined) ?? authoringTurn?.mentionIds
-      )?.includes(WORKFLOW_CAPTURE) ||
-      (workflowCapturePending(session) &&
+      assignedRole &&
+      (requestsTeam(text, incomingMentions) ||
+        incomingMentions?.some(
+          (id) =>
+            id === LUMO_MENTION ||
+            id === WORKFLOW_CAPTURE ||
+            id.startsWith("device:") ||
+            id.startsWith(A2A_MENTION) ||
+            id.startsWith(WORKFLOW_MENTION) ||
+            (id !== assignedRole && s.roles.some((role) => role.id === id)),
+        ))
+    )
+      throw Error(
+        executionRoleId
+          ? "本会话已绑定执行角色，请在任务详情改派或另起任务"
+          : "此会话已绑定角色。请另开会话或从任务中心派发其他角色",
+      );
+    if (
+      incomingMentions?.includes(WORKFLOW_CAPTURE) ||
+      (!assignedRole &&
+        workflowCapturePending(session) &&
         !attachments.length &&
         !options.textReferences?.length &&
         !options.mentionIds?.some((id) => id !== WORKFLOW_CAPTURE))
@@ -1442,32 +1476,17 @@ export const useHub = create<Hub>((set, get) => ({
         ],
       };
     }
-    const boundRoleId = roleForConversation(s.roleRecords, session.id, session.workspaceId);
-    if (
-      boundRoleId &&
-      session.mode === "single" &&
-      !original &&
-      !requestsTeam(text, options.mentionIds)
-    ) {
-      if (!s.roles.some((role) => role.id === boundRoleId))
-        throw Error("此会话关联的角色已移除，请选择其他角色对话");
-      if (
-        options.mentionIds?.some(
-          (id) => s.roles.some((role) => role.id === id) && id !== boundRoleId,
-        )
-      )
-        throw Error("当前是角色专属对话，请移除其他角色指派，或在普通会话中协作");
-      options = {
-        ...options,
-        mentionIds: [...new Set([...(options.mentionIds || []), boundRoleId])],
-      };
-      const boundRole = s.roles.find((role) => role.id === boundRoleId)!;
+    if (fixedRoleId && !original) {
+      const boundRole = s.roles.find((role) => role.id === fixedRoleId);
+      if (!boundRole) throw Error("此会话关联的角色已移除，请选择其他角色对话");
+      const readiness = inspectRoleAssignment(s, boundRole);
+      if (!canStartLaunch(readiness)) throw Error(`「${boundRole.name}」：${readiness.reason}`);
       const contextIdentity = JSON.stringify({
         role: boundRole,
         memories: s.roleRecords?.memories
           .filter(
             (record) =>
-              record.roleId === boundRoleId &&
+              record.roleId === fixedRoleId &&
               record.state === "active" &&
               (record.scope.kind === "global" || record.scope.workspaceId === session!.workspaceId),
           )
@@ -1554,6 +1573,8 @@ export const useHub = create<Hub>((set, get) => ({
     }
     const effectiveMentions =
       (editsMentions ? options.mentionIds : (original?.mentionIds ?? options.mentionIds)) || [];
+    if (boundRoleId(session, s.roleRecords) !== assignedRole)
+      throw Error("会话执行角色已变更，请确认后重新发送");
     const previousMentionNames = options.queuedMessageId
       ? session.queuedMessages?.find((message) => message.id === options.queuedMessageId)
           ?.mentionNames
@@ -1643,7 +1664,14 @@ export const useHub = create<Hub>((set, get) => ({
       )
         throw Error("当前会话有持续任务，请另开会话调用 A2A Agent");
     }
-    const teamRequested = session.kind !== "lumo" && requestsTeam(text, options.mentionIds);
+    const asksConcierge = session.kind === "lumo" || effectiveMentions.includes(LUMO_MENTION);
+    const teamRequested = !asksConcierge && requestsTeam(text, effectiveMentions);
+    if (
+      session.kind !== "lumo" &&
+      asksConcierge &&
+      (session.mode !== "single" || requestsTeam(text, effectiveMentions))
+    )
+      throw Error("请在单 Agent 会话中使用 @Lumo，或打开管家后指派角色");
     if (teamRequested && !availableRoles(s.roles, s.detections, options.mentionIds || []).length)
       throw Error("请先配置至少一个可用角色，再使用 @team");
     if (
@@ -1770,21 +1798,44 @@ export const useHub = create<Hub>((set, get) => ({
       return;
     }
     const mentionIds = [...new Set(options.mentionIds || [])].filter((id) => id !== TEAM_MENTION);
-    const addressedRoles = s.roles.filter((role) => mentionIds.includes(role.id));
+    const explicitRoleIds = [
+      ...new Set([
+        ...s.roles.filter((role) => mentionIds.includes(role.id)).map((role) => role.id),
+        ...(editsMentions ? [] : original?.directRoleIds || []),
+      ]),
+    ];
+    const addressedRoles = explicitRoleIds.map((roleId) => {
+      const role = s.roles.find((candidate) => candidate.id === roleId);
+      if (!role) throw Error("指定角色已移除，请重新选择");
+      if (role.archivedAt) throw Error(`「${role.name}」已归档，请先恢复或重新选择`);
+      return role;
+    });
+    const directRole =
+      addressedRoles.length > 0 && (asksConcierge || (session.mode === "single" && !teamRequested));
+    const directedTeam =
+      addressedRoles.length > 0 &&
+      (session.mode === "team" || teamRequested) &&
+      !!(options.directRoleAssignment || original?.directRoleIds?.length);
     const directRoleIds =
-      session.mode === "team" &&
-      addressedRoles.length &&
-      (options.directRoleAssignment || original?.directRoleIds?.length)
-        ? addressedRoles.map((role) => role.id)
-        : undefined;
-    if (directRoleIds && (steering || executionCommand || session.execution?.status === "active"))
+      directRole || directedTeam ? addressedRoles.map((role) => role.id) : undefined;
+    if (directRole && session.skydive) throw Error("请在普通会话中指派角色");
+    for (const role of directRoleIds ? addressedRoles : []) {
+      if (asksConcierge && s.lumoSettings?.roleIds && !s.lumoSettings.roleIds.includes(role.id))
+        throw Error(`「${role.name}」不在管家可调用范围，请核对管家设置`);
+      const readiness = inspectRoleAssignment(s, role);
+      if (!canStartLaunch(readiness)) throw Error(`「${role.name}」：${readiness.reason}`);
+    }
+    if (directedTeam && (steering || executionCommand || session.execution?.status === "active"))
       throw Error("请等待当前任务结束后，再开始手动指派的角色任务");
-    if (directRoleIds && mentionIds.some((id) => id.startsWith("device:")))
+    if (directedTeam && mentionIds.some((id) => id.startsWith("device:")))
       throw Error("请分别发送角色指派和电脑派发");
-    const directRole = session.mode === "single" && addressedRoles.length > 0;
     if (directRole) {
       if (addressedRoles.length > 1)
-        throw Error("单 Agent 会话每条消息可指派一个角色。多人任务请使用 @team");
+        throw Error("每条点名派发消息只可指定一个角色。多人任务请另行创建协作");
+      if (executionRoleId && addressedRoles[0].id !== executionRoleId)
+        throw Error("本会话已绑定执行角色，请在任务详情改派或另起任务");
+      if (fixedRoleId && addressedRoles[0].id !== fixedRoleId)
+        throw Error("此会话已绑定角色。请另开会话或从任务中心派发其他角色");
       if (
         executionCommand ||
         (session.execution && ["active", "paused", "blocked"].includes(session.execution.status))
@@ -1793,6 +1844,7 @@ export const useHub = create<Hub>((set, get) => ({
       if (mentionIds.some((id) => id.startsWith("device:")))
         throw Error("请分别发送角色指派和电脑派发");
     }
+    const callable = new Set(callableRoles(s.roles, s.detections).map((role) => role.id));
     if (
       mentionIds.some(
         (id) =>
@@ -1824,7 +1876,7 @@ export const useHub = create<Hub>((set, get) => ({
             s.plugins.some((p) => p.id === "lumo.requirements" && p.enabled)
           ) &&
           !(id.startsWith("resource:") && s.resources.some((r) => r.id === id.slice(9))) &&
-          !callableRoles(s.roles, s.detections).some((r) => r.id === id),
+          !callable.has(id),
       )
     ) {
       if (options.clientMessageId) throw new Error("被指派的角色不可用，请检查角色的 Agent 配置");

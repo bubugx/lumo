@@ -338,6 +338,22 @@ pub(crate) fn commit_archival(
     )
 }
 
+pub(crate) fn commit_task_reassignment(
+    tx: &Transaction<'_>,
+    command: &str,
+    previous: &str,
+    snapshot: &Value,
+    replacement: Value,
+) -> Result<Committed, String> {
+    commit_inner(tx, command, previous, "inbox.session.reassign", snapshot, &Mutation {
+        changes: vec![],
+        create: vec![replacement],
+        invalidate_native: vec![],
+        archive: [(previous.to_owned(), host_store::now())].into_iter().collect(),
+        relocate: Default::default(),
+    }, Projection::Delta)
+}
+
 pub(crate) fn commit_relocation(
     tx: &Transaction<'_>, command: &str, session: &str, snapshot: &Value,
     location: Location,

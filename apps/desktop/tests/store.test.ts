@@ -1,6 +1,9 @@
 import { closeProjectEditor } from "../src/lib/project-editor";
 import { ROLE_CATALOG_VERSION } from "../src/lib/role-catalog";
 import { openLumo, sendLumoMessage } from "../src/lib/lumo";
+import { LUMO_MENTION } from "../src/lib/lumo-guide";
+import { MANUAL_ROLE_MENTION_PREFIX } from "../src/lib/role-mode";
+import { WORKFLOW_CAPTURE } from "../src/lib/workflow-authoring";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Session } from "../src/lib/types";
 import type { StoredHostEvent } from "../src/lib/host-stream";
@@ -242,6 +245,172 @@ beforeEach(() => {
     if (command === "run_agent") complete(args!.request as Record<string, unknown>);
   });
 });
+describe("explicit role dispatch", () => {
+  it("persists a point assignment and records the role and project on the executed turn", async () => {
+    useHub.setState({
+      roles: seed.roles.map((role) =>
+        role.id === "reviewer"
+          ? { ...role, agentId: "claude", automaticPaused: true, configurationVersion: 7 }
+          : role,
+      ),
+    });
+    await useHub
+      .getState()
+      .send("复核当前改动", undefined, { mentionIds: [MANUAL_ROLE_MENTION_PREFIX + "reviewer"] });
+    const [request, reply] = useHub.getState().sessions[0].messages;
+    expect(request).toMatchObject({ mentionIds: ["reviewer"], directRoleIds: ["reviewer"] });
+    expect(reply).toMatchObject({
+      roleId: "reviewer",
+      agentId: "claude",
+      roleExecution: {
+        configurationVersion: 7,
+        userMessageId: request.id,
+        assignment: "specified",
+        workspaceIds: ["work"],
+      },
+    });
+    await useHub.getState().send("回到一般对话");
+    expect(useHub.getState().sessions[0].messages.at(-1)).toMatchObject({ agentId: "codex" });
+    expect(useHub.getState().sessions[0].messages.at(-1)?.roleId).toBeUndefined();
+  });
+
+  it("maintains independent fixed-role conversations in the same project", async () => {
+    useHub.setState({
+      roles: seed.roles.map((role) =>
+        role.id === "reviewer" ? { ...role, agentId: "claude" } : role,
+      ),
+    });
+    const open = () => useHub.getState().newSession("single", "work", { fixedRoleId: "reviewer" })!;
+    const first = open();
+    const second = open();
+    expect(first.id).not.toBe(second.id);
+    expect(first).toMatchObject({
+      fixedRoleId: "reviewer",
+      agentId: "claude",
+      workspaceId: "work",
+    });
+    await useHub.getState().send("先检查文档", undefined, { sessionId: first.id });
+    await useHub.getState().send("再确认格式", undefined, { sessionId: first.id });
+    await expect(
+      useHub.getState().send("@team 换个执行者", undefined, { sessionId: first.id }),
+    ).rejects.toThrow(/绑定角色/);
+    await expect(
+      useHub
+        .getState()
+        .send("交给管家", undefined, { sessionId: first.id, mentionIds: [LUMO_MENTION] }),
+    ).rejects.toThrow(/绑定角色/);
+    await useHub.getState().send("核对另一项", undefined, { sessionId: second.id });
+    const sessions = useHub.getState().sessions;
+    const messages = sessions.find((session) => session.id === first.id)!.messages;
+    expect(messages).toHaveLength(4);
+    expect(messages[0].directRoleIds).toBeUndefined();
+    expect(messages[1]).toMatchObject({
+      roleId: "reviewer",
+      roleExecution: { userMessageId: messages[0].id },
+    });
+    expect(messages[3]).toMatchObject({
+      roleId: "reviewer",
+      roleExecution: { userMessageId: messages[2].id },
+    });
+    expect(sessions.find((session) => session.id === second.id)!.messages).toHaveLength(2);
+  });
+
+  it.each([undefined, "lumo"] as const)(
+    "stores the named role for concierge without replacing its executor (%s)",
+    async (kind) => {
+      useHub.setState({
+        sessions: [{ ...session(), kind }],
+        roles: seed.roles.map((role) =>
+          role.id === "reviewer" ? { ...role, agentId: "claude" } : role,
+        ),
+      });
+      await useHub.getState().send("让审阅者检查", undefined, {
+        mentionIds: kind ? ["reviewer"] : [LUMO_MENTION, "reviewer"],
+      });
+      const [request, reply] = useHub.getState().sessions[0].messages;
+      expect(request.directRoleIds).toEqual(["reviewer"]);
+      expect(reply).toMatchObject({ agentId: "codex" });
+      expect(reply.roleId).toBeUndefined();
+    },
+  );
+
+  it("rejects unavailable point assignments without sending to the session's usual executor", async () => {
+    useHub.setState({
+      roles: seed.roles.map((role) =>
+        role.id === "reviewer" ? { ...role, providerInstanceId: "removed-account" } : role,
+      ),
+    });
+    await expect(
+      useHub.getState().send("复核任务", undefined, { mentionIds: ["reviewer"] }),
+    ).rejects.toThrow(/账号/);
+    expect(useHub.getState().sessions[0].messages).toEqual([]);
+    expect(mock.call.mock.calls.some(([command]) => command === "run_agent")).toBe(false);
+  });
+
+  it.each([
+    { inboxId: "inbox-task", roleIds: ["reviewer"] },
+    {
+      lumoDelegation: {
+        kind: "session" as const,
+        roleId: "reviewer",
+        parentSessionId: "parent",
+        sourceRunId: "run",
+      },
+    },
+  ])(
+    "keeps an assigned task role when configuring a session or replaying workflow requests",
+    async (binding) => {
+      const task = {
+        ...session(),
+        ...binding,
+        messages: [
+          {
+            id: "old-capture",
+            role: "user" as const,
+            name: "你",
+            time: 1,
+            mentionIds: [WORKFLOW_CAPTURE],
+            blocks: [{ id: "body", type: "text" as const, text: "整理需求" }],
+          },
+        ],
+      };
+      useHub.setState({ sessions: [task] });
+      const hub = useHub.getState();
+      for (const options of [
+        { mentionIds: [WORKFLOW_CAPTURE] },
+        { retryMessageId: "old-capture" },
+        { editMessageId: "old-capture" },
+      ])
+        await expect(hub.send("整理需求", undefined, options)).rejects.toThrow(/绑定执行角色/);
+      expect(() => setSessionMode(task.id, "team")).toThrow(/绑定/);
+      expect(() => setSessionMode(task.id, "single", ["architect"])).toThrow(/绑定/);
+      expect(useHub.getState().sessions[0]).toBe(task);
+      await hub.send("只需继续复核", undefined, { editMessageId: "old-capture", mentionIds: [] });
+      expect(useHub.getState().sessions[0].messages.at(-1)?.roleId).toBe("reviewer");
+    },
+  );
+
+  it("keeps the role bound to a task execution across follow-up messages", async () => {
+    useHub.setState({
+      sessions: [{ ...session(), inboxId: "inbox-task", roleIds: ["reviewer"] }],
+      roles: seed.roles.map((role) =>
+        role.id === "reviewer" ? { ...role, agentId: "claude" } : role,
+      ),
+    });
+    await expect(
+      useHub.getState().send("换人复核", undefined, { mentionIds: ["architect"] }),
+    ).rejects.toThrow(/已绑定执行角色/);
+    await expect(useHub.getState().send("@team 换人复核")).rejects.toThrow(/已绑定执行角色/);
+    expect(useHub.getState().sessions[0].messages).toEqual([]);
+    expect(useHub.getState().sessions[0].mode).toBe("single");
+    await useHub.getState().send("继续复核");
+    expect(useHub.getState().sessions[0].messages[1]).toMatchObject({
+      roleId: "reviewer",
+      agentId: "claude",
+    });
+  });
+});
+
 describe("Agent execution lifecycle", () => {
   it.each(
     ["hermes", "cline", "kimi", "pi-roam", "pi"].filter((id) =>

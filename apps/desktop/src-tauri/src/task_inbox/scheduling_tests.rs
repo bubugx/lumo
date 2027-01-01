@@ -289,6 +289,41 @@ fn scheduled_job_count(db: &rusqlite::Connection) -> i64 {
 }
 
 #[test]
+fn manually_held_ready_task_is_not_dispatched_until_explicit_start() {
+    let (dir, store) = store();
+    let file = launch_fixture(&dir);
+    business_queue(&store, false);
+    let mut proposal = ready_proposal("role-task-held");
+    proposal.draft.manual_dispatch = true;
+    let task = submit(&store, proposal, source()).unwrap();
+    let db = store.connection().unwrap();
+    assert_eq!(task.stage.as_deref(), Some("ready"));
+    assert!(get_on(&db, &task.id).unwrap().draft.manual_dispatch);
+    let mut older_client_edit = task.draft.clone();
+    older_client_edit.manual_dispatch = false;
+    let updated = update(&store, &task.id, task.revision, "edit", Some(older_client_edit)).unwrap();
+    assert!(updated.draft.manual_dispatch);
+    assert!(!automation::automatic_dispatch_allowed_on(&db, &updated).unwrap());
+    assert!(automation::start_preflight_on(&db, &updated.id, updated.revision, &updated.draft, true)
+        .unwrap().is_some());
+    assert_eq!(scheduled_job_count(&db), 0);
+    assert!(automation::start_preflight_on(&db, &updated.id, updated.revision, &updated.draft, false)
+        .unwrap().is_none());
+    let (started, _) = dispatch::start_with_mode(
+        &store, &file, &updated.id, updated.revision, updated.draft,
+        |id| {
+            let path = dir.path().join("chats").join(id);
+            std::fs::create_dir_all(&path).map_err(error)?;
+            Ok(path.to_string_lossy().into_owned())
+        },
+        false,
+    ).unwrap();
+    assert_eq!(started.state, "started");
+    assert!(started.run_id.is_some());
+    assert_eq!(scheduled_job_count(&db), 1);
+}
+
+#[test]
 fn legacy_task_actions_and_linked_sessions_follow_real_lifecycle_state() {
     let (dir, store) = store();
     let file = launch_fixture(&dir);

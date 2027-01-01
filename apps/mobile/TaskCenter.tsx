@@ -40,7 +40,7 @@ import {
 } from "@lumo/protocol/task-center";
 import { scheduleExclusionText } from "@lumo/protocol/schedule-exclusions";
 import { teamWorkspaceCapability } from "@lumo/protocol/team-chat";
-import { connection, type Snapshot } from "./connection";
+import { connection, type ConnectionState } from "./connection";
 import { Action, ChoiceChip, Pressable } from "./MobileControls";
 import { FormField, FormInput, FormRow, FormSelect, SearchInput } from "./MobileFormControls";
 import { useMobileTheme, createThemedStyles } from "./mobile-theme";
@@ -52,6 +52,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { TaskModelSettings } from "./TaskModelSettings";
 import { MemberTeamTasks } from "./MemberTeamTasks";
 import { MobileTabs } from "./MobileTabs";
+import { TaskLoadError, TaskLoadState } from "./TaskLoadState";
+import { MobileEmptyState } from "./MobileEmptyState";
 import {
   memberTeamDeliveryCapability,
   memberTeamTasksCapability,
@@ -61,6 +63,7 @@ import { taskAgentPatch, taskModelUnavailable } from "./task-model-settings";
 import {
   taskArchived,
   taskCanStart,
+  taskCenterSupport,
   taskFilterCounts,
   taskFilters,
   taskMatches,
@@ -177,36 +180,40 @@ export async function readTaskCenterTarget(
 export function TaskCenter({
   active,
   foreground,
-  connectionEpoch,
+  remote,
+  devicesRestored,
   pageInset = 0,
-  snapshot,
   indicators,
   visibleTeamTasks,
   teams,
-  connected,
   authorized = true,
   deviceId,
   onOpenSession,
   onBack,
+  onReconnect,
+  onOpenTeamDiscussion,
   target,
   onTargetOpened,
 }: {
   active: boolean;
   foreground: boolean;
-  connectionEpoch?: number;
+  remote: ConnectionState;
+  devicesRestored: boolean;
   pageInset?: number;
-  snapshot: Snapshot;
   indicators: TaskIndicators;
   visibleTeamTasks?: ReadonlySet<string>;
   teams?: readonly CollaborationTeam[];
-  connected: boolean;
   authorized?: boolean;
   deviceId: string;
   onOpenSession: (id: string) => void;
   onBack: () => void;
+  onReconnect: () => void;
+  onOpenTeamDiscussion: (teamId: string, messageId: string) => void;
   target?: TaskCenterTarget;
   onTargetOpened?: () => void;
 }) {
+  const { snapshot, connectionEpoch, snapshotReady, taskCenterBootstrap } = remote;
+  const connected = remote.status === "connected";
   const { colors } = useMobileTheme();
   const s = useStyles();
   const inset = useSafeAreaInsets();
@@ -283,7 +290,17 @@ export function TaskCenter({
       if (toastTimer.current) clearTimeout(toastTimer.current);
     };
   }, []);
-  const supported = snapshot.capabilities?.includes("task_center");
+  const currentSupport = taskCenterSupport(remote);
+  const supported = currentSupport ?? snapshot.capabilities?.includes("task_center");
+  const canRead = authorized && currentSupport === true;
+  const waitingForSnapshot = connected && currentSupport === undefined;
+  const [snapshotTimedOut, setSnapshotTimedOut] = useState(false);
+  useEffect(() => {
+    setSnapshotTimedOut(false);
+    if (!active || !foreground || !waitingForSnapshot) return;
+    const timer = setTimeout(() => setSnapshotTimedOut(true), 10_000);
+    return () => clearTimeout(timer);
+  }, [active, foreground, waitingForSnapshot, connectionEpoch]);
   const cachedList = section === "inbox" ? inbox : scheduleList;
   const listErrorMessage = section === "teams" ? undefined : listErrors[section];
   const displayedError = error || listErrorMessage;
@@ -291,13 +308,13 @@ export function TaskCenter({
     section !== "teams" &&
     active &&
     foreground &&
-    connected &&
-    authorized &&
-    supported &&
+    canRead &&
     ((section === "schedules" && loadingMoreSchedules) || (!cachedList && !displayedError));
-  const teamsEnabled =
+  const snapshotTeamsEnabled =
     snapshot.capabilities?.includes(memberTeamTasksCapability) === true &&
     snapshot.teamCollaborationEnabled === true;
+  const teamsEnabled =
+    !snapshotReady && taskCenterBootstrap ? taskCenterBootstrap.teamsEnabled : snapshotTeamsEnabled;
   useEffect(() => {
     if (teamsEnabled && authorized) return;
     setSection((current) => (current === "teams" ? "inbox" : current));
@@ -321,7 +338,7 @@ export function TaskCenter({
     snapshot.scheduleCount,
   ]);
   const load = (append = false, force = false) => {
-    if (!connected || !authorized || !supported || section === "teams") return;
+    if (!canRead || section === "teams") return;
     const pending = pendingLists.current[section];
     if (!force && pending?.version === listVersion && (!append || pending.append))
       return pending.promise;
@@ -329,8 +346,7 @@ export function TaskCenter({
       pendingLists.current[section] === read &&
       connection.state.activeDeviceId === deviceId &&
       connection.state.connectionEpoch === connectionEpoch &&
-      connection.state.authorization !== "revoked" &&
-      !!connection.state.snapshot.capabilities?.includes("task_center");
+      taskCenterSupport(connection.state) === true;
     const clearListError = () =>
       setListErrors((current) =>
         current[section] ? { ...current, [section]: undefined } : current,
@@ -448,9 +464,9 @@ export function TaskCenter({
   };
   useEffect(() => {
     if (active && foreground) void load();
-  }, [active, foreground, connected, authorized, supported, section, listVersion]);
+  }, [active, foreground, canRead, section, listVersion]);
   useEffect(() => {
-    if (!active || !foreground || !connected || !authorized || !supported) return;
+    if (!active || !foreground || !canRead) return;
     if (schedule) void refreshSchedule(schedule).catch(() => {});
     if (schedule && schedulePage === "runs") void loadRuns(true, true);
     if (item)
@@ -462,15 +478,7 @@ export function TaskCenter({
             );
         })
         .catch(() => {});
-  }, [
-    active,
-    foreground,
-    connected,
-    authorized,
-    supported,
-    connectionEpoch,
-    snapshot.taskCenterVersion,
-  ]);
+  }, [active, foreground, canRead, connectionEpoch, snapshot.taskCenterVersion]);
   const perform = async (fn: () => Promise<void>, refresh = true) => {
     if (lock.current || !connected || !authorized) return;
     lock.current = true;
@@ -842,7 +850,8 @@ export function TaskCenter({
       ) || taskModelUnavailable(draft, snapshot.agents)
     : "";
   const planModelError = plan ? taskModelUnavailable(plan, snapshot.agents) : "";
-  const disabled = busy || !connected || !authorized;
+  const disabled = busy || !canRead;
+  const creationDisabled = disabled || !snapshotReady;
   const planChanged = !!(
     schedule &&
     plan &&
@@ -911,6 +920,13 @@ export function TaskCenter({
     setVisibleCount(30);
   }, [state, query]);
   const teamSection = supported && teamsEnabled && authorized && section === "teams";
+  const blockingListError = !teamSection && !detail && !cachedList && canRead && listErrorMessage;
+  const showConnectionState = !supported || (!teamSection && !detail && !cachedList && !canRead);
+  const connecting =
+    !devicesRestored ||
+    remote.status === "connecting" ||
+    (remote.status === "waiting" && !remote.error);
+  const retryConnection = deviceId ? onReconnect : undefined;
   const pageHeader = (
     <MobilePageHeader
       title={title}
@@ -987,7 +1003,7 @@ export function TaskCenter({
           <Action
             title={localize("新建", "New")}
             icon="add"
-            disabled={disabled}
+            disabled={creationDisabled}
             onPress={section === "inbox" ? newItem : newSchedule}
           />
         </View>
@@ -1063,12 +1079,14 @@ export function TaskCenter({
         <View style={detail ? s.hidden : s.teamPage}>
           <MemberTeamTasks
             deviceId={deviceId}
-            connected={connected}
+            connected={canRead}
             visible={active && foreground && !detail}
             deliveryAvailable={
               snapshot.capabilities?.includes(memberTeamDeliveryCapability) === true
             }
-            version={snapshot.teamCollaborationVersion}
+            version={
+              snapshotReady ? snapshot.teamCollaborationVersion : taskCenterBootstrap?.teamVersion
+            }
             pageInset={pageInset}
             teams={teams}
             personalTask={personalAssignment}
@@ -1080,6 +1098,7 @@ export function TaskCenter({
               </>
             }
             notices={notices}
+            openDiscussion={onOpenTeamDiscussion}
             openExecution={async (id) => {
               const next = await readTask(deviceId, id);
               if (mounted.current) showTarget({ kind: "task", item: next }, true);
@@ -1088,28 +1107,50 @@ export function TaskCenter({
         </View>
       )}
       {(!teamSection || detail) && pageHeader}
-      {!supported && (
-        <View style={s.empty}>
-          <Ionicons name="desktop-outline" size={28} color={colors.muted} />
-          <Text style={s.emptyTitle}>
-            {connected
-              ? localize("请更新电脑端 Lumo", "Update Lumo on your computer")
-              : localize("连接电脑，查看任务中心", "Connect a computer to use Task Center")}
-          </Text>
-          <Text style={s.description}>
-            {connected
-              ? localize(
-                  "当前电脑尚未提供任务收件箱和定时任务管理。",
-                  "This computer has yet to expose the Task Inbox and schedule management.",
-                )
-              : localize(
-                  "任务保存在执行电脑上，连接后即可确认、执行和清理。",
-                  "Tasks are stored on the computer that runs them. Connect it to review, run, or clean up tasks.",
-                )}
-          </Text>
-        </View>
+      {showConnectionState &&
+        (snapshotTimedOut && waitingForSnapshot ? (
+          <TaskLoadError message="电脑响应超时，请重试" retry={onReconnect} />
+        ) : waitingForSnapshot || connecting ? (
+          <TaskLoadState
+            kind="loading"
+            title={
+              waitingForSnapshot
+                ? localize("正在读取任务中心", "Reading Task Center")
+                : localize("正在连接电脑", "Connecting to the computer")
+            }
+          />
+        ) : currentSupport === false ? (
+          <TaskLoadState
+            kind="update"
+            title={localize("请更新电脑端 Lumo", "Update Lumo on your computer")}
+            description={localize(
+              "当前电脑尚未提供任务收件箱和定时任务管理。",
+              "This computer does not support Task Inbox or schedule management.",
+            )}
+          />
+        ) : (
+          <TaskLoadState
+            kind="connection"
+            title={localize("连接电脑，查看任务中心", "Connect a computer to use Task Center")}
+            description={localize(
+              "任务保存在执行电脑上，连接后即可确认、执行和清理。",
+              "Tasks are stored on the computer that runs them. Connect it to review, run, or clean up tasks.",
+            )}
+            retry={retryConnection}
+            retryLabel={localize("重新连接", "Reconnect")}
+          />
+        ))}
+      {blockingListError && (
+        <>
+          {sectionBar}
+          <TaskLoadError
+            message={blockingListError}
+            retry={() => void load(false, true)}
+            disabled={busy}
+          />
+        </>
       )}
-      {supported && (!teamSection || detail) && (
+      {!showConnectionState && !blockingListError && supported && (!teamSection || detail) && (
         <>
           {!detail && sectionBar}
           {notices}
@@ -1959,10 +2000,10 @@ export function TaskCenter({
                   );
                 })}
                 {!filtered.length && !loading && (
-                  <View style={s.empty}>
-                    <Ionicons name="file-tray-outline" size={27} color={colors.muted} />
-                    <Text style={s.emptyTitle}>
-                      {query.trim()
+                  <MobileEmptyState
+                    icon="file-tray-outline"
+                    title={
+                      query.trim()
                         ? localize("没有匹配的任务", "No matching tasks")
                         : state === "all"
                           ? localize("暂无任务", "No tasks yet")
@@ -1970,28 +2011,30 @@ export function TaskCenter({
                               "暂无{1}任务",
                               "No tasks in “{1}”",
                               taskFilters.find((filter) => filter.id === state)?.label,
-                            )}
-                    </Text>
-                    {query.trim() ? (
-                      <Action
-                        plain
-                        title={localize("清除搜索", "Clear search")}
-                        onPress={() => setQuery("")}
-                      />
-                    ) : state === "all" ? (
-                      <Action
-                        title={localize("新建任务", "New task")}
-                        disabled={disabled}
-                        onPress={newItem}
-                      />
-                    ) : (
-                      <Action
-                        plain
-                        title={localize("查看全部任务", "View all tasks")}
-                        onPress={() => setState("all")}
-                      />
-                    )}
-                  </View>
+                            )
+                    }
+                    action={
+                      query.trim() ? (
+                        <Action
+                          plain
+                          title={localize("清除搜索", "Clear search")}
+                          onPress={() => setQuery("")}
+                        />
+                      ) : state === "all" ? (
+                        <Action
+                          title={localize("新建任务", "New task")}
+                          disabled={creationDisabled}
+                          onPress={newItem}
+                        />
+                      ) : (
+                        <Action
+                          plain
+                          title={localize("查看全部任务", "View all tasks")}
+                          onPress={() => setState("all")}
+                        />
+                      )
+                    }
+                  />
                 )}
                 {filtered.length > visibleCount && (
                   <Action
@@ -2065,18 +2108,14 @@ export function TaskCenter({
                   </Pressable>
                 ))}
                 {!schedules.length && !loading && (
-                  <View style={s.empty}>
-                    <Ionicons name="time-outline" size={27} color={colors.muted} />
-                    <Text style={s.emptyTitle}>
-                      {localize("安排下一件事", "Schedule your next task")}
-                    </Text>
-                    <Text style={s.description}>
-                      {localize(
-                        "新建计划，让电脑按时处理重复的工作。",
-                        "Create a schedule so the computer can handle recurring work.",
-                      )}
-                    </Text>
-                  </View>
+                  <MobileEmptyState
+                    icon="time-outline"
+                    title={localize("安排下一件事", "Schedule your next task")}
+                    description={localize(
+                      "新建计划，让电脑按时处理重复的工作。",
+                      "Create a schedule so the computer can handle recurring work.",
+                    )}
+                  />
                 )}
                 {schedules.length < scheduleTotal && (
                   <Action
@@ -2486,7 +2525,7 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
   root: { flex: 1, minHeight: 0, backgroundColor: colors.surface },
   teamPage: { flex: 1, minHeight: 0 },
   hidden: { display: "none" },
-  content: { paddingBottom: 20, paddingHorizontal: contentInset },
+  content: { flexGrow: 1, paddingBottom: 20, paddingHorizontal: contentInset },
   sectionBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -2515,8 +2554,8 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     alignItems: "center",
     justifyContent: "center",
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: nav.separator,
-    backgroundColor: nav.grouped,
+    borderColor: colors.floatingBorder,
+    backgroundColor: colors.canvas,
     borderRadius: compactControl.face.borderRadius,
   },
   searchRefreshDisabled: { opacity: 0.55 },
@@ -2600,7 +2639,7 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     lineHeight: 18,
     textAlign: "center",
     overflow: "hidden",
-    boxShadow: `0 4px 16px ${colors.shadow}24`,
+    boxShadow: `0 4px 16px ${colors.shadow}14`,
   },
   notice: {
     flexDirection: "row",
@@ -2619,14 +2658,6 @@ const useStyles = createThemedStyles(({ colors, nav }) => ({
     color: colors.secondary,
     paddingVertical: 10,
   },
-  empty: {
-    alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: 48,
-    paddingHorizontal: 22,
-    gap: 12,
-  },
-  emptyTitle: { fontSize: 16, color: colors.text, fontWeight: "500" },
   listHeader: {
     flexDirection: "row",
     alignItems: "center",

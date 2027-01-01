@@ -1476,21 +1476,8 @@ export function taskAutomationChecks(qa: QA) {
       await saveTaskAutomation({ ...(await settings()), enabled: true });
       await waitStage(qa, target.id, "review");
       await open(qa, target.id, "任务");
-      const taskSettings = await qa.until(
-        () => document.querySelector<HTMLElement>(".inbox-task-setting > summary"),
-        "task settings",
-      );
-      taskSettings.click();
-      await qa.click("任务队列");
-      const defaultQueue = await qa.until(
-        () =>
-          [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
-            (node) => node.textContent?.trim() === "默认队列",
-          ),
-        "clear a business queue after its stage changes",
-      );
-      defaultQueue.focus();
-      defaultQueue.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await qa.click("任务更多操作");
+      await qa.click("移出队列");
       await qa.until(
         async () => !(await get(target.id)).automation?.columnId,
         "old business queue association removed",

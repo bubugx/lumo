@@ -49,6 +49,9 @@ pub(super) fn selection(
     current: &Value,
     args: &Value,
 ) -> Result<(Value, bool), String> {
+    if crate::host_preparation::role_dispatch::bound_role(snapshot, current).is_some() {
+        return Err("单角色会话沿用角色的执行设置，请在角色配置中调整".into());
+    }
     let agent_id = str_arg(args, "agentId")?;
     let agent = composer::agent(snapshot, agent_id)?;
     let account = optional(args, "providerInstanceId")?;
@@ -98,6 +101,19 @@ pub(super) fn selection(
     Ok((selected, changed))
 }
 
+#[test]
+fn workbench_cannot_override_task_or_delegated_role_models() {
+    let snapshot = json!({"agents":[{"id":"codex","protocol":"codex"}]});
+    let args = json!({"agentId":"codex","nativeModel":"another-model"});
+    assert!(selection(&snapshot, &Value::Null, &args).is_ok());
+    for session in [
+        json!({"mode":"single","inboxId":"task","roleIds":["reviewer"]}),
+        json!({"mode":"single","lumoDelegation":{"kind":"session","roleId":"reviewer"}}),
+    ] {
+        assert!(selection(&snapshot, &session, &args).unwrap_err().contains("角色"));
+    }
+}
+
 fn session<'a>(snapshot: &'a Value, id: &str) -> Result<&'a Value, String> {
     let current = lookup(snapshot, id)?;
     if current["archivedAt"].is_number() {
@@ -124,6 +140,9 @@ pub(super) async fn set_mode(app: &Host, id: String, args: Value) -> Result<(), 
         }
         if !changed && args.get("roleIds").is_none() {
             return Ok(vec![]);
+        }
+        if crate::host_preparation::role_dispatch::bound_role(&snapshot, current).is_some() {
+            return Err("此会话已绑定角色，请新建会话以切换执行方式".into());
         }
         let mut db = store.connection()?;
         let tx = db
