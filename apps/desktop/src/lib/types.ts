@@ -317,6 +317,8 @@ export interface Message {
   id: string;
   sendError?: string;
   role: "user" | "assistant" | "system";
+  /** Keep the role's execution record and omit the reply from the conversation. */
+  removedFromConversation?: true;
   name: string;
   agentId?: string;
   roleId?: string;
@@ -346,6 +348,7 @@ export interface Message {
   teamTaskTitle?: string;
   mentionNames?: string[];
   mentionIds?: string[];
+  /** Explicit per-message selection. Multiple roles define the pool for team planning. */
   directRoleIds?: string[];
   sessionAssignment?: {
     sourceSessionId: string;
@@ -386,7 +389,6 @@ export interface Session {
   };
   roleContext?: { signature: string; fromMessage: number };
   fixedRoleId?: string;
-  collaborationView?: "full" | "summary";
   inboxId?: string;
   workflowInProgress?: string;
   removedDeviceTaskIds?: string[];

@@ -153,19 +153,34 @@ async fn drive(app: &Host, id: &str) -> Result<(), String> {
             let db = store.clone();
             let run = a.run_id.clone();
             let inactive = value.cleared || value.spec.team.status != "active";
-            let result = tokio::task::spawn_blocking(move || {
+            let (result, startup_timeout) = tokio::task::spawn_blocking(move || {
                 if inactive && db.get(&run)?.is_none() {
-                    return Ok(Some(TurnResult {
+                    return Ok((Some(TurnResult {
                         status: "cancelled".into(),
                         text: String::new(),
                         thread: None,
                         goal: None,
-                    }));
+                    }), false));
                 }
-                db.execution_result(&run)
+                let result = db.execution_result(&run)?;
+                let startup_timeout = result.as_ref().is_some_and(|r| r.status == "failed" && r.thread.is_none())
+                    && host_team::deveco_startup_timed_out(&db, &run)?;
+                Ok::<_, String>((result, startup_timeout))
             })
             .await
             .map_err(database)??;
+            if startup_timeout {
+                let db = store.clone();
+                let key = id.to_owned();
+                let run = a.run_id.clone();
+                let result = result.expect("startup timeout has a terminal receipt");
+                let records = tokio::task::spawn_blocking(move || {
+                    host_team::finish_deveco_startup_timeout(&db, &key, &run, result)
+                }).await.map_err(database)??;
+                host_execution::publish(app, records);
+                reconciled = true;
+                continue;
+            }
             if result.is_some() {
                 let prior = samples.get(&a.run_id).and_then(|(_, digest)| digest.as_deref());
                 capture(app, &store, &value, a, prior, Instant::now()).await;
@@ -174,25 +189,28 @@ async fn drive(app: &Host, id: &str) -> Result<(), String> {
                     *digest = capture(app, &store, &value, a, digest.as_deref(), since).await;
                 }
             }
-            if let Some(mut result) = result {
+            if let Some(result) = result {
                 let db = store.clone();
                 let key = id.to_owned();
                 let run = a.run_id.clone();
                 let capture_result = result.clone();
-                match tokio::task::spawn_blocking(move || {
+                let capture_error = match tokio::task::spawn_blocking(move || {
                     host_team::collaboration::capture(&db, &key, &run, &capture_result)
                 }).await.map_err(database)? {
-                    Ok(records) => host_execution::publish(app, records),
-                    Err(error) => {
-                        result.status = "failed".into();
-                        result.text.push_str(&format!("\n\n宿主成果快照未被接受：{error}。原工作副本已保留，未合入原项目。"));
+                    Ok(records) => {
+                        host_execution::publish(app, records);
+                        None
                     }
-                }
+                    Err(error) => Some(format!("无法保存本次成果的快照：{error}。请检查保留的工作副本。")),
+                };
                 let db = store.clone();
                 let key = id.to_owned();
                 let run = a.run_id.clone();
                 let records = tokio::task::spawn_blocking(move || {
-                    host_team::finish(&db, &key, &run, result)
+                    match capture_error {
+                        Some(error) => host_team::finish_after_capture_failure(&db, &key, &run, result, &error),
+                        None => host_team::finish(&db, &key, &run, result),
+                    }
                 })
                 .await
                 .map_err(database)??;
@@ -289,10 +307,9 @@ async fn launch_member(
             let db = store.clone();
             let key = id.to_owned();
             let failed_run = run.clone();
-            let records = tokio::task::spawn_blocking(move || host_team::finish(
-                &db, &key, &failed_run,
-                TurnResult { status: "failed".into(), text: format!("未启动执行：{error}"), thread: None, goal: None },
-            )).await.map_err(database)??;
+            let records = tokio::task::spawn_blocking(move || {
+                host_team::finish_unstarted(&db, &key, &failed_run, &format!("未启动执行：{error}"))
+            }).await.map_err(database)??;
             host_execution::publish(app, records);
             return Ok(None);
         }
@@ -349,16 +366,11 @@ async fn launch_member(
         let key = id.to_owned();
         let run = run.clone();
         let records = tokio::task::spawn_blocking(move || {
-            host_team::finish(
+            host_team::finish_unstarted(
                 &db,
                 &key,
                 &run,
-                TurnResult {
-                    status: "failed".into(),
-                    text: String::new(),
-                    thread: None,
-                    goal: None,
-                },
+                "Agent 启动失败，请检查角色绑定的 Agent、模型配置和执行目录后继续。",
             )
         })
         .await

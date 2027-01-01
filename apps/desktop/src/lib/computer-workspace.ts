@@ -417,8 +417,12 @@ export async function initComputerWorkspace() {
   const synchronize = () => {
     const state = useComputerWorkspace.getState();
     const computers = managedComputers(devices.state.devices || [], state.localComputerId);
-    const changed = JSON.stringify(computers) !== JSON.stringify(state.computers);
-    if (changed) {
+    const computersChanged = JSON.stringify(computers) !== JSON.stringify(state.computers);
+    // A saved scope can be invalid at startup even when both computer lists are empty.
+    const hasInvalidScope = Object.values(state.scopes).some(
+      (scope) => scope !== validComputerScope(scope, computers),
+    );
+    if (computersChanged || hasInvalidScope) {
       const ids = new Set(computers.map((computer) => computer.id));
       const scopes = Object.fromEntries(
         Object.entries(state.scopes).map(([section, scope]) => [

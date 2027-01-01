@@ -985,13 +985,12 @@ try {
       })),
     });
   });
-  const team = page.locator(".team-workflow.complete");
+  const team = page.locator('.team-workflow[data-team-state="complete"]');
   await team.getByRole("status").waitFor();
   assert.match(await team.getByRole("status").innerText(), /团队协作/);
   assert.match(await team.locator(".team-progress-count").innerText(), /1\s*\/\s*1/);
   await team.getByRole("button", { name: "查看协作", exact: true }).waitFor();
-  await team.getByRole("button", { name: "协作摘要", exact: true }).waitFor();
-  assert.equal(await team.getByRole("button", { name: "重新执行协作" }).count(), 0);
+  assert.equal(await team.getByRole("button").count(), 1);
   await page.screenshot({ path: resolve("work/deploy/screenshots/team-status.png") });
   console.log(
     "PASS completed team status and task count remain available without a visualization plugin",

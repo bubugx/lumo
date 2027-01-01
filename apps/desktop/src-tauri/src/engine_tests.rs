@@ -239,6 +239,33 @@ async fn windows_openclaude_batch_reads_instructions_before_handshake_or_fails_c
 }
 
 #[tokio::test]
+async fn deveco_initialize_timeout_is_recoverable_after_the_child_exits() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/fixtures/connection-peer.mjs");
+    let request: RunRequest = serde_json::from_value(json!({
+        "runId":"deveco-timeout", "sessionId":"deveco-timeout",
+        "cwd":std::env::temp_dir(), "prompt":"DO_NOT_DISPATCH",
+        "agent":{"id":"deveco", "name":"DevEco Code", "protocol":"acp", "command":"node", "args":[fixture]}
+    })).unwrap();
+    let (records, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let process = launch_with_sink(request, None, std::env::var("PATH").unwrap_or_default(),
+        Arc::new(move |event| { let _ = records.send(event); })).await.unwrap();
+
+    assert_eq!(process.rpc_wait("initialize", json!({}), Some(0)).await.unwrap_err(), DEVECO_ACP_STARTUP_ERROR);
+    assert!(!process.acp_prompt_started.load(Ordering::Acquire));
+    process.connection.close();
+    process.connection.wait_closed().await.unwrap();
+    let done = timeout(Duration::from_secs(5), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.kind == "done" { break event.data; }
+        }
+    }).await.unwrap();
+    assert_eq!(done["code"], DEVECO_ACP_STARTUP_TIMEOUT);
+    assert_eq!(done["error"], DEVECO_ACP_STARTUP_ERROR);
+}
+
+#[tokio::test]
 async fn initialization_timeout_explains_host_recovery_without_dispatching_a_task() {
     let root =
         std::env::temp_dir().join(format!("lumo-initialize-timeout-{}", uuid::Uuid::new_v4()));

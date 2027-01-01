@@ -2,7 +2,7 @@
 //! Keep them in the same transaction as the work and review receipts.
 use super::{review, visible, Task, Workflow};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const MAX_HANDOFFS: u8 = 6;
 pub(super) const MAX_EXTENSIONS: u8 = 2;
@@ -13,6 +13,8 @@ const MAX_UNCHANGED_REVIEWS: u8 = 2;
 pub(super) struct Progress {
     handoffs: HashMap<String, u8>,
     pub(super) parked: HashMap<String, String>,
+    #[serde(skip_serializing_if = "HashSet::is_empty")]
+    pub(super) startup_retried: HashSet<String>,
     pub(super) extensions: u8,
     unchanged_reviews: u8,
 }

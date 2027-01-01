@@ -12,7 +12,7 @@ import { call, desktop, uid } from "./bridge";
 import { t } from "./i18n";
 
 export type TeamCommand = CollaborationCommandInput;
-type CommandReceipt = {
+export type TeamCommandReceipt = {
   result: { teamId: string; taskId?: string; messageId?: string; expires?: number };
   state: CollaborationState;
   inviteCode?: string;
@@ -33,19 +33,30 @@ export const useTeamCollaboration = create<{
 
 export { teamsWithAccess } from "@lumo/protocol/team-collaboration";
 
+export function openTeamChat(teamId: string, deviceId?: string, messageId?: string) {
+  useTeamCollaboration.setState({ chatRequest: { teamId, deviceId, messageId } });
+}
+
+export function changesTeamMembership(action: TeamCommand["action"]) {
+  return action === "join" || action === "create-team" || action === "leave-team";
+}
+
 let initialized: Promise<void> | undefined;
 let request = 0;
+
+function publishSnapshot(snapshot: CollaborationState) {
+  useTeamCollaboration.setState((state) => ({
+    snapshot,
+    loaded: true,
+    version: state.version + 1,
+  }));
+}
 
 export async function refreshCollaboration(refreshNow = false) {
   if (!desktop) return;
   const sequence = ++request;
   const snapshot = await call<CollaborationState>("team_collaboration_state", { refreshNow });
-  if (sequence === request)
-    useTeamCollaboration.setState((state) => ({
-      snapshot,
-      loaded: true,
-      version: state.version + 1,
-    }));
+  if (sequence === request) publishSnapshot(snapshot);
 }
 
 export function initCollaboration() {
@@ -79,11 +90,17 @@ export async function sendTeamCommand(
   commandId: string = uid(),
 ) {
   if (!desktop) throw new Error(t("请在桌面端打开团队协作", "Open Teams in the desktop app"));
-  const result = await call<CommandReceipt>("team_collaboration_command", {
+  const result = await call<TeamCommandReceipt>("team_collaboration_command", {
     request: { ...input, commandId },
     localId,
   });
-  await refreshCollaboration().catch(() => {});
+  if (changesTeamMembership(input.action)) {
+    // Membership commands return the committed snapshot even if the follow-up read is unavailable.
+    publishSnapshot(result.state);
+    void refreshCollaboration().catch(() => {});
+  } else {
+    await refreshCollaboration().catch(() => {});
+  }
   return result;
 }
 

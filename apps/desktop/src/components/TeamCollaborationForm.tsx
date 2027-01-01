@@ -31,7 +31,7 @@ export function useTeamAction() {
     if (!last.current || last.current.body !== body) last.current = { body, id: uid() };
     try {
       const receipt = deviceId
-        ? await sendComputerTeamCommand<Receipt>(
+        ? await sendComputerTeamCommand(
             deviceId,
             { ...input, commandId: last.current.id },
             sourceTeamTaskId(localId, deviceId),

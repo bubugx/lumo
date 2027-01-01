@@ -15,6 +15,8 @@ import {
 import { useHub } from "../lib/store";
 import type { Message, Session } from "../lib/types";
 import { ExecutionBar } from "./ExecutionBar";
+import { TeamProgress } from "./TeamProgress";
+import { conversationTeamRun } from "../lib/team-governance";
 import { errorText } from "../lib/bridge";
 import { mentionShortcode, restoreMentionShortcodes } from "../lib/message-mentions";
 import { MANUAL_ROLE_MENTION_PREFIX } from "../lib/role-mode";
@@ -26,7 +28,8 @@ export function TaskTray({ session, embedded = false }: { session?: Session; emb
   const queued = (session?.queuedMessages || []).filter(
     (message) => !isLumoReceiptMessage(message),
   );
-  if (!session || (!session.execution && !queued.length)) return null;
+  const teamRun = conversationTeamRun(session);
+  if (!session || (!session.execution && !queued.length && !teamRun)) return null;
   const edit = async (message: Message) => {
     setBusy(message.id);
     try {
@@ -89,8 +92,15 @@ export function TaskTray({ session, embedded = false }: { session?: Session; emb
     }
   };
   return (
-    <div className="task-tray" aria-label={translate("目标与任务队列", "Target and task queue")}>
-      <ExecutionBar session={session} />
+    <div
+      className="task-tray"
+      aria-label={
+        teamRun
+          ? translate("执行状态与任务队列", "Execution status and task queue")
+          : translate("目标与任务队列", "Target and task queue")
+      }
+    >
+      {session.execution && <ExecutionBar session={session} />}
       <QueueTray
         key={session.id}
         focusSessionId={embedded ? undefined : session.id}
@@ -115,6 +125,7 @@ export function TaskTray({ session, embedded = false }: { session?: Session; emb
           )
         }
       />
+      {teamRun && <TeamProgress session={session} />}
     </div>
   );
 }

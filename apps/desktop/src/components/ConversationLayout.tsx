@@ -5,7 +5,7 @@ import { Button } from "@lumo/ui";
 import type { useConversationScroll } from "../lib/use-conversation-scroll";
 import type { Session } from "../lib/types";
 import { ConversationFindSlot } from "../lib/conversation-find-context";
-import { Companion } from "./Companion";
+import { ConversationWelcomeLayout } from "./ConversationWelcomeLayout";
 import { QuickStarts } from "./QuickStarts";
 import { Select } from "./Select";
 import { useConversationShareMode } from "../lib/conversation-share-mode";
@@ -23,27 +23,25 @@ export function ConversationWelcome({
   onChoose: (prompt: string) => void;
 }) {
   return (
-    <div className="welcome">
-      <div className="welcome-mascot">
-        <Companion interactive />
-      </div>
-      <h1>
-        {lumo
+    <ConversationWelcomeLayout
+      title={
+        lumo
           ? translate("交给 Lumo 来安排", "Let Lumo take it from here")
           : mode === "team"
             ? translate("让角色协作完成任务", "Work with your team")
-            : translate("想做些什么？", "What would you like to do?")}
-      </h1>
-      {lumo && (
-        <p className="lumo-welcome-description">
-          {translate(
-            "告诉我你的目标。我会选择项目、安排任务，跟进执行并汇总结果。",
-            "Tell me your goal. I’ll choose a project, coordinate the work, and summarize the results.",
-          )}
-        </p>
-      )}
+            : translate("想做些什么？", "What would you like to do?")
+      }
+      description={
+        lumo
+          ? translate(
+              "告诉我你的目标。我会选择项目、安排任务，跟进执行并汇总结果。",
+              "Tell me your goal. I’ll choose a project, coordinate the work, and summarize the results.",
+            )
+          : undefined
+      }
+    >
       <QuickStarts onChoose={onChoose} />
-    </div>
+    </ConversationWelcomeLayout>
   );
 }
 

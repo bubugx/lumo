@@ -1,76 +1,120 @@
-import { build } from "./lib/build-frontend.mjs";
-import { createServer } from "node:http";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { resolve, extname } from "node:path";
+import { build, preview } from "vite";
+import { writeFile, mkdir } from "node:fs/promises";
+import { resolve } from "node:path";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-const output = resolve("work/team-planning-progress-2026-11-15");
+const output = resolve(process.env.LUMO_QA_OUTPUT || "work/team-planning-progress-2026-11-15");
 await mkdir(output, { recursive: true });
-const source = [
-  "import React from 'react';import{createRoot}from'react-dom/client';import{TeamProgress}from'./apps/desktop/src/components/TeamProgress';import'./apps/desktop/src/theme.less';import'./apps/desktop/src/styles.less';",
-  "const now=Date.now();window.fixture={roles:[{id:'lead',name:'产品战略负责人'}],controlTeam:async()=>{}};",
-  "const text='范围已确认。<lumo-team>'+JSON.stringify({requirements:[{id:'r',taskIds:['a','b']}],tasks:[{id:'a',instruction:'PRIVATE'},{id:'b',instruction:'PRIVATE'}]}).slice(0,-1);",
-  "const session={id:'s',name:'协作验证',mode:'team',status:'thinking',roleIds:['lead'],messages:[{id:'m',role:'assistant',roleId:'lead',teamRunId:'team',teamTaskId:'plan',time:now-70000,agentReadyAt:now-69000,agentLastOutputAt:now,agentVisibleProgressAt:now-42000,blocks:[{id:'t',type:'text',text}]}],teamRun:{id:'team',coordinatorId:'lead',status:'active',tasks:[{id:'plan',roleId:'lead',phase:'plan',title:'整理需求与分工',access:'read',paths:[],dependsOn:[],status:'running'}]}};",
-  "session.teamRun.userMessageId='u';session.messages.push({id:'u',role:'user',blocks:[]});const root=createRoot(document.getElementById('root'));const render=()=>root.render(<div style={{maxWidth:940,margin:'48px auto',padding:24,border:'1px solid var(--border)',borderRadius:12}}><TeamProgress session={session}/></div>);window.qa={session,render};render();",
-].join("\n");
+const source = `
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { MessageHistory } from './components/MessageHistory';
+import { TeamProgress } from './components/TeamProgress';
+import { useHub } from './lib/store';
+import './theme.less';
+import './styles.less';
+
+const now = Date.now();
+const role = { id: 'reviewer', name: '设计评审专家', agentId: 'qa', profileId: '', identity: '验证设计' };
+const user = {
+  id: 'u', role: 'user', name: '你', time: now,
+  blocks: [{ id: 'request', type: 'text', text: '请评审当前设计。' }],
+};
+const reply = {
+  id: 'review', role: 'assistant', roleId: role.id, name: role.name, agentId: role.agentId,
+  roleExecution: { configurationVersion: 1, assignment: 'specified' },
+  teamRunId: 'team', teamTaskId: 'review', teamTaskTitle: '处理当前指派',
+  time: now + 1, status: 'thinking', agentReadyAt: now + 1, blocks: [],
+};
+const task = {
+  id: 'review', roleId: role.id, phase: 'work', title: reply.teamTaskTitle,
+  access: 'read', paths: [], dependsOn: [], status: 'running',
+};
+const run = { id: 'team', userMessageId: user.id, coordinatorId: role.id, status: 'active', tasks: [task] };
+const session = {
+  id: 's', name: '协作验证', agentId: 'qa', profileId: '', workspaceId: '',
+  mode: 'team', status: 'thinking', roleIds: [role.id], nativeIds: {}, created: now, teamRun: run,
+};
+const root = createRoot(document.getElementById('root'));
+const update = (messages) => {
+  const current = { ...session, messages };
+  useHub.setState({
+    ready: true, activeSession: session.id, sessions: [current], roles: [role],
+    agents: [{ id: role.agentId, name: '验收 Agent' }],
+  });
+  root.render(<main style={{ maxWidth: 940, margin: '32px auto' }}>
+    <MessageHistory session={current} onReference={() => {}} />
+    <TeamProgress session={current} />
+  </main>);
+};
+window.qa = {
+  connect: () => update([user, reply]),
+  stream: () => update([user, {
+    ...reply, blocks: [{
+      id: 'first-text', type: 'text',
+      text: '已核对设计范围。<lumo-team>' + JSON.stringify({ tasks: [{ instruction: 'PRIVATE' }] }),
+    }],
+  }]),
+  showNamedTask: () => update([user, { ...reply, teamTaskTitle: '检查首次打开的布局' }]),
+};
+update([user]);`;
+const root = resolve("apps/desktop");
+const options = {
+  root,
+  configFile: resolve(root, "vite.config.ts"),
+  build: { outDir: resolve(output, "dist"), emptyOutDir: true },
+  logLevel: "warn",
+};
 await build({
-  stdin: { contents: source, resolveDir: process.cwd(), loader: "tsx" },
-  bundle: true,
-  format: "iife",
-  outfile: resolve(output, "ui.js"),
+  ...options,
   plugins: [
     {
-      name: "fixture-store",
-      setup(b) {
-        b.onResolve({ filter: /\/lib\/store$/ }, () => ({
-          path: "fixture-store",
-          namespace: "fixture",
-        }));
-        b.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
-          contents:
-            "export const useHub=select=>select(window.fixture);useHub.getState=()=>window.fixture;",
-          loader: "js",
-        }));
+      name: "role-waiting-fixture",
+      enforce: "pre",
+      transform(_, id) {
+        if (id === resolve(root, "src/main.tsx")) return source;
       },
     },
   ],
 });
-await writeFile(
-  resolve(output, "index.html"),
-  '<html><head><meta charset="UTF-8"><link rel="stylesheet" href="ui.css"></head><body><div id="root"></div><script src="ui.js"></script></body></html>',
-);
-const server = createServer(async (req, res) => {
-  const name = req.url === "/" ? "index.html" : req.url.slice(1);
-  if (!["index.html", "ui.js", "ui.css"].includes(name)) {
-    res.statusCode = 404;
-    res.end();
-    return;
-  }
-  res.setHeader(
-    "Content-Type",
-    { ".html": "text/html", ".js": "application/javascript", ".css": "text/css" }[extname(name)],
-  );
-  res.end(await readFile(resolve(output, name)));
-});
-await new Promise((r) => server.listen(0, "127.0.0.1", r));
-const browser = await chromium.launch({ channel: "chrome", headless: true });
+const { httpServer } = await preview({ ...options, preview: { host: "127.0.0.1", port: 0 } });
+let browser;
 try {
-  const page = await browser.newPage({ viewport: { width: 1100, height: 400 } });
+  browser = await chromium.launch({ channel: "chrome", headless: true });
+  const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1100, height: 550 } });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.goto("http://127.0.0.1:" + server.address().port);
-  await page.getByText("正在生成可执行分工", { exact: false }).waitFor();
-  const text = await page.locator(".team-live-status").innerText();
-  assert.ok(text.includes("2 项分工 · 1 项验收要求"));
-  assert.match(text, /距上次可见进展 4\d 秒/);
-  assert.ok(!text.includes("PRIVATE"));
-  await page.screenshot({ path: resolve(output, "planning-progress.png") });
-  await page.evaluate(() => {
-    window.qa.session.messages[0].agentLastOutputAt = Date.now() - 20000;
-    window.qa.render();
-  });
-  await page.getByText("等待 Agent 继续输出或结束本轮", { exact: false }).waitFor();
+  await page.goto("http://127.0.0.1:" + httpServer.address().port);
+  const progress = page.locator(".team-progress-bar");
+  await progress.getByText("1 项执行中", { exact: true }).waitFor();
+  await progress.getByRole("button", { name: "暂停协作", exact: true }).waitFor();
+  const redundant = page.locator(".team-preparation, .team-live-status");
+  assert.equal(await redundant.count(), 0);
+
+  await page.evaluate(() => window.qa.connect());
+  const roleReply = page.locator("#message-review");
+  const heading = roleReply.locator(".message-heading");
+  await heading.getByText("设计评审专家", { exact: true }).waitFor();
+  await heading.getByText("验收 Agent", { exact: true }).waitFor();
+  await heading.locator("time").waitFor();
+  assert.doesNotMatch(await heading.innerText(), /按指定角色执行|处理当前指派/);
+  await roleReply.getByText("Agent 已连接，等待模型首段回复…", { exact: true }).waitFor();
+  await roleReply.getByText("正在工作", { exact: true }).waitFor();
+  const dots = roleReply.locator(".thinking-dots");
+  await dots.waitFor();
+  assert.equal(await dots.getAttribute("aria-label"), "正在等待 Agent 输出");
+  assert.equal(await redundant.count(), 0);
+  assert.doesNotMatch(await roleReply.innerText(), /执行输出会实时显示在这里/);
   await page.screenshot({ path: resolve(output, "waiting-for-provider.png") });
+
+  await page.evaluate(() => window.qa.stream());
+  await roleReply.getByText("已核对设计范围。", { exact: true }).waitFor();
+  assert.equal(await roleReply.locator(".thinking-dots, .execution-current").count(), 0);
+  assert.doesNotMatch(await roleReply.innerText(), /PRIVATE|lumo-team/);
+  await page.screenshot({ path: resolve(output, "planning-progress.png") });
+
+  await page.evaluate(() => window.qa.showNamedTask());
+  await heading.getByText("检查首次打开的布局", { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   await writeFile(
     resolve(output, "result.json"),
@@ -78,18 +122,18 @@ try {
       {
         passed: true,
         checks: [
-          "real TeamProgress renders control metadata without exposing instructions",
-          "hidden output does not reset visible progress clock",
-          "stale output displays waiting instead of claiming dispatch",
+          "team progress and pause control are visible before the first role turn",
+          "connected role shows its inline status without the redundant explanation or card",
+          "role heading omits assignment labels and displays named tasks",
+          "first reply streams in place without exposing planning instructions",
         ],
-        text,
       },
       null,
       2,
     ),
   );
-  console.log("PASS real TeamProgress UI");
+  console.log("PASS role waiting UI, live reply and team progress");
 } finally {
-  await browser.close();
-  server.close();
+  await browser?.close();
+  httpServer.close();
 }

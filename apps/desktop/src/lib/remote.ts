@@ -132,6 +132,7 @@ function readTextReferences(value: unknown): TextReference[] {
 }
 
 import {
+  canRemoveConversationMessage,
   failedUserMessage,
   messageChangesReady,
   lastMessage,
@@ -837,7 +838,9 @@ export function createRemote(
         status: session.execution.status,
         objective: session.execution.objective.slice(0, 1000),
       },
-      messageTotal: session.messages.filter((message) => !isLumoReceiptMessage(message)).length,
+      messageTotal: session.messages.filter(
+        (message) => !message.removedFromConversation && !isLumoReceiptMessage(message),
+      ).length,
       messages: await mapRows(
         session.messages
           .slice(
@@ -849,7 +852,7 @@ export function createRemote(
                 )
               : undefined,
           )
-          .filter((message) => !isLumoReceiptMessage(message))
+          .filter((message) => !message.removedFromConversation && !isLumoReceiptMessage(message))
           .slice(detailed(session.id) || history ? -25 : -3),
         async (m) => ({
           id: m.id,
@@ -2214,13 +2217,12 @@ export function createRemote(
         () => useRemote.getState().approved,
       );
     if (request.method === "remove_message") {
-      if (session.archivedAt || sessionBusy(session)) throw Error("请先停止任务或恢复归档会话");
-      if (
-        typeof args.messageId !== "string" ||
-        !session.messages.some((message) => message.id === args.messageId)
-      )
-        throw Error("消息不存在");
-      hub.removeMessages(session.id, [args.messageId]);
+      const message = session.messages.find((message) => message.id === args.messageId);
+      if (!message) throw Error("消息不存在");
+      if (message.removedFromConversation) return { ok: true };
+      if (!canRemoveConversationMessage(session, message))
+        throw Error("请先停止任务或恢复归档会话");
+      hub.removeMessages(session.id, [message.id]);
       await hub.save();
       return { ok: true };
     }
@@ -2449,7 +2451,9 @@ export function createRemote(
       };
     }
     if (request.method === "get_message") {
-      const message = session.messages.find((m) => m.id === args.messageId);
+      const message = session.messages.find(
+        (m) => m.id === args.messageId && !m.removedFromConversation,
+      );
       if (!message) throw new Error("消息不存在");
       if (args.blockId !== undefined) {
         if (

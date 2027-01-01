@@ -212,15 +212,9 @@ async fn run(app: &AppHandle, room: &str, operation: &str, args: &Value) -> Resu
         }
         "team_chat_reply_settings" => {
             let settings = chat_reply::configure(app, team_id()?, args.get("settings")).await?;
-            let profiles: Vec<_> = crate::host_snapshot::load(&hub.file, &hub.host)?["profiles"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|profile| {
-                    Some(json!({"id":profile["id"].as_str()?,"name":profile["name"].as_str()?}))
-                })
-                .collect();
-            Ok(json!({"settings":settings,"profiles":profiles}))
+            let mut options = chat_reply::options(&hub)?;
+            options["settings"] = settings;
+            Ok(options)
         }
         _ => Err("不支持的团队远程操作".into()),
     }

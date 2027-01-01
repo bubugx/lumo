@@ -17,3 +17,15 @@ export const palette = {
   warning: "#956c30",
   danger: "#b44f48",
 } as const;
+
+export function teamAvatarFallback(name: string) {
+  const [first = "?"] = name.trim().normalize("NFC");
+  const [initial] = first.toUpperCase();
+  // Spread consecutive initials around the color wheel so they are easy to tell apart.
+  const hue = ((initial.codePointAt(0) ?? 0) * 137) % 360;
+  return {
+    initial,
+    backgroundColor: `hsl(${hue}, 58%, 85%)`,
+    color: `hsl(${hue}, 62%, 24%)`,
+  };
+}

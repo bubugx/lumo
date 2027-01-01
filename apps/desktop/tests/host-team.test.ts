@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { projectTeam } from "../src/lib/host-team";
+import { hydrateTeamViews, projectTeam, type TeamView } from "../src/lib/host-team";
+import { failedUserMessage } from "../src/lib/sessions";
 import type { Message, Session, TeamRun } from "../src/lib/types";
 const session: Session = {
   id: "s",
@@ -53,6 +54,56 @@ describe("host team projections", () => {
     expect(projectTeam(states, event(9, undefined))[0].teamRun?.id).toBe("new");
     expect(projectTeam(states, event(0, 14, "new"))[0].teamRun?.id).toBe("new");
   });
+  it("does not recover an earlier workflow after the host cleared the latest one", () => {
+    const failed: TeamView = {
+      id: team.id,
+      sessionId: session.id,
+      revision: 8,
+      status: "error",
+      execution: null,
+      teamRun: {
+        ...team,
+        status: "error",
+        tasks: [
+          {
+            id: "task",
+            roleId: "lead",
+            title: "执行任务",
+            instruction: "",
+            phase: "work",
+            access: "read",
+            paths: [],
+            dependsOn: [],
+            status: "error",
+            messageId: assistant.id,
+          },
+        ],
+      },
+    };
+    const saved: Session = {
+      ...session,
+      status: "error",
+      teamVersions: { [team.id]: 8, later: 2 },
+      messages: [
+        { id: team.userMessageId, role: "user", name: "你", time: 1, blocks: [] },
+        { ...assistant, teamTaskId: "task", status: "error" },
+      ],
+    };
+    expect(hydrateTeamViews([saved], [failed])[0].teamRun).toMatchObject({
+      id: team.id,
+      status: "error",
+    });
+    const cleared = {
+      ...failed,
+      id: "later",
+      revision: 2,
+      status: "cancelled",
+      teamRun: null,
+    } as const;
+    expect(hydrateTeamViews([saved], [failed, cleared])[0]).toBe(saved);
+    const removedOrigin = { ...saved, messages: saved.messages.slice(1) };
+    expect(hydrateTeamViews([removedOrigin], [failed])[0]).toBe(removedOrigin);
+  });
   it("retains a team's result without overwriting the current Agent turn", () => {
     const completed = { ...team, status: "complete" } as const;
     const switched = {
@@ -89,6 +140,58 @@ describe("host team projections", () => {
       data: { message: user },
     });
     expect(states[0].messages.map((m) => m.id)).toEqual(["a", "user"]);
+  });
+  it.each([false, true])("updates a failed reply in place when split is %s", (split) => {
+    const failed: Message = {
+      ...assistant,
+      teamTaskId: "failed-task",
+      status: "error",
+      blocks: [{ id: "error", type: "text", text: "旧错误" }],
+      sendError: "旧错误",
+      finishedAt: 3,
+    };
+    const completed: Message = {
+      ...assistant,
+      id: "completed",
+      runId: "finished",
+      teamTaskId: "finished-task",
+      status: "completed",
+    };
+    const messages = split
+      ? [
+          { ...failed, status: "completed" as const, segmentClosed: true },
+          completed,
+          { ...failed, id: "continuation" },
+        ]
+      : [completed, failed];
+    const retried: Message = {
+      ...assistant,
+      teamTaskId: failed.teamTaskId,
+      runId: "retry",
+      retryOf: team.userMessageId,
+      time: 4,
+    };
+    const start = {
+      kind: "team.turn",
+      sessionId: session.id,
+      data: { message: retried },
+    };
+    const finish = (runId: string, status: string) => ({
+      kind: "team.finished",
+      sessionId: session.id,
+      data: { runId, status },
+    });
+    let states = projectTeam([{ ...session, messages }], start);
+    states = projectTeam(states, finish(failed.runId!, "error"));
+    expect(states[0].messages).toEqual([completed, retried]);
+    states = projectTeam(states, finish(retried.runId!, "error"));
+    expect(states[0].messages[1]).toMatchObject({ id: failed.id, status: "error" });
+    expect(projectTeam(states, start)[0]).toBe(states[0]);
+
+    const next = { ...retried, runId: "retry-again", time: 5 };
+    states = projectTeam(states, { ...start, data: { message: next } });
+    states = projectTeam(states, finish(next.runId, "completed"));
+    expect(states[0].messages).toMatchObject([completed, { ...next, status: "completed" }]);
   });
   it("a member finishing cannot stop a newer member or clear its approval", () => {
     let states = projectTeam(
@@ -148,6 +251,43 @@ describe("host team projections", () => {
       ...dispatched.teamExecutionSite,
       verification: { status: "completed", at: 37, source: "run" },
     });
+  });
+  it("projects a host preparation failure as the member's error before any Agent output", () => {
+    const message = "未启动执行：项目有未解决的 Git 冲突";
+    let states = projectTeam([{ ...session, messages: [assistant] }], {
+      kind: "team.finished",
+      sessionId: "s",
+      at: 37,
+      data: { runId: "r", status: "error", notStarted: true, error: message },
+    });
+    expect(states[0].messages[0]).toMatchObject({
+      status: "error",
+      sendError: message,
+      blocks: [],
+    });
+    states = projectTeam(states, {
+      kind: "team.finished",
+      sessionId: "s",
+      data: { runId: "r", status: "error" },
+    });
+    expect(states[0].messages[0].sendError).toBe(message);
+  });
+  it("keeps earlier diagnostics without offering another retry after the workflow completes", () => {
+    const turn: Message = { id: "u", role: "user", name: "你", time: 1, blocks: [] };
+    const failedMember = { ...assistant, status: "error" as const, sendError: "preflight failure" };
+    const replayed = {
+      ...session,
+      messages: [turn, failedMember],
+      teamRun: { ...team, status: "error" as const },
+    };
+    expect(failedUserMessage(replayed, turn.id)).toBe(true);
+    const latest = event();
+    const [completed] = projectTeam([replayed], {
+      ...latest,
+      data: { ...latest.data, teamRun: { ...team, status: "complete" }, status: "completed" },
+    });
+    expect(failedUserMessage(completed, turn.id)).toBe(false);
+    expect(completed.messages[1]).toBe(failedMember);
   });
   it("projects files through the same message segment and clears a completed goal", () => {
     let states = projectTeam(

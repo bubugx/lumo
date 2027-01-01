@@ -1,11 +1,17 @@
-/* Search fields and select triggers share the same focus surface. */
-.lumo-search-focus:focus-within,
+.lumo-search-focus:focus-within {
+  background-color: var(--ui-field-hover, var(--hover, var(--soft, #f5f5f7))) !important;
+}
+
 .lumo-select-trigger:focus-visible {
   background-color: color-mix(
     in srgb,
     var(--text, #272727) 5%,
     var(--hover, var(--soft, #f5f5f7))
   ) !important;
+}
+
+.lumo-search-focus:focus-within,
+.lumo-select-trigger:focus-visible {
   box-shadow: none;
   outline: none;
 }

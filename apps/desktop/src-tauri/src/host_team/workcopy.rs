@@ -125,13 +125,16 @@ fn git_index(cwd: &Path, args: &[&str], index: Option<&Path>) -> Result<String, 
         .map_err(|_| "Git 协作结果不是有效 UTF-8".into())
 }
 
-pub(super) fn clean(cwd: &Path) -> Result<(), String> {
-    if !git(
+pub(super) fn is_clean(cwd: &Path) -> Result<bool, String> {
+    Ok(git(
         cwd,
         &["status", "--porcelain=v1", "--untracked-files=normal"],
     )?
-    .is_empty()
-    {
+    .is_empty())
+}
+
+pub(super) fn clean(cwd: &Path) -> Result<(), String> {
+    if !is_clean(cwd)? {
         return Err(
             "项目存在未提交改动，请先保存到明确基线后准备代码隔离；不会覆盖或提交原工作区".into(),
         );
@@ -141,6 +144,25 @@ pub(super) fn clean(cwd: &Path) -> Result<(), String> {
 
 pub(super) fn head(cwd: &Path) -> Result<String, String> {
     git(cwd, &["rev-parse", "--verify", "HEAD^{commit}"])
+}
+
+pub(super) fn tree(cwd: &Path, commit: &str) -> Result<String, String> {
+    git(cwd, &["rev-parse", &format!("{commit}^{{tree}}")])
+}
+
+pub(super) fn local_baseline(
+    cwd: &Path,
+    head: &str,
+    scratch: &Path,
+) -> Result<Option<String>, String> {
+    if is_clean(cwd)? {
+        return Ok(None);
+    }
+    if !git(cwd, &["ls-files", "--unmerged"])?.is_empty() {
+        return Err("项目有未解决的 Git 冲突。请解决冲突后继续协作。".into());
+    }
+    let (commit, captured_tree) = snapshot(cwd, head, scratch)?;
+    Ok((captured_tree != tree(cwd, head)?).then_some(commit))
 }
 
 // Planning can read an unborn branch without claiming an immutable input.

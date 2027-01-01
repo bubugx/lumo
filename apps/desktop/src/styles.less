@@ -285,6 +285,7 @@ kbd {
   --list-trailing-size: 28px;
   --list-trailing-inset: 4px;
   --project-heading-height: 33px;
+  --sidebar-selection: color-mix(in srgb, var(--accent-soft), var(--text) 3.5%);
   flex-shrink: 0;
   background: var(--soft);
   display: flex;
@@ -332,43 +333,48 @@ kbd {
   color: var(--text);
 }
 .sidebar-actions {
+  --sidebar-action-padding: 8px;
+  --sidebar-action-icon-size: 20px;
+  --sidebar-action-gap: 6px;
   padding: 12px 12px 24px;
   display: grid;
   gap: 8px;
 }
-.sidebar-actions > button,
-.new-chat-actions > button:first-child {
-  padding: 8px 9px;
+.sidebar-action {
+  display: flex;
+  min-width: 0;
+  min-height: 31px;
+  padding: 4px var(--sidebar-action-padding);
   border-radius: 7px;
   justify-content: flex-start;
-  gap: 6px;
-}
-.sidebar-actions > button > svg,
-.new-chat-actions > button:first-child > svg,
-.sidebar-actions > .lumo-entry .lumo-entry-icon {
-  flex: none;
-  width: 20px;
-  height: 20px;
-}
-.sidebar-actions > button > svg:not(.lumo-button-spinner) {
-  padding: 1px;
-}
-.sidebar-actions > button:hover,
-.new-chat-actions > button:hover {
-  background: var(--border);
-}
-.sidebar-actions > button > span,
-.new-chat-actions > button:first-child > span {
-  flex: 1;
+  gap: var(--sidebar-action-gap);
+  color: var(--muted);
+  font-size: 12px;
   text-align: left;
 }
-.new-chat-actions {
-  display: flex;
-  align-items: center;
+.sidebar-action-icon,
+.sidebar-action > .lumo-button-spinner {
+  flex: none;
+  width: var(--sidebar-action-icon-size);
+  height: var(--sidebar-action-icon-size);
 }
-.new-chat-actions > button:first-child {
+.sidebar-action-icon {
+  display: grid;
+  place-items: center;
+}
+.sidebar-action:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.sidebar-action[aria-current="page"] {
+  background: var(--sidebar-selection);
+  color: var(--text);
+}
+.sidebar-action-label {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .role-conversation-fields {
   display: grid;
@@ -501,11 +507,8 @@ kbd {
   background: var(--hover);
 }
 .chat-item.active {
-  background: var(--workbench-selection);
-  color: var(--accent);
-}
-.chat-item.active .chat-name {
-  font-weight: 600;
+  background: var(--sidebar-selection);
+  color: var(--text-secondary);
 }
 .chat-open {
   flex: 1;
@@ -639,6 +642,8 @@ kbd {
   overflow: hidden;
 }
 .conversation {
+  --conversation-column-width: 760px;
+  --conversation-inline-padding: 30px;
   flex: 1;
   min-width: 300px;
   display: flex;
@@ -695,10 +700,24 @@ kbd {
   letter-spacing: -0.6px;
   margin: 0;
 }
+.welcome-description {
+  max-width: 400px;
+  margin: 12px auto 24px;
+  color: var(--muted);
+  line-height: 1.7;
+  text-align: center;
+}
 .welcome-mascot {
   height: 158px;
   width: 178px;
   margin-bottom: 10px;
+}
+@media (max-height: 800px) {
+  .welcome-mascot {
+    height: 105px;
+    width: 124px;
+    margin-bottom: 4px;
+  }
 }
 .companion-canvas {
   width: 100%;
@@ -729,11 +748,11 @@ kbd {
 }
 .composer-area {
   flex-shrink: 0;
-  padding: 0 30px 25px;
+  padding: 0 var(--conversation-inline-padding) 25px;
 }
 .composer-wrap {
   width: 100%;
-  max-width: 760px;
+  max-width: var(--conversation-column-width, 760px);
   margin: 0 auto;
   --composer-radius: 18px;
   --composer-edge: color-mix(in srgb, var(--text) 10%, var(--surface));
@@ -1051,6 +1070,23 @@ kbd {
   outline: none;
   margin: 0 -2px;
   border: 0;
+}
+.resize-handle[aria-orientation="horizontal"] {
+  cursor: row-resize;
+}
+.resize-handle:focus-visible::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: 1px;
+  background: var(--accent);
+  transform: translateX(-50%);
+}
+.resize-handle[aria-orientation="horizontal"]:focus-visible::before {
+  inset: 50% 0 auto;
+  width: auto;
+  height: 1px;
+  transform: translateY(-50%);
 }
 .resizing,
 .resizing * {
@@ -1888,14 +1924,18 @@ kbd {
   transform: translateY(-0.1em);
 }
 .message.user .message-main > .markdown,
-.lumo-reply-bubble {
+.lumo-reply-bubble,
+.team-chat-bubble {
   padding: 11px 16px;
 }
-.message.user .message-main > .markdown {
+.message.user .message-main > .markdown,
+.team-chat-bubble {
   background: var(--hover);
+  border-radius: 16px 16px 4px;
+}
+.message.user .message-main > .markdown {
   display: inline-block;
   max-inline-size: 100%;
-  border-radius: 16px 16px 4px;
   text-align: left;
 }
 :is(.message.user .message-main, .lumo-reply-bubble) > .markdown {
@@ -2778,8 +2818,11 @@ html.is-dragging-float iframe {
     width: 165px;
     padding: 22px 9px;
   }
+  .conversation {
+    --conversation-inline-padding: 20px;
+  }
   .composer-area {
-    padding: 0 20px 22px;
+    padding-bottom: 22px;
   }
   .tool-slot {
     max-width: calc(100vw - 540px);
@@ -2985,12 +3028,6 @@ html.is-dragging-float iframe {
 .sidebar + .resize-handle {
   background: transparent;
 }
-.sidebar + .resize-handle::before {
-  background: transparent;
-}
-.sidebar + .resize-handle:focus-visible::before {
-  background: var(--input-border);
-}
 .sidebar-top {
   padding-top: 18px;
 }
@@ -3013,20 +3050,6 @@ html.is-dragging-float iframe {
   border: 0;
   background: transparent;
   outline: none;
-}
-.tool-resize-slot .resize-handle::after {
-  content: "";
-  position: absolute;
-  left: 7px;
-  top: 0;
-  bottom: 0;
-  width: 1px;
-}
-.tool-resize-slot .resize-handle:focus-visible::after {
-  background: var(--input-border);
-}
-.tool-resize-slot .resize-handle:focus-visible::after {
-  background: var(--text-secondary);
 }
 .workbench {
   position: relative;
@@ -3070,7 +3093,7 @@ html.is-dragging-float iframe {
     0 2px 7px #00000006;
   outline: none;
 }
-.popover-content input:not([type="checkbox"]) {
+.popover-content input:not([type="checkbox"], .lumo-composite-input) {
   width: 100%;
   border: 0;
   border-bottom: 1px solid var(--hover);
@@ -4030,33 +4053,6 @@ html.is-dragging-float iframe {
   background: var(--accent-soft);
 }
 
-.team-progress {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  margin: 0 0 8px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.team-progress-summary {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  padding: 5px 0;
-}
-.team-progress-summary strong {
-  color: var(--text);
-  font-weight: 500;
-}
-.team-progress-count {
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-  font-size: 11px;
-}
 .message-task-title {
   max-width: 200px;
   overflow: hidden;
@@ -5074,7 +5070,8 @@ html.is-dragging-float iframe {
   background: var(--surface);
   white-space: nowrap;
 }
-.task-tray .execution-mode-bar + .queue-tray {
+.task-tray > .execution-mode-bar + .queue-tray,
+.task-tray > :is(.execution-mode-bar, .queue-tray) + .team-workflow {
   border-top: 1px solid var(--border);
 }
 .queue-tray-heading {

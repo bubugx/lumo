@@ -464,7 +464,7 @@ function TaskInboxWorkspace({
   const [roleFilter, setRoleFilter] = useState(() =>
     savedRoleFilter(roleFilterKey, computerPage.scope, teamId),
   );
-  const [roleFilterOpen, setRoleFilterOpen] = useState(!!roleFilter);
+  const [roleFilterOpen, setRoleFilterOpen] = useState(false);
   const [roleRecordsOpen, setRoleRecordsOpen] = useState(false);
   const roleFilterId = useId();
   const roleIntent = useRoleTaskNavigation((state) => state.intent);

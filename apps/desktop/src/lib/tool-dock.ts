@@ -106,6 +106,16 @@ export function toolPanelView(kind: ToolKind) {
   return kind === "browser" || kind === "terminal" || kind === "activity" ? kind : "files";
 }
 
+const teamChatPrefix = "team-chat/";
+
+export function teamChatToolContext(chatKey: string) {
+  return teamChatPrefix + chatKey;
+}
+
+export function teamChatKeyFromToolContext(context?: string) {
+  return context?.startsWith(teamChatPrefix) ? context.slice(teamChatPrefix.length) : undefined;
+}
+
 export function isActiveSideChat(sessionId: string) {
   const { tabs, activeId } = useToolDock.getState();
   return tabs.some(
@@ -116,6 +126,8 @@ export function isActiveSideChat(sessionId: string) {
 export const useToolDock = create<{
   context: string;
   selected: Record<string, string>;
+  openTeamPanels: Record<string, true>;
+  setTeamPanelOpen: (context: string, open: boolean) => void;
   activateContext: (sessionId: string) => void;
   tabs: ToolTab[];
   activeId: string;
@@ -144,6 +156,16 @@ export const useToolDock = create<{
 }>((set, get) => ({
   context: "",
   selected: {},
+  openTeamPanels: {},
+  setTeamPanelOpen(context, open) {
+    set((state) => {
+      if (!!state.openTeamPanels[context] === open) return state;
+      const openTeamPanels = { ...state.openTeamPanels };
+      if (open) openTeamPanels[context] = true;
+      else delete openTeamPanels[context];
+      return { openTeamPanels };
+    });
+  },
   activateContext(context) {
     if (get().context === context) return;
     set((s) => ({

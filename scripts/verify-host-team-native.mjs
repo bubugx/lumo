@@ -101,7 +101,7 @@ const create=id=>{const s={id,name:'团队 '+id,workspaceId:'project',agentId:'c
   check(chat('normal').teamRun.hostManaged,'团队未迁移到宿主');
   check(chat('normal').teamRun.selectionMode==='auto'&&chat('normal').teamRun.availableRoleIds.length===52,'未自动启用角色目录');
   check(chat('normal').roleIds.length<52,'把可用角色目录当成了实际参与者');
-  await until(()=>document.querySelector('.team-live-status')?.textContent.includes('2 位成员正在协作'),'并行成员的真实状态展示');
+  await until(()=>document.querySelector('.team-progress-meta')?.textContent.includes('2 项执行中'),'并行成员的真实状态展示');
   check(!document.querySelector('.workflow-role-node,.team-workbench'),'客户端仍内置协作图谱');
   await until(()=>chat('normal').messages.some(m=>m.fileChanges?.some(f=>f.path==='b.md')),'执行中文件摘要');
   check(chat('normal').teamRun.tasks.find(t=>t.id==='b')?.status==='running','文件摘要只在完成后出现');
@@ -116,9 +116,16 @@ const create=id=>{const s={id,name:'团队 '+id,workspaceId:'project',agentId:'c
  check(review?.roleId==='role3','宿主未派发给指定的独立复核角色');
  check(review?.handoffFrom?.includes('a')&&review?.handoffFrom?.includes('b'),'缺少实际工作提交复核关系');
  for(const id of ['standardtext','simpletext']){
-  create(id);await state().send('CASE:'+id+' 读取 notes.md 并回答第一行是什么。');
+  create(id);
+  const selected=id==='simpletext'?['role0','role1','role2','role3']:[];
+  await state().send('CASE:'+id+' 读取 notes.md 并回答第一行是什么。',[],{mentionIds:selected.map(roleId=>'role-assignment:'+roleId)});
   await until(()=>chat(id).teamRun?.status==='complete','只读回答完成：'+id);
-  const {tasks,review}=chat(id).teamRun;
+  const {tasks,review,availableRoleIds,directed}=chat(id).teamRun;
+  if(selected.length){
+   check(!directed&&availableRoleIds.join(',')===selected.join(','),'手动多选没有限定规划范围');
+   check(tasks.filter(t=>t.phase==='work').length===1&&tasks.every(t=>selected.includes(t.roleId)),'四个候选角色没有按计划只执行一项任务');
+   await until(()=>document.querySelector('.team-progress-count')?.textContent==='已完成 1 / 1 项任务','原生进度按实际任务计数');
+  }
   check(review?.verdict==='pass'&&review.evidence.some(e=>e.includes('# baseline')),'只读回答缺少核验证据');
   check(tasks.find(t=>t.phase==='work')?.roleId==='role0'&&tasks.find(t=>t.phase==='review')?.roleId==='role3','只读回答未由执行者和不同复核者完成');
   check(chat(id).messages.some(m=>m.teamTaskId===tasks.find(t=>t.phase==='deliver')?.id&&text(m).includes('# baseline')),'用户收不到最终文本交付');

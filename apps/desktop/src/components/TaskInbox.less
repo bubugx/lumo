@@ -769,19 +769,14 @@
     font-weight: 600;
   }
   .inbox-sidebar-team-options > .inbox-sidebar-view {
-    grid-template-columns: @sidebar-view-icon-width minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    padding-inline-start: (9px + @sidebar-view-icon-width + @sidebar-view-gap);
+    font-size: 12px;
+    font-weight: 400;
 
-    &::before {
-      content: "";
-      justify-self: center;
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--muted);
-    }
-
-    &.active::before {
-      background: currentColor;
+    &.active {
+      background: var(--selection);
+      color: var(--text-secondary);
     }
   }
   .inbox-role-filter-heading {
@@ -1725,6 +1720,7 @@
     }
   }
   .inbox-task-conversation > .conversation {
+    --conversation-inline-padding: 20px;
     min-width: 0;
     flex: 1;
   }
@@ -1732,7 +1728,6 @@
     padding-inline: 24px;
   }
   .inbox-task-conversation .conversation .composer-area {
-    padding-inline: 20px;
     padding-bottom: 18px;
   }
   .inbox-detail-document {

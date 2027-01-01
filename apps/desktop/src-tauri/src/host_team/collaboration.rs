@@ -14,6 +14,8 @@ pub struct State {
     pub policy: String,
     pub source_root: String,
     pub base_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_head: Option<String>,
     pub repository_id: Option<String>,
     #[serde(default)]
     pub target_ref: Option<String>,
@@ -160,6 +162,8 @@ pub struct Integration {
     pub working_directory: String,
     pub state: String,
     pub finalized_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finalized_commit: Option<String>,
 }
 
 pub struct Prepared {
@@ -811,15 +815,22 @@ pub fn prepare(store: &HostStore, id: &str, run: &str) -> Result<Option<Prepared
     } else {
         workcopy::root(Path::new(&state.source_root))?
     };
-    if state.base_commit.is_none() {
-        if let Some(expected) = &value.spec.expected_base_commit {
-            if workcopy::head(&source)? != *expected {
-                return Err("目标电脑代码输入版本与来源任务不同；请先同步明确版本后重试，未重置或修改目标项目".into());
-            }
-        }
-    }
     let root = directory(store, id)?;
+    let verify_expected = |head: &str| {
+        if value.spec.expected_base_commit.as_deref().is_some_and(|expected| expected != head) {
+            return Err("目标电脑代码输入版本与来源任务不同；请先同步明确版本后重试，未重置或修改目标项目".to_owned());
+        }
+        Ok(())
+    };
     if task.access == "read" && state.base_commit.is_none() {
+        let input_commit = match &value.spec.expected_base_commit {
+            Some(_) => {
+                let head = workcopy::head(&source)?;
+                verify_expected(&head)?;
+                head
+            }
+            None => workcopy::readonly_head(&source)?,
+        };
         let target = ExecutionTarget {
             attempt_id: run.into(),
             task_id: task.id.clone(),
@@ -828,10 +839,7 @@ pub fn prepare(store: &HostStore, id: &str, run: &str) -> Result<Option<Prepared
             device_id: "local".into(),
             working_directory: source.to_string_lossy().into(),
             workcopy_id: format!("source-readonly-{}", fingerprint(&json!([id, run]))),
-            input_commit: match &value.spec.expected_base_commit {
-                Some(expected) => expected.clone(), // Verified above, never optional.
-                None => workcopy::readonly_head(&source)?,
-            },
+            input_commit,
             input_manifest_ids: vec![],
             context_sources: task.context_sources.clone(),
             state: "prepared".into(),
@@ -867,15 +875,35 @@ pub fn prepare(store: &HostStore, id: &str, run: &str) -> Result<Option<Prepared
     let base = match &state.base_commit {
         Some(base) => base.clone(),
         None => {
-            workcopy::clean(&source)?;
-            let base = workcopy::head(&source)?;
+            let head = workcopy::head(&source)?;
+            verify_expected(&head)?;
+            let branch = workcopy::git(&source, &["symbolic-ref", "--quiet", "HEAD"]).ok();
+            let snapshot = if value.spec.expected_base_commit.is_some()
+                || !value.spec.scoped_role_ids.is_empty()
+            {
+                workcopy::clean(&source)?;
+                None
+            } else {
+                workcopy::local_baseline(&source, &head, &root.join("scratch"))?
+            };
+            if workcopy::head(&source)? != head
+                || workcopy::git(&source, &["symbolic-ref", "--quiet", "HEAD"]).ok() != branch
+            {
+                return Err("准备期间 Git 分支或提交发生变化，请核对后继续协作。".into());
+            }
+            let base = if let Some(snapshot) = snapshot {
+                state.source_head = Some(head);
+                snapshot
+            } else {
+                head
+            };
             let common = workcopy::git(
                 &source,
                 &["rev-parse", "--path-format=absolute", "--git-common-dir"],
             )?;
             state.repository_id = Some(fingerprint(&json!(common)));
             state.base_commit = Some(base.clone());
-            state.target_ref = workcopy::git(&source, &["symbolic-ref", "--quiet", "HEAD"]).ok();
+            state.target_ref = branch;
             workcopy::retain(&source, &format!("{}/base", fingerprint(&json!(id))), &base)?;
             base
         }
@@ -884,7 +912,11 @@ pub fn prepare(store: &HostStore, id: &str, run: &str) -> Result<Option<Prepared
         .attempts
         .iter()
         .rev()
-        .find(|a| a.task_id == task.id && a.state == "finished");
+        .find(|a| {
+            a.task_id == task.id
+                && a.state == "finished"
+                && a.result_status.as_deref() != Some("not-started")
+        });
     let mut manifests = Vec::new();
     if let Some(previous) = source_attempt {
         if let Some(manifest) = state
@@ -1013,6 +1045,7 @@ pub fn prepare(store: &HostStore, id: &str, run: &str) -> Result<Option<Prepared
     // copy. Preserve its latest receipt instead of overwriting the whole state
     // with the earlier filesystem preparation snapshot.
     current_state.base_commit = state.base_commit;
+    current_state.source_head = state.source_head;
     current_state.repository_id = state.repository_id;
     current_state.target_ref = state.target_ref;
     current_state.attempts.push(target.clone());
@@ -1232,6 +1265,7 @@ pub fn prepare_integration(
         working_directory: path.to_string_lossy().into(),
         state: "prepared".into(),
         finalized_at: None,
+        finalized_commit: None,
     };
     let mut db = store.connection()?;
     let tx = db
@@ -1253,6 +1287,30 @@ pub fn prepare_integration(
     )?;
     tx.commit().map_err(database)?;
     Ok((current, events))
+}
+
+fn finalization_target(state: &State, integration: &Integration) -> Result<(String, String), String> {
+    let source = Path::new(&state.source_root);
+    if !workcopy::is_clean(source)? {
+        return Err("目标工作区仍有未提交改动。请保存后再合入已验收成果。".into());
+    }
+    let branch = workcopy::git(source, &["symbolic-ref", "--quiet", "HEAD"])?;
+    if state.target_ref.as_deref() != Some(branch.as_str()) {
+        return Err("目标分支已变化，请重新核对后再合入。".into());
+    }
+    let head = workcopy::head(source)?;
+    if let Some(source_head) = &state.source_head {
+        // The snapshot held the user's draft. Require that the user has
+        // committed the same input before landing only the reviewed result.
+        if workcopy::tree(source, &head)? != workcopy::tree(source, &integration.base_commit)?
+            || workcopy::git(source, &["merge-base", "--is-ancestor", source_head, &head]).is_err()
+        {
+            return Err("请先将派工时的原项目改动保存到目标分支，再合入已验收成果。若内容已变化，请重新执行并验收。".into());
+        }
+    } else if head != integration.base_commit {
+        return Err("目标分支基线已变化，旧验收不能直接合入".into());
+    }
+    Ok((head, branch))
 }
 
 pub fn finalize(
@@ -1296,10 +1354,7 @@ pub fn finalize(
             .any(|t| t.id == a.task_id && t.phase == "review" && t.status == "completed")
     });
     let reviewed = reviewed.ok_or("缺少当前组合版本的实际复核执行")?;
-    let reviewed_tree = workcopy::git(
-        Path::new(&state.source_root),
-        &["rev-parse", &format!("{}^{{tree}}", reviewed.input_commit)],
-    )?;
+    let reviewed_tree = workcopy::tree(Path::new(&state.source_root), &reviewed.input_commit)?;
     if reviewed_tree != integration.tree {
         return Err("复核输入与临时整合成果不同，必须重新验收该组合版本".into());
     }
@@ -1310,15 +1365,13 @@ pub fn finalize(
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
     let _writer = crate::git_writer::writer(&common).blocking_lock();
-    workcopy::clean(source)?;
-    if workcopy::head(source)? != integration.base_commit {
-        return Err("目标分支基线已变化，旧验收不能直接合入".into());
-    }
-    let branch = workcopy::git(source, &["symbolic-ref", "--quiet", "HEAD"])?;
-    if state.target_ref.as_deref() != Some(branch.as_str()) {
-        return Err("目标分支与本轮派发时不同，必须重新核对目标后再合入".into());
-    }
-    let request = json!({"workflowId":id,"integrationId":integration_id,"commit":integration.commit,"expectedHead":integration.base_commit,"branch":branch,"reviewSnapshot":receipt.snapshot});
+    let (head, branch) = finalization_target(state, integration)?;
+    let commit = if state.source_head.is_some() {
+        workcopy::commit_tree(source, &integration.tree, &[head.clone()])?
+    } else {
+        integration.commit.clone()
+    };
+    let request = json!({"workflowId":id,"integrationId":integration_id,"commit":integration.commit,"expectedHead":head,"branch":branch,"reviewSnapshot":receipt.snapshot});
     match store.claim(command_id, session, "collaboration.finalize", &request)? {
         crate::host_store::Claim::Existing(previous) if previous.status == "succeeded" => {
             return Ok((get(store, id)?, vec![]))
@@ -1328,19 +1381,18 @@ pub fn finalize(
         }
         crate::host_store::Claim::New(_) => {}
     }
-    store.transition(command_id,"running",&json!({"integrationId":integration_id,"expectedHead":integration.base_commit,"commit":integration.commit,"branch":branch}))?;
+    let mut result = json!({"integrationId":integration_id,"expectedHead":head,"commit":commit,"branch":branch});
+    store.transition(command_id, "running", &result)?;
     if let Err(error) = workcopy::git(
         source,
-        &["merge", "--ff-only", "--no-edit", "--", &integration.commit],
+        &["merge", "--ff-only", "--no-edit", "--", &commit],
     ) {
-        let _ = store.transition(
-            command_id,
-            "failed",
-            &json!({"error":error,"reconcileRequired":true}),
-        );
+        result["error"] = json!(error);
+        result["reconcileRequired"] = json!(true);
+        let _ = store.transition(command_id, "failed", &result);
         return Err(error);
     }
-    if workcopy::head(source)? != integration.commit {
+    if workcopy::head(source)? != commit {
         return Err("合入结果待核对，未生成成功回执".into());
     }
     let mut db = store.connection()?;
@@ -1356,13 +1408,14 @@ pub fn finalize(
         .ok_or("合入现场记录已变化，请核对原命令")?;
     record.state = "finalized".into();
     record.finalized_at = Some(now());
+    record.finalized_commit = Some(commit.clone());
     let data = json!(record);
     let events = save(&tx, &mut current, Some(("team.integration", data)))?;
     tx.commit().map_err(database)?;
     store.transition(
         command_id,
         "succeeded",
-        &json!({"integrationId":integration_id,"commit":integration.commit}),
+        &json!({"integrationId":integration_id,"commit":commit}),
     )?;
     Ok((current, events))
 }
@@ -1400,11 +1453,13 @@ pub fn reconcile_finalization(
     let source = Path::new(&state.source_root);
     let actual_head = workcopy::head(source)?;
     let actual_branch = workcopy::git(source, &["symbolic-ref", "--quiet", "HEAD"])?;
-    if actual_head != integration.commit || receipt.result["branch"] != actual_branch {
+    if receipt.result["commit"] != actual_head || receipt.result["branch"] != actual_branch
+        || workcopy::tree(source, &actual_head)? != integration.tree
+    {
         return Ok((value, vec![], false));
     }
     workcopy::clean(source)?;
-    let commit = integration.commit.clone();
+    let commit = actual_head;
     let mut db = store.connection()?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1418,6 +1473,7 @@ pub fn reconcile_finalization(
         .ok_or("整合记录已变化")?;
     record.state = "finalized".into();
     record.finalized_at = Some(now());
+    record.finalized_commit = Some(commit.clone());
     let data = json!(record);
     let events = save(&tx, &mut current, Some(("team.integration", data)))?;
     tx.commit().map_err(database)?;
@@ -1873,23 +1929,11 @@ pub fn projection(value: &Workflow, inspect_target: bool) -> Value {
                 })
                 .ok_or("缺少当前组合版本的实际复核执行")?;
             let root = Path::new(&state.source_root);
-            if workcopy::git(
-                root,
-                &["rev-parse", &format!("{}^{{tree}}", reviewed.input_commit)],
-            )? != integration.tree
-            {
+            if workcopy::tree(root, &reviewed.input_commit)? != integration.tree {
                 return Err("复核版本与临时整合版本不同，需要重新验收".into());
             }
             workcopy::clean(Path::new(&integration.working_directory))?;
-            workcopy::clean(root)?;
-            if workcopy::head(root)? != integration.base_commit {
-                return Err("目标代码基线已变化，请重新准备并验收".into());
-            }
-            if state.target_ref.as_deref()
-                != Some(workcopy::git(root, &["symbolic-ref", "--quiet", "HEAD"])?.as_str())
-            {
-                return Err("目标分支已变化，请重新核对".into());
-            }
+            finalization_target(state, integration)?;
             Ok::<(), String>(())
         })()
         .err();

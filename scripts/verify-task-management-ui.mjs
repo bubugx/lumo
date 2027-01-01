@@ -447,8 +447,12 @@ else {
     );
     await capture("role-assignment");
     await page.reload();
-    await role(qaRole, true).waitFor();
+    await roleDisclosure.waitFor();
+    assert.equal(await roleDisclosure.getAttribute("aria-expanded"), "false");
+    assert.equal(await roleNavigation.isVisible(), false);
     await taskCount(2);
+    await roleDisclosure.click();
+    await role(qaRole, true).waitFor();
     await sidebar.getByRole("button", { name: "收起任务导航", exact: true }).press("Enter");
     await sidebar.waitFor({ state: "hidden" });
     const rolePicker = page.getByRole("combobox", { name: "筛选角色", exact: true });

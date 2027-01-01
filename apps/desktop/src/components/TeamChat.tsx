@@ -1,7 +1,6 @@
 import { sendTeamChat, teamCall, useTeamComputer } from "../lib/computer-teams";
-import { Button, Empty } from "@lumo/ui";
+import { Button } from "@lumo/ui";
 import {
-  ArrowRight,
   AtSign,
   ChevronDown,
   ChevronRight,
@@ -18,7 +17,6 @@ import {
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   teamDiscussionStatus,
-  type CollaborationProfile,
   type CollaborationTask,
   type CollaborationTeam,
 } from "@lumo/protocol/team-collaboration";
@@ -34,13 +32,14 @@ import {
 import { errorText, uid } from "../lib/bridge";
 import { lumoMention, LUMO_MENTION } from "../lib/lumo-guide";
 import { t, useLocale } from "../lib/i18n";
-import { collaborationStageName } from "../lib/team-collaboration";
 import { PanelLoading } from "./PanelLoading";
 import { TeamChatDetails, openChatTask } from "./TeamChatDetails";
+import { TeamChatTaskCard } from "./TeamChatTaskCard";
 import { TeamDiscussionCard, type ChatTopic } from "./TeamChatDiscussions";
 import { TeamChatFile } from "./TeamChatFile";
 import { TeamMemberAvatar } from "./TeamMemberProfile";
 import { ComposerSendButton } from "./ComposerSurface";
+import { ConversationWelcomeLayout } from "./ConversationWelcomeLayout";
 import { RichEditor, type RichEditorHandle } from "./RichEditor";
 import "./TeamChat.less";
 
@@ -75,39 +74,6 @@ function plainChatText(text: string) {
   });
 }
 
-function TeamChatTaskCard({
-  task,
-  assignee,
-  open,
-}: {
-  task: CollaborationTask;
-  assignee?: CollaborationProfile;
-  open: () => void;
-}) {
-  return (
-    <Button type="button" className="team-chat-task-card" onClick={open}>
-      <span className="team-chat-task-icon" aria-hidden="true">
-        <ListTodo size={16} />
-      </span>
-      <span className="team-chat-task-content">
-        <strong>{task.title}</strong>
-        <span className="team-chat-task-meta">
-          <span className="team-chat-task-stage" data-stage={task.stage}>
-            {collaborationStageName(task.stage, task.assignee)}
-          </span>
-          {assignee && (
-            <span className="team-chat-task-assignee">
-              <TeamMemberAvatar {...assignee} />
-              <span>{assignee.name}</span>
-            </span>
-          )}
-        </span>
-      </span>
-      <ArrowRight className="team-chat-task-arrow" size={15} aria-hidden="true" />
-    </Button>
-  );
-}
-
 export function TeamChatNavigation({
   teams,
   active,
@@ -126,27 +92,30 @@ export function TeamChatNavigation({
   return (
     <div className="team-chat-navigation">
       <Button
-        className="plain team-chat-entry"
+        className="sidebar-action team-chat-entry"
         aria-expanded={open}
         aria-controls={id}
         onClick={() => setOpen(!open)}
       >
-        <span>{t("团队群聊", "Team chats")}</span>
-        <UnreadBadge count={count} />
+        <span className="sidebar-action-icon" aria-hidden="true">
+          <MessagesSquare size={16} />
+        </span>
+        <span className="sidebar-action-label">{t("团队群聊", "Team chats")}</span>
+        {!open && <UnreadBadge count={count} />}
         <DisclosureIcon size={14} aria-hidden="true" />
       </Button>
       <div id={id} hidden={!open}>
         {teams.map((team) => (
           <Button
             key={team.id}
-            className={
-              "plain team-chat-entry team-chat-room" + (active === team.id ? " active" : "")
-            }
+            className="sidebar-action team-chat-entry"
             aria-current={active === team.id ? "page" : undefined}
             onClick={() => select(team.id)}
           >
-            <Hash size={14} />
-            <span>{team.name}</span>
+            <span className="sidebar-action-icon" aria-hidden="true">
+              <Hash size={13} />
+            </span>
+            <span className="sidebar-action-label">{team.name}</span>
             <UnreadBadge count={unread[team.id] ?? 0} />
           </Button>
         ))}
@@ -575,23 +544,24 @@ export function TeamChat({
             {error && <p role="alert">{error}</p>}
             {loading && <PanelLoading label={t("正在读取群消息", "Loading team messages")} />}
             {showEmpty && (
-              <Empty
+              <ConversationWelcomeLayout
                 className="team-chat-empty"
-                image={<MessagesSquare />}
-                title={<h2>{t("还没有群消息", "No team messages yet")}</h2>}
-                description={t(
-                  "和团队打个招呼，或分享一条进展。",
-                  "Say hello to the team or share an update.",
-                )}
-              >
-                <Button
-                  className="secondary"
-                  disabled={sending}
-                  onClick={() => editor.current?.focus()}
-                >
-                  {t("写第一条消息", "Write the first message")}
-                </Button>
-              </Empty>
+                interactiveMascot={false}
+                title={t("还没有群消息", "No team messages yet")}
+                description={
+                  <>
+                    {t(
+                      "在这里同步进展、分享文件，用 @ 提及队友。",
+                      "Share updates and files, or @mention a teammate.",
+                    )}
+                    <br />
+                    {t(
+                      "@Lumo 管家，请它总结讨论或创建团队任务。",
+                      "Ask @Lumo Assistant to recap chats or create tasks.",
+                    )}
+                  </>
+                }
+              />
             )}
             {[...messages, ...pending].map((message) => {
               const person = names.get(message.author);
@@ -693,20 +663,20 @@ export function TeamChat({
                   key={message.id}
                 >
                   <TeamMemberAvatar avatar={lumo ? undefined : person?.avatar} name={name} />
+                  <div className="team-chat-message-meta">
+                    <strong>{name}</strong>
+                    <time dateTime={sentAt.toISOString()}>{dateFormat.format(sentAt)}</time>
+                    {message.agent && (
+                      <span className="badge team-chat-agent-tag">
+                        <Sparkles size={11} />
+                        {t("智能体", "Agent")}
+                      </span>
+                    )}
+                    {message.mentions.includes(self) && (
+                      <span>{t("提到了你", "Mentioned you")}</span>
+                    )}
+                  </div>
                   <div className="team-chat-message-body">
-                    <div className="team-chat-message-meta">
-                      <strong>{name}</strong>
-                      <time dateTime={sentAt.toISOString()}>{dateFormat.format(sentAt)}</time>
-                      {message.agent && (
-                        <span className="badge team-chat-agent-tag">
-                          <Sparkles size={11} />
-                          {t("智能体", "Agent")}
-                        </span>
-                      )}
-                      {message.mentions.includes(self) && (
-                        <span>{t("提到了你", "Mentioned you")}</span>
-                      )}
-                    </div>
                     <div
                       className={`team-chat-bubble${hasAttachments ? " has-attachments" : ""}${awaitingConfirmation ? " is-pending" : ""}${discussion ? " has-discussion" : ""}${linkedTasks.length ? " has-task-cards" : ""}`}
                     >

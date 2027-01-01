@@ -1,5 +1,6 @@
 import { refreshComputerTeam, teamCall, useTeamComputer } from "../lib/computer-teams";
 import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { teamAvatarFallback } from "@lumo/design-tokens";
 import { Button, Input, MessageFeedback } from "@lumo/ui";
 import { ImagePlus } from "lucide-react";
 import type { CollaborationProfile } from "@lumo/protocol/team-collaboration";
@@ -10,12 +11,17 @@ import { Modal } from "./Modal";
 import "./TeamCollaboration.less";
 
 export function TeamMemberAvatar({ name, avatar }: CollaborationProfile) {
+  const fallback = avatar ? undefined : teamAvatarFallback(name);
   return (
-    <span className="team-management-avatar" aria-hidden="true">
+    <span
+      className="team-management-avatar"
+      aria-hidden="true"
+      style={fallback && { backgroundColor: fallback.backgroundColor, color: fallback.color }}
+    >
       {avatar ? (
         <img src={`data:image/jpeg;base64,${avatar}`} alt="" width={30} height={30} />
       ) : (
-        Array.from(name.trim())[0]?.toLocaleUpperCase()
+        fallback?.initial
       )}
     </span>
   );

@@ -6,6 +6,7 @@ type FailureMessage = {
   role: string;
   name?: string;
   status?: string;
+  removedFromConversation?: boolean;
   sendError?: string;
   text?: string;
   blocks?: readonly { type: string; text: string; status?: string }[];
@@ -57,6 +58,8 @@ export function visibleConversationMessages<T extends FailureMessage>(messages: 
       visible ??= messages.slice(0, index);
       continue;
     }
+    const removed = message.removedFromConversation;
+    if (removed) visible ??= messages.slice(0, index);
     if (message.role === "user") failures.clear();
     // Normal streaming output can be large. Only inspect text on rows that
     // could participate in the legacy failure pair.
@@ -64,7 +67,7 @@ export function visibleConversationMessages<T extends FailureMessage>(messages: 
       !(message.role === "assistant" && message.status === "error") &&
       !(message.role === "system" && message.name === "Lumo")
     ) {
-      visible?.push(message);
+      if (!removed) visible?.push(message);
       continue;
     }
     const textBlocks = message.blocks?.filter((block) => block.type === "text") || [];
@@ -90,7 +93,7 @@ export function visibleConversationMessages<T extends FailureMessage>(messages: 
         // current hosts while preserving the original history object.
         if (position >= 0) visible[position] = { ...source.message, sendError: source.text.trim() };
       }
-    } else visible?.push(message);
+    } else if (!removed) visible?.push(message);
     if (message.role === "assistant" && message.status === "error") {
       for (const failure of [
         message.sendError || "",

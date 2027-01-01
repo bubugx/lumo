@@ -33,6 +33,7 @@ import { Select } from "./Select";
 import { TeamTaskForm } from "./TeamCollaboration";
 import { TeamDeliveryCard } from "./TeamDelivery";
 import { TeamTaskComments } from "./TeamTaskComments";
+import { TeamTaskDiscussionButton } from "./TeamTaskDiscussion";
 import { DiscussionBadge } from "./TeamChatDiscussions";
 import {
   TeamTaskAssignmentDialog,
@@ -188,6 +189,8 @@ export function TeamManagementTasks({
       <TaskExecutionSummary
         key={task.id}
         task={task}
+        teamName={team.name}
+        memberId={snapshot.memberId}
         parent={parent}
         onParent={parent && tree.visible.has(parent.id) ? () => selectTask(parent.id) : undefined}
         memberName={memberName}
@@ -358,11 +361,21 @@ export function TeamManagementTasks({
           />
         ) : (
           <Empty
+            className="team-management-tasks-empty"
+            role="status"
             image={<ListTodo />}
             title={
               tasks.length
                 ? t("没有匹配的任务", "No matching tasks")
                 : t("暂无团队任务", "No team tasks yet")
+            }
+            description={
+              tasks.length
+                ? t("试试调整搜索词或任务状态。", "Try a different search or task status.")
+                : t(
+                    "新建团队任务后，就可以在这里跟进执行进度。",
+                    "Create a team task to track its progress here.",
+                  )
             }
           />
         )}
@@ -408,6 +421,8 @@ export function TeamManagementTasks({
 
 function TaskExecutionSummary({
   task,
+  teamName,
+  memberId,
   parent,
   onParent,
   memberName,
@@ -416,6 +431,8 @@ function TaskExecutionSummary({
   actions,
 }: {
   task: CollaborationTask;
+  teamName: string;
+  memberId: string;
   parent?: CollaborationTask;
   onParent?: () => void;
   memberName: (id: string) => string;
@@ -429,6 +446,17 @@ function TaskExecutionSummary({
   );
   const tab = task.summaryOnly && selectedTab === "delivery" ? "status" : selectedTab;
   const tabsId = useId();
+  const tabList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const list = tabList.current;
+    const active = document.getElementById(`${tabsId}-${tab}`);
+    if (!list || !active) return;
+    const { left, right } = list.getBoundingClientRect();
+    const bounds = active.getBoundingClientRect();
+    if (bounds.left < left || bounds.right > right) {
+      active.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [tab, tabsId]);
   const tabs = (
     [
       { id: "status", label: t("进展", "Progress"), icon: Activity },
@@ -491,53 +519,60 @@ function TaskExecutionSummary({
             )}
           </div>
         )}
-        <h4>{task.title}</h4>
+        <div className="team-management-task-name">
+          <h4>{task.title}</h4>
+          <TeamTaskStatus stage={task.stage} assignee={task.assignee} />
+        </div>
         <div className="team-management-task-heading-actions">
-          <div className="team-management-task-meta">
-            <TeamTaskStatus stage={task.stage} assignee={task.assignee} />
-            {group && <p>{group}</p>}
-          </div>
+          {group && <p>{group}</p>}
           {actions}
         </div>
       </div>
-      <div
-        className="team-management-detail-tabs"
-        role="tablist"
-        aria-label={t("任务节点详情", "Task node details")}
-      >
-        {tabs.map(({ id, label, icon: Icon }, index) => (
-          <Button
-            key={id}
-            id={`${tabsId}-${id}`}
-            type="button"
-            role="tab"
-            className="plain"
-            aria-selected={tab === id}
-            aria-controls={`${tabsId}-panel`}
-            tabIndex={tab === id ? 0 : -1}
-            onClick={() => setTab(id)}
-            onKeyDown={(event) => {
-              const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
-              if (!keys.includes(event.key)) return;
-              event.preventDefault();
-              const next =
-                tabs[
-                  event.key === "Home"
-                    ? 0
-                    : event.key === "End"
-                      ? tabs.length - 1
-                      : (index + (event.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length
-                ].id;
-              setTab(next);
-              document.getElementById(`${tabsId}-${next}`)?.focus();
-            }}
-          >
-            <Icon size={14} aria-hidden="true" /> {label}
-          </Button>
-        ))}
+      <div className="team-management-detail-toolbar">
+        <div
+          ref={tabList}
+          className="team-management-detail-tabs"
+          role="tablist"
+          aria-label={t("任务节点详情", "Task node details")}
+        >
+          {tabs.map(({ id, label, icon: Icon }, index) => (
+            <Button
+              key={id}
+              id={`${tabsId}-${id}`}
+              type="button"
+              role="tab"
+              className="plain"
+              aria-selected={tab === id}
+              aria-controls={`${tabsId}-panel`}
+              tabIndex={tab === id ? 0 : -1}
+              onClick={() => setTab(id)}
+              onKeyDown={(event) => {
+                const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+                if (!keys.includes(event.key)) return;
+                event.preventDefault();
+                const next =
+                  tabs[
+                    event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? tabs.length - 1
+                        : (index + (event.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length
+                  ].id;
+                setTab(next);
+                document.getElementById(`${tabsId}-${next}`)?.focus({ preventScroll: true });
+              }}
+            >
+              <Icon size={14} aria-hidden="true" /> {label}
+            </Button>
+          ))}
+        </div>
+        {tab === "discussion" && (
+          <TeamTaskDiscussionButton task={task} teamName={teamName} memberId={memberId} />
+        )}
       </div>
       <div
         className="team-management-detail-panel"
+        data-tab={tab}
         id={`${tabsId}-panel`}
         tabIndex={0}
         role="tabpanel"
@@ -589,7 +624,12 @@ function TaskExecutionSummary({
             </p>
           ))}
         {tab === "comment" && (
-          <TeamTaskComments task={task} memberName={memberName} memberAvatar={memberAvatar}>
+          <TeamTaskComments
+            task={task}
+            memberName={memberName}
+            memberAvatar={memberAvatar}
+            hideHeading
+          >
             {task.threads.filter((thread) => !thread.chatMessageId).map(record)}
           </TeamTaskComments>
         )}
@@ -597,9 +637,16 @@ function TaskExecutionSummary({
           (discussions.length ? (
             discussions.map(record)
           ) : (
-            <p className="team-management-task-visibility">
-              {t("此节点暂无群聊讨论。", "This task has no group discussions yet.")}
-            </p>
+            <Empty
+              className="team-task-empty"
+              size="compact"
+              image={<MessagesSquare strokeWidth={1.5} />}
+              title={t("暂无群聊讨论", "No group discussions yet")}
+              description={t(
+                "发起讨论，在团队群聊里和成员一起交流这项任务。",
+                "Start a discussion about this task with your teammates in the group chat.",
+              )}
+            />
           ))}
       </div>
     </div>

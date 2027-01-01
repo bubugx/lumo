@@ -1,6 +1,6 @@
 import { ArrowLeft, ArrowUpRight, ListTodo, MessageSquare, Reply } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Button, MessageFeedback } from "@lumo/ui";
+import { Button, Empty, MessageFeedback } from "@lumo/ui";
 import { createConversationScroll } from "@lumo/ui/conversation-scroll";
 import {
   teamDiscussionStatus,
@@ -206,27 +206,48 @@ export function TeamChatDiscussions({
         ]}
         onValueChange={(value) => setStatus(value as typeof status)}
       />
-      <div className="team-discussion-index">
-        {error && <p role="alert">{error}</p>}
-        {!error && !matching.length && (
-          <p className="muted" role="status">
-            {visible
+      {error && <MessageFeedback>{error}</MessageFeedback>}
+      {!error && !visible && (
+        <p className="muted team-chat-detail-loading" role="status">
+          {t("正在读取话题…", "Loading topics…")}
+        </p>
+      )}
+      {!error && visible && !matching.length && (
+        <Empty
+          className="team-chat-detail-empty"
+          size="compact"
+          role="status"
+          image={<MessageSquare />}
+          title={
+            visible.length
               ? t("暂无符合条件的讨论", "No matching discussions")
-              : t("正在读取话题…", "Loading topics…")}
-          </p>
-        )}
-        {matching.map(({ messageId, thread, task }) => (
-          <Button
-            className="plain team-discussion-index-item"
-            key={messageId}
-            onClick={() => select(messageId)}
-          >
-            <strong>{thread.title}</strong>
-            <DiscussionBadge status={teamDiscussionStatus(thread)} />
-            <small title={task.title}>{task.title}</small>
-          </Button>
-        ))}
-      </div>
+              : t("暂无群聊讨论", "No group discussions yet")
+          }
+          description={
+            visible.length
+              ? t("试试切换讨论状态。", "Try a different discussion status.")
+              : t(
+                  "从任务详情发起讨论后，话题会显示在这里。",
+                  "Start a discussion from a task to see it here.",
+                )
+          }
+        />
+      )}
+      {matching.length > 0 && (
+        <div className="team-discussion-index">
+          {matching.map(({ messageId, thread, task }) => (
+            <Button
+              className="plain team-discussion-index-item"
+              key={messageId}
+              onClick={() => select(messageId)}
+            >
+              <strong>{thread.title}</strong>
+              <DiscussionBadge status={teamDiscussionStatus(thread)} />
+              <small title={task.title}>{task.title}</small>
+            </Button>
+          ))}
+        </div>
+      )}
     </>
   );
 }

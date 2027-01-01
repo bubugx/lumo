@@ -22,6 +22,7 @@ const publicPath = /^\/share\/[A-Za-z0-9_-]{32}$/;
 function sourceMessages(session: Session) {
   return session.messages.filter(
     (message) =>
+      !message.removedFromConversation &&
       !isLumoReceiptMessage(message) &&
       message.blocks.some((block) => block.type === "text" && !block.textReference),
   );

@@ -39,6 +39,7 @@ export async function searchConversations(
     messages: for (const message of session.messages) {
       if (performance.now() >= deadline) await pause();
       if (signal?.aborted) return [];
+      if (message.removedFromConversation) continue;
       for (const block of readSearchBlocks(message)) {
         // Preserve phrase matching across the single spaces used by search.
         if ((!firstBlock && overlap && matches(" ")) || matches(block.text)) {

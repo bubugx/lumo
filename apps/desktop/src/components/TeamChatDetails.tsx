@@ -1,21 +1,26 @@
-import { teamCall, useTeamComputer } from "../lib/computer-teams";
+import { useTeamComputer } from "../lib/computer-teams";
 import { setComputerScope } from "../lib/computer-workspace";
-import { Button } from "@lumo/ui";
+import { Button, Empty } from "@lumo/ui";
 import { ListTodo, MessagesSquare, UsersRound, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
-import type { CollaborationTask, CollaborationTeam } from "@lumo/protocol/team-collaboration";
+import { useEffect, useRef, useState } from "react";
+import type {
+  CollaborationStage,
+  CollaborationTask,
+  CollaborationTeam,
+} from "@lumo/protocol/team-collaboration";
 import {
   collaborationStageName,
   sharedTaskKey,
   useTeamCollaboration,
 } from "../lib/team-collaboration";
-import { errorText } from "../lib/bridge";
 import { Select } from "./Select";
 import { t } from "../lib/i18n";
 import { useHub } from "../lib/store";
 import { TeamMemberAvatar } from "./TeamMemberProfile";
 import { ResizeHandle } from "./ResizeHandle";
 import { TeamChatDiscussions, type ChatTopic } from "./TeamChatDiscussions";
+import { TeamChatReplySettings } from "./TeamChatReplySettings";
+import { TeamChatTaskCard } from "./TeamChatTaskCard";
 import type { TeamChatPending } from "@lumo/protocol/team-chat";
 
 export function openChatTask(teamId: string, taskId?: string, deviceId?: string) {
@@ -52,6 +57,7 @@ export function TeamChatDetails({
   const [view, setView] = useState<"tasks" | "discussions" | "members">(
     requested ? "discussions" : "tasks",
   );
+  const [stage, setStage] = useState<TaskFilter>("all");
   const [discussion, setDiscussion] = useState(requested?.messageId);
   const list = useRef<HTMLDivElement>(null);
   const widthKey = "lumo.team-chat-details-width";
@@ -74,7 +80,7 @@ export function TeamChatDetails({
   }, [requested]);
   useEffect(() => {
     if (list.current) list.current.scrollTop = 0;
-  }, [view, discussion]);
+  }, [view, discussion, stage]);
   function resize(value: number) {
     setWidth(value);
     try {
@@ -132,20 +138,13 @@ export function TeamChatDetails({
       </nav>
       <div className="team-chat-detail-list" ref={list}>
         {view === "tasks" ? (
-          tasks.length ? (
-            tasks.map((task) => (
-              <Button
-                className="plain team-chat-detail-task"
-                key={task.id}
-                onClick={() => openChatTask(team.id, task.id, deviceId)}
-              >
-                <span>{task.title}</span>
-                <span className="badge">{collaborationStageName(task.stage, task.assignee)}</span>
-              </Button>
-            ))
-          ) : (
-            <p className="muted">{t("本团队暂无任务", "No team tasks yet")}</p>
-          )
+          <ChatTasks
+            team={team}
+            tasks={tasks}
+            stage={stage}
+            onStage={setStage}
+            open={(id) => openChatTask(team.id, id, deviceId)}
+          />
         ) : view === "discussions" ? (
           <TeamChatDiscussions
             team={team}
@@ -159,7 +158,7 @@ export function TeamChatDetails({
           />
         ) : (
           <>
-            <ReplySettings teamId={team.id} />
+            <TeamChatReplySettings key={JSON.stringify([deviceId, team.id])} teamId={team.id} />
             {team.members.map((member) => (
               <div className="team-chat-detail-member" key={member.id}>
                 <TeamMemberAvatar {...member} />
@@ -210,101 +209,76 @@ export function TeamChatDetails({
   );
 }
 
-type Settings = { enabled: boolean; profileId: string };
+const stages = ["unassigned", "offered", "clarify", "ready", "running", "review", "done"] as const;
+type TaskFilter = "all" | "unassigned" | CollaborationStage;
 
-function ReplySettings({ teamId }: { teamId: string }) {
-  const deviceId = useTeamComputer();
-  const localProfiles = useHub((state) => state.profiles);
-  const [remoteProfiles, setRemoteProfiles] = useState<{ id: string; name: string }[]>([]);
-  const profiles = deviceId ? remoteProfiles : localProfiles;
-  async function configure(settings?: Settings) {
-    if (!deviceId)
-      return teamCall<Settings>(deviceId, "team_chat_reply_settings", { teamId, settings });
-    const result = await teamCall<{ settings: Settings; profiles: typeof remoteProfiles }>(
-      deviceId,
-      "team_chat_reply_settings",
-      { teamId, settings },
-    );
-    setRemoteProfiles(result.profiles);
-    return result.settings;
-  }
-  const [settings, setSettings] = useState<Settings>();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let live = true;
-    void configure().then(
-      (value) => {
-        if (live) setSettings(value);
-      },
-      (reason) => {
-        if (live) setError(errorText(reason));
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [teamId, deviceId]);
-  async function save(next: Settings) {
-    if (saving) return;
-    setSaving(true);
-    setError("");
-    try {
-      setSettings(await configure(next));
-    } catch (reason) {
-      setError(errorText(reason));
-    } finally {
-      setSaving(false);
-    }
-  }
-  const modelLabel = t("群聊回复模型", "Chat reply model");
-  const switchLabel = useId();
-  const switchDescription = useId();
+function ChatTasks({
+  team,
+  tasks,
+  stage,
+  onStage,
+  open,
+}: {
+  team: CollaborationTeam;
+  tasks: CollaborationTask[];
+  stage: TaskFilter;
+  onStage: (stage: TaskFilter) => void;
+  open: (id: string) => void;
+}) {
+  const matching = tasks.filter((task) => {
+    const status = task.stage === "offered" && !task.assignee ? "unassigned" : task.stage;
+    return stage === "all" || stage === status;
+  });
+  const members = new Map(team.members.map((member) => [member.id, member]));
   return (
-    <section className="team-chat-reply-settings" aria-label={t("我的智能体", "My agent")}>
-      <strong>{t("我的智能体", "My agent")}</strong>
-      {settings && (
-        <>
-          <Select
-            label={modelLabel}
-            placeholder={modelLabel}
-            value={settings.profileId}
-            options={profiles.map(({ id, name }) => ({ value: id, label: name }))}
-            disabled={saving || !profiles.length}
-            onValueChange={(profileId) => void save({ ...settings, profileId })}
-          />
-          <div className="team-chat-reply-toggle">
-            <span id={switchLabel}>{t("被 @ 时自动代答", "Reply when I’m mentioned")}</span>
-            <Button
-              className={`toggle ${settings.enabled ? "on" : ""}`}
-              role="switch"
-              aria-checked={settings.enabled}
-              aria-labelledby={switchLabel}
-              aria-describedby={switchDescription}
-              disabled={
-                saving ||
-                (!settings.enabled && !profiles.some(({ id }) => id === settings.profileId))
-              }
-              onClick={() => void save({ ...settings, enabled: !settings.enabled })}
-            >
-              <span />
-            </Button>
-          </div>
-          <small className="muted" id={switchDescription}>
-            {t(
-              "回复模型会收到与引用任务相关的群聊文本。",
-              "The reply model receives chat text linked to referenced tasks.",
-            )}
-          </small>
-          <small className="muted">
-            {t(
-              "@Lumo 管家总结群聊时会创建明确的团队待办。只需要文字时，可以说「只总结」。",
-              "@Lumo Assistant creates team tasks for actionable items when summarizing the chat. Say “summary only” for a text recap.",
-            )}
-          </small>
-        </>
+    <>
+      <Select
+        label={t("筛选任务状态", "Filter tasks by status")}
+        value={stage}
+        options={[
+          { value: "all", label: t("全部状态", "All statuses") },
+          ...stages.map((value) => ({
+            value,
+            label:
+              value === "unassigned"
+                ? collaborationStageName("offered", "")
+                : collaborationStageName(value),
+          })),
+        ]}
+        onValueChange={(value) => onStage(value as TaskFilter)}
+      />
+      {matching.length ? (
+        <div className="team-chat-task-cards">
+          {matching.map((task) => (
+            <TeamChatTaskCard
+              key={task.id}
+              task={task}
+              assignee={members.get(task.assignee)}
+              open={() => open(task.id)}
+            />
+          ))}
+        </div>
+      ) : (
+        <Empty
+          className="team-chat-detail-empty"
+          size="compact"
+          role="status"
+          image={<ListTodo />}
+          title={
+            tasks.length
+              ? t("暂无符合条件的任务", "No matching tasks")
+              : t("本团队暂无任务", "No team tasks yet")
+          }
+          description={
+            tasks.length
+              ? t("试试切换任务状态。", "Try a different task status.")
+              : t(
+                  "在任务管理中新建任务后，就会显示在这里。",
+                  "New tasks from task management appear here.",
+                )
+          }
+        />
       )}
-      {error && <div role="alert">{error}</div>}
-    </section>
+    </>
   );
 }

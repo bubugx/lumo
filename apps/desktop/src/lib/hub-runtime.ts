@@ -19,7 +19,12 @@ import type { LumoMotionFrame } from "@lumo/protocol/lumo";
 import { teamTargets } from "./team-targets";
 import { consumeTeamConcurrency, resolveTeamConcurrency } from "./team-concurrency";
 import { designQualityInstructions } from "./design-quality";
-import { nominateTeam, teamTaskKind, asksForTeamwork } from "./team-governance";
+import {
+  nominateTeam,
+  teamTaskKind,
+  asksForTeamwork,
+  directAssignmentTaskTitle,
+} from "./team-governance";
 import { ruleApplies } from "./rules";
 import { recordUsage, type AgentQuota } from "./agent-usage";
 import { accountKey, instanceAgent, roleHistoryPrefix } from "./provider-instances";
@@ -34,7 +39,7 @@ import { skydiveDirectId } from "./skydive-settings";
 import { recordAgentOutcome, recordFeatureUsage } from "./usage";
 import { sessionBusy, insertTurnReply, terminalContextRuns } from "./sessions";
 import { driveTeam, visibleTeamText } from "./team";
-import { projectTeam, type TeamView } from "./host-team";
+import { projectTeam, replaceFailedTeamReply, type TeamView } from "./host-team";
 import {
   executionInstructions,
   executionPrompt,
@@ -93,7 +98,7 @@ export function createHubRuntime(get: () => Hub) {
     state: Hub,
     session: Session,
     explicitRoleIds: string[] = [],
-    directRoleIds?: string[],
+    selectedRoleIds?: string[],
   ): Role[] =>
     session.deviceTask?.execution?.isolated
       ? [
@@ -110,8 +115,8 @@ export function createHubRuntime(get: () => Hub) {
             color: "#747474",
           },
         ]
-      : availableRoles(state.roles, state.detections, explicitRoleIds).filter(
-          (role) => !directRoleIds || directRoleIds.includes(role.id),
+      : availableRoles(state.roles, state.detections, selectedRoleIds ?? explicitRoleIds).filter(
+          (role) => !selectedRoleIds || selectedRoleIds.includes(role.id),
         );
   const nativeScheduler = () =>
     desktop &&
@@ -228,35 +233,32 @@ export function createHubRuntime(get: () => Hub) {
     const s = get();
     const session = s.sessions.find((t) => t.id === sessionId)!;
     const user = session.messages.find((m) => m.id === userMessageId);
-    const directRoleIds = user?.directRoleIds;
-    const roles = scopedRoles(s, session, user?.mentionIds, directRoleIds);
-    if (directRoleIds && roles.length !== directRoleIds.length)
+    const selectedRoleIds = user?.directRoleIds;
+    const roles = scopedRoles(s, session, user?.mentionIds, selectedRoleIds);
+    if (selectedRoleIds && roles.length !== selectedRoleIds.length)
       throw Error("被指派的角色不可用，请检查角色的 Agent 配置");
     if (!roles.length) throw Error("请先创建角色并配置可用的 Agent");
     const coordinator = nominateTeam(roles).manager;
     const userText = user ? messageBody(user) : "";
-    const teamRequested =
-      !directRoleIds && !session.deviceTask?.execution?.isolated && asksForTeamwork(userText);
-    mentions = directRoleIds ?? teamTargets(roles, mentions, userText);
+    const planTeam =
+      !session.deviceTask?.execution?.isolated &&
+      (selectedRoleIds ? selectedRoleIds.length > 1 : asksForTeamwork(userText));
+    mentions = selectedRoleIds ?? teamTargets(roles, mentions, userText);
     if (session.deviceTask?.execution?.isolated) mentions = [roles[0].id];
-    const request = user?.blocks.map((block) => block.text).join("\n") || "";
-    const instruction =
-      directRoleIds && roles.length > 1
-        ? `${request}\n\n本轮手动指派给 ${roles.map((role) => role.name).join("、")}。请按用户指定的分工及你的角色职责完成你负责的部分。`
-        : request;
+    const instruction = user?.blocks.map((block) => block.text).join("\n") || "";
     const teamRun: TeamRun = {
       id: uid(),
       userMessageId,
       concurrency: resolveTeamConcurrency(s, session),
-      coordinatorId: mentions.length && teamRequested ? mentions[0] : coordinator.id,
+      coordinatorId: planTeam && !selectedRoleIds && mentions[0] ? mentions[0] : coordinator.id,
       status: "active",
       revision: 0,
       selectionMode: "auto",
       availableRoleIds: roles.map((r) => r.id),
-      directed: mentions.length > 0 && !teamRequested,
-      tasks: (teamRequested ? [] : mentions).map((roleId) => ({
+      directed: mentions.length > 0 && !planTeam,
+      tasks: (planTeam ? [] : mentions).map((roleId) => ({
         id: `assigned-${uid()}`,
-        title: `处理当前指派`,
+        title: directAssignmentTaskTitle,
         instruction,
         roleId,
         phase: "work",
@@ -277,17 +279,18 @@ export function createHubRuntime(get: () => Hub) {
     const team = session.teamRun!;
     const workspace = s.workspaces.find((w) => w.id === session.workspaceId);
     const user = session.messages.find((m) => m.id === team.userMessageId);
-    const roles = legacy
-      ? [
-          ...new Set([
-            ...(team.memberIds || session.roleIds),
-            team.coordinatorId,
-            ...team.tasks.map((t) => t.roleId),
-          ]),
-        ]
-          .map((id) => s.roles.find((r) => r.id === id))
-          .filter((r): r is Role => !!r)
-      : scopedRoles(s, session, user?.mentionIds, user?.directRoleIds);
+    const roles =
+      legacy && !user?.directRoleIds
+        ? [
+            ...new Set([
+              ...(team.memberIds || session.roleIds),
+              team.coordinatorId,
+              ...team.tasks.map((t) => t.roleId),
+            ]),
+          ]
+            .map((id) => s.roles.find((r) => r.id === id))
+            .filter((r): r is Role => !!r)
+        : scopedRoles(s, session, user?.mentionIds, user?.directRoleIds);
     patchSession(sessionId, (t) => ({
       ...t,
       status: "thinking",
@@ -323,6 +326,7 @@ export function createHubRuntime(get: () => Hub) {
         return "cancelled";
       const latestTeam = latest.teamRun;
       const origin = latest.messages.findIndex((m) => m.id === team.userMessageId);
+      const originMessage = latest.messages[origin];
       const initialGuidance = retryTurns.has(sessionId)
         ? []
         : latest.messages.slice(Math.max(0, origin + 1)).filter((m) => m.role === "user");
@@ -359,10 +363,9 @@ export function createHubRuntime(get: () => Hub) {
                 reason: nomination.reason,
               },
           sessionId,
-          explicitRoleIds:
-            latest.messages
-              .find((m) => m.id === team.userMessageId)
-              ?.mentionIds?.filter((id) => readyRoles.some((role) => role.id === id)) || [],
+          explicitRoleIds: (originMessage?.directRoleIds ?? originMessage?.mentionIds ?? []).filter(
+            (id) => readyRoles.some((role) => role.id === id),
+          ),
           scopedRoleIds: session.deviceTask?.execution?.isolated
             ? roles.map((role) => role.id)
             : [],
@@ -382,7 +385,11 @@ export function createHubRuntime(get: () => Hub) {
             detail: undefined,
             tasks: latestTeam.tasks.map((task) =>
               ["running", "error", "cancelled"].includes(task.status)
-                ? { ...task, status: "pending", messageId: undefined }
+                ? {
+                    ...task,
+                    status: "pending",
+                    messageId: task.status === "error" ? task.messageId : undefined,
+                  }
                 : task,
             ),
           },
@@ -392,7 +399,10 @@ export function createHubRuntime(get: () => Hub) {
       });
       consumeTeamConcurrency(sessionId, team.concurrency);
       const afterLaunch = get().sessions.find((t) => t.id === sessionId)?.teamRun;
-      if (afterLaunch?.id !== team.id || afterLaunch.status !== "active") {
+      if (
+        afterLaunch?.id !== team.id ||
+        (!afterLaunch.hostManaged && afterLaunch.status !== "active")
+      ) {
         await call("host_team_control", {
           commandId: uid(),
           id: team.id,
@@ -562,7 +572,10 @@ export function createHubRuntime(get: () => Hub) {
     if (nativeScheduler()) {
       const session = get().sessions.find((t) => t.id === sessionId);
       if (!session?.teamRun || session.teamRun.status === "complete") return "completed";
-      if (!session.teamRun.hostManaged) return startHostTeam(sessionId, true);
+      if (!session.teamRun.hostManaged) {
+        const { tasks, availableRoleIds } = session.teamRun;
+        return startHostTeam(sessionId, tasks.length > 0 || !availableRoleIds);
+      }
       const view = await call<TeamView>("host_team_control", {
         commandId: uid(),
         id: session.teamRun.id,
@@ -592,7 +605,11 @@ export function createHubRuntime(get: () => Hub) {
         detail: undefined,
         tasks: t.teamRun.tasks.map((task) =>
           ["running", "error", "cancelled"].includes(task.status)
-            ? { ...task, status: "pending", messageId: undefined }
+            ? {
+                ...task,
+                status: "pending",
+                messageId: task.status === "error" ? task.messageId : undefined,
+              }
             : task,
         ),
       },
@@ -1215,7 +1232,7 @@ export function createHubRuntime(get: () => Hub) {
     }
     const runId = uid();
     const message: Message = {
-      id: uid(),
+      id: team?.task.messageId ?? uid(),
       role: "assistant",
       name: step
         ? `${role?.name || agent.name} · ${step.visit.node.name}`
@@ -1247,6 +1264,7 @@ export function createHubRuntime(get: () => Hub) {
       teamRunId: team?.generation,
       teamTaskId: team?.task.id,
       teamTaskTitle: team?.task.title,
+      retryOf: team?.task.messageId ? session.teamRun?.userMessageId : undefined,
       blocks: [],
       time: Date.now(),
       status: "thinking",
@@ -1428,7 +1446,9 @@ export function createHubRuntime(get: () => Hub) {
     patchSession(sessionId, (t) => ({
       ...t,
       status: t.messages.some((m) => m.status === "approval") ? "approval" : "thinking",
-      messages: insertTurnReply(t.messages, retryId, message),
+      messages:
+        (team?.task.messageId ? replaceFailedTeamReply(t.messages, message) : undefined) ??
+        insertTurnReply(t.messages, retryId, message),
       teamRun:
         team && t.teamRun?.id === team.generation
           ? {

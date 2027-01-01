@@ -37,7 +37,7 @@ import { teamTargets } from "./team-targets";
 import { asksForTeamwork } from "./team-governance";
 import { migrateRoleCatalog } from "./role-catalog";
 import { upgradeKimiSessions } from "./kimi-session-upgrade";
-import { projectTeam, type TeamView } from "./host-team";
+import { hydrateTeamViews, projectTeam, type TeamView } from "./host-team";
 import { createHubRuntime } from "./hub-runtime";
 import { readWorkflow, workflowEnabled, WORKFLOW_MENTION } from "./workflows";
 import { workflowAssistantEnabled, WORKFLOW_CAPTURE } from "./workflow-authoring";
@@ -372,7 +372,10 @@ function releaseSendJob(sessionId: string) {
       .then(retry)
       .catch((error) => useHub.getState().notify(errorText(error)));
 }
-const teamControlJobs = new Set<string>();
+const teamControlJobs = new Map<
+  string,
+  { teamId: string; action: "pause" | "resume" | "clear"; promise: Promise<void> }
+>();
 const immediateRestarts = new Set<string>();
 const pendingDeliveries = new Set<string>();
 const queueEdits = new Map<string, string>();
@@ -627,32 +630,42 @@ export function setSessionMode(id: string, mode: Session["mode"], roleIds?: stri
     ...(current.mode !== mode ? { mode, execution: undefined, nativeIds: {} } : {}),
   }));
 }
-export async function controlHostTeam(
+export function controlHostTeam(
   sessionId: string,
   teamId: string,
-  action: "pause" | "resume",
+  action: "pause" | "resume" | "clear",
 ) {
-  if (teamControlJobs.has(sessionId)) throw Error("正在更新协作状态，请稍后重试");
-  teamControlJobs.add(sessionId);
-  try {
-    const view = await call<TeamView>("host_team_control", {
-      commandId: uid(),
-      id: teamId,
-      sessionId,
-      action,
-    });
-    const state = useHub.getState();
-    state.update({
-      sessions: projectTeam(state.sessions, {
-        kind: "team.state",
+  const pending = teamControlJobs.get(sessionId);
+  if (pending?.teamId === teamId && pending.action === action) return pending.promise;
+  const promise = (pending?.promise.catch(() => {}) || Promise.resolve())
+    .then(async () => {
+      if (
+        pending &&
+        useHub.getState().sessions.find((session) => session.id === sessionId)?.teamRun?.id !==
+          teamId
+      )
+        return;
+      const view = await call<TeamView>("host_team_control", {
+        commandId: uid(),
+        id: teamId,
         sessionId,
-        data: view as unknown as Record<string, unknown>,
-      }),
+        action,
+      });
+      const state = useHub.getState();
+      state.update({
+        sessions: projectTeam(state.sessions, {
+          kind: "team.state",
+          sessionId,
+          data: view as unknown as Record<string, unknown>,
+        }),
+      });
+      await state.save();
+    })
+    .finally(() => {
+      if (teamControlJobs.get(sessionId)?.promise === promise) teamControlJobs.delete(sessionId);
     });
-    await state.save();
-  } finally {
-    teamControlJobs.delete(sessionId);
-  }
+  teamControlJobs.set(sessionId, { teamId, action, promise });
+  return promise;
 }
 function snapshot(s: Hub): Snapshot {
   return Object.fromEntries(
@@ -1092,14 +1105,8 @@ export const useHub = create<Hub>((set, get) => ({
         const hostTeams = await call<TeamView[]>("host_team_list");
         // Replay after the snapshot read before applying unsequenced views.
         await stream.replay();
-        for (const view of hostTeams || [])
-          get().update({
-            sessions: projectTeam(get().sessions, {
-              kind: "team.state",
-              sessionId: view.sessionId,
-              data: view as unknown as Record<string, unknown>,
-            }),
-          });
+        if (hostTeams?.length)
+          get().update({ sessions: hydrateTeamViews(get().sessions, hostTeams) });
         const hostExecutions = await call<ExecutionView[]>("host_execution_list");
         for (const view of Array.isArray(hostExecutions) ? hostExecutions : [])
           get().update({
@@ -3056,20 +3063,7 @@ export const useHub = create<Hub>((set, get) => ({
     const session = get().sessions.find((t) => t.id === sessionId);
     if (!session?.execution) return;
     if (session.mode === "team" && session.teamRun?.hostManaged) {
-      const view = await call<TeamView>("host_team_control", {
-        commandId: uid(),
-        id: session.teamRun.id,
-        sessionId,
-        action,
-      });
-      get().update({
-        sessions: projectTeam(get().sessions, {
-          kind: "team.state",
-          sessionId,
-          data: view as unknown as Record<string, unknown>,
-        }),
-      });
-      await get().save();
+      await controlHostTeam(sessionId, session.teamRun.id, action);
       publishPet();
       return;
     }

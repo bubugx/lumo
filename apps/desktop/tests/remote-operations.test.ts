@@ -250,6 +250,55 @@ test("desktop message removal validates ownership and current session state", as
   await request("remove_message", { sessionId: id, messageId: "owned" });
   expect(remove).toHaveBeenCalledExactlyOnceWith(id, ["owned"]);
 });
+
+test("allows removing settled role replies remotely and omits them from conversation snapshots", async () => {
+  const { id } = await request("new_session", { agentId: "codex" });
+  const remove = vi.fn((sessionId: string, ids: string[]) => {
+    patchSession(sessionId, (session) => ({
+      ...session,
+      messages: session.messages.map((message) =>
+        ids.includes(message.id) ? { ...message, removedFromConversation: true } : message,
+      ),
+    }));
+  });
+  useHub.setState({ removeMessages: remove });
+  patchSession(id, (session) => ({
+    ...session,
+    status: "thinking",
+    messages: [
+      {
+        id: "old-role",
+        role: "assistant",
+        name: "角色",
+        teamRunId: "team",
+        status: "error",
+        time: 1,
+        blocks: [],
+      },
+      {
+        id: "live-role",
+        role: "assistant",
+        name: "角色",
+        teamRunId: "team",
+        status: "thinking",
+        time: 2,
+        blocks: [],
+      },
+    ],
+  }));
+  await expect(
+    request("remove_message", { sessionId: id, messageId: "live-role" }),
+  ).rejects.toThrow("停止任务");
+  await request("remove_message", { sessionId: id, messageId: "old-role" });
+  await request("remove_message", { sessionId: id, messageId: "old-role" });
+  expect(remove).toHaveBeenCalledExactlyOnceWith(id, ["old-role"]);
+  const { sessions } = await request("snapshot", { sessionId: id });
+  expect(sessions.find((session: { id: string }) => session.id === id)).toMatchObject({
+    busy: true,
+    messageTotal: 1,
+    messages: [{ id: "live-role" }],
+  });
+});
 beforeEach(async () => {
   useRemoteAccess.setState({ access: { id: "test-access", accepting: true } });
   invalidateModelCatalogs();

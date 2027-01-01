@@ -1,4 +1,5 @@
 import type { Message, TeamRun, TeamTask } from "./types";
+import { t } from "./i18n";
 
 export const workflowGeometry = {
   lane: 224,
@@ -141,17 +142,20 @@ export function teamTaskMessages(messages: Message[], runId: string, task: TeamT
         (m.id === task.messageId && (!m.teamRunId || m.teamRunId === runId))),
   );
 }
-export const teamRunLabels: Record<TeamRun["status"], string> = {
-  active: "协作进行中",
-  paused: "协作已暂停",
-  waiting: "等待补充",
-  complete: "协作已完成",
-  error: "协作需要处理",
+const teamRunLabels: Record<TeamRun["status"], [string, string]> = {
+  active: ["协作进行中", "In progress"],
+  paused: ["协作已暂停", "Paused"],
+  waiting: ["等待补充", "Waiting for input"],
+  complete: ["协作已完成", "Completed"],
+  error: ["协作需要处理", "Needs attention"],
 };
-export const teamPhases: Record<TeamTask["phase"], string> = {
-  coordinate: "汇总与调度",
-  deliver: "最终交付",
-  plan: "规划分工",
-  work: "成员执行",
-  review: "交付复核",
+const teamPhases: Record<TeamTask["phase"], [string, string]> = {
+  coordinate: ["汇总与调度", "Coordinating"],
+  deliver: ["最终交付", "Delivering"],
+  plan: ["规划分工", "Planning"],
+  work: ["成员执行", "Running tasks"],
+  review: ["交付复核", "Reviewing"],
 };
+
+export const teamRunLabel = (status: TeamRun["status"]) => t(...teamRunLabels[status]);
+export const teamPhaseLabel = (phase: TeamTask["phase"]) => t(...teamPhases[phase]);
