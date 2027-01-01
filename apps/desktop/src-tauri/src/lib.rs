@@ -2386,18 +2386,22 @@ pub(crate) async fn git_changes_since(
 }
 #[tauri::command]
 async fn git_diff(cwd: String, path: String) -> Result<String, String> {
-    let (file, parent) = file_preview::workspace_git_target(&cwd, &path)?;
-    // The target has passed the workspace check. Git tracks the link itself,
-    // so independently check its parent before using the literal entry name.
+    // Git tracks the link itself. Check both its parent and its destination
+    // without falling back to a missing path when link resolution fails.
     let requested = std::path::Path::new(&path);
     let link = requested.file_name().is_some() && std::path::Path::new(&cwd).join(requested).is_symlink();
     let (file, parent) = if link {
         let name = requested.file_name().ok_or("请选择文件")?;
         let folder = requested.parent().and_then(|p| p.to_str()).ok_or("文件父目录不存在")?;
         let parent = storage::within(&cwd, folder)?;
-        (parent.join(name), parent)
+        let entry = parent.join(name);
+        let target = entry.canonicalize().map_err(|e| e.to_string())?;
+        if !target.starts_with(storage::within(&cwd, ".")?) {
+            return Err("路径超出了已选择的工作区".into());
+        }
+        (entry, parent)
     } else {
-        (file, parent)
+        file_preview::workspace_git_target(&cwd, &path)?
     };
     // Keep directory requests (including ".") rooted in the workspace. For
     // files, discover nested repositories from the nearest surviving parent.
@@ -3699,7 +3703,8 @@ mod git_tests {
         for name in ["old.txt", "new.txt"] {
             fs::write(repo.join("files").join(name), "unchanged\n").unwrap();
         }
-        let created = symlink("files/old.txt", &link);
+        let files = std::path::Path::new("files");
+        let created = symlink(files.join("old.txt"), &link);
         #[cfg(windows)]
         if created.as_ref().is_err_and(|e| e.raw_os_error() == Some(1314)) {
             // Windows without Developer Mode or the create-symbolic-link privilege.
@@ -3719,7 +3724,8 @@ mod git_tests {
         git(&["add", "."]);
         git(&["commit", "-qm", "fixture"]);
         fs::remove_file(&link).unwrap();
-        symlink("files/new.txt", &link).unwrap();
+        symlink(files.join("new.txt"), &link).unwrap();
+        assert_eq!(link.canonicalize().unwrap(), repo.join("files/new.txt").canonicalize().unwrap());
 
         let cwd = repo.to_string_lossy().into_owned();
         let diff = git_diff(cwd.clone(), "latest.txt".into()).await.unwrap();
@@ -3729,12 +3735,13 @@ mod git_tests {
         assert_eq!(git_diff(outer, "repo/latest.txt".into()).await.unwrap(), diff);
         fs::remove_file(&link).unwrap();
         fs::write(workspace.join("outside.txt"), "outside\n").unwrap();
-        symlink("../outside.txt", &link).unwrap();
+        symlink(std::path::Path::new("..").join("outside.txt"), &link).unwrap();
+        assert_eq!(link.canonicalize().unwrap(), workspace.join("outside.txt").canonicalize().unwrap());
         assert!(git_diff(cwd.clone(), "latest.txt".into()).await.is_err());
         // A link outside the workspace must not select its repository even
         // when the destination passes the target check.
         let external_link = workspace.join("external.txt");
-        symlink("repo/files/new.txt", &external_link).unwrap();
+        symlink(std::path::Path::new("repo").join(files).join("new.txt"), &external_link).unwrap();
         assert!(git_diff(cwd, external_link.to_string_lossy().into_owned()).await.is_err());
         fs::remove_dir_all(workspace).unwrap();
     }
