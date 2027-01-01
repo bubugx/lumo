@@ -240,8 +240,8 @@ jobs:
           - platform: android
             runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
-    # Cold Linux jobs build the standalone Server and a desktop in separate environments.
-    timeout-minutes: ${{ startsWith(matrix.platform, 'linux-') && 120 || matrix.platform == 'mac-arm64' && 100 || 60 }}
+    # Cold Linux jobs build two binaries. Cold macOS jobs also need time for release LTO.
+    timeout-minutes: ${{ (startsWith(matrix.platform, 'linux-') || startsWith(matrix.platform, 'mac-')) && 120 || 60 }}
     env:
       CARGO_INCREMENTAL: "0"
       GRADLE_USER_HOME: ${{ github.workspace }}/.tools/gradle
