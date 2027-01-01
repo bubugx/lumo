@@ -537,11 +537,12 @@ fn wire_text(text: &str, limit: usize, remaining: &mut usize) -> (String, bool) 
     (value, end < text.len())
 }
 pub(crate) fn approval_data(record: &Value) -> Value {
-    let input = record
+    let mut input = record
         .get("params")
         .or_else(|| record["request"].get("input"))
         .cloned()
         .unwrap_or(Value::Null);
+    crate::engine::display_acp_tool_name(record["method"].as_str().unwrap_or(""), &mut input);
     let oversized = serde_json::to_vec(&input)
         .map(|bytes| bytes.len())
         .unwrap_or(usize::MAX)

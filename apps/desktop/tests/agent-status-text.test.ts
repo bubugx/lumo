@@ -32,6 +32,32 @@ test.each([
   expect(agentStatusText(detail)).toBe(detail);
 });
 
+test.each([
+  [
+    "OpenClaude 无法读取多行系统指令。请更新到支持 --append-system-prompt-file 的版本后重试。",
+    "--append-system-prompt-file",
+  ],
+  [
+    "OpenClaude 系统指令传输中断，任务未发送。请检查 CLI 启动状态。",
+    "Check the CLI startup status",
+  ],
+  [
+    "OpenClaude 自定义参数中的 -- 或提示词选项与多行系统指令冲突。请检查启动参数。",
+    "Check the launch arguments",
+  ],
+  ["OpenClaude 读取系统指令超时，任务未发送。请检查 CLI 版本与启动状态。", "Check the CLI version"],
+  [
+    "无法为 OpenClaude 创建本地指令管道，任务未发送。请检查 Windows 权限。",
+    "Check Windows permissions",
+  ],
+])("localizes OpenClaude instruction failures: %s", async (detail, action) => {
+  await setLanguagePreference("en");
+  expect(agentStatusText(detail)).toContain(action);
+  expect(agentStatusText(detail)).toContain("OpenClaude");
+  await setLanguagePreference("zh-CN");
+  expect(agentStatusText(detail)).toBe(detail);
+});
+
 test("re-renders cached sign-in results and setup hints when changing languages", async () => {
   const ready = "登录状态检查通过。";
   const unsupported = "当前 CLI 暂不支持在 Lumo 中检查登录状态。";

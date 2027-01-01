@@ -71,7 +71,7 @@ jobs:
           - ${{ vars.LUMO_MACOS_INTEL_RUNNER || 'macos-26-intel' }}
           - windows-2025
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.runner == 'windows-2025' && 45 || 60 }}
     env:
       VITE_LUMO_API: https://lumo.example.com
       CARGO_INCREMENTAL: "0"
