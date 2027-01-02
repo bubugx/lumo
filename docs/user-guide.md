@@ -10,13 +10,13 @@
 
 ### 下载安装 <!-- download -->
 
-1. 打开[下载页](https://lumo.org.cn/download)，选择系统和处理器对应的桌面安装包。Mac 可在「关于本机」查看芯片，Windows 可在「设置 → 系统 → 关于」查看系统类型。
-2. macOS 按安装窗口提示把 Lumo 拖入「应用程序」，然后双击打开。Windows 双击下载的 `.exe`，完成安装后从开始菜单打开。Linux 请使用下载页提供的对应版本和格式。
-3. 首次启动会检测电脑上已有的 Agent 与模型配置。已有账号或模型配置时直接选用，缺少工具时点「安装并连接」。现在只想看看，可以暂时跳过，之后从「设置 → 通用 → 开始设置」继续。
+1. 打开[下载页](https://lumo.org.cn/download)，选择系统和处理器对应的桌面安装包。Mac 可在「关于本机」查看芯片，Windows 可在「设置 → 系统 → 关于」查看系统类型。下载前留意按钮下方标注的版本号和是否标有「预览版」；如需其他版本，也可从 [GitHub Releases](https://github.com/bubugx/lumo/releases/latest) 下载最新正式版安装包。
+2. macOS 按安装窗口提示把 Lumo 拖入「应用程序」，然后双击打开。Windows 双击下载的 `.exe` 按安装向导完成安装，默认装到当前用户的 `%LOCALAPPDATA%\Lumo`（可在向导中修改，无需管理员权限）。安装完成页默认勾选「运行 Lumo」和「创建桌面快捷方式」，点击「完成」会直接启动 Lumo，也可以稍后从开始菜单或桌面快捷方式打开。Windows 安装包目前未附带代码签名，若个别系统弹出 SmartScreen 提示，请核对下载来源后选择「更多信息 → 仍要运行」。Linux 请使用下载页提供的对应版本和格式。
+3. 目前桌面端首次启动会直接进入主工作台，并在底部输入框旁自动检测、选用本机已有的 Agent（可在该选择器中切换 Agent、账号和模型），不会自动弹出引导页。如需打开连接向导（包括「安装并连接」「我已有 API Key」「A2A Agent」），打开「设置 → 通用」（左上角「Lumo → 设置…」或左下角齿轮图标），向下滚动到底部的「开始使用 Lumo」，点击「开始设置」。
 
-[![Lumo 首次启动时显示 Agent 检测结果与连接选项](assets/user-guide/first-start.webp)](assets/user-guide/first-start.webp)
+[![Lumo 连接 Agent 的引导页（从「设置 → 通用 → 开始设置」打开）](assets/user-guide/first-start.webp)](assets/user-guide/first-start.webp)
 
-*如果电脑上已有检测到的 Agent，先选一个，再确认下方的账号和模型。*
+*在引导页选择要用的 Agent，确认下方的账号和模型后点击「进入工作台」；只想先浏览可点右上角「暂时跳过」。*
 
 ### 选择一种连接方式 <!-- connect -->
 
@@ -54,7 +54,7 @@ Pi Roam 与 Pi (ACP) 的 MCP 路径各自独立，不修改全局 MCP 或登录�
 
 ### 调整语言与外观 <!-- appearance -->
 
-打开桌面端「设置 → 通用」。在「界面语言」中选择简体中文、English 或跟随系统，在「外观」中选择亮色、暗色或跟随系统。切换界面语言会保留原来的会话内容。
+打开桌面端「设置 → 通用」（菜单栏「Lumo → 设置…」或左下角齿轮图标）。在「界面语言」中选择简体中文、English 或跟随系统，在「外观」中选择亮色、暗色、跟随系统或自定义。切换界面语言会保留原来的会话内容。
 
 ![桌面通用设置里的界面语言与外观](../apps/web/public/captures/settings-zh-CN-light.webp)
 
@@ -95,10 +95,10 @@ Lumo 对同一个数据目录只启动一个实例。你可以打开桌面窗口
 
 ### 安装 CLI <!-- install-cli -->
 
-桌面正式版 `0.4.1` 随附 Headless CLI。先运行 `lumo --version` 和 `lumo --help` 确认安装版本及 `host`、`connect` 命令。[下载正式版](https://lumo.org.cn/download)
+自 `0.4.1` 起的桌面正式版随附 Headless CLI。先运行 `lumo --version` 和 `lumo --help` 确认安装版本及 `host`、`connect` 命令。[下载正式版](https://lumo.org.cn/download)
 
 - **macOS** 将 Lumo 安装到「应用程序」，打开一次以注册 `~/.local/bin/lumo`，然后重新打开终端。用 `type -a lumo` 确认 PATH 中先找到哪个版本，也可直接运行 `/Applications/Lumo.app/Contents/MacOS/lumo`。
-- **Windows** 安装器会自动为当前用户注册 `lumo`。安装完成后，从开始菜单重新打开 PowerShell 或命令提示符，用 `where.exe lumo` 确认入口。也可直接运行安装目录中的 `cli\lumo.exe`。
+- **Windows** 安装器会自动为当前用户注册 `lumo`。安装完成后，从开始菜单重新打开 PowerShell 或命令提示符（已打开的旧终端不会自动更新 PATH），用 `where.exe lumo` 确认入口。也可直接运行安装目录中的 `cli\lumo.exe`（默认 `%LOCALAPPDATA%\Lumo\cli\lumo.exe`）。
 - **Linux** 运行 `uname -m` 查看架构，`x86_64` 选 x86-64，`aarch64` 选 ARM64。在图形桌面上使用 AppImage，0.4.4 起以 Ubuntu 22.04 为兼容基线。无桌面环境使用独立 Server，需要 Ubuntu 24.04 或 glibc 2.39 及以上的兼容系统。[Linux 下载页](https://lumo.org.cn/download?platform=linux-x64) · [Linux Server 指南](headless-host-linux.md)
 
 在 Linux 图形会话中，用下载的文件名替换 `FILE.AppImage`。省略参数会打开桌面。在本章后续命令中，可用 AppImage 文件路径代替 `lumo`。

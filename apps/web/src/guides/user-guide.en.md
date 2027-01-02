@@ -10,13 +10,13 @@ Install the desktop app and connect an agent so you can send a message from the 
 
 ### Download and install <!-- download -->
 
-1. Open the [download page](https://lumo.org.cn/download) and choose the installer for your computer. Check **About This Mac** for your chip or **Settings → System → About** for your Windows system type.
-2. On macOS, drag Lumo into **Applications** and open it. On Windows, run the `.exe` installer and open Lumo from the Start menu. On Linux, choose the package offered for your system.
-3. Lumo looks for agents and model settings already on the computer. Select a connection it found or choose **Install and connect**. You can skip setup and resume from **Settings → General → Start setup**.
+1. Open the [download page](https://lumo.org.cn/download) and choose the installer for your computer. Check **About This Mac** for your chip or **Settings → System → About** for your Windows system type. Check the version and any **Preview** label under the download button; for other releases, you can also download a stable installer from [GitHub Releases](https://github.com/bubugx/lumo/releases/latest).
+2. On macOS, drag Lumo into **Applications** and open it. On Windows, run the `.exe` installer and follow the setup wizard. It installs for the current user into `%LOCALAPPDATA%\Lumo` by default (changeable in the wizard, no administrator rights required). On the finish page, **Run Lumo** and **Create desktop shortcut** are selected by default, so clicking **Finish** launches Lumo immediately; you can also open it later from the Start menu or desktop shortcut. Windows installers are currently unsigned; if SmartScreen appears, verify the download source and choose **More info → Run anyway**. On Linux, choose the package offered for your system.
+3. Desktop first launch currently opens the main workbench directly and detects available local agents next to the composer at the bottom, where you can switch the agent, account, and model. It does not open the setup guide automatically. To open the connection wizard (with **Install and connect**, **I have an API key**, and **A2A Agent**), open **Settings → General** (menu **Lumo → Settings…** or the gear icon at the bottom left), scroll down to **Get started with Lumo** at the bottom, and click **Start setup**.
 
-![Connection and import options on first launch](../../public/captures/first-start-en-light.webp)
+![The agent connection guide, opened from Settings → General → Start setup](../../public/captures/first-start-en-light.webp)
 
-*If Lumo finds an agent you already use, select it and check the account and model below.*
+*Select an agent, confirm the account and model below, and click **Open workspace**; to look around first, choose **Skip for now** at the top right.*
 
 ### Choose a connection <!-- connect -->
 
@@ -52,7 +52,7 @@ After detection, sign in to the relevant client and send a short message. If you
 
 ### Change language and appearance <!-- appearance -->
 
-Open **Settings → General** on the desktop. Under **Display language**, choose English, Simplified Chinese, or Follow system. Under **Appearance**, choose Light, Dark, or Follow system. Existing messages stay in their original language.
+Open **Settings → General** on the desktop (menu **Lumo → Settings…** or the gear icon at the bottom left). Under **Display language**, choose English, Simplified Chinese, or Follow system. Under **Appearance**, choose Light, Dark, Follow system, or Customize. Existing messages stay in their original language.
 
 ![Display language and appearance in General settings](../../public/captures/settings-en-light.webp)
 
@@ -93,10 +93,10 @@ Lumo runs one instance for each data directory. Open its desktop window or keep 
 
 ### Install the CLI <!-- install-cli -->
 
-The `0.4.1` desktop release includes the Headless CLI. Run `lumo --version` and `lumo --help` to check your version and find `host` and `connect`. [Download the stable release](https://lumo.org.cn/download)
+Desktop stable releases starting with `0.4.1` include the Headless CLI. Run `lumo --version` and `lumo --help` to check your version and find `host` and `connect`. [Download the stable release](https://lumo.org.cn/download)
 
 - **macOS** Install Lumo in Applications and open it once to register `~/.local/bin/lumo`. Reopen your terminal and use `type -a lumo` to check which entry comes first on PATH. You can also run `/Applications/Lumo.app/Contents/MacOS/lumo` directly.
-- **Windows** The installer registers `lumo` for your Windows user account. Open a new PowerShell or Command Prompt from the Start menu and run `where.exe lumo` to check the command path. You can also run `cli\lumo.exe` from the Lumo installation directory.
+- **Windows** The installer registers `lumo` for your Windows user account. Open a new PowerShell or Command Prompt from the Start menu (already-open terminals do not pick up the updated PATH) and run `where.exe lumo` to check the command path. You can also run `cli\lumo.exe` from the Lumo installation directory (by default `%LOCALAPPDATA%\Lumo\cli\lumo.exe`).
 - **Linux** Run `uname -m` to identify the architecture. Select x86-64 for `x86_64` or ARM64 for `aarch64`. AppImages from Lumo 0.4.4 use Ubuntu 22.04 as the baseline for graphical desktops. For a machine without a desktop, install Lumo Server on Ubuntu 24.04 or a compatible system with glibc 2.39 or later. [Download Lumo for Linux](https://lumo.org.cn/download?platform=linux-x64)
 
 In a Linux desktop session, replace `FILE.AppImage` with the downloaded filename. Running it without arguments opens the desktop window. Use the AppImage path in place of `lumo` in the terminal examples in this chapter.
