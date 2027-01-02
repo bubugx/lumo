@@ -350,6 +350,42 @@
   margin-inline-start: auto;
 }
 
+.team-task-comment-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  align-self: flex-start;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--hover);
+
+  > .plain {
+    min-height: 28px;
+    padding-inline: 10px;
+    border-radius: 6px;
+    color: var(--text-secondary);
+    font-size: 12px;
+
+    &[aria-selected="true"] {
+      color: var(--text);
+      background: var(--surface);
+      box-shadow: 0 1px 2px #00000014;
+    }
+  }
+}
+
+.team-task-discussion-list {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding-block: 2px 8px;
+}
+
 .team-task-start-discussion {
   gap: 7px;
   white-space: nowrap;
@@ -758,6 +794,47 @@ button.team-flow-toggle {
   --member-size: 24px;
 }
 
+.team-task-thread-replies {
+  display: grid;
+  gap: 8px;
+
+  > ol {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  > ol > li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+    min-width: 0;
+
+    > .team-management-avatar {
+      --member-size: 24px;
+    }
+
+    p {
+      margin: 3px 0 0;
+      white-space: pre-wrap;
+    }
+  }
+}
+
+.team-task-thread-reply-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+
+  time {
+    color: var(--muted);
+    font-size: 11px;
+  }
+}
+
 .team-task-comment-meta {
   display: flex;
   align-items: baseline;
@@ -858,10 +935,17 @@ button.team-flow-toggle {
 
 .team-task-record-title {
   display: grid;
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+
+.team-task-thread-chat {
+  flex: none;
+  min-height: 28px;
+  padding-inline: 9px;
+  font-size: 12px;
 }
 
 .team-task-history {

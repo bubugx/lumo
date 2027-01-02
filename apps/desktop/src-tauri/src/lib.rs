@@ -3221,6 +3221,7 @@ pub fn run() {
             team_collaboration::chat::team_chat_history,
             team_collaboration::chat::team_chat_topics,
             team_collaboration::chat::team_chat_send,
+            team_collaboration::chat::team_chat_recall,
             team_collaboration::chat::team_chat_read,
             team_collaboration::chat_reply::team_chat_reply_settings,
             team_collaboration::chat::team_chat_file,

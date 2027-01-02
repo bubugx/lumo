@@ -18,7 +18,13 @@ import {
   type CollaborationTeam,
 } from "@lumo/protocol/team-collaboration";
 import { taskInboxStage, type TaskInboxItem } from "@lumo/protocol/task-inbox";
-import { useTeamComputer } from "../lib/computer-teams";
+import { sendTeamChat, teamCall, useTeamComputer } from "../lib/computer-teams";
+import { errorText, uid } from "../lib/bridge";
+import type {
+  TeamChatDiscussionReplies,
+  TeamChatMessage,
+  TeamChatUpload,
+} from "@lumo/protocol/team-chat";
 import { t } from "../lib/i18n";
 import {
   canChangeTeamTaskGroup,
@@ -37,6 +43,7 @@ import { Modal } from "./Modal";
 import { Menu } from "./Select";
 import { TeamTaskContext } from "./TeamTaskContext";
 import { TeamTaskComments } from "./TeamTaskComments";
+import { emptyTeamCommentDraft, TeamCommentComposer } from "./TeamCommentComposer";
 import { canBlockTaskDiscussion, TeamTaskDiscussionButton } from "./TeamTaskDiscussion";
 import { DiscussionBadge } from "./TeamChatDiscussions";
 import { TeamDeliveryCard, TeamTaskDeliveryDialog } from "./TeamDelivery";
@@ -238,6 +245,112 @@ const stages: CollaborationStage[] = ["offered", "clarify", "ready", "running", 
 
 type DetailsAction = "decline" | "deliver" | "review" | "progress" | "classify-task";
 type DetailTab = "details" | "comments" | "activity";
+type CommentView = "comments" | "discussions";
+
+function TaskDiscussionReplies({
+  team,
+  thread,
+}: {
+  team: CollaborationTeam;
+  thread: CollaborationThread;
+}) {
+  const deviceId = useTeamComputer();
+  const [replies, setReplies] = useState<TeamChatMessage[]>([]);
+  const [draft, setDraft] = useState(emptyTeamCommentDraft);
+  const [error, setError] = useState("");
+  const [sending, setSending] = useState(false);
+  const topicId = thread.chatMessageId;
+
+  useEffect(() => {
+    if (!topicId) return;
+    let live = true;
+    let reading = false;
+    async function load() {
+      if (reading) return;
+      reading = true;
+      try {
+        const result = await teamCall<TeamChatDiscussionReplies>(deviceId, "team_chat_topics", {
+          teamId: team.id,
+          discussionId: topicId,
+        });
+        if (live) {
+          setReplies(result.messages);
+          setError("");
+        }
+      } catch (reason) {
+        if (live) setError(errorText(reason));
+      } finally {
+        reading = false;
+      }
+    }
+    void load();
+    const timer = window.setInterval(load, 1800);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  }, [deviceId, team.id, topicId]);
+
+  async function send(text: string, files: TeamChatUpload[]) {
+    if (!topicId || sending) return;
+    setSending(true);
+    setError("");
+    try {
+      await sendTeamChat(deviceId, team.id, {
+        commandId: uid(),
+        text,
+        mentions: [],
+        replyTo: topicId,
+        ...(files.length ? { files } : {}),
+      });
+      setDraft(emptyTeamCommentDraft);
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <section className="team-task-thread-replies" aria-label={t("讨论回复", "Discussion replies")}>
+      {!!replies.length && (
+        <ol>
+          {replies.map((message) => {
+            const member = team.members.find(({ id }) => id === message.author);
+            const name = member?.name ?? t("已离队成员", "Former member");
+            return (
+              <li key={message.id}>
+                <TeamMemberAvatar name={name} avatar={member?.avatar} />
+                <div>
+                  <div className="team-task-thread-reply-meta">
+                    <strong>{name}</strong>
+                    <time dateTime={new Date(message.at).toISOString()}>
+                      {new Date(message.at).toLocaleString()}
+                    </time>
+                  </div>
+                  {message.text && <p>{message.text}</p>}
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      <MessageFeedback>{error}</MessageFeedback>
+      <TeamCommentComposer
+        draft={draft}
+        onDraft={setDraft}
+        onSend={(text, files) => void send(text, files)}
+        label={t("回复此话题", "Reply to this discussion")}
+        placeholder={t("回复此话题…", "Reply to this discussion…")}
+        sendLabel={t("发送回复", "Post reply")}
+        maxLength={8000}
+        busy={sending}
+        sending={sending}
+        allowFiles
+      />
+    </section>
+  );
+}
 
 export function TeamTaskDetail({
   task,
@@ -258,6 +371,9 @@ export function TeamTaskDetail({
   const [assignment, setAssignment] = useState<{ taskId: string; action: AssignmentAction }>();
   const [split, setSplit] = useState(false);
   const [tab, setTab] = useState<DetailTab>("details");
+  const [commentView, setCommentView] = useState<CommentView>(() =>
+    task.threads.some((thread) => thread.chatMessageId) ? "discussions" : "comments",
+  );
   const [commentId, setCommentId] = useState(task.id);
   const [collapsedCommentNodes, setCollapsedCommentNodes] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -329,7 +445,7 @@ export function TeamTaskDetail({
     openTeamChat(task.teamId, deviceId, messageId);
   }
 
-  const chatDiscussions = commentTask.threads.filter((thread) => thread.chatMessageId);
+  const discussions = commentTask.threads;
 
   function renderThread(thread: CollaborationThread) {
     const author = thread.messages[0]?.author === snapshot.memberId;
@@ -366,6 +482,19 @@ export function TeamTaskDetail({
           {thread.chatMessageId && thread.blocking && !thread.resolved && (
             <span className="badge">{t("阻塞交付", "Blocking delivery")}</span>
           )}
+          {thread.chatMessageId && (
+            <Button
+              type="button"
+              className="secondary team-task-thread-chat"
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                openDiscussionChat(thread.chatMessageId);
+              }}
+            >
+              {t("打开团队群聊", "Open team chat")}
+            </Button>
+          )}
         </summary>
         {thread.messages
           .filter((entry) => entry.text)
@@ -389,56 +518,54 @@ export function TeamTaskDetail({
             {thread.conclusion}
           </p>
         )}
-        {thread.chatMessageId && (
-          <Button className="secondary" onClick={() => openDiscussionChat(thread.chatMessageId)}>
-            {t("打开团队群聊", "Open team chat")}
-          </Button>
-        )}
-        {!thread.resolved && (thread.chatMessageId ? canResolve : commentTask.stage !== "done") && (
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              const current = event.currentTarget;
-              const button = (event.nativeEvent as SubmitEvent)
-                .submitter as HTMLButtonElement | null;
-              const action =
-                thread.chatMessageId || button?.value === "resolve" ? "resolve" : "reply";
-              void submit(
-                {
-                  action,
-                  taskId: commentTask.id,
-                  revision: commentTask.revision,
-                  threadId: thread.id,
-                  text: read(current)("text"),
-                },
-                () => current.reset(),
-              );
-            }}
-          >
-            <Field
-              name="text"
-              label={
-                thread.chatMessageId
-                  ? t("讨论结论", "Resolution")
-                  : canResolve
-                    ? t("回复或记录结论", "Reply or record resolution")
-                    : t("讨论回复", "Discussion reply")
-              }
-              multiline
-              max={8000}
-            />
-            {!thread.chatMessageId && (
-              <Button type="submit" className="secondary" value="reply" disabled={busy}>
-                {t("回复", "Reply")}
-              </Button>
+        {thread.chatMessageId
+          ? !thread.resolved && <TaskDiscussionReplies team={currentTeam} thread={thread} />
+          : !thread.resolved &&
+            commentTask.stage !== "done" && (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const current = event.currentTarget;
+                  const button = (event.nativeEvent as SubmitEvent)
+                    .submitter as HTMLButtonElement | null;
+                  const action =
+                    thread.chatMessageId || button?.value === "resolve" ? "resolve" : "reply";
+                  void submit(
+                    {
+                      action,
+                      taskId: commentTask.id,
+                      revision: commentTask.revision,
+                      threadId: thread.id,
+                      text: read(current)("text"),
+                    },
+                    () => current.reset(),
+                  );
+                }}
+              >
+                <Field
+                  name="text"
+                  label={
+                    thread.chatMessageId
+                      ? t("讨论结论", "Resolution")
+                      : canResolve
+                        ? t("回复或记录结论", "Reply or record resolution")
+                        : t("讨论回复", "Discussion reply")
+                  }
+                  multiline
+                  max={8000}
+                />
+                {!thread.chatMessageId && (
+                  <Button type="submit" className="secondary" value="reply" disabled={busy}>
+                    {t("回复", "Reply")}
+                  </Button>
+                )}
+                {canResolve && (
+                  <Button type="submit" className="plain" value="resolve" disabled={busy}>
+                    {t("确认结论", "Resolve")}
+                  </Button>
+                )}
+              </form>
             )}
-            {canResolve && (
-              <Button type="submit" className="plain" value="resolve" disabled={busy}>
-                {t("确认结论", "Resolve")}
-              </Button>
-            )}
-          </form>
-        )}
       </details>
     );
   }
@@ -633,21 +760,50 @@ export function TeamTaskDetail({
                   />
                 </div>
               </header>
-              <TeamTaskComments
-                task={commentTask}
-                memberName={(id) => named(currentTeam, id)}
-                memberAvatar={(id) =>
-                  currentTeam.members.find((member) => member.id === id)?.avatar
-                }
+              <div
+                className="team-task-comment-subtabs"
+                role="tablist"
+                aria-label={t("评论和讨论", "Comments and discussions")}
               >
-                {commentTask.threads.filter((thread) => !thread.chatMessageId).map(renderThread)}
-                {!!chatDiscussions.length && (
-                  <section className="team-task-section">
-                    <h3>{t("群聊讨论", "Group discussions")}</h3>
-                    {chatDiscussions.map(renderThread)}
-                  </section>
-                )}
-              </TeamTaskComments>
+                {(
+                  [
+                    ["comments", t("评论", "Comments")],
+                    ["discussions", t("讨论", "Discussions")],
+                  ] as const
+                ).map(([id, label]) => (
+                  <Button
+                    key={id}
+                    className="plain"
+                    role="tab"
+                    aria-selected={commentView === id}
+                    onClick={() => setCommentView(id)}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </div>
+              {commentView === "comments" ? (
+                <TeamTaskComments
+                  task={commentTask}
+                  memberName={(id) => named(currentTeam, id)}
+                  memberAvatar={(id) =>
+                    currentTeam.members.find((member) => member.id === id)?.avatar
+                  }
+                />
+              ) : (
+                <section
+                  className="team-task-discussion-list"
+                  aria-label={t("讨论", "Discussions")}
+                >
+                  {discussions.length ? (
+                    discussions.map(renderThread)
+                  ) : (
+                    <p className="team-collaboration-muted">
+                      {t("暂无群聊讨论", "No group discussions yet")}
+                    </p>
+                  )}
+                </section>
+              )}
             </div>
           </div>
         </div>

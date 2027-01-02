@@ -55,6 +55,7 @@ export type TeamChatMessage = {
   agent?: "lumo" | "member" | null;
   attachments?: TeamChatFile[] | null;
   discussion?: TeamChatDiscussion | null;
+  recalled?: true;
 };
 
 export type TeamChatDiscussion = {
@@ -64,7 +65,11 @@ export type TeamChatDiscussion = {
   text: string;
 };
 
-export type TeamChatDiscussionReplies = { messages: TeamChatMessage[]; hasOlder: boolean };
+export type TeamChatDiscussionReplies = {
+  messages: TeamChatMessage[];
+  hasOlder: boolean;
+  recalledIds?: string[];
+};
 
 export type TeamChatPending = Omit<TeamChatMessage, "seq"> & { error: string | null };
 
@@ -73,12 +78,32 @@ export type TeamChatState = {
   messages: TeamChatMessage[];
   pending: TeamChatPending[];
   hasOlder?: boolean;
+  recalledIds?: string[];
 };
 export type TeamChatHistory = {
   messages: TeamChatMessage[];
   hasOlder: boolean;
   hasNewer: boolean;
 };
+
+export function applyTeamChatRecalls(messages: TeamChatMessage[], recalledIds?: readonly string[]) {
+  if (!recalledIds?.length) return messages;
+  const recalled = new Set(recalledIds);
+  return messages.map((message) =>
+    !message.recalled && recalled.has(message.id)
+      ? {
+          id: message.id,
+          seq: message.seq,
+          author: message.author,
+          text: "",
+          at: message.at,
+          replyTo: message.replyTo,
+          mentions: [],
+          recalled: true as const,
+        }
+      : message,
+  );
+}
 
 export const teamWorkspaceCapability = "team_workspace_v1";
 export const teamChatMentionPattern = /(\[@[ \t]+[^\]\r\n]+\])/g;

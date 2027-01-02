@@ -389,11 +389,12 @@ it("ignores a late history page after polling loses access to the chat", async (
   vi.useFakeTimers();
   const page = Promise.withResolvers<unknown>();
   const recent = { id: "recent", seq: 2, at: 100, author: "self", text: "最新消息" };
-  request
-    .mockResolvedValueOnce({ messages: [recent], pending: [], hasOlder: true })
-    .mockResolvedValueOnce(undefined) // read receipt
-    .mockReturnValueOnce(page.promise)
-    .mockRejectedValueOnce(Error("无法访问群聊"));
+  request.mockImplementation(async (_host, method, args) => {
+    if (method === "team_chat_read") return;
+    if (args.before === 2) return page.promise;
+    if (args.recallFrom === 2) throw Error("无法访问群聊");
+    return { messages: [recent], pending: [], hasOlder: true };
+  });
   await renderChat();
   const earlier = Array.from(container.querySelectorAll("button")).find(
     (node) => node.textContent === "加载更早消息",
@@ -405,6 +406,10 @@ it("ignores a late history page after polling loses access to the chat", async (
   });
   await act(async () => {
     await vi.advanceTimersByTimeAsync(1600);
+  });
+  expect(request).toHaveBeenLastCalledWith("host", "team_chat_state", {
+    teamId: "team",
+    recallFrom: 2,
   });
   expect(container.textContent).toContain("无法访问群聊");
   expect(container.textContent).not.toContain(recent.text);

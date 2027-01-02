@@ -46,6 +46,7 @@ export function TeamChatComposer({
   reply,
   choices,
   disabled,
+  sendDisabled,
   busy,
   aboveRoom,
   onFiles,
@@ -57,6 +58,7 @@ export function TeamChatComposer({
   reply?: string;
   choices: MentionCandidate[];
   disabled: boolean;
+  sendDisabled?: boolean;
   busy: boolean;
   aboveRoom: number;
   onFiles: () => void;
@@ -385,7 +387,7 @@ export function TeamChatComposer({
             </View>
             <ComposerSend
               label={localize("发送群消息", "Send team message")}
-              disabled={disabled || (!draft.text.trim() && !draft.files.length)}
+              disabled={disabled || sendDisabled || (!draft.text.trim() && !draft.files.length)}
               pending={busy}
               onPointerDown={keepFocus}
               onPress={onSend}

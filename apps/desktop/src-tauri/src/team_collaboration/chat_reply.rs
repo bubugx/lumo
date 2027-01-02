@@ -420,7 +420,7 @@ pub(crate) async fn configure(
 }
 
 pub(super) fn route(message: &Value, actor: &str) -> Option<&'static str> {
-    if message["agent"].is_string() {
+    if message["agent"].is_string() || message["recalled"] == true {
         return None;
     }
     let target = message["agentTarget"].as_str();
@@ -468,7 +468,7 @@ fn linked_messages(
                 continue;
             }
             if let Some(message) = chat::message(db, team, actor, &id)? {
-                if message["seq"].as_i64() < source["seq"].as_i64() {
+                if message["recalled"] != true && message["seq"].as_i64() < source["seq"].as_i64() {
                     linked.push(message);
                 }
             }
@@ -673,6 +673,14 @@ pub(super) async fn run(app: &AppHandle) -> Result<(), String> {
                     break;
                 }
             }
+            let source = {
+                let db = store.connection()?;
+                let id = domain::field(&source, "id")?;
+                chat::message(&db, &team, &actor, id)?
+            };
+            let Some(source) = source.filter(|message| message["recalled"] != true) else {
+                continue;
+            };
             require_enabled(&store)?;
             let latest = settings(&store.connection()?, &team)?;
             if latest.revision != config.revision || latest.after >= seq {

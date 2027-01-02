@@ -415,9 +415,12 @@ pub(super) async fn pull(
         .map(|receipt| receipt.result)
 }
 
-fn chat_after(store: &HostStore, peer: &Peer) -> Result<i64, ServiceError> {
+fn chat_cursors(store: &HostStore, peer: &Peer) -> Result<(i64, i64), ServiceError> {
     let db = store.connection().map_err(ServiceError::offline)?;
-    super::chat::latest(&db, &peer.team).map_err(ServiceError::offline)
+    Ok((
+        super::chat::latest(&db, &peer.team).map_err(ServiceError::offline)?,
+        super::chat::recall_revision(&db, &peer.team).map_err(ServiceError::offline)?,
+    ))
 }
 
 pub(super) async fn pull_team(
@@ -433,11 +436,12 @@ pub(super) async fn pull_team(
     } else {
         (None, None)
     };
+    let (chat_after, recall_after) = chat_cursors(store, peer)?;
     let response = exchange(
         peer,
         &peer.key,
         json!({"command":command,"knownVersion":known,"profile":profile,
-            "chatAfter":chat_after(store, peer)?}),
+            "chatAfter":chat_after,"chatRecallAfter":recall_after}),
     )
     .await?;
     apply_pull(store, actor, peer, command, known, response)
@@ -456,12 +460,14 @@ pub(super) async fn pull_connected(
         edge::replica_check(store, peer, actor).map_err(ServiceError::offline)?;
     let id = domain::id();
     let notification_route = digest(&notification_listener(peer));
+    let (chat_after, recall_after) = chat_cursors(store, peer)?;
     let payload = seal(
         &peer.key,
         &peer.route,
         "request",
         json!({
-            "id":id,"knownVersion":known,"profile":profile,"chatAfter":chat_after(store, peer)?
+            "id":id,"knownVersion":known,"profile":profile,
+            "chatAfter":chat_after,"chatRecallAfter":recall_after
         }),
     )
     .map_err(ServiceError::rejected)?;
@@ -535,6 +541,11 @@ fn apply_pull(
 
 fn peer_rejection<'a>(command: Option<&Value>, response: &'a Value) -> Option<&'a str> {
     let error = response["error"].as_str()?;
+    if error == "缺少字段 taskId"
+        && command.is_some_and(|command| command["action"] == "chat-recall")
+    {
+        return Some("团队所在电脑的 Lumo 版本较旧，请更新后再撤回消息。");
+    }
     if error == "缺少字段 taskId"
         && command.is_some_and(|command| command["action"] == super::chat_reply::CREATE_TASKS_ACTION)
     {

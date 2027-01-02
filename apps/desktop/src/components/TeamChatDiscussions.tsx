@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUpRight, ListTodo, MessageSquare, Reply } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ListTodo, MessageSquare, Reply, Undo2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, Empty, MessageFeedback } from "@lumo/ui";
 import { createConversationScroll } from "@lumo/ui/conversation-scroll";
@@ -11,6 +11,7 @@ import {
 } from "@lumo/protocol/team-collaboration";
 import { readMentionShortcode } from "@lumo/protocol/message-text";
 import {
+  applyTeamChatRecalls,
   teamChatMentionPattern,
   teamChatTextLimit,
   type TeamChatDiscussion,
@@ -116,6 +117,9 @@ export function TeamChatDiscussions({
   selected,
   select,
   pending,
+  recalled,
+  recalling,
+  recall,
   openTask,
   jump,
 }: {
@@ -125,6 +129,9 @@ export function TeamChatDiscussions({
   selected?: string;
   select: (id?: string) => void;
   pending: TeamChatPending[];
+  recalled: string[];
+  recalling?: string;
+  recall: (id: string) => Promise<void>;
   openTask: (id: string) => void;
   jump: (id: string) => void;
 }) {
@@ -174,6 +181,9 @@ export function TeamChatDiscussions({
           self={self}
           topic={topic}
           pending={pending}
+          recalled={recalled}
+          recalling={recalling}
+          recall={recall}
           back={() => select()}
           openTask={() => openTask(topic.task.id)}
           jump={() => jump(topic.messageId)}
@@ -257,6 +267,9 @@ function DiscussionDetail({
   self,
   topic,
   pending,
+  recalled,
+  recalling,
+  recall,
   back,
   openTask,
   jump,
@@ -265,6 +278,9 @@ function DiscussionDetail({
   self: string;
   topic: ChatTopic;
   pending: TeamChatPending[];
+  recalled: string[];
+  recalling?: string;
+  recall: (id: string) => Promise<void>;
   back: () => void;
   openTask: () => void;
   jump: () => void;
@@ -292,11 +308,16 @@ function DiscussionDetail({
   const status = teamDiscussionStatus(thread);
   const role = team.members.find(({ id }) => id === self)?.role;
   const canManage = posting?.author === self || role === "owner" || role === "admin";
-  const replies = [
-    ...new Map(
-      [...older, ...(latest?.messages ?? [])].map((message) => [message.id, message]),
-    ).values(),
-  ].sort((a, b) => a.seq - b.seq);
+  const replies = applyTeamChatRecalls(
+    [
+      ...new Map(
+        [...older, ...(latest?.messages ?? [])].map((message) => [message.id, message]),
+      ).values(),
+    ].sort((a, b) => a.seq - b.seq),
+    [...recalled, ...(latest?.recalledIds ?? [])],
+  );
+  const recallFrom = useRef<number | undefined>(undefined);
+  recallFrom.current = replies[0]?.seq;
   const queued = pending.filter(
     (message) => message.replyTo === messageId && !replies.some((reply) => reply.id === message.id),
   );
@@ -328,6 +349,7 @@ function DiscussionDetail({
         const result = await teamCall<TeamChatDiscussionReplies>(deviceId, "team_chat_topics", {
           teamId: team.id,
           discussionId: messageId,
+          ...(recallFrom.current === undefined ? {} : { recallFrom: recallFrom.current }),
         });
         if (live) {
           setLatest(result);
@@ -426,6 +448,9 @@ function DiscussionDetail({
             </time>
           </div>
           {body && <p>{body}</p>}
+          {message.recalled && (
+            <p className="team-chat-recalled">{t("消息已撤回", "Message recalled")}</p>
+          )}
           {"seq" in message ? (
             message.attachments?.map((info, file) => (
               <TeamChatFile
@@ -440,6 +465,16 @@ function DiscussionDetail({
             <small className="muted">
               {message.error || t("等待团队节点确认", "Waiting for the team host")}
             </small>
+          )}
+          {"seq" in message && message.author === self && !message.agent && !message.recalled && (
+            <Button
+              className="plain team-chat-reply"
+              disabled={!!recalling || !!loadError}
+              onClick={() => void recall(message.id)}
+            >
+              <Undo2 size={13} aria-hidden="true" />
+              {t("撤回", "Recall")}
+            </Button>
           )}
         </div>
       </li>
@@ -485,7 +520,7 @@ function DiscussionDetail({
           </div>
           {closing && canManage && status !== "closed" && (
             <form
-              className="team-discussion-conclusion"
+              className="team-discussion-conclusion team-discussion-conclusion-form"
               onSubmit={(event) => {
                 event.preventDefault();
                 const text = read(event.currentTarget)("conclusion");
@@ -511,14 +546,14 @@ function DiscussionDetail({
               />
               <div className="team-discussion-actions">
                 <Button
-                  className="plain"
+                  className="secondary"
                   type="button"
                   disabled={busy}
                   onClick={() => setClosing(false)}
                 >
                   {t("取消", "Cancel")}
                 </Button>
-                <Button className="secondary" type="submit" loading={busy}>
+                <Button className="primary" type="submit" loading={busy}>
                   {t("确认结束", "Confirm end")}
                 </Button>
               </div>
