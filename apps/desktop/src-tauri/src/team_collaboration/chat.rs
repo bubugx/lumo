@@ -27,6 +27,10 @@ pub(super) fn schema(store: &HostStore) -> Result<(), String> {
          CREATE TABLE IF NOT EXISTS team_chat_outbox(
             id TEXT PRIMARY KEY, team TEXT NOT NULL, author TEXT NOT NULL, command TEXT NOT NULL,
             at INTEGER NOT NULL, error TEXT, accepted INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE IF NOT EXISTS team_chat_recalls(
+            team TEXT NOT NULL, revision INTEGER NOT NULL, message TEXT NOT NULL, seq INTEGER NOT NULL,
+            PRIMARY KEY(team,revision), UNIQUE(team,message));
+         CREATE INDEX IF NOT EXISTS team_chat_recalls_seq ON team_chat_recalls(team,seq);
          CREATE INDEX IF NOT EXISTS team_chat_replies ON team_chat_messages(team,reply_to,seq);"
     ).map_err(db_error)?;
     super::chat_reply::schema(&db)?;
@@ -110,6 +114,63 @@ pub(super) fn send(
     send_message(db, doc, actor, input, at, None)
 }
 
+pub(super) fn recall_revision(db: &Connection, team: &str) -> Result<i64, String> {
+    db.query_row(
+        "SELECT coalesce(max(revision),0) FROM team_chat_recalls WHERE team=?1",
+        [team],
+        |row| row.get(0),
+    )
+    .map_err(db_error)
+}
+
+fn redact(db: &Connection, team: &str, id: &str) -> Result<(), String> {
+    db.execute(
+        "UPDATE team_chat_messages SET body='',mentions='[]' WHERE team=?1 AND id=?2",
+        params![team, id],
+    ).map_err(db_error)?;
+    chat_files::save_details(db, team, id, &json!({"recalled":true}))?;
+    db.execute(
+        "DELETE FROM team_chat_files WHERE team=?1 AND message=?2",
+        params![team, id],
+    ).map_err(db_error)?;
+    Ok(())
+}
+
+pub(super) fn recall(
+    db: &Connection,
+    doc: &Value,
+    actor: &str,
+    input: &Value,
+) -> Result<Value, String> {
+    let team = domain::field(&doc["team"], "id")?;
+    let id = domain::field(input, "messageId")?;
+    host_store::valid_id(id)?;
+    let target = message(db, team, actor, id)?.ok_or("群消息不可访问")?;
+    if target["author"] != actor || target["agent"].is_string() {
+        return Err("只能撤回自己发送的群消息".into());
+    }
+    if target["discussion"].is_object() || domain::chat_topic(doc, id).is_some() {
+        return Err("请在讨论中管理话题状态".into());
+    }
+    let seq = target["seq"].as_i64().ok_or("群消息序号无效")?;
+    let revision = if target["recalled"] == true {
+        db.query_row(
+            "SELECT revision FROM team_chat_recalls WHERE team=?1 AND message=?2",
+            params![team, id],
+            |row| row.get(0),
+        ).map_err(db_error)?
+    } else {
+        let revision = recall_revision(db, team)? + 1;
+        db.execute(
+            "INSERT INTO team_chat_recalls VALUES (?1,?2,?3,?4)",
+            params![team, revision, id, seq],
+        ).map_err(db_error)?;
+        redact(db, team, id)?;
+        revision
+    };
+    Ok(json!({"teamId":team,"messageId":id,"recallRevision":revision}))
+}
+
 pub(super) fn send_topic(
     db: &Connection,
     doc: &Value,
@@ -169,11 +230,7 @@ fn send_message(
         }
     }
     for reply_id in draft.reply_to.iter().chain(&draft.message_refs) {
-        let exists: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM team_chat_messages WHERE team=?1 AND id=?2 AND seq>?3)",
-            params![team_id,reply_id,boundary(db,team_id,actor)?], |row| row.get(0),
-        ).map_err(db_error)?;
-        if !exists {
+        if message(db, team_id, actor, reply_id)?.is_none_or(|item| item["recalled"] == true) {
             return Err("引用的群消息不可访问".into());
         }
     }
@@ -324,6 +381,7 @@ pub(super) fn sync_page(
     team: &str,
     actor: &str,
     after: i64,
+    recall_after: Option<i64>,
 ) -> Result<Value, String> {
     let base = boundary(db, team, actor)?;
     let mut bytes = 0;
@@ -338,7 +396,22 @@ pub(super) fn sync_page(
         .last()
         .and_then(|item| item["seq"].as_i64())
         .unwrap_or(after.max(base));
-    Ok(json!({"base":base,"messages":items,"more":cursor < latest(db, team)?}))
+    let mut result = json!({"base":base,"messages":items,"more":cursor < latest(db, team)?});
+    if let Some(after) = recall_after {
+        let mut query = db.prepare(
+            "SELECT revision,message,seq FROM team_chat_recalls
+             WHERE team=?1 AND revision>?2 AND seq>?3 ORDER BY revision LIMIT ?4",
+        ).map_err(db_error)?;
+        let rows = query.query_map(params![team, after, base, PAGE+1], |row| {
+            Ok(json!({"revision":row.get::<_,i64>(0)?,"id":row.get::<_,String>(1)?,
+                "seq":row.get::<_,i64>(2)?}))
+        }).map_err(db_error)?;
+        let mut recalls = rows.collect::<Result<Vec<_>, _>>().map_err(db_error)?;
+        result["more"] = json!(result["more"] == true || recalls.len() > PAGE as usize);
+        recalls.truncate(PAGE as usize);
+        result["recalls"] = json!(recalls);
+    }
+    Ok(result)
 }
 
 pub(super) fn apply_page(
@@ -364,6 +437,8 @@ pub(super) fn apply_page(
             params![team, base],
         )
         .map_err(db_error)?;
+    tx.execute("DELETE FROM team_chat_recalls WHERE team=?1 AND seq<=?2", params![team,base])
+        .map_err(db_error)?;
     let previous = latest(&tx, team)?.max(base);
     let mut cursor = previous;
     for item in items {
@@ -388,7 +463,15 @@ pub(super) fn apply_page(
             ],
         )
         .map_err(db_error)?;
-        if item["attachments"].is_array()
+        if item["recalled"] == true ||
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM team_chat_recalls WHERE team=?1 AND message=?2)",
+                params![team, domain::field(item, "id")?],
+                |row| row.get::<_, bool>(0),
+            ).map_err(db_error)?
+        {
+            redact(&tx, team, domain::field(item, "id")?)?;
+        } else if item["attachments"].is_array()
             || item["taskRefs"].is_array()
             || item["messageRefs"].is_array()
             || item["agentTarget"].is_string()
@@ -404,9 +487,23 @@ pub(super) fn apply_page(
         }
         cursor = seq;
     }
+    let mut recalled = false;
+    for item in page["recalls"].as_array().into_iter().flatten() {
+        let revision = item["revision"].as_i64().filter(|n| *n > 0).ok_or("撤回版本无效")?;
+        let seq = item["seq"].as_i64().filter(|n| *n > base).ok_or("撤回消息序号无效")?;
+        let id = domain::field(item, "id")?;
+        host_store::valid_id(id)?;
+        if tx.execute(
+            "INSERT OR IGNORE INTO team_chat_recalls VALUES (?1,?2,?3,?4)",
+            params![team,revision,id,seq],
+        ).map_err(db_error)? > 0 {
+            redact(&tx, team, id)?;
+            recalled = true;
+        }
+    }
     clear_confirmed(&tx, team)?;
     tx.commit().map_err(db_error)?;
-    Ok(removed > 0 || cursor != previous)
+    Ok(removed > 0 || cursor != previous || recalled)
 }
 
 fn clear_confirmed(db: &Connection, team: &str) -> Result<(), String> {
@@ -424,6 +521,7 @@ pub(super) fn clear_replica(db: &Connection, team: &str) -> Result<(), String> {
         "team_chat_members",
         "team_chat_read",
         "team_chat_outbox",
+        "team_chat_recalls",
         "team_chat_reply_settings",
     ] {
         db.execute(&format!("DELETE FROM {table} WHERE team=?1"), [team])
@@ -554,6 +652,34 @@ pub async fn team_chat_send(
     enqueue(&app, &team_id, draft)
 }
 
+#[tauri::command]
+pub async fn team_chat_recall(
+    window: Webview,
+    app: AppHandle,
+    team_id: String,
+    message_id: String,
+) -> Result<(), String> {
+    main_window(&window)?;
+    recall_sent(&app, &team_id, &message_id).await
+}
+
+pub(crate) async fn recall_sent(app: &AppHandle, team: &str, id: &str) -> Result<(), String> {
+    let runtime = app.state::<super::Runtime>();
+    let _gate = runtime.gate.lock().await;
+    let (store, root) = host(app);
+    require_enabled(&store)?;
+    let token = client::credential(&root, false)?.ok_or("请先创建或加入团队")?;
+    let actor = client::actor(&token)?;
+    require_member(&store, &actor, team)?;
+    host_store::valid_id(id)?;
+    client::request(app, &store, &token, &json!({
+        "action":"chat-recall","teamId":team,"messageId":id,"commandId":domain::id()
+    })).await.map_err(|error| error.message)?;
+    runtime.chat_wake.notify_one();
+    notify(app);
+    Ok(())
+}
+
 pub(super) fn queue_on(
     db: &Connection,
     team: &str,
@@ -596,15 +722,17 @@ pub fn team_chat_state(
     app: AppHandle,
     team_id: Option<String>,
     before: Option<i64>,
+    recall_from: Option<i64>,
 ) -> Result<Value, String> {
     main_window(&window)?;
-    state(&app, team_id, before)
+    state(&app, team_id, before, recall_from)
 }
 
 pub(crate) fn state(
     app: &AppHandle,
     team_id: Option<String>,
     before: Option<i64>,
+    recall_from: Option<i64>,
 ) -> Result<Value, String> {
     let (store, actor) = identity(app)?;
     let db = store.connection()?;
@@ -623,7 +751,8 @@ pub(crate) fn state(
             .max(boundary(&db, id, &actor)?);
         let count: i64 = db
             .query_row(
-                "SELECT count(*) FROM team_chat_messages WHERE team=?1 AND seq>?2 AND author!=?3",
+                "SELECT count(*) FROM team_chat_messages m WHERE m.team=?1 AND m.seq>?2 AND m.author!=?3
+                 AND NOT EXISTS(SELECT 1 FROM team_chat_recalls r WHERE r.team=m.team AND r.message=m.id)",
                 params![id, seen, actor],
                 |row| row.get(0),
             )
@@ -650,9 +779,29 @@ pub(crate) fn state(
         Ok(json!({"id":row.get::<_,String>(0)?,"author":actor,"text":command["text"],"at":row.get::<_,i64>(2)?,
                 "replyTo":command["replyTo"],"mentions":command["mentions"],"taskRefs":command["taskRefs"],"attachments":command["attachments"],"messageRefs":command["messageRefs"],"agentTarget":command["agentTarget"],"agent":command["agent"],"error":row.get::<_,Option<String>>(3)?}))
     }).map_err(db_error)?.collect::<Result<Vec<_>,_>>().map_err(db_error)?;
-    Ok(
-        json!({"unread":unread,"messages":items,"pending":pending,"hasOlder":items.len()==PAGE as usize}),
-    )
+    let mut result = json!({"unread":unread,"messages":items,"pending":pending,"hasOlder":items.len()==PAGE as usize});
+    append_recalled(&db, &team, &actor, recall_from, &mut result)?;
+    Ok(result)
+}
+
+fn append_recalled(
+    db: &Connection,
+    team: &str,
+    actor: &str,
+    from: Option<i64>,
+    result: &mut Value,
+) -> Result<(), String> {
+    let Some(from) = from else { return Ok(()); };
+    let mut query = db
+        .prepare("SELECT message FROM team_chat_recalls WHERE team=?1 AND seq>=?2")
+        .map_err(db_error)?;
+    let rows = query
+        .query_map(params![team, from.max(boundary(db, team, actor)? + 1)], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(db_error)?;
+    result["recalledIds"] = json!(rows.collect::<Result<Vec<_>, _>>().map_err(db_error)?);
+    Ok(())
 }
 
 pub(super) fn history(
@@ -721,6 +870,7 @@ pub(crate) fn topics(
     team: &str,
     discussion: Option<&str>,
     before: Option<i64>,
+    recall_from: Option<i64>,
 ) -> Result<Value, String> {
     let (store, actor) = identity(app)?;
     require_member(&store, &actor, team)?;
@@ -739,14 +889,16 @@ pub(crate) fn topics(
         if !ids.contains(&discussion) && !root["discussion"].is_object() {
             return Err("群聊讨论不可访问".into());
         }
-        return discussion_replies(
+        let mut result = discussion_replies(
             &db,
             team,
             discussion,
             root["seq"].as_i64().ok_or("群消息序号无效")?,
             before,
             PAGE,
-        );
+        )?;
+        append_recalled(&db, team, &actor, recall_from, &mut result)?;
+        return Ok(result);
     }
     let mut query = db
         .prepare(
@@ -863,6 +1015,9 @@ pub(super) fn execution_discussions(
         let mut included = Vec::new();
         let mut has_earlier = replies["hasOlder"] == true;
         for reply in replies["messages"].as_array().into_iter().flatten().rev() {
+            if reply["recalled"] == true {
+                continue;
+            }
             let files: Vec<_> = reply["attachments"]
                 .as_array()
                 .into_iter()
@@ -900,9 +1055,10 @@ pub async fn team_chat_topics(
     team_id: String,
     discussion_id: Option<String>,
     before: Option<i64>,
+    recall_from: Option<i64>,
 ) -> Result<Value, String> {
     main_window(&window)?;
-    topics(&app, &team_id, discussion_id.as_deref(), before)
+    topics(&app, &team_id, discussion_id.as_deref(), before, recall_from)
 }
 
 #[tauri::command]
@@ -1012,6 +1168,47 @@ mod tests {
             .as_array()
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn recalling_own_message_syncs_to_existing_replicas_without_changing_chat_positions() {
+        let (_root, owner) = store();
+        let (_replica_root, replica) = store();
+        let created = edge::apply_owned(&owner, "", "owner", &json!({
+            "action":"create-team","commandId":"create","name":"Team","memberName":"Owner"
+        })).unwrap().unwrap();
+        let team = created.0["teamId"].as_str().unwrap();
+        let db = owner.connection().unwrap();
+        edge::apply_owned(&owner, team, "owner", &draft(team, "old", "Original"))
+            .unwrap().unwrap();
+        begin_membership(&db, team, "new-member").unwrap();
+        let mut reply = draft(team, "reply", "Reply");
+        reply["replyTo"] = json!("old");
+        edge::apply_owned(&owner, team, "owner", &reply).unwrap().unwrap();
+        let first = sync_page(&db, team, "member", 0, Some(0)).unwrap();
+        assert!(apply_page(&replica, team, "member", &first).unwrap());
+
+        let command = json!({"action":"chat-recall","teamId":team,"commandId":"recall","messageId":"old"});
+        let doc = edge::owned(&db, team).unwrap().unwrap();
+        assert!(recall(&db, &doc, "member", &command).is_err());
+        assert!(edge::apply_owned(&owner, team, "owner", &command).unwrap().unwrap().1);
+        assert!(!edge::apply_owned(&owner, team, "owner", &command).unwrap().unwrap().1);
+        let update = sync_page(&db, team, "member", 2, Some(0)).unwrap();
+        assert_eq!(update["messages"], json!([]));
+        assert_eq!(update["recalls"][0]["id"], "old");
+        assert!(apply_page(&replica, team, "member", &update).unwrap());
+        assert!(!apply_page(&replica, team, "member", &update).unwrap());
+        let copy = replica.connection().unwrap();
+        let page = history_page(&copy, team, "member", Some("old"), None).unwrap();
+        assert_eq!(page["messages"][0]["recalled"], true);
+        assert_eq!(page["messages"][0]["text"], "");
+        assert_eq!(page["messages"][0]["seq"], 1);
+        assert_eq!(page["messages"][1]["replyTo"], "old");
+        assert_eq!(sync_page(&db, team, "new-member", 2, Some(0)).unwrap()["recalls"], json!([]));
+        assert!(history_page(&db, team, "new-member", Some("old"), None)
+            .unwrap()["messages"].as_array().unwrap().is_empty());
+        reply["commandId"] = json!("late-reply");
+        assert!(edge::apply_owned(&owner, team, "owner", &reply).is_err());
     }
 
     #[test]
@@ -1160,7 +1357,7 @@ mod tests {
             let id = format!("message-{i}");
             send(&db, &team, "owner", &draft("team", &id, "Shared"), i).unwrap();
         }
-        let page = sync_page(&db, "team", "member", 0).unwrap();
+        let page = sync_page(&db, "team", "member", 0, None).unwrap();
         assert_eq!(page["base"], 1);
         let items = page["messages"].as_array().unwrap();
         assert_eq!(items[0]["seq"], 2);

@@ -40,6 +40,9 @@ export function TeamChatDetails({
   requested,
   hidden,
   pending,
+  recalled,
+  recalling,
+  recall,
   jump,
   close,
 }: {
@@ -50,6 +53,9 @@ export function TeamChatDetails({
   requested?: { messageId: string };
   hidden?: boolean;
   pending: TeamChatPending[];
+  recalled: string[];
+  recalling?: string;
+  recall: (id: string) => Promise<void>;
   jump: (messageId: string) => void;
   close: () => void;
 }) {
@@ -151,6 +157,9 @@ export function TeamChatDetails({
             self={self}
             topics={topics}
             pending={pending}
+            recalled={recalled}
+            recalling={recalling}
+            recall={recall}
             selected={discussion}
             select={setDiscussion}
             openTask={(id) => openChatTask(team.id, id, deviceId)}

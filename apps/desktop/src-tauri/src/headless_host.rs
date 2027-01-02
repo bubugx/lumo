@@ -117,16 +117,24 @@ async fn dispatch(app: &AppHandle, method: &str, params: Value) -> Result<Value,
             app,
             params["teamId"].as_str().map(str::to_owned),
             params["before"].as_i64(),
+            params["recallFrom"].as_i64(),
         ),
         "collaboration.chat.topics" => crate::team_collaboration::chat::topics(
             app, params["teamId"].as_str().ok_or("请选择团队群聊")?,
             params["discussionId"].as_str(), params["before"].as_i64(),
+            params["recallFrom"].as_i64(),
         ),
         "collaboration.chat.send" => {
             let team = params["teamId"].as_str().ok_or("请选择团队群聊")?;
             let draft = serde_json::from_value(params["draft"].clone()).map_err(|_| "群消息格式无效")?;
             crate::team_collaboration::chat::enqueue(app, team, draft)?;
             Ok(json!({"queued":true}))
+        }
+        "collaboration.chat.recall" => {
+            let team = params["teamId"].as_str().ok_or("请选择团队群聊")?;
+            let message = params["messageId"].as_str().ok_or("请选择群消息")?;
+            crate::team_collaboration::chat::recall_sent(app, team, message).await?;
+            Ok(json!({"recalled":true}))
         }
         "collaboration.chat.file" => {
             let team = params["teamId"].as_str().ok_or("请选择团队群聊")?;

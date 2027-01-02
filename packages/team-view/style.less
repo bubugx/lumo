@@ -83,6 +83,119 @@
   stroke: #b58a4c;
   stroke-width: 2.5;
 }
+.assignment-beam {
+  fill: none;
+  stroke: #b7a083;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 5 4;
+  opacity: 0.82;
+}
+.assignment-beam.completed {
+  stroke: #8caa99;
+}
+.assignment-beam.running {
+  stroke: #b58a4c;
+  stroke-width: 2.25;
+  opacity: 1;
+}
+.assignment-beam.error {
+  stroke: #bd7771;
+}
+.assignment-beam.pending {
+  opacity: 0.5;
+}
+.dispatch-packet {
+  fill: #b58a4c;
+  stroke: var(--surface, #fffdf8);
+  stroke-width: 1;
+}
+.pipeline-view.is-network .pipeline-scroll {
+  background: var(--soft, #fafafa);
+}
+.pipeline-view.is-network .pipeline-canvas {
+  background: none;
+}
+.network-roster {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 150px;
+  pointer-events: none;
+  border-inline-end: 1px solid color-mix(in srgb, var(--border, #e4dbcd) 65%, transparent);
+}
+.network-roster > small {
+  position: absolute;
+  inset: 12px 12px auto;
+  color: var(--muted, #857764);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 14px;
+  white-space: nowrap;
+}
+.pipeline-view.is-network .network-roster > .lumo-button {
+  position: absolute;
+  left: 8px;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 7px;
+  align-items: center;
+  gap: 7px;
+  width: 134px;
+  min-height: 40px;
+  padding: 5px 8px;
+  pointer-events: auto;
+  border-radius: 8px;
+  color: var(--text, #514b45);
+  text-align: left;
+}
+.pipeline-view.is-network .network-roster > .lumo-button:hover,
+.pipeline-view.is-network .network-roster > .lumo-button:focus-visible {
+  background: color-mix(in srgb, var(--accent, #8caa99) 10%, transparent);
+}
+.pipeline-view.is-network .network-roster > .lumo-button > i {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent, #8caa99) 16%, var(--surface, #fffdf8));
+  color: var(--accent, #618372);
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 700;
+}
+.pipeline-view.is-network .network-roster > .lumo-button > span {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 15px;
+  white-space: nowrap;
+}
+.pipeline-view.is-network .network-roster > .lumo-button > span > small {
+  overflow: hidden;
+  color: var(--muted, #857764);
+  font-size: 8px;
+  font-weight: 450;
+  letter-spacing: 0.06em;
+  line-height: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pipeline-view.is-network .network-roster > .lumo-button > b {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent, #8caa99);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #8caa99) 12%, transparent);
+}
+.pipeline-view.is-network .pipeline-node.lumo-button {
+  border-radius: 10px;
+  box-shadow: 0 2px 8px #47351d0d;
+}
 .pipeline-edges marker path {
   fill: #9d927d;
 }

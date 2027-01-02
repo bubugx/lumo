@@ -149,6 +149,7 @@ async fn run(app: &AppHandle, room: &str, operation: &str, args: &Value) -> Resu
             app,
             args["teamId"].as_str().map(str::to_owned),
             args["before"].as_i64(),
+            args["recallFrom"].as_i64(),
         ),
         "team_chat_history" => chat::history(
             app,
@@ -161,6 +162,7 @@ async fn run(app: &AppHandle, room: &str, operation: &str, args: &Value) -> Resu
             team_id()?,
             args["discussionId"].as_str(),
             args["before"].as_i64(),
+            args["recallFrom"].as_i64(),
         ),
         "team_chat_send" => {
             let team = team_id()?;
@@ -175,6 +177,10 @@ async fn run(app: &AppHandle, room: &str, operation: &str, args: &Value) -> Resu
                 team,
                 serde_json::from_value(draft).map_err(|_| "群消息格式无效")?,
             )?;
+            Ok(Value::Null)
+        }
+        "team_chat_recall" => {
+            chat::recall_sent(app, team_id()?, super::text(args, "messageId")?).await?;
             Ok(Value::Null)
         }
         "team_chat_file" => {

@@ -42,7 +42,14 @@ import {
 } from "@lumo/protocol/message-text";
 import { LinearGradient } from "expo-linear-gradient";
 import { SessionList, SessionFilters, filterSessions, type SessionFilter } from "./SessionList";
-import { Glass, GlassMaterial, Action, Pressable, SwitchFace } from "./MobileControls";
+import {
+  Glass,
+  GlassMaterial,
+  Action,
+  Pressable,
+  ScrollLatestButton,
+  SwitchFace,
+} from "./MobileControls";
 import { FieldInput } from "./MobileFormControls";
 import {
   ComposerAttachment,
@@ -3266,16 +3273,7 @@ function Mobile({ locale }: { locale: Locale }) {
                 />
               )}
               {showLatest && !lumoLoading && !sharePreview && (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={localize("回到最新消息", "Jump to latest message")}
-                  style={[styles.scrollLatest, { bottom: composerOverlap + 12 }]}
-                  onPress={scrollToLatest}
-                >
-                  <View style={styles.scrollLatestFace} pointerEvents="none">
-                    <Ionicons name="arrow-down" size={17} color={colors.text} />
-                  </View>
-                </Pressable>
+                <ScrollLatestButton bottom={composerOverlap + 12} onPress={scrollToLatest} />
               )}
             </View>
             {!activeShare && current && pendingApprovals.length > 0 && (

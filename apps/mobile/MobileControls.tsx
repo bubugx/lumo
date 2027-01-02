@@ -17,6 +17,7 @@ import Ionicons from "./MobileIcon";
 import { createThemedStyles, useMobileTheme } from "./mobile-theme";
 import { useMobileStyles } from "./mobile-styles";
 import { compactControl } from "./mobile-control-size";
+import { localize } from "./mobile-copy";
 
 export const webFieldOutlineReset = {
   outlineStyle: "none",
@@ -35,6 +36,36 @@ export function Pressable({ style, ...props }: React.ComponentProps<typeof Nativ
         props.disabled && { opacity: 0.45 },
       ]}
     />
+  );
+}
+
+export function ScrollLatestButton({
+  bottom = 12,
+  viewportBottom,
+  onPress,
+}: {
+  bottom?: number;
+  viewportBottom?: number;
+  onPress: () => void;
+}) {
+  const styles = useMobileStyles();
+  const { colors } = useMobileTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={localize("回到最新消息", "Jump to latest message")}
+      style={[
+        styles.scrollLatest,
+        viewportBottom === undefined
+          ? { bottom }
+          : { top: viewportBottom - compactControl.targetSize - bottom, bottom: undefined },
+      ]}
+      onPress={onPress}
+    >
+      <View style={styles.scrollLatestFace} pointerEvents="none">
+        <Ionicons name="arrow-down" size={17} color={colors.text} />
+      </View>
+    </Pressable>
   );
 }
 export function Glass({ children, style }: { children: React.ReactNode; style?: any }) {

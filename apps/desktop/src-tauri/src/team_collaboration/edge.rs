@@ -217,16 +217,23 @@ pub(super) fn apply_owned(
         Some(doc)
     };
     let before = doc.clone();
-    let chat_after = if input["action"] == "chat-send" {
-        Some(super::chat::latest(&tx, team)?)
-    } else {
-        None
-    };
+    let chat_after = chat_change_cursor(&tx, team, input)?;
     let result = command(&tx, &mut doc, actor, input)?;
-    let chat_changed =
-        chat_after.is_some_and(|before| result["seq"].as_i64().is_some_and(|seq| seq > before));
+    let chat_changed = chat_changed(chat_after, &result);
     tx.commit().map_err(db_error)?;
     Ok(Some((result, doc != before || chat_changed)))
+}
+
+fn chat_change_cursor(db: &Connection, team: &str, input: &Value) -> Result<Option<(&'static str, i64)>, String> {
+    Ok(match input["action"].as_str() {
+        Some("chat-send") => Some(("seq", super::chat::latest(db, team)?)),
+        Some("chat-recall") => Some(("recallRevision", super::chat::recall_revision(db, team)?)),
+        _ => None,
+    })
+}
+
+fn chat_changed(cursor: Option<(&str, i64)>, result: &Value) -> bool {
+    cursor.is_some_and(|(field, before)| result[field].as_i64().is_some_and(|n| n > before))
 }
 
 fn command(
@@ -280,6 +287,8 @@ fn command(
         let team = domain::field(&doc["team"], "id")?.to_owned();
         if action == "chat-send" {
             super::chat::send(db, doc, actor, input, at)?
+        } else if action == "chat-recall" {
+            super::chat::recall(db, doc, actor, input)?
         } else if action == "invite" {
             domain::admin(doc, actor)?;
             let pending:i64 = db.query_row("SELECT count(*) FROM team_edge_channels WHERE team_id=?1 AND member_id IS NULL AND expires>?2",params![team,at as i64],|r|r.get(0)).map_err(db_error)?;
@@ -472,11 +481,7 @@ pub(super) fn receive(
     let request_id = domain::field(&request, "id")?;
     let mut doc = owned(&tx, &team)?;
     let before = doc.clone();
-    let chat_after = if request["command"]["action"] == "chat-send" {
-        Some(super::chat::latest(&tx, &team)?)
-    } else {
-        None
-    };
+    let chat_after = chat_change_cursor(&tx, &team, &request["command"])?;
     let mut snapshot = false;
     let outcome = if !active {
         json!({"revoked":true})
@@ -570,11 +575,7 @@ pub(super) fn receive(
     let mut response = outcome;
     response["id"] = json!(request_id);
     response["taskConversationForAllMembers"] = json!(true);
-    let chat_changed = chat_after.is_some_and(|before| {
-        response["result"]["seq"]
-            .as_i64()
-            .is_some_and(|seq| seq > before)
-    });
+    let chat_changed = chat_changed(chat_after, &response["result"]);
     let changed_team = (snapshot && (doc != before || chat_changed)).then(|| team.clone());
     if snapshot {
         let actor = if joining {
@@ -588,7 +589,8 @@ pub(super) fn receive(
         } else {
             if let Some(after) = request["chatAfter"].as_i64().filter(|after| *after >= 0) {
                 if domain::has_access(&doc["team"], actor) {
-                    response["chat"] = super::chat::sync_page(&tx, &team, actor, after)?;
+                    let recalls = request["chatRecallAfter"].as_i64().filter(|n| *n >= 0);
+                    response["chat"] = super::chat::sync_page(&tx, &team, actor, after, recalls)?;
                 }
             }
             let document = domain::scoped_document(&doc, actor, true);
@@ -606,9 +608,9 @@ pub(super) fn receive(
         && response["chat"].is_object()
         && response.to_string().len() > crate::relay_io::MAX_MESSAGE_BYTES * 2 / 3
     {
-        response["chatPending"] = json!(response["chat"]["messages"]
-            .as_array()
-            .is_some_and(|items| !items.is_empty()));
+        response["chatPending"] = json!(["messages", "recalls"].iter().any(|key| {
+            response["chat"][*key].as_array().is_some_and(|items| !items.is_empty())
+        }));
         response
             .as_object_mut()
             .expect("edge response is an object")

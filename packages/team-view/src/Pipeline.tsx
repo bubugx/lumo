@@ -98,7 +98,7 @@ export function Pipeline({
   }, [focusedTaskId]);
   return (
     <section
-      className="pipeline-view"
+      className={network ? "pipeline-view is-network" : "pipeline-view"}
       aria-label={uiText("协作工作流水线", "Collaboration pipeline")}
     >
       <div className="pipeline-toolbar">

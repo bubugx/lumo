@@ -524,6 +524,29 @@ try {
   await page.getByRole("button", { name: "关闭执行现场" }).click();
   await page.getByRole("button", { name: "查看任务关系图" }).click();
   await page.locator(".pipeline-node").first().waitFor();
+  const relationshipLayout = await page.evaluate(() => {
+    const roster = document.querySelector(".network-roster");
+    const agent = roster?.querySelector(".lumo-button");
+    const beam = document.querySelector(".assignment-beam");
+    const rosterBox = roster?.getBoundingClientRect();
+    const agentBox = agent?.getBoundingClientRect();
+    return {
+      rosterPosition: roster && getComputedStyle(roster).position,
+      agentDisplay: agent && getComputedStyle(agent).display,
+      agentInsideRoster:
+        !!rosterBox &&
+        !!agentBox &&
+        agentBox.left >= rosterBox.left &&
+        agentBox.right <= rosterBox.right + 1,
+      beamStroke: beam && getComputedStyle(beam).stroke,
+      beamDash: beam && getComputedStyle(beam).strokeDasharray,
+    };
+  });
+  assert.equal(relationshipLayout.rosterPosition, "absolute");
+  assert.equal(relationshipLayout.agentDisplay, "grid");
+  assert.equal(relationshipLayout.agentInsideRoster, true);
+  assert.notEqual(relationshipLayout.beamStroke, "rgb(0, 0, 0)");
+  assert.equal(relationshipLayout.beamDash, "5px, 4px");
   await page.screenshot({ path: resolve(output, "relationship-1120.png") });
   await page.getByRole("button", { name: /执行记录/ }).click();
   await page.getByRole("separator", { name: "调整运行监控高度" }).focus();

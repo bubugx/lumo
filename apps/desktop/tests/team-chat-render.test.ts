@@ -16,6 +16,11 @@ import { useTeamCollaboration } from "../src/lib/team-collaboration";
 import { requestTeamWorkspace } from "@lumo/protocol/team-chat";
 
 const { call, computerRequest } = vi.hoisted(() => ({ call: vi.fn(), computerRequest: vi.fn() }));
+const { confirmRecall } = vi.hoisted(() => ({ confirmRecall: vi.fn() }));
+vi.mock("@lumo/ui", async (load) => ({
+  ...(await load<typeof import("@lumo/ui")>()),
+  confirmAction: confirmRecall,
+}));
 vi.mock("../src/lib/devices", () => ({ devices: {} }));
 vi.mock("../src/lib/computer-workspace", () => ({
   computerRequest,
@@ -280,10 +285,72 @@ test("jumping to an older discussion can page through the intervening chat messa
     await click("Load later messages");
     expect(call).toHaveBeenCalledWith("team_chat_history", { teamId: team.id, after: 2 });
     expect(sequences()).toEqual(["1", "2", "3", "4"]);
-    await click("Jump to latest");
+    const latest = node.querySelector<HTMLButtonElement>(".composer-area > .conversation-bottom")!;
+    expect(latest.textContent).toBe("");
+    expect(latest.querySelector("svg")).toBeTruthy();
+    await click("Scroll to the latest message");
     expect(sequences()).toEqual(["4", "5"]);
+    expect(node.querySelector(".conversation-bottom")).toBeNull();
   } finally {
     vi.useRealTimers();
+    if (oldScroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", oldScroll);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+});
+
+test("quote jumps to unloaded history, then recall replaces only the sender's original message", async () => {
+  const original: TeamChatMessage = {
+    id: "old",
+    seq: 1,
+    text: "Original body",
+    author: "me",
+    at: 1,
+    replyTo: null,
+    mentions: [],
+  };
+  const answer: TeamChatMessage = {
+    ...original,
+    id: "answer",
+    seq: 75,
+    author: "author",
+    text: "Reply body",
+    replyTo: original.id,
+  };
+  const oldScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  const scroll = vi.fn();
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value: scroll,
+  });
+  try {
+    call.mockImplementation(async (command) => {
+      if (command === "team_chat_state") return { unread: {}, pending: [], messages: [answer] };
+      if (command === "team_chat_history")
+        return { messages: [original, answer], hasOlder: false, hasNewer: false };
+    });
+    await act(async () =>
+      root.render(createElement(TeamChat, { team, self: "me", onDraft: vi.fn() })),
+    );
+    await click("Quoted message");
+    expect(call).toHaveBeenCalledWith("team_chat_history", {
+      teamId: team.id,
+      around: original.id,
+    });
+    const row = node.querySelector("#team-chat-message-old");
+    expect(document.activeElement).toBe(row);
+    expect(scroll).toHaveBeenCalledWith({ block: "center" });
+    expect(node.querySelector(".conversation-bottom")).toBeNull();
+    expect(node.querySelectorAll(".team-chat-message-actions button")).toHaveLength(3);
+    confirmRecall.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await click("Recall");
+    expect(call).not.toHaveBeenCalledWith("team_chat_recall", expect.anything());
+    await click("Recall");
+    expect(call).toHaveBeenCalledWith("team_chat_recall", { teamId: team.id, messageId: "old" });
+    expect(row?.querySelector(".team-chat-recalled")?.textContent).toBe("Message recalled");
+    expect(node.textContent).not.toContain("Original body");
+    expect(node.querySelector(".team-chat-quote")?.textContent).toContain("Message recalled");
+    expect(node.querySelector("#team-chat-message-answer")?.textContent).toContain("Reply body");
+  } finally {
     if (oldScroll) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", oldScroll);
     else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   }
@@ -402,6 +469,143 @@ test("reopening a task discussion targets its original group message on the same
     teamId: team.id,
     messageId: "topic",
   });
+});
+
+test("task discussions stay out of comments and appear in the discussions tab", async () => {
+  const task: CollaborationTask = {
+    ...chatTask,
+    comments: [{ id: "comment", author: "author", text: "A task comment", at: 1 }],
+    threads: [
+      {
+        id: "thread",
+        title: "Test coverage",
+        anchor: "Release",
+        blocking: false,
+        resolved: false,
+        messages: [{ id: "thread-message", author: "author", text: "Discuss this", at: 1 }],
+      },
+    ],
+  };
+  const snapshot = {
+    enabled: true,
+    connected: true,
+    memberId: "me",
+    teams: [team],
+    tasks: [task],
+    bindings: [],
+  };
+  await act(async () =>
+    root.render(
+      createElement(
+        TeamComputer.Provider,
+        { value: "remote" },
+        createElement(TeamTaskDetail, { task, snapshot, onTask: vi.fn() }),
+      ),
+    ),
+  );
+
+  await click("Comments & discussion");
+  const commentsContent = node.querySelector<HTMLElement>(".team-task-comment-content");
+  expect(commentsContent?.textContent).toContain("A task comment");
+  expect(commentsContent?.textContent).not.toContain("Test coverage");
+
+  await click("Discussions");
+  expect(node.querySelector<HTMLElement>(".team-task-comment-content")?.textContent).toContain(
+    "Test coverage",
+  );
+});
+
+test("task discussion details use the chat composer and refresh new replies", async () => {
+  vi.useFakeTimers();
+  try {
+    const task: CollaborationTask = {
+      ...chatTask,
+      threads: [
+        {
+          id: "thread",
+          title: "Test coverage",
+          anchor: "Release",
+          blocking: false,
+          resolved: false,
+          chatMessageId: "topic",
+          messages: [],
+        },
+      ],
+    };
+    const snapshot = {
+      enabled: true,
+      connected: true,
+      memberId: "me",
+      teams: [team],
+      tasks: [task],
+      bindings: [],
+    };
+    let replyText = "First reply";
+    computerRequest.mockImplementation(async (_device, _method, { operation }) => {
+      if (operation === "team_chat_topics")
+        return {
+          value: {
+            messages: [
+              {
+                ...chatTask,
+                id: "reply",
+                seq: 1,
+                author: "author",
+                text: replyText,
+                at: 1,
+                replyTo: "topic",
+                mentions: [],
+              },
+            ],
+            hasOlder: false,
+          },
+        };
+      return { value: null };
+    });
+    await act(async () =>
+      root.render(
+        createElement(
+          TeamComputer.Provider,
+          { value: "remote" },
+          createElement(TeamTaskDetail, { task, snapshot, onTask: vi.fn() }),
+        ),
+      ),
+    );
+    await click("Comments & discussion");
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(node.textContent).toContain("First reply");
+    const discussionSummary = node.querySelector<HTMLSummaryElement>(".team-task-thread summary");
+    expect(discussionSummary?.querySelector(".team-task-thread-chat")?.textContent).toContain(
+      "Open team chat",
+    );
+    const input = node.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Reply to this discussion"]',
+    );
+    expect(input).not.toBeNull();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+      input,
+      "Reply from task details",
+    );
+    input?.dispatchEvent(new Event("input", { bubbles: true }));
+    await click("Post reply");
+    expect(computerRequest).toHaveBeenCalledWith("remote", "native_team_workspace", {
+      operation: "team_chat_send",
+      args: {
+        teamId: team.id,
+        draft: expect.objectContaining({ replyTo: "topic", text: "Reply from task details" }),
+      },
+    });
+    replyText = "Reply received later";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1800);
+    });
+    expect(node.textContent).toContain("Reply received later");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test.each(["task detail", "team management"] as const)(

@@ -8,6 +8,7 @@ import React, {
 } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -25,6 +26,7 @@ import {
   type CollaborationTeam,
 } from "@lumo/protocol/team-collaboration";
 import {
+  applyTeamChatRecalls,
   teamChatDates,
   teamChatMentionPattern,
   teamChatMessageReference,
@@ -35,7 +37,7 @@ import {
 import { readMentionShortcode } from "@lumo/protocol/message-text";
 import type { MentionCandidate } from "@lumo/ui/mention-suggestions";
 import Ionicons from "./MobileIcon";
-import { Pressable } from "./MobileControls";
+import { Pressable, ScrollLatestButton } from "./MobileControls";
 import { MemberTeamTasks, memberTeamTaskStageName } from "./MemberTeamTasks";
 import { connectionMessage, localize } from "./mobile-copy";
 import { useMobileLocale } from "./mobile-language";
@@ -151,15 +153,18 @@ export function TeamChat({
   const [actionError, setActionError] = useState("");
   const [draft, setDraft] = useState(initialDraft ?? emptyTeamDraft);
   const [busy, setBusy] = useState(false);
+  const [recalling, setRecalling] = useState<string>();
+  const [recalled, setRecalled] = useState<string[]>([]);
   const [paging, setPaging] = useState(false);
   const [taskId, setTaskId] = useState<string>();
   const [aboveRoom, setAboveRoom] = useState(0);
+  const [viewportBottom, setViewportBottom] = useState(0);
   const [roomWidth, setRoomWidth] = useState(0);
   const [imageWindow, setImageWindow] = useState(0);
   const [, setAttachmentLayout] = useState(0);
   const cardBubbleWidth = Math.min(304, roomWidth * 0.84, Math.max(0, roomWidth - 38));
   const composer = useRef<TextInput>(null);
-  const [showLatest, setShowLatest] = useState(false);
+  const [atBottom, setAtBottom] = useState(true);
   const seen = useRef(0);
   const inFlight = useRef(false);
   const lastSend = useRef<{ draft: MobileTeamDraft; commandId: string }>(undefined);
@@ -172,14 +177,20 @@ export function TeamChat({
   const rowPositions = useRef(new Map<string, { y: number; height: number }>());
   const draftRef = useRef(draft);
   const { messages: latest, pending } = state ?? emptyChat;
-  const messages =
+  const messages = applyTeamChatRecalls(
     history?.messages ??
-    [...new Map([...older, ...latest].map((message) => [message.id, message])).values()].sort(
-      (a, b) => a.seq - b.seq,
-    );
+      [...new Map([...older, ...latest].map((message) => [message.id, message])).values()].sort(
+        (a, b) => a.seq - b.seq,
+      ),
+    [...recalled, ...(state?.recalledIds ?? [])],
+  );
+  const recallFrom = useRef<number | undefined>(undefined);
+  recallFrom.current = messages[0]?.seq;
   const locateReady = !!state && connected && foreground && visible && !error;
   const locationLoaded = !!location && messages.some(({ id }) => id === location.id);
   const newest = latest.at(-1)?.seq ?? 0;
+  const hasLaterMessages =
+    !!history && (history.hasNewer || newest > (messages.at(-1)?.seq ?? 0) || pending.length > 0);
   const authors = new Map(team.members.map((member) => [member.id, member]));
   const names = new Map(team.members.map((member) => [member.id, member.name]));
   const members = team.members.filter((member) => member.id !== self && !member.accessDisabled);
@@ -197,7 +208,7 @@ export function TeamChat({
   const reply = messages.find((message) => message.id === draft.replyTo);
   const scrollToLatest = () => {
     follow.current = true;
-    setShowLatest(false);
+    setAtBottom(true);
     scroll.current?.scrollToEnd({ animated: false });
   };
   function showLatestMessages() {
@@ -214,7 +225,6 @@ export function TeamChat({
     follow.current = false;
     preserveOffset.current = undefined;
     scrollRequest.current = undefined;
-    setShowLatest(true);
     setLocationError("");
     setLocation({ id });
   }
@@ -250,22 +260,25 @@ export function TeamChat({
       description: localize("团队任务", "Team task"),
       kind: "team-task",
     })),
-    ...[...messages].reverse().flatMap((message) => [
-      {
-        id: "chat-message:" + message.id,
-        name:
-          plainTeamChatText(message.text).slice(0, 90) ||
-          localize("附件消息", "Attachment message"),
-        description: localize("群消息", "Team message"),
-        kind: "team-message",
-      },
-      ...(message.attachments ?? []).map((file, index) => ({
-        id: "chat-file:" + index + ":" + message.id,
-        name: file.name,
-        description: localize("群附件", "Team attachment"),
-        kind: "team-file",
-      })),
-    ]),
+    ...messages
+      .filter((message) => !message.recalled)
+      .reverse()
+      .flatMap((message) => [
+        {
+          id: "chat-message:" + message.id,
+          name:
+            plainTeamChatText(message.text).slice(0, 90) ||
+            localize("附件消息", "Attachment message"),
+          description: localize("群消息", "Team message"),
+          kind: "team-message",
+        },
+        ...(message.attachments ?? []).map((file, index) => ({
+          id: "chat-file:" + index + ":" + message.id,
+          name: file.name,
+          description: localize("群附件", "Team attachment"),
+          kind: "team-file",
+        })),
+      ]),
     ...members.map(({ id, name }) => ({
       id: "chat-agent:" + id,
       name: localize("{1}的智能体", "{1}'s agent", name),
@@ -283,6 +296,7 @@ export function TeamChat({
       try {
         const chat = await teamChatCall<TeamChatState>(deviceId, "team_chat_state", {
           teamId: team.id,
+          ...(recallFrom.current === undefined ? {} : { recallFrom: recallFrom.current }),
         });
         if (live) {
           setState(chat);
@@ -366,7 +380,7 @@ export function TeamChat({
       history ||
       location ||
       !newest ||
-      showLatest ||
+      !atBottom ||
       newest <= seen.current
     )
       return;
@@ -374,18 +388,7 @@ export function TeamChat({
     void teamChatCall(deviceId, "team_chat_read", { teamId: team.id, seq: newest }).catch(() => {
       if (seen.current === newest) seen.current = 0;
     });
-  }, [
-    state,
-    newest,
-    showLatest,
-    connected,
-    foreground,
-    visible,
-    error,
-    task?.id,
-    history,
-    location,
-  ]);
+  }, [state, newest, atBottom, connected, foreground, visible, error, task?.id, history, location]);
   async function loadOlder() {
     const before = messages[0]?.seq;
     if (!connected || paging || !before) return;
@@ -444,6 +447,36 @@ export function TeamChat({
       setPaging(false);
     }
   }
+  function confirmRecall(messageId: string) {
+    const title = localize("撤回消息", "Recall message");
+    const body = localize(
+      "撤回后，群成员将看到撤回提示。",
+      "Team members will see a notice in place of this message.",
+    );
+    const submit = async () => {
+      setRecalling(messageId);
+      setActionError("");
+      try {
+        await teamChatCall(deviceId, "team_chat_recall", { teamId: team.id, messageId });
+        setRecalled((ids) => [...ids, messageId]);
+      } catch (reason) {
+        setActionError(
+          connectionMessage(reason instanceof Error ? reason.message : String(reason)),
+        );
+      } finally {
+        setRecalling(undefined);
+      }
+    };
+    if (Platform.OS === "web") {
+      if (window.confirm(body)) void submit();
+    } else {
+      Alert.alert(title, body, [
+        { text: localize("取消", "Cancel"), style: "cancel" },
+        { text: localize("撤回", "Recall"), style: "destructive", onPress: () => void submit() },
+      ]);
+    }
+  }
+
   async function send() {
     if (
       inFlight.current ||
@@ -451,6 +484,7 @@ export function TeamChat({
       !connected ||
       !state ||
       error ||
+      reply?.recalled ||
       (!draft.text.trim() && !draft.files.length)
     )
       return;
@@ -521,13 +555,26 @@ export function TeamChat({
                 {locationError || localize("正在定位群消息…", "Finding the team message…")}
               </Text>
               {!!locationError && (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => locateMessage(location.id)}
-                  style={s.centerAction}
-                >
-                  <Text style={{ color: colors.accent }}>{localize("重试", "Retry")}</Text>
-                </Pressable>
+                <>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => locateMessage(location.id)}
+                    style={s.centerAction}
+                  >
+                    <Text style={{ color: colors.accent }}>{localize("重试", "Retry")}</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={localize("关闭定位提示", "Dismiss message location notice")}
+                    onPress={() => {
+                      setLocation(undefined);
+                      setLocationError("");
+                    }}
+                    style={s.dismissLocation}
+                  >
+                    <Ionicons name="close" size={16} color={colors.secondary} />
+                  </Pressable>
+                </>
               )}
             </View>
           )}
@@ -535,22 +582,24 @@ export function TeamChat({
             ref={scroll}
             testID="mobile-team-chat-messages"
             style={s.thread}
-            onLayout={({ nativeEvent }) => {
-              setAboveRoom(nativeEvent.layout.height);
-              setRoomWidth(nativeEvent.layout.width);
+            onLayout={({ nativeEvent: { layout } }) => {
+              setAboveRoom(layout.height);
+              setRoomWidth(layout.width);
+              setViewportBottom(layout.y + layout.height);
               if (follow.current) scrollToLatest();
+              else
+                setAtBottom(content.current.height - layout.height - content.current.offset <= 2);
             }}
             keyboardShouldPersistTaps="handled"
             scrollEventThrottle={32}
             onScroll={({ nativeEvent: event }) => {
               content.current.offset = event.contentOffset.y;
               setImageWindow(Math.max(0, Math.floor(event.contentOffset.y / 100) * 100));
-              follow.current =
-                !history &&
-                !location &&
-                event.contentSize.height - event.layoutMeasurement.height - event.contentOffset.y <
-                  40;
-              setShowLatest(!follow.current);
+              const atBottom =
+                event.contentSize.height - event.layoutMeasurement.height - event.contentOffset.y <=
+                2;
+              follow.current = !history && !location && atBottom;
+              setAtBottom(atBottom);
             }}
             onContentSizeChange={(_, height) => {
               content.current.height = height;
@@ -563,6 +612,7 @@ export function TeamChat({
                 });
               else if (scrollRequest.current) revealMessage();
               else if (follow.current) scrollToLatest();
+              else setAtBottom(height - aboveRoom - content.current.offset <= 2);
             }}
             contentContainerStyle={[s.messages, empty && s.emptyThread]}
           >
@@ -771,7 +821,7 @@ export function TeamChat({
                           </Pressable>
                         </>
                       )}
-                      {!!message.replyTo && (
+                      {!message.recalled && !!message.replyTo && (
                         <Pressable
                           accessibilityRole="button"
                           disabled={!quoted && !connected}
@@ -782,7 +832,11 @@ export function TeamChat({
                             {quoted
                               ? (names.get(quoted.author) ?? "") +
                                 " · " +
-                                plainTeamChatText(quoted.text)
+                                (quoted.recalled
+                                  ? localize("消息已撤回", "Message recalled")
+                                  : quoted.discussion?.title ||
+                                    plainTeamChatText(quoted.text) ||
+                                    localize("附件", "Attachment"))
                               : localize("引用了一条群消息", "Replied to a team message")}
                           </Text>
                         </Pressable>
@@ -790,6 +844,11 @@ export function TeamChat({
                       {!!body && (
                         <Text selectable style={[s.body, { color: colors.text }]}>
                           {body}
+                        </Text>
+                      )}
+                      {message.recalled && (
+                        <Text style={s.metaText(colors.secondary)}>
+                          {localize("消息已撤回", "Message recalled")}
                         </Text>
                       )}
                       {linkedTasks.map((task) => (
@@ -833,18 +892,43 @@ export function TeamChat({
                             {localize("提到了你", "Mentioned you")}
                           </Text>
                         )}
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={localize("回复", "Reply")}
-                          onPress={() => updateDraft({ ...draftRef.current, replyTo: message.id })}
-                          disabled={busy || (!!status && status !== "active")}
-                          style={s.replyAction}
-                        >
-                          <Ionicons name="arrow-undo-outline" size={13} color={colors.secondary} />
-                          <Text style={s.metaText(colors.secondary)}>
-                            {localize("回复", "Reply")}
-                          </Text>
-                        </Pressable>
+                        {!message.recalled && (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={localize("回复", "Reply")}
+                            onPress={() =>
+                              updateDraft({ ...draftRef.current, replyTo: message.id })
+                            }
+                            disabled={busy || (!!status && status !== "active")}
+                            style={s.replyAction}
+                          >
+                            <Ionicons
+                              name="arrow-undo-outline"
+                              size={13}
+                              color={colors.secondary}
+                            />
+                            <Text style={s.metaText(colors.secondary)}>
+                              {localize("回复", "Reply")}
+                            </Text>
+                          </Pressable>
+                        )}
+                        {selfMessage && !discussion && !message.recalled && (
+                          <Pressable
+                            accessibilityRole="button"
+                            onPress={() => confirmRecall(message.id)}
+                            disabled={!!recalling || !connected || !!error}
+                            style={s.replyAction}
+                          >
+                            <Ionicons
+                              name="return-up-back-outline"
+                              size={13}
+                              color={colors.secondary}
+                            />
+                            <Text style={s.metaText(colors.secondary)}>
+                              {localize("撤回", "Recall")}
+                            </Text>
+                          </Pressable>
+                        )}
                       </View>
                     ) : message.error ? (
                       <Text accessibilityRole="alert" style={s.metaText(colors.danger)}>
@@ -870,16 +954,8 @@ export function TeamChat({
               </Pressable>
             )}
           </ScrollView>
-          {(showLatest || history || !!locationError) && (
-            <Pressable
-              accessibilityRole="button"
-              onPress={showLatestMessages}
-              style={s.centerAction}
-            >
-              <Text style={{ color: colors.accent }}>
-                {localize("回到最新消息", "Jump to latest")}
-              </Text>
-            </Pressable>
+          {viewportBottom > 0 && (hasLaterMessages || (!atBottom && timeline.length > 0)) && (
+            <ScrollLatestButton viewportBottom={viewportBottom} onPress={showLatestMessages} />
           )}
           {(!connected || error || actionError) && (
             <Text accessibilityLiveRegion="polite" style={[s.notice, { color: colors.danger }]}>
@@ -896,10 +972,13 @@ export function TeamChat({
               reply &&
               (names.get(reply.author) ?? "") +
                 " · " +
-                (plainTeamChatText(reply.text) || localize("附件", "Attachment"))
+                (reply.recalled
+                  ? localize("消息已撤回", "Message recalled")
+                  : plainTeamChatText(reply.text) || localize("附件", "Attachment"))
             }
             choices={choices}
             disabled={!connected || !!error || !state || busy}
+            sendDisabled={reply?.recalled}
             busy={busy}
             aboveRoom={aboveRoom}
             onFiles={() => void addFiles()}
@@ -937,6 +1016,7 @@ const s = {
     thread: { flex: 1, minHeight: 0 },
     hiddenThread: { opacity: 0 },
     locationStatus: { flexDirection: "row", alignItems: "center", paddingVertical: 4, gap: 8 },
+    dismissLocation: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
     locationText: { flexShrink: 1, minWidth: 0 },
     topicTask: {
       minHeight: 32,
@@ -1009,7 +1089,7 @@ const s = {
       alignItems: "center",
       paddingHorizontal: 4,
     },
-    quote: { paddingStart: 8, borderStartWidth: 2 },
+    quote: { paddingBottom: 4, borderBottomWidth: StyleSheet.hairlineWidth },
     centerAction: { minHeight: 44, alignItems: "center", justifyContent: "center" },
     notice: { fontSize: 13, lineHeight: 18, padding: 6 },
     taskOverlay: { zIndex: 5 },

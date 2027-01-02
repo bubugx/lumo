@@ -1,5 +1,6 @@
 import { sendTeamChat, teamCall, useTeamComputer } from "../lib/computer-teams";
-import { Button } from "@lumo/ui";
+import { Button, confirmAction } from "@lumo/ui";
+import { createConversationScroll } from "@lumo/ui/conversation-scroll";
 import {
   AtSign,
   ChevronDown,
@@ -12,6 +13,7 @@ import {
   Sparkles,
   Paperclip,
   Reply,
+  Undo2,
   X,
 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -22,6 +24,7 @@ import {
 } from "@lumo/protocol/team-collaboration";
 import { readMentionShortcode } from "@lumo/protocol/message-text";
 import {
+  applyTeamChatRecalls,
   teamChatDates,
   teamChatFileLimit,
   type TeamChatDraft,
@@ -39,6 +42,7 @@ import { TeamDiscussionCard, type ChatTopic } from "./TeamChatDiscussions";
 import { TeamChatFile } from "./TeamChatFile";
 import { TeamMemberAvatar } from "./TeamMemberProfile";
 import { ComposerSendButton } from "./ComposerSurface";
+import { ConversationLatestButton } from "./ConversationLatestButton";
 import { ConversationWelcomeLayout } from "./ConversationWelcomeLayout";
 import { RichEditor, type RichEditorHandle } from "./RichEditor";
 import "./TeamChat.less";
@@ -51,10 +55,6 @@ const mentionToken = /(\[@[ \t]+[^\]\r\n]+\])/g;
 
 function referencedMessage(id: string) {
   return /^chat-message:(.*)$/.exec(id)?.[1] ?? /^chat-file:\d+:(.*)$/.exec(id)?.[1];
-}
-
-function jumpToMessage(id: string) {
-  document.getElementById("team-chat-message-" + id)?.scrollIntoView({ block: "nearest" });
 }
 
 function UnreadBadge({ count }: { count: number }) {
@@ -184,11 +184,14 @@ export function TeamChat({
   const [older, setOlder] = useState<TeamChatMessage[]>([]);
   const [hasOlder, setHasOlder] = useState<boolean>();
   const [historyWindow, setHistoryWindow] = useState<TeamChatHistory>();
+  const [atBottom, setAtBottom] = useState(true);
   const historyGeneration = useRef(0);
   const [error, setError] = useState("");
   const [sendError, setSendError] = useState("");
   const [reply, setReply] = useState<TeamChatMessage>();
   const [sending, setSending] = useState(false);
+  const [recalling, setRecalling] = useState<string>();
+  const [recalled, setRecalled] = useState<string[]>([]);
   const [paging, setPaging] = useState(false);
   const [readingFiles, setReadingFiles] = useState(false);
   const [discussionRequest, setDiscussionRequest] = useState<{ messageId: string }>();
@@ -196,6 +199,10 @@ export function TeamChat({
   const fileInput = useRef<HTMLInputElement>(null);
   const attachmentRead = useRef(false);
   const scroll = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const scrollController = useRef<ReturnType<typeof createConversationScroll> | undefined>(
+    undefined,
+  );
   const editor = useRef<RichEditorHandle>(null);
   const stick = useRef(true);
   const prepend = useRef<number | undefined>(undefined);
@@ -235,19 +242,27 @@ export function TeamChat({
   const room = current ?? blank;
   const messages = useMemo(
     () =>
-      historyWindow?.messages ??
-      Array.from(
-        new Map([...older, ...room.messages].map((message) => [message.id, message])).values(),
-      ).sort((a, b) => a.seq - b.seq),
-    [historyWindow, room.messages, older],
+      applyTeamChatRecalls(
+        historyWindow?.messages ??
+          Array.from(
+            new Map([...older, ...room.messages].map((message) => [message.id, message])).values(),
+          ).sort((a, b) => a.seq - b.seq),
+        [...recalled, ...(room.recalledIds ?? [])],
+      ),
+    [historyWindow, room.messages, room.recalledIds, older, recalled],
   );
+  const recallFrom = useRef<number | undefined>(undefined);
+  recallFrom.current = messages[0]?.seq;
+  const messagesById = useMemo(() => new Map(messages.map((item) => [item.id, item])), [messages]);
   const replyTarget =
-    reply?.id === draftValue.replyTo ? reply : messages.find(({ id }) => id === draftValue.replyTo);
+    (draftValue.replyTo && messagesById.get(draftValue.replyTo)) ||
+    (reply?.id === draftValue.replyTo ? reply : undefined);
   const replyThread = draftValue.replyTo
     ? topicsByMessage.get(draftValue.replyTo)?.thread
     : undefined;
   const replyTopicTitle = replyThread?.title ?? replyTarget?.discussion?.title;
-  const replyUnavailable = !!replyThread && teamDiscussionStatus(replyThread) !== "active";
+  const replyUnavailable =
+    !!replyTarget?.recalled || (!!replyThread && teamDiscussionStatus(replyThread) !== "active");
   const canSend = !replyUnavailable && !!(draftValue.text.trim() || draftValue.files?.length);
   const resources = [
     {
@@ -256,20 +271,23 @@ export function TeamChat({
       description: t("整理群聊并创建待办", "Summarize the chat and create tasks"),
     },
     ...tasks.map((task) => ({ id: "task:" + task.id, kind: "team-task", name: task.title })),
-    ...[...messages].reverse().flatMap((message) => [
-      {
-        id: "chat-message:" + message.id,
-        kind: "team-message",
-        name:
-          plainChatText(message.text).trim().slice(0, 90) || t("附件消息", "Attachment message"),
-        description: names.get(message.author)?.name,
-      },
-      ...(message.attachments ?? []).map((file, index) => ({
-        id: "chat-file:" + index + ":" + message.id,
-        kind: "team-file",
-        name: file.name,
-      })),
-    ]),
+    ...messages
+      .filter((message) => !message.recalled)
+      .reverse()
+      .flatMap((message) => [
+        {
+          id: "chat-message:" + message.id,
+          kind: "team-message",
+          name:
+            plainChatText(message.text).trim().slice(0, 90) || t("附件消息", "Attachment message"),
+          description: names.get(message.author)?.name,
+        },
+        ...(message.attachments ?? []).map((file, index) => ({
+          id: "chat-file:" + index + ":" + message.id,
+          kind: "team-file",
+          name: file.name,
+        })),
+      ]),
     ...mentions.map((member) => ({
       id: "chat-agent:" + member.id,
       kind: "team-agent",
@@ -280,6 +298,11 @@ export function TeamChat({
   const pending = historyWindow
     ? []
     : room.pending.filter((entry) => !messages.some(({ id }) => id === entry.id));
+  const hasLaterMessages =
+    !!historyWindow &&
+    (historyWindow.hasNewer ||
+      (room.messages.at(-1)?.seq ?? 0) > (messages.at(-1)?.seq ?? 0) ||
+      room.pending.length > 0);
   const canLoadHistory = historyWindow?.hasOlder ?? hasOlder ?? room.hasOlder;
   const loading = !current && !error;
   const showEmpty = !!current && !error && !canLoadHistory && !messages.length && !pending.length;
@@ -303,6 +326,7 @@ export function TeamChat({
       try {
         const result = await teamCall<TeamChatState>(deviceId, "team_chat_state", {
           teamId: team.id,
+          ...(recallFrom.current === undefined ? {} : { recallFrom: recallFrom.current }),
         });
         if (live) {
           setCurrent(result);
@@ -337,6 +361,23 @@ export function TeamChat({
   useEffect(() => {
     if (!details) setDiscussionRequest(undefined);
   }, [details]);
+  useLayoutEffect(() => {
+    if (!scroll.current || !content.current || typeof ResizeObserver === "undefined") return;
+    const viewport = scroll.current;
+    const controller = createConversationScroll(viewport, content.current, {
+      rowSelector: ".team-chat-message",
+      initial: { follow: true, y: 0, height: 0 },
+      onChange: ({ follow, height, y }) => {
+        stick.current = follow;
+        setAtBottom(height - viewport.clientHeight - y <= 2);
+      },
+    });
+    scrollController.current = controller;
+    return () => {
+      scrollController.current = undefined;
+      controller.destroy();
+    };
+  }, []);
   useEffect(() => {
     if (!jumpId || jumpLoaded || !ready) return;
     let live = true;
@@ -376,7 +417,9 @@ export function TeamChat({
   useLayoutEffect(() => {
     const node = scroll.current;
     if (!node) return;
-    if (prepend.current !== undefined) {
+    if (scrollController.current) {
+      scrollController.current.reconcile();
+    } else if (prepend.current !== undefined) {
       node.scrollTop += node.scrollHeight - prepend.current;
       prepend.current = undefined;
     } else if (!historyWindow && stick.current && (messages.length || pending.length)) {
@@ -384,8 +427,16 @@ export function TeamChat({
     }
     if (jumpId && jumpLoaded) {
       stick.current = false;
-      jumpToMessage(jumpId);
+      const target = document.getElementById("team-chat-message-" + jumpId);
+      if (target && content.current?.contains(target)) {
+        if (scrollController.current) scrollController.current.focus(target);
+        else target.scrollIntoView({ block: "center" });
+        target.focus({ preventScroll: true });
+      }
       setJumpId(undefined);
+    }
+    if (!scrollController.current) {
+      setAtBottom(node.scrollHeight - node.clientHeight - node.scrollTop <= 2);
     }
     read();
   });
@@ -398,8 +449,10 @@ export function TeamChat({
     historyGeneration.current++;
     setJumpId(undefined);
     setHistoryWindow(undefined);
+    setAtBottom(true);
     stick.current = true;
-    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+    if (scrollController.current) scrollController.current.bottom();
+    else if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }
 
   async function history(direction: "older" | "newer") {
@@ -426,7 +479,8 @@ export function TeamChat({
           before: cursor,
         });
         if (generation !== historyGeneration.current) return;
-        prepend.current = scroll.current?.scrollHeight;
+        if (scrollController.current) scrollController.current.capture();
+        else prepend.current = scroll.current?.scrollHeight;
         if (historyWindow) {
           setHistoryWindow({
             ...historyWindow,
@@ -520,6 +574,39 @@ export function TeamChat({
     editor.current?.focus();
   }
 
+  async function recall(messageId: string) {
+    if (recalling) return;
+    setRecalling(messageId);
+    try {
+      if (
+        !(await confirmAction(
+          t(
+            "撤回后，群成员将看到撤回提示。",
+            "Team members will see a notice in place of this message.",
+          ),
+          {
+            title: t("撤回消息", "Recall message"),
+            confirmText: t("撤回", "Recall"),
+            danger: true,
+          },
+        ))
+      )
+        return;
+      setSendError("");
+      await teamCall(deviceId, "team_chat_recall", { teamId: team.id, messageId });
+      setRecalled((ids) => [...ids, messageId]);
+    } catch (reason) {
+      setSendError(errorText(reason));
+    } finally {
+      setRecalling(undefined);
+    }
+  }
+
+  function locateMessage(id: string) {
+    setSendError("");
+    setJumpId(id);
+  }
+
   const dates = useMemo(() => teamChatDates(locale), [locale]);
   const currentYear = new Date().getFullYear();
   return (
@@ -528,14 +615,20 @@ export function TeamChat({
         <div
           className="conversation-scroll team-chat-scroll"
           ref={scroll}
-          onScroll={() => {
-            const node = scroll.current;
-            if (!node) return;
-            stick.current = node.scrollHeight - node.scrollTop - node.clientHeight < 36;
+          onScroll={(event) => {
+            if (!scrollController.current) {
+              const { scrollHeight, clientHeight, scrollTop } = event.currentTarget;
+              const atBottom = scrollHeight - clientHeight - scrollTop <= 2;
+              stick.current = atBottom;
+              setAtBottom(atBottom);
+            }
             read();
           }}
         >
-          <div className={`team-chat-messages${loading || showEmpty ? " is-empty" : ""}`}>
+          <div
+            ref={content}
+            className={`team-chat-messages${loading || showEmpty ? " is-empty" : ""}`}
+          >
             {canLoadHistory && (
               <Button className="plain" onClick={() => void history("older")} disabled={paging}>
                 {t("加载更早消息", "Load earlier messages")}
@@ -574,7 +667,8 @@ export function TeamChat({
                 sentAt.getFullYear() === currentYear ? dates.thisYear : dates.otherYear;
               const awaitingConfirmation = !("seq" in message) && !message.error;
               const hasAttachments = !!message.attachments?.length;
-              const original = message.replyTo && messages.find(({ id }) => id === message.replyTo);
+              const original = message.replyTo ? messagesById.get(message.replyTo) : undefined;
+              const own = message.author === self && !message.agent;
               const topic = topicsByMessage.get(message.id);
               const discussion =
                 message.discussion ??
@@ -612,12 +706,11 @@ export function TeamChat({
                 }
                 const reference = referencedMessage(id);
                 if (reference) {
-                  const target = messages.find(({ id }) => id === reference);
-                  return message.messageRefs?.includes(reference) && target ? (
+                  return message.messageRefs?.includes(reference) ? (
                     <Button
                       className="plain team-chat-inline-ref"
                       key={index}
-                      onClick={() => jumpToMessage(reference)}
+                      onClick={() => locateMessage(reference)}
                     >
                       {id.startsWith("chat-file:") ? (
                         <Paperclip size={13} />
@@ -661,6 +754,7 @@ export function TeamChat({
                   data-own={message.author === self && !lumo}
                   id={"team-chat-message-" + message.id}
                   key={message.id}
+                  tabIndex={-1}
                 >
                   <TeamMemberAvatar avatar={lumo ? undefined : person?.avatar} name={name} />
                   <div className="team-chat-message-meta">
@@ -680,23 +774,27 @@ export function TeamChat({
                     <div
                       className={`team-chat-bubble${hasAttachments ? " has-attachments" : ""}${awaitingConfirmation ? " is-pending" : ""}${discussion ? " has-discussion" : ""}${linkedTasks.length ? " has-task-cards" : ""}`}
                     >
-                      {message.replyTo &&
-                        (original ? (
-                          <Button
-                            className="plain team-chat-quote"
-                            onClick={() => jumpToMessage(original.id)}
-                          >
-                            <Reply size={13} />
-                            {names.get(original.author)?.name ??
-                              t("已离队成员", "Former member")} ·{" "}
-                            {original.discussion?.title ||
-                              topicsByMessage.get(original.id)?.thread.title ||
-                              plainChatText(original.text) ||
-                              t("附件", "Attachment")}
-                          </Button>
-                        ) : (
-                          <div className="team-chat-quote">{t("引用群消息", "Quoted message")}</div>
-                        ))}
+                      {!message.recalled && message.replyTo && (
+                        <Button
+                          className="plain team-chat-quote"
+                          title={t("定位原消息", "Jump to original message")}
+                          onClick={() => locateMessage(message.replyTo!)}
+                        >
+                          <Reply size={13} aria-hidden="true" />
+                          <span>
+                            {original
+                              ? `${names.get(original.author)?.name ?? t("已离队成员", "Former member")} · ${
+                                  original.recalled
+                                    ? t("消息已撤回", "Message recalled")
+                                    : original.discussion?.title ||
+                                      topicsByMessage.get(original.id)?.thread.title ||
+                                      plainChatText(original.text) ||
+                                      t("附件", "Attachment")
+                                }`
+                              : t("引用群消息", "Quoted message")}
+                          </span>
+                        </Button>
+                      )}
                       {discussion ? (
                         <TeamDiscussionCard
                           discussion={discussion}
@@ -718,7 +816,13 @@ export function TeamChat({
                           }
                         />
                       ) : (
-                        message.text && <div className="team-chat-text">{body}</div>
+                        (message.recalled || message.text) && (
+                          <div
+                            className={message.recalled ? "team-chat-recalled" : "team-chat-text"}
+                          >
+                            {message.recalled ? t("消息已撤回", "Message recalled") : body}
+                          </div>
+                        )
                       )}
                       {linkedTasks.length > 0 && (
                         <div className="team-chat-task-cards">
@@ -762,15 +866,28 @@ export function TeamChat({
                       )}
                     </div>
                     {"seq" in message
-                      ? !discussion && (
-                          <Button
-                            className="plain team-chat-reply"
-                            disabled={sending}
-                            onClick={() => replyTo(message)}
-                          >
-                            <Reply size={13} />
-                            {t("回复", "Reply")}
-                          </Button>
+                      ? !discussion &&
+                        !message.recalled && (
+                          <div className="team-chat-message-actions">
+                            <Button
+                              className="plain team-chat-reply"
+                              disabled={sending}
+                              onClick={() => replyTo(message)}
+                            >
+                              <Reply size={13} aria-hidden="true" />
+                              {t("回复", "Reply")}
+                            </Button>
+                            {own && (
+                              <Button
+                                className="plain team-chat-reply"
+                                disabled={!!recalling || !!error}
+                                onClick={() => void recall(message.id)}
+                              >
+                                <Undo2 size={13} aria-hidden="true" />
+                                {t("撤回", "Recall")}
+                              </Button>
+                            )}
+                          </div>
                         )
                       : message.error && (
                           <span className="team-chat-send-error" role="alert">
@@ -786,14 +903,12 @@ export function TeamChat({
                 {t("加载后续消息", "Load later messages")}
               </Button>
             )}
-            {historyWindow && (
-              <Button className="plain" onClick={showLatest}>
-                {t("回到最新消息", "Jump to latest")}
-              </Button>
-            )}
           </div>
         </div>
         <div className="composer-area">
+          {(hasLaterMessages || (!atBottom && (messages.length > 0 || pending.length > 0))) && (
+            <ConversationLatestButton onClick={showLatest} />
+          )}
           <div className="composer-wrap">
             <div className="composer">
               {draftValue.replyTo && (
@@ -805,7 +920,9 @@ export function TeamChat({
                       : replyTarget
                         ? t("回复 {0}", "Reply to {0}", names.get(replyTarget.author)?.name ?? "") +
                           " · " +
-                          (plainChatText(replyTarget.text) || t("附件", "Attachment"))
+                          (replyTarget.recalled
+                            ? t("消息已撤回", "Message recalled")
+                            : plainChatText(replyTarget.text) || t("附件", "Attachment"))
                         : t("回复群消息", "Reply to a message")}
                   </span>
                   <Button
@@ -913,7 +1030,9 @@ export function TeamChat({
                 </Button>
                 {replyUnavailable ? (
                   <span role="status">
-                    {t("此讨论暂不可回复", "This discussion is not accepting replies")}
+                    {replyTarget?.recalled
+                      ? t("原消息已撤回", "The original message was recalled")
+                      : t("此讨论暂不可回复", "This discussion is not accepting replies")}
                   </span>
                 ) : (
                   sendError && <span role="alert">{sendError}</span>
@@ -937,6 +1056,9 @@ export function TeamChat({
           self={self}
           topics={topics}
           pending={pending}
+          recalled={recalled}
+          recalling={recalling}
+          recall={recall}
           requested={discussionRequest}
           hidden={detailsHidden}
           jump={(id) => {

@@ -589,7 +589,7 @@ pub(crate) async fn command(
     let action = text(&command, "action")?.to_owned();
     if matches!(
         action.as_str(),
-        "share-context" | "revoke-context" | "chat-send" | chat_reply::CREATE_TASKS_ACTION
+        "share-context" | "revoke-context" | "chat-send" | "chat-recall" | chat_reply::CREATE_TASKS_ACTION
     ) {
         return Err("此操作必须使用专用入口".into());
     }

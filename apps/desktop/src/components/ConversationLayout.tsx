@@ -1,11 +1,11 @@
 import { t as translate } from "../lib/i18n";
 import { useRef, type ReactNode, type RefObject } from "react";
-import { ArrowDown, FilePlus2 } from "lucide-react";
-import { Button } from "@lumo/ui";
+import { FilePlus2 } from "lucide-react";
 import type { useConversationScroll } from "../lib/use-conversation-scroll";
 import type { Session } from "../lib/types";
 import { ConversationFindSlot } from "../lib/conversation-find-context";
 import { ConversationWelcomeLayout } from "./ConversationWelcomeLayout";
+import { ConversationLatestButton } from "./ConversationLatestButton";
 import { QuickStarts } from "./QuickStarts";
 import { Select } from "./Select";
 import { useConversationShareMode } from "../lib/conversation-share-mode";
@@ -127,21 +127,7 @@ export function ConversationComposerArea({
     <>
       <div className="composer-area" style={share ? { display: "none" } : undefined}>
         {hasMessages && !layout.atBottom && (
-          <Button
-            className={`conversation-bottom ${busy ? "working" : ""}`}
-            title={translate("滚动到最新消息", "Scroll to the latest message")}
-            aria-label={translate("滚动到最新消息", "Scroll to the latest message")}
-            onClick={layout.bottom}
-          >
-            {busy && (
-              <span className="scroll-working" aria-label={translate("正在执行", "Running")}>
-                <i />
-                <i />
-                <i />
-              </span>
-            )}
-            <ArrowDown size={17} className="scroll-arrow" />
-          </Button>
+          <ConversationLatestButton busy={busy} onClick={layout.bottom} />
         )}
         <div className="composer-wrap" data-session-drop-target={sessionDropTarget} ref={wrapRef}>
           {children}
